@@ -1,8 +1,9 @@
-// Favorites: a grid of icon tiles (4 per row), shared by every space of a profile.
-import type { ReactNode } from 'react'
+// Favorites: icon tiles in balanced rows that share the full width (see favoritesLayout), shared by every space of a profile.
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 import { CornerUpLeft } from 'lucide-react'
 import type { Item, MenuEntry, Space, ViewState } from '@shared/types'
+import { favoritesRows, FAV_GAP } from '@shared/favoritesLayout'
 import { awayFromPinned, favoritesFor, itemTitle } from '@shared/ops'
 import { Favicon } from '../../common/Favicon'
 import { SEP, showMenu } from '../../common/menu'
@@ -41,7 +42,7 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       tabIndex={-1}
       title={itemTitle(item)}
       aria-label={itemTitle(item)}
-      className={`no-drag relative flex h-11 items-center justify-center rounded-[10px] outline-none ${
+      className={`no-drag relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-[10px] outline-none ${
         active ? 'bg-[var(--tile-active)] shadow-sm' : 'bg-[var(--tile)] hover:bg-[var(--row-active)]'
       } ${dnd.isDragging ? 'opacity-40' : ''}`}
       onMouseDown={(e) => {
@@ -87,14 +88,31 @@ export function FavoritesGrid({ vs, space }: { vs: ViewState; space: Space }): R
   const dragging = useDndUi((s) => s.activeId !== null && s.activeId.startsWith('item:'))
   const zoneOn = useDndUi((s) => s.indicator?.overId === zoneDndId('favorites'))
   const favorites = favoritesFor(vs.state, space.profileId)
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(236)
+  useLayoutEffect(() => {
+    const el = gridRef.current
+    if (!el) return
+    setWidth(el.clientWidth)
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [favorites.length > 0])
   if (!favorites.length && !dragging) return <div ref={zone.setNodeRef} />
   return (
     <div ref={zone.setNodeRef} className={`mb-2 rounded-xl ${zoneOn && favorites.length ? 'bg-[var(--row-hover)]' : ''}`} data-section="favorites">
       {favorites.length ? (
-        <div className="grid grid-cols-4 gap-1.5">
-          {favorites.map((f) => (
-            <Tile key={f.id} item={f} vs={vs} />
-          ))}
+        <div ref={gridRef} className="flex flex-col" style={{ gap: FAV_GAP }}>
+          {favoritesRows(favorites.length, width).map((n, r, rows) => {
+            const start = rows.slice(0, r).reduce((a, b) => a + b, 0)
+            return (
+              <div key={r} className="flex" style={{ gap: FAV_GAP }}>
+                {favorites.slice(start, start + n).map((f) => (
+                  <Tile key={f.id} item={f} vs={vs} />
+                ))}
+              </div>
+            )
+          })}
         </div>
       ) : (
         <div className={`drop-zone flex h-11 items-center justify-center text-[12px] font-semibold ${zoneOn ? 'drop-zone-on' : ''}`}>Drop here to add to Favorites</div>

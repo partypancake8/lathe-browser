@@ -6,6 +6,8 @@ import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, nor
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces } from '../src/shared/ops.ts'
 
+import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
+
 let n = 0
 const test = (name, fn) => {
   fn()
@@ -19,6 +21,24 @@ test('ops: a private space is listed only in its own window', () => {
   assert.deepEqual(windowSpaces(st, 'a').map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, null).map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
+})
+
+test('favorites: balanced rows that adapt to the width', () => {
+  const normal = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((c) => favoritesRows(c, 236))
+  assert.deepEqual(normal.slice(0, 8), [[1], [2], [3], [2, 2], [3, 2], [3, 3], [4, 3], [4, 4]])
+  assert.deepEqual(normal.slice(8), [[3, 3, 3], [4, 3, 3], [4, 4, 3], [4, 4, 4]])
+  assert.deepEqual(favoritesRows(6, 376), [6])
+  assert.deepEqual(favoritesRows(8, 376), [4, 4])
+  assert.deepEqual(favoritesRows(12, 376), [6, 6])
+  assert.deepEqual(favoritesRows(9, 376), [5, 4])
+  assert.deepEqual(favoritesRows(6, 176), [3, 3])
+  assert.deepEqual(favoritesRows(7, 176), [3, 2, 2])
+  assert.deepEqual(favoritesRows(0, 236), [])
+  for (const w of [176, 236, 376]) for (let c = 1; c <= 12; c++) {
+    const r = favoritesRows(c, w)
+    assert.equal(r.reduce((a, b) => a + b, 0), c)
+    assert.ok(Math.max(...r) - Math.min(...r) <= 1 && Math.max(...r) <= favoritesPerRow(w))
+  }
 })
 
 test('layout: sidebar visible, one pane', () => {
