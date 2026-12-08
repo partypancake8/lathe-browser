@@ -86,12 +86,15 @@ function UrlField({ item, loading }: { item: Item | undefined; loading: boolean 
   return (
     <button
       data-testid="url-field"
-      className="no-drag relative flex h-8 w-full min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-[9px] bg-[var(--field)] px-2.5 text-left hover:brightness-[1.02]"
+      className="no-drag relative flex h-8 w-full min-w-0 flex-1 items-center justify-center overflow-hidden rounded-[9px] bg-[var(--field)] px-2.5 hover:brightness-[1.02]"
       title={item?.url}
       onClick={() => invoke('commandbar.open', { mode: 'current' })}
     >
-      {item && !item.url.startsWith('swyr://newtab') ? <Favicon item={item} size={14} /> : null}
-      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{text}</span>
+      {/* the icon and the address sit centred in the field as one group; a long address ends in an ellipsis, its host stays in view */}
+      <span data-testid="url-display" className="flex min-w-0 max-w-full items-center gap-2">
+        {item && !item.url.startsWith('swyr://newtab') ? <Favicon item={item} size={14} /> : null}
+        <span className="min-w-0 truncate text-[13px] font-medium">{text}</span>
+      </span>
       {loading && (
         <span className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">
           <span className="loading-bar block h-full w-2/5 rounded-full bg-[var(--accent)]" />

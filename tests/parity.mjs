@@ -183,6 +183,16 @@ try {
     assert.ok(where.left >= where.sidebarRight && where.bottom <= 40, 'URL field above the page, right of the sidebar: ' + JSON.stringify(where))
     s = await t.state()
     assert.ok(win(s).paneRects[0].y >= 40, 'page starts under the toolbar')
+    // at rest the icon and address sit centred in the field as one group
+    const geo = () => shellJs(`(() => {
+      const f = document.querySelector('[data-testid="url-field"]').getBoundingClientRect()
+      const g = document.querySelector('[data-testid="url-display"]').getBoundingClientRect()
+      const txt = document.querySelector('[data-testid="url-display"] > span:last-child')
+      return { fl: f.left, fr: f.right, gl: g.left, gr: g.right, text: txt.textContent, clipped: txt.scrollWidth > txt.clientWidth, ellipsis: getComputedStyle(txt).textOverflow }
+    })()`)
+    const c = await geo()
+    assert.ok(Math.abs((c.gl + c.gr) / 2 - (c.fl + c.fr) / 2) <= 1.5, 'address centred in the field: ' + JSON.stringify(c))
+    assert.ok(c.gr - c.gl < c.fr - c.fl - 40 && !c.clipped, 'a short address does not fill the field')
     // with the sidebar hidden the toolbar keeps the sidebar toggle and the history buttons, clear of the traffic lights
     await t.dispatch('sidebar.toggle')
     await t.waitFor((s) => !win(s).sidebarVisible, 'sidebar hidden')
@@ -192,8 +202,24 @@ try {
       bare = await shellJs(`(() => { const tb = document.querySelector('[data-toolbar]'); const titles = [...tb.querySelectorAll('button')].map((b) => b.title); return { toggle: titles.includes('Show sidebar (⌘S)'), back: titles.some((x) => x.startsWith('Back')), left: tb.querySelector('button').getBoundingClientRect().left } })()`)
     }
     assert.ok(bare?.toggle && bare.back && bare.left >= 72, 'toolbar without the sidebar: ' + JSON.stringify(bare))
+    const hc = await geo()
+    assert.ok(Math.abs((hc.gl + hc.gr) / 2 - (hc.fl + hc.fr) / 2) <= 1.5, 'still centred with the sidebar hidden: ' + JSON.stringify(hc))
     await t.dispatch('sidebar.toggle')
     await t.waitFor((s) => win(s).sidebarVisible, 'sidebar back')
+    // a long address stays inside the field: the host shows first and the end is cut with an ellipsis
+    const longUrl = A('/p/' + 'LongPathSegment/'.repeat(30) + 'end')
+    const longId = await open(longUrl)
+    let lc = null
+    for (let i = 0; i < 20 && !lc?.clipped; i++) {
+      await sleep(150)
+      lc = await geo()
+    }
+    assert.ok(lc.clipped && lc.ellipsis === 'ellipsis', 'long address truncates with an ellipsis: ' + JSON.stringify(lc))
+    assert.ok(lc.gl >= lc.fl && lc.gr <= lc.fr, 'long address stays inside the field')
+    assert.ok(lc.text.startsWith('127.0.0.1'), 'host first: ' + lc.text.slice(0, 30))
+    await t.dispatch('tab.close', { id: longId })
+    await t.dispatch('tab.activate', { id: alpha })
+    await t.waitFor((s) => active(s)?.id === alpha, 'back on Alpha')
     const shown = await shellJs(`[...document.querySelectorAll('[data-toolbar] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))})?.innerText ?? ''`)
     assert.match(shown, /127\.0\.0\.1/, 'URL field shows the host: ' + shown)
     await shellJs(`[...document.querySelectorAll('[data-toolbar] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))}).click()`)
