@@ -13,6 +13,7 @@ import { reconcileSplits, registerSplitCommands } from '../commands/split'
 import { registerPreviewCommands } from '../commands/preview'
 import { registerMiniCommands } from '../commands/mini'
 import { registerMediaCommands } from '../media/Media'
+import { registerPopupCommands } from '../commands/popups'
 import type { MiniWindow } from './MiniWindow'
 
 export class Core {
@@ -38,6 +39,7 @@ export class Core {
     registerPreviewCommands(this.commands)
     registerMiniCommands(this.commands, this)
     registerMediaCommands(this.commands)
+    registerPopupCommands(this.commands)
     this.shortcuts = new Shortcuts(this)
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)

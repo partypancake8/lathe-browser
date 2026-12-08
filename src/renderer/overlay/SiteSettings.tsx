@@ -20,7 +20,8 @@ export const PERMISSION_LABELS: Record<SitePermission, { label: string; icon: ty
   idleDetection: { label: 'Idle detection', icon: Clock, ask: 'know when you are away' },
   windowManagement: { label: 'Window management', icon: Monitor, ask: 'manage windows on your displays' },
   localFonts: { label: 'Local fonts', icon: Type, ask: 'use the fonts on this Mac' },
-  localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' }
+  localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' },
+  popups: { label: 'Pop-ups', icon: AppWindow, ask: 'open pop-ups' }
 }
 
 /** the card frame shared by the toolbar popovers, under the site controls at the right end of the toolbar */

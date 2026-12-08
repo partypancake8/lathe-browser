@@ -1,7 +1,7 @@
 // One browser window: BaseWindow + shell view + tab views + overlay view.
 import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
-import type { Item, OverlayInput, OverlayState, Rect, Space, ViewState, WindowRuntime } from '@shared/types'
+import type { BlockedPopup, Item, OverlayInput, OverlayState, Rect, Space, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces } from '@shared/ops'
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
@@ -256,7 +256,7 @@ export class SwyrWindow {
     if (!o) return 'none'
     if (o.kind === 'find') return o.replace ? 'findReplace' : 'find'
     if (o.kind === 'sidebar') return 'sidebar'
-    if (o.kind === 'toast') return 'toast'
+    if (o.kind === 'toast') return o.popup ? 'toastAction' : 'toast'
     if (o.kind === 'preview') return this.preview.isOpen() ? 'preview' : 'full'
     if (o.kind === 'splitDrop') return 'content'
     return 'full'
@@ -336,14 +336,14 @@ export class SwyrWindow {
     onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
   }
 
-  toast(message: string): void {
+  toast(message: string, popup?: BlockedPopup): void {
     if (this.overlayState && this.overlayState.kind !== 'toast') return
-    this.openOverlay({ kind: 'toast', message }, false)
+    this.openOverlay(popup ? { kind: 'toast', message, popup } : { kind: 'toast', message }, false)
     if (this.toastTimer) clearTimeout(this.toastTimer)
     this.toastTimer = setTimeout(() => {
       this.toastTimer = null
       if (this.overlayState?.kind === 'toast') this.closeOverlay(false)
-    }, 1600)
+    }, popup ? 8000 : 1600)
   }
 
   onFindResult(itemId: string, active: number, matches: number): void {

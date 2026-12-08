@@ -18,7 +18,7 @@ export const RATIO_MAX = 0.8
 export const MAX_PANES = 4
 
 /** 'content' covers just the content area (split drop zones); 'preview' is full window plus a preview card */
-export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'content' | 'preview'
+export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastAction' | 'content' | 'preview'
 
 export interface SplitLayout {
   layout: 'horizontal' | 'vertical'
@@ -188,6 +188,12 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
     case 'toast': {
       const w = Math.min(300, content.width)
       overlay = { x: content.x + Math.round((content.width - w) / 2), y: height - 72, width: w, height: 52 }
+      break
+    }
+    case 'toastAction': {
+      // a toast with buttons (Pop-up blocked): wide enough for its text and both buttons
+      const w = Math.min(560, content.width)
+      overlay = { x: content.x + Math.round((content.width - w) / 2), y: height - 80, width: w, height: 60 }
       break
     }
     default:

@@ -18,7 +18,8 @@ export const SITE_PERMISSIONS: SitePermission[] = [
   'idleDetection',
   'windowManagement',
   'localFonts',
-  'localNetwork'
+  'localNetwork',
+  'popups'
 ]
 
 /** permissions Chrome grants without asking: allowed for every site */

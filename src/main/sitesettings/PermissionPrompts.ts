@@ -27,7 +27,8 @@ const LABELS: Record<SitePermission, string> = {
   idleDetection: 'know when you are away',
   windowManagement: 'manage windows on your displays',
   localFonts: 'use the fonts on this Mac',
-  localNetwork: 'connect to devices on your network'
+  localNetwork: 'connect to devices on your network',
+  popups: 'open pop-ups'
 }
 
 export function describePermissions(perms: SitePermission[]): string {

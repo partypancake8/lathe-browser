@@ -6,13 +6,19 @@
 // arms anything by itself); a key press is its key-down (the character that follows belongs to the same press).
 // Escape and the bare modifier keys are not activations, as in Chromium.
 //
-// Electron (45) does not say which frame an input event went to, and does not say which frame asks for a window
-// either: 'input-event' carries the event only, and the window.open handler gets the URL, the features and the
-// referrer. So an activation is bound to origins instead: it belongs to the frame that has focus once the input has
-// landed (webContents.focusedFrame: the frame a click focuses, the frame a key goes to), to that frame's ancestors
-// (activation reaches up the frame tree, as in Chromium) and to frames of the same origin. Whoever asks is known by
-// the origin of its referrer; a request that hides its referrer is honoured only when the action was in the top
-// page or a frame of the top page's origin.
+// Where the input comes from: 'input-event' only reports input to the top document's widget, so a click inside a frame
+// from another site (its own process and widget) never shows up there. 'before-mouse-event' is reported for every
+// mouse event the browser routes into the page, frames from other sites included, and 'before-input-event' for every
+// key event; all three are input the browser itself received, never anything a page script made up. One action can be
+// reported twice (once by each event); the second report of the same action is ignored.
+//
+// Which frame it belongs to: Electron (45) does not say which frame an input event went to, nor which frame asks
+// for a window: the window.open handler gets the URL, the features and the referrer. So an activation is bound to
+// origins: it belongs to the frame that has focus once the input has landed (webContents.focusedFrame: the frame a
+// click focuses, the frame a key goes to), to all of that frame's ancestors up to the top document (activation reaches
+// up the frame tree, as in Chromium) and to frames of those origins. Whoever asks is known by the origin of its
+// referrer; a request that hides its referrer is honoured only when the action was in the top page or a frame of the
+// top page's origin (it could otherwise be a frame next to the one the person clicked in).
 import type { WebContents, WebFrameMain } from 'electron'
 
 /** how long one click or key press lets a page open one window or app link (Chromium's transient activation) */
@@ -21,6 +27,8 @@ export const GESTURE_MS = 5000
 const SAME_PRESS_MS = 1000
 /** how long a click gets to move focus to the frame it landed in before the focused frame is read */
 const FOCUS_SETTLE_MS = 80
+/** two reports of input this close together, of the same kind, are the same action (input-event and its twin) */
+const SAME_ACTION_MS = 40
 
 interface Activation {
   at: number
@@ -34,6 +42,8 @@ const last = new WeakMap<WebContents, Activation>()
 /** when a person last clicked or pressed a key in the page, kept even once used up (see inputAt) */
 const lastInput = new WeakMap<WebContents, number>()
 const lastKeyDown = new WeakMap<WebContents, number>()
+/** when each kind of action was last armed, to drop the second report of the same action */
+const lastArmed = new WeakMap<WebContents, { pointer: number; key: number }>()
 const watched = new WeakSet<WebContents>()
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock', 'OS'])
@@ -97,17 +107,41 @@ function readFocus(wc: WebContents, a: Activation): void {
 export function watchGestures(wc: WebContents): void {
   if (watched.has(wc)) return
   watched.add(wc)
-  wc.on('input-event', (_e, input) => {
+  const arm = (kind: 'pointer' | 'key'): void => {
     const now = Date.now()
-    const kind = startsAction(input as KeyLike, now - (lastKeyDown.get(wc) ?? 0))
-    if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
-    if (!kind) return
+    const armed = lastArmed.get(wc) ?? { pointer: 0, key: 0 }
+    if (now - armed[kind] < SAME_ACTION_MS) return
+    armed[kind] = now
+    lastArmed.set(wc, armed)
     lastInput.set(wc, now)
     const a: Activation = { at: now, origins: null, top: true }
     last.set(wc, a)
     // a key goes to the frame that has focus now; a click first moves focus to the frame it landed in
     if (kind === 'key') readFocus(wc, a)
     else setTimeout(() => readFocus(wc, a), FOCUS_SETTLE_MS).unref?.()
+  }
+  const onKey = (input: KeyLike): void => {
+    const now = Date.now()
+    const kind = startsAction(input, now - (lastKeyDown.get(wc) ?? 0))
+    if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
+    if (kind) arm(kind)
+  }
+  // the top document's widget: clicks, touches and keys there
+  wc.on('input-event', (_e, input) => {
+    if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer')
+    else onKey(input as KeyLike)
+  })
+  // every mouse event routed into the page, frames from other sites included
+  wc.on('before-mouse-event', (_e, mouse) => {
+    if (mouse.type === 'mouseDown') arm('pointer')
+  })
+  // every key event sent to the page, whichever frame has focus
+  // (a key swyr keeps for itself, a shortcut, is no action in the page: decided once every listener has run)
+  wc.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown' && input.type !== 'rawKeyDown' && input.type !== 'char') return
+    setImmediate(() => {
+      if (!(e as { defaultPrevented?: boolean }).defaultPrevented && !wc.isDestroyed()) onKey(input as unknown as KeyLike)
+    })
   })
 }
 

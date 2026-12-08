@@ -133,12 +133,18 @@ export interface TabRuntime {
   zoom: number
 }
 
+/** a pop-up the blocker stopped: the toast offers to open it once or to always allow pop-ups on the site */
+export interface BlockedPopup {
+  id: string
+  host: string
+}
+
 export type OverlayState =
   | { kind: 'commandbar'; mode: 'new' | 'current'; query: string; seq: number }
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
-  | { kind: 'toast'; message: string; seq: number }
+  | { kind: 'toast'; message: string; seq: number; popup?: BlockedPopup }
   | DialogOverlay
   // round 2a
   | { kind: 'preview'; seq: number }
@@ -447,6 +453,8 @@ export type SitePermission =
   | 'windowManagement'
   | 'localFonts'
   | 'localNetwork'
+  // a site may open pop-ups without a click first (set from the Pop-up blocked toast)
+  | 'popups'
 export type PermissionDecision = 'allow' | 'deny'
 
 export interface Settings {

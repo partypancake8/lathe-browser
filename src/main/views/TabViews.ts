@@ -14,7 +14,7 @@ import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
-import { popupContents, popupTab } from '../commands/popups'
+import { popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
 
 export const WARM_CACHE = 8
@@ -477,9 +477,10 @@ export class TabViews {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
-      // and only from the frame the person acted in (or one it speaks for, see UserGesture)
-      if (!takeGesture(wc, referrer?.url)) {
-        this.w.toast('Pop-up blocked')
+      // and only from the frame the person acted in or one of its ancestors (see UserGesture); a site the person
+      // allowed pop-ups on (from the blocked toast or Site Settings) opens them without one
+      if (!popupsAllowed(core, wc) && !takeGesture(wc, referrer?.url)) {
+        popupBlocked(this.w, wc, url)
         return { action: 'deny' }
       }
       if (disposition !== 'background-tab' && /^https?:/i.test(url) && previewSource(item())) {
