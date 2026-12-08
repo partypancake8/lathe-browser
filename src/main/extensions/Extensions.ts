@@ -296,13 +296,13 @@ export class Extensions {
     }
   }
 
-  /** opens the extension's action popup anchored to a rect in window content coordinates */
+  /** opens the extension's action popup under a rect in window content coordinates, its right edge on the rect's right edge */
   openPopup(tab: WebContents, id: string, anchor: Anchor): boolean {
     const e = this.entry(tab.session)
     if (!e || !tab.session.extensions.getExtension(id)) return false
     const api = (e.ece as unknown as { api: { browserAction: BrowserActionInternals } }).api.browserAction
     try {
-      api.activateClick({ eventType: 'click', extensionId: id, tabId: tab.id, anchorRect: anchor, alignment: 'bottom right' })
+      api.activateClick({ eventType: 'click', extensionId: id, tabId: tab.id, anchorRect: anchor, alignment: 'bottom left' })
       return true
     } catch (err) {
       console.warn('[swyr] extension popup failed', (err as Error).message)

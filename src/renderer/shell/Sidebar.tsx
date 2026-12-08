@@ -1,4 +1,4 @@
-// The sidebar: window controls row, URL field, Favorites, Pinned, Today, bottom bar with the space switcher.
+// The sidebar: window controls row, Favorites, Pinned, Today, bottom bar with the space switcher.
 import { SpaceIcon } from '../common/SpaceIcon'
 import { useEffect, useRef, useState, type ReactNode, type WheelEvent } from 'react'
 import {
@@ -14,10 +14,9 @@ import {
   type DragStartEvent,
   type PointerSensorOptions
 } from '@dnd-kit/core'
-import { ArrowLeft, ArrowRight, Download, Folder, History, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
+import { Download, Folder, History } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
 import { itemTitle, windowSpaces } from '@shared/ops'
-import { displayUrl } from '@shared/url'
 import { Favicon } from '../common/Favicon'
 import { SEP, showMenu } from '../common/menu'
 import { invoke, useView } from '../common/store'
@@ -27,10 +26,9 @@ import { FavoritesGrid } from './sidebar/FavoritesGrid'
 import { Divider, PinnedList } from './sidebar/PinnedList'
 import { TodayList } from './sidebar/TodayList'
 import { SpaceSwitcher } from './sidebar/SpaceSwitcher'
-import { focusedItem } from './SplitRow'
 import { MediaBar } from './MediaBar'
 import { UpdateBar } from './UpdateBar'
-import { ExtensionActions } from './urlrow/ExtensionActions'
+import { HistoryButtons, SidebarToggle } from './urlrow/Toolbar'
 
 /** pointer drags start after 5 px; Option-drags and drags from inputs or buttons marked data-no-dnd are left alone */
 class SidebarPointerSensor extends PointerSensor {
@@ -55,8 +53,6 @@ const SWIPE_MIN_GAP_MS = 380
 export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean }): ReactNode {
   const { state, window: win } = vs
   const space = activeSpace(vs)
-  const active = focusedItem(vs)
-  const rt = active ? win.tabs[active.id] : undefined
   const blank = win.blank === true
   const spaces = windowSpaces(state, win.activeSpaceId)
   const spaceIndex = spaces.findIndex((s) => s.id === space?.id)
@@ -213,45 +209,14 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
     >
       <div ref={rootRef} data-sidebar-root data-blank-window={blank ? '' : undefined} className="flex h-full flex-col px-2 pb-2" onWheel={onWheel}>
         <div className="drag flex h-10 shrink-0 items-center gap-0.5" style={{ paddingLeft: win.fullscreen ? 2 : 72 }}>
-          <button className="icon-btn" title="Hide sidebar (⌘S)" onClick={() => invoke('sidebar.toggle')}>
-            <PanelLeft size={16} strokeWidth={1.9} />
-          </button>
+          <SidebarToggle shown />
           <div className="flex-1" />
           {space?.incognito && <span className="rounded-md bg-[#17181c] px-1.5 py-0.5 text-[11px] font-bold text-white">Private</span>}
-          <button className="icon-btn" title="Back (⌘[)" disabled={!rt?.canGoBack} onClick={() => invoke('tab.back')}>
-            <ArrowLeft size={16} strokeWidth={1.9} />
-          </button>
-          <button className="icon-btn" title="Forward (⌘])" disabled={!rt?.canGoForward} onClick={() => invoke('tab.forward')}>
-            <ArrowRight size={16} strokeWidth={1.9} />
-          </button>
-          <button
-            className="icon-btn"
-            title={rt?.loading ? 'Stop (⌘.)' : 'Reload (⌘R)'}
-            disabled={!active}
-            onClick={() => invoke(rt?.loading ? 'tab.stop' : 'tab.reload')}
-          >
-            {rt?.loading ? <X size={16} strokeWidth={1.9} /> : <RotateCw size={15} strokeWidth={1.9} />}
-          </button>
+          <HistoryButtons vs={vs} />
         </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <UrlField item={active} loading={Boolean(rt?.loading)} />
-          {/* round 3a: Styles and Site Settings for the active site */}
-          {active && /^(https?|file):/i.test(active.url) && (
-            <>
-              <button className="icon-btn no-drag !h-9 !w-8 shrink-0" title="Styles for this site" data-testid="url-styles" onClick={() => invoke('style.panel')}>
-                <Paintbrush size={15} strokeWidth={1.9} />
-              </button>
-              <button className="icon-btn no-drag !h-9 !w-8 shrink-0" title="Site Settings" data-testid="url-site-settings" onClick={() => invoke('siteSettings.open')}>
-                <SlidersHorizontal size={15} strokeWidth={1.9} />
-              </button>
-            </>
-          )}
-        </div>
-        <ExtensionActions vs={vs} />
 
         <div
-          className="mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
+          className="mt-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
           onContextMenu={(e) =>
             showMenu(
               blank
@@ -325,24 +290,5 @@ function DragGhost({ item }: { item: Item }): ReactNode {
       {item.kind === 'folder' ? <Folder size={16} strokeWidth={1.9} /> : <Favicon item={item} size={16} />}
       <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{itemTitle(item)}</span>
     </div>
-  )
-}
-
-function UrlField({ item, loading }: { item: Item | undefined; loading: boolean }): ReactNode {
-  const text = item ? (item.url.startsWith('swyr://newtab') ? 'Search or enter URL' : displayUrl(item.url)) : 'Search or enter URL'
-  return (
-    <button
-      className="no-drag relative flex h-9 w-full min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-[10px] bg-[var(--field)] px-2.5 text-left hover:brightness-[1.02]"
-      title={item?.url}
-      onClick={() => invoke('commandbar.open', { mode: 'current' })}
-    >
-      {item && !item.url.startsWith('swyr://newtab') ? <Favicon item={item} size={14} /> : null}
-      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{text}</span>
-      {loading && (
-        <span className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">
-          <span className="loading-bar block h-full w-2/5 rounded-full bg-[var(--accent)]" />
-        </span>
-      )}
-    </button>
   )
 }

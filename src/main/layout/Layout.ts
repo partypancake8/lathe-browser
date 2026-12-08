@@ -2,6 +2,8 @@
 import type { Rect } from '@shared/types'
 
 export const INSET = 8
+/** the toolbar strip above the content area: URL field, site controls, extension buttons */
+export const TOOLBAR = 40
 export const PANE_GAP = 6
 export const SIDEBAR_MIN = 200
 export const SIDEBAR_MAX = 400
@@ -155,9 +157,9 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
   const left = input.sidebarVisible ? sidebar : INSET
   const content = {
     x: left,
-    y: INSET,
+    y: TOOLBAR,
     width: Math.max(0, width - left - INSET),
-    height: Math.max(0, height - INSET * 2)
+    height: Math.max(0, height - TOOLBAR - INSET)
   }
   const panes = input.panes > 0 ? splitRect(content, input.panes, input.split) : []
   const dividers = panes.length > 1 ? dividerRects(panes, input.split?.layout ?? 'horizontal') : []

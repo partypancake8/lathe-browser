@@ -1,6 +1,6 @@
 // Pure-function checks (Node strips TypeScript types natively).
 import assert from 'node:assert/strict'
-import { computeLayout, normalizeRatios, splitRect, clampSidebar } from '../src/main/layout/Layout.ts'
+import { computeLayout, normalizeRatios, splitRect, clampSidebar, TOOLBAR } from '../src/main/layout/Layout.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
@@ -24,14 +24,24 @@ test('ops: a private space is listed only in its own window', () => {
 test('layout: sidebar visible, one pane', () => {
   const L = computeLayout({ width: 1280, height: 800, sidebarVisible: true, sidebarWidth: 260, panes: 1, overlay: 'none' })
   assert.deepEqual(L.shell, { x: 0, y: 0, width: 1280, height: 800 })
-  assert.deepEqual(L.content, { x: 260, y: 8, width: 1012, height: 784 })
+  assert.deepEqual(L.content, { x: 260, y: 40, width: 1012, height: 752 })
   assert.deepEqual(L.panes, [L.content])
   assert.equal(L.overlay, null)
 })
 
+test('layout: the page sits under the toolbar, with or without the sidebar', () => {
+  assert.equal(TOOLBAR, 40)
+  for (const sidebarVisible of [true, false]) {
+    const L = computeLayout({ width: 1000, height: 600, sidebarVisible, sidebarWidth: 260, panes: 2, overlay: 'none' })
+    assert.equal(L.content.y, TOOLBAR, 'content starts below the toolbar')
+    assert.equal(L.content.y + L.content.height, 600 - 8, 'bottom inset unchanged')
+    for (const p of L.panes) assert.ok(p.y >= TOOLBAR, 'no pane under the toolbar')
+  }
+})
+
 test('layout: sidebar hidden uses the 8 px inset', () => {
   const L = computeLayout({ width: 1000, height: 600, sidebarVisible: false, sidebarWidth: 260, panes: 1, overlay: 'full' })
-  assert.deepEqual(L.content, { x: 8, y: 8, width: 984, height: 584 })
+  assert.deepEqual(L.content, { x: 8, y: 40, width: 984, height: 552 })
   assert.deepEqual(L.overlay, L.shell)
 })
 

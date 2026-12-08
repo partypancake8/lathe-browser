@@ -1,4 +1,4 @@
-// The shell renders the sidebar and the frame behind the tab views.
+// The shell renders the sidebar, the toolbar above the page and the frame behind the tab views.
 import { SpaceIcon } from '../common/SpaceIcon'
 import { useCallback, useRef, type ReactNode } from 'react'
 import { Plus } from 'lucide-react'
@@ -7,6 +7,7 @@ import { SpaceBackground, activeSpace, useSpaceTheme } from '../common/theme'
 import { Sidebar } from './Sidebar'
 import { SplitDividers, useTabDragWatcher } from './SplitDropZones'
 import { DownloadsPanel } from './DownloadsPanel'
+import { TOOLBAR, Toolbar } from './urlrow/Toolbar'
 
 const INSET = 8
 
@@ -62,14 +63,14 @@ export function App(): ReactNode {
           />
         </div>
       ) : (
-        <>
-          <div className="drag absolute inset-x-0 top-0 h-2" />
-          <div className="absolute inset-y-0 left-0 z-10 w-[6px]" onMouseEnter={() => invoke('sidebar.peek', { show: true })} />
-        </>
+        <div className="absolute bottom-0 left-0 z-10 w-[6px]" style={{ top: TOOLBAR }} onMouseEnter={() => invoke('sidebar.peek', { show: true })} />
       )}
+      <div className="absolute top-0" style={{ left: visible ? width : 0, right: INSET }}>
+        <Toolbar vs={vs} />
+      </div>
       <div
         className={`absolute overflow-hidden rounded-[10px] ${split ? '' : 'bg-[var(--content)]'}`}
-        style={{ left, top: INSET, right: INSET, bottom: INSET, boxShadow: split ? 'none' : 'var(--shadow)' }}
+        style={{ left, top: TOOLBAR, right: INSET, bottom: INSET, boxShadow: split ? 'none' : 'var(--shadow)' }}
       >
         {!showsTab && (
           <div className="flex h-full flex-col items-center justify-center gap-3">

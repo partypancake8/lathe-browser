@@ -23,8 +23,8 @@ export const PERMISSION_LABELS: Record<SitePermission, { label: string; icon: ty
   localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' }
 }
 
-/** the card frame shared by the URL row popovers, under the URL field */
-export function Popover({ vs, width = 340, children, label }: { vs: ViewState; width?: number; children: ReactNode; label: string }): ReactNode {
+/** the card frame shared by the toolbar popovers, under the site controls at the right end of the toolbar */
+export function Popover({ width = 340, children, label }: { vs: ViewState; width?: number; children: ReactNode; label: string }): ReactNode {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') void invoke('overlay.close')
@@ -32,14 +32,13 @@ export function Popover({ vs, width = 340, children, label }: { vs: ViewState; w
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
-  const left = vs.window.sidebarVisible ? 10 : 16
   return (
     <div className="fixed inset-0" onMouseDown={(e) => e.target === e.currentTarget && invoke('overlay.close')}>
       <div
         role="dialog"
         aria-label={label}
-        className="absolute flex max-h-[calc(100vh-110px)] flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
-        style={{ left, top: 90, width, boxShadow: '0 18px 44px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.03)' }}
+        className="absolute flex max-h-[calc(100vh-60px)] flex-col overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
+        style={{ right: 10, top: 46, width, boxShadow: '0 18px 44px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.03)' }}
       >
         {children}
       </div>

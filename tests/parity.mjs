@@ -170,9 +170,33 @@ try {
   })
 
   await row(26, async () => {
-    const shown = await shellJs(`[...document.querySelectorAll('[data-sidebar-root] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))})?.innerText ?? ''`)
+    // the URL field lives in the toolbar above the page, once: none in the sidebar
+    const where = await shellJs(`(() => {
+      const f = document.querySelectorAll('[data-testid="url-field"]')
+      const side = document.querySelector('[data-sidebar-root]').getBoundingClientRect()
+      const r = f[0]?.getBoundingClientRect()
+      return { count: f.length, inSidebar: Boolean(document.querySelector('[data-sidebar-root] [data-testid="url-field"]')), inToolbar: Boolean(f[0]?.closest('[data-toolbar]')), left: r?.left, bottom: r?.bottom, sidebarRight: side.right }
+    })()`)
+    assert.equal(where.count, 1, 'one URL field')
+    assert.equal(where.inSidebar, false, 'no URL field in the sidebar')
+    assert.equal(where.inToolbar, true, 'URL field in the toolbar')
+    assert.ok(where.left >= where.sidebarRight && where.bottom <= 40, 'URL field above the page, right of the sidebar: ' + JSON.stringify(where))
+    s = await t.state()
+    assert.ok(win(s).paneRects[0].y >= 40, 'page starts under the toolbar')
+    // with the sidebar hidden the toolbar keeps the sidebar toggle and the history buttons, clear of the traffic lights
+    await t.dispatch('sidebar.toggle')
+    await t.waitFor((s) => !win(s).sidebarVisible, 'sidebar hidden')
+    let bare = null
+    for (let i = 0; i < 20 && !bare?.toggle; i++) {
+      await sleep(150)
+      bare = await shellJs(`(() => { const tb = document.querySelector('[data-toolbar]'); const titles = [...tb.querySelectorAll('button')].map((b) => b.title); return { toggle: titles.includes('Show sidebar (⌘S)'), back: titles.some((x) => x.startsWith('Back')), left: tb.querySelector('button').getBoundingClientRect().left } })()`)
+    }
+    assert.ok(bare?.toggle && bare.back && bare.left >= 72, 'toolbar without the sidebar: ' + JSON.stringify(bare))
+    await t.dispatch('sidebar.toggle')
+    await t.waitFor((s) => win(s).sidebarVisible, 'sidebar back')
+    const shown = await shellJs(`[...document.querySelectorAll('[data-toolbar] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))})?.innerText ?? ''`)
     assert.match(shown, /127\.0\.0\.1/, 'URL field shows the host: ' + shown)
-    await shellJs(`[...document.querySelectorAll('[data-sidebar-root] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))}).click()`)
+    await shellJs(`[...document.querySelectorAll('[data-toolbar] button')].find((b) => b.title === ${JSON.stringify(A('/p/Alpha'))}).click()`)
     s = await t.waitFor((s) => win(s).overlay?.kind === 'commandbar' && win(s).overlay.mode === 'current', 'clicking the URL field opens the bar on this tab')
     assert.equal(win(s).overlay.query, A('/p/Alpha'))
     await t.dispatch('commandbar.close')
@@ -757,6 +781,24 @@ try {
     await t.dispatch('extensions.loadUnpacked', { path: path.join(fixtures, 'ext-hello') })
     s = await t.waitFor((s) => (s.extensions || []).some((e) => e.name === 'swyr hello test' && e.enabled), 'extension loaded')
     assert.equal(s.extensions.find((e) => e.name === 'swyr hello test').actionTitle, 'hello')
+    // the action button sits at the right end of the toolbar, after the site controls, never in the sidebar
+    const extId = s.extensions.find((e) => e.name === 'swyr hello test').id
+    let place = null
+    for (let i = 0; i < 20 && !place?.inToolbar; i++) {
+      await sleep(200)
+      place = await shellJs(`(() => {
+        const b = document.querySelector('[data-extension-action="${extId}"]')
+        if (!b) return null
+        const r = b.getBoundingClientRect()
+        const f = document.querySelector('[data-testid="url-field"]').getBoundingClientRect()
+        const ss = document.querySelector('[data-testid="url-site-settings"]')?.getBoundingClientRect()
+        return { inToolbar: Boolean(b.closest('[data-toolbar]')), inSidebar: Boolean(b.closest('[data-sidebar-root]')), left: r.left, right: r.right, bottom: r.bottom, fieldRight: f.right, siteRight: ss ? ss.right : null, width: innerWidth }
+      })()`)
+    }
+    assert.ok(place?.inToolbar && !place.inSidebar, 'extension button in the toolbar: ' + JSON.stringify(place))
+    assert.ok(place.left >= place.fieldRight && place.bottom <= 40, 'right of the URL field, above the page')
+    if (place.siteRight !== null) assert.ok(place.left >= place.siteRight, 'after the site controls')
+    assert.ok(place.width - place.right <= 16, 'at the right end of the window: ' + JSON.stringify(place))
     const id = await t.dispatch('extensions.openStore')
     s = await t.state()
     assert.match(s.items.find((i) => i.id === id).url, /chromewebstore\.google\.com/)
