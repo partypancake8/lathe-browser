@@ -1,19 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- swyr app icon (original artwork, MIT). Flat two-tone: a deep ink teal window with a lighter sidebar
-       and a bold lowercase "s" drawn as a stroked path (no font), on the macOS 824 px icon grid. -->
-  <defs>
-    <clipPath id="tile">
-      <rect x="100" y="100" width="824" height="824" rx="186" ry="186"/>
-    </clipPath>
-  </defs>
-  <g clip-path="url(#tile)">
-    <rect x="100" y="100" width="824" height="824" fill="#123A40"/>
-    <rect x="100" y="100" width="236" height="824" fill="#1F6168"/>
-    <rect x="148" y="262" width="140" height="34" rx="17" fill="#F2B84B"/>
-    <rect x="148" y="326" width="140" height="34" rx="17" fill="#3E8A8F"/>
-    <rect x="148" y="390" width="104" height="34" rx="17" fill="#3E8A8F"/>
-    <rect x="148" y="454" width="124" height="34" rx="17" fill="#3E8A8F"/>
+  <!-- swyr app icon (original artwork, MIT). The swyr pixel sprite in white on a pure black tile, on the macOS
+       824 px icon grid. The sprite is drawn on its own 42 unit grid at exactly 12x (504 px wide), so every pixel
+       block is a whole 12 px square. No gradients, shadow or other shapes. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" ry="186" fill="#000000"/>
+  <g transform="translate(260 272) scale(12)" shape-rendering="crispEdges">
+    <path fill="#ffffff" d="M8 0h4v1h-4zM30 0h4v1h-4zM8 1h4v1h-4zM30 1h4v1h-4zM8 2h4v1h-4zM30 2h4v1h-4zM8 3h4v1h-4zM30 3h4v1h-4zM12 4h4v1h-4zM26 4h4v1h-4zM12 5h4v1h-4zM26 5h4v1h-4zM12 6h4v1h-4zM26 6h4v1h-4zM12 7h4v1h-4zM26 7h4v1h-4zM8 8h26v1h-26zM8 9h26v1h-26zM8 10h26v1h-26zM8 11h26v1h-26zM4 12h11v1h-11zM27 12h11v1h-11zM4 13h11v1h-11zM27 13h11v1h-11zM4 14h9v1h-9zM29 14h9v1h-9zM4 15h9v1h-9zM17 15h8v1h-8zM29 15h9v1h-9zM0 16h13v1h-13zM17 16h8v1h-8zM29 16h13v1h-13zM0 17h13v1h-13zM17 17h25v1h-25zM0 18h13v1h-13zM17 18h25v1h-25zM0 19h13v1h-13zM27 19h15v1h-15zM0 20h15v1h-15zM27 20h15v1h-15zM0 21h15v1h-15zM29 21h13v1h-13zM0 22h25v1h-25zM29 22h13v1h-13zM0 23h25v1h-25zM29 23h13v1h-13zM0 24h4v1h-4zM8 24h5v1h-5zM17 24h8v1h-8zM29 24h5v1h-5zM38 24h4v1h-4zM0 25h4v1h-4zM8 25h5v1h-5zM17 25h8v1h-8zM29 25h5v1h-5zM38 25h4v1h-4zM0 26h4v1h-4zM8 26h5v1h-5zM29 26h5v1h-5zM38 26h4v1h-4zM0 27h4v1h-4zM8 27h7v1h-7zM27 27h7v1h-7zM38 27h4v1h-4zM0 28h4v1h-4zM8 28h7v1h-7zM27 28h7v1h-7zM38 28h4v1h-4zM0 29h4v1h-4zM8 29h26v1h-26zM38 29h4v1h-4zM0 30h4v1h-4zM8 30h26v1h-26zM38 30h4v1h-4zM0 31h4v1h-4zM8 31h26v1h-26zM38 31h4v1h-4zM12 32h4v1h-4zM26 32h4v1h-4zM12 33h4v1h-4zM26 33h4v1h-4zM12 34h4v1h-4zM26 34h4v1h-4zM12 35h4v1h-4zM26 35h4v1h-4zM8 36h4v1h-4zM30 36h4v1h-4zM8 37h4v1h-4zM30 37h4v1h-4zM8 38h4v1h-4zM30 38h4v1h-4zM8 39h4v1h-4zM30 39h4v1h-4z"/>
   </g>
-  <path d="M727 364 A118 104 0 1 0 625 520 A128 106 0 1 1 514 679"
-        fill="none" stroke="#F7EBD3" stroke-width="104" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
