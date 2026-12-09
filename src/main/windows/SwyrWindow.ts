@@ -14,6 +14,7 @@ import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { forgetDialogs, onDialogOverlayClosed, onTabSelected } from '../dialogs/PageDialogs'
+import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -47,6 +48,7 @@ export class SwyrWindow {
   private overlaySeq = 0
   private shown = false
   private toastTimer: NodeJS.Timeout | null = null
+  private swipeTimer: NodeJS.Timeout | null = null
   closed = false
   // round 3c
   /** a private window (its space belongs to an in-memory incognito profile) */
@@ -119,6 +121,11 @@ export class SwyrWindow {
     this.win.on('app-command', (_e, cmd) => {
       if (cmd === 'browser-backward') void core.commands.run('tab.back', {}, this)
       if (cmd === 'browser-forward') void core.commands.run('tab.forward', {}, this)
+    })
+    // a three-finger swipe (when the trackpad is set to swipe between pages with three fingers) goes back or forward
+    // in the pane under the pointer
+    this.win.on('swipe', (_e, direction) => {
+      if (direction === 'left' || direction === 'right') threeFingerSwipe(this, direction)
     })
     this.win.on('closed', () => {
       this.closed = true
@@ -253,6 +260,7 @@ export class SwyrWindow {
     if (o.kind === 'sidebar') return 'sidebar'
     if (o.kind === 'toast') return o.popup ? 'toastAction' : 'toast'
     if (o.kind === 'splitDrop') return 'content'
+    if (o.kind === 'swipe') return 'swipe'
     return 'full'
   }
 
@@ -269,7 +277,8 @@ export class SwyrWindow {
       sidebarWidth: settings.sidebarWidth,
       panes: active.length,
       split,
-      overlay: this.overlayLayout()
+      overlay: this.overlayLayout(),
+      ...(this.overlayState?.kind === 'swipe' ? { swipe: { pane: this.overlayState.pane, dir: this.overlayState.dir } } : {})
     })
     this.shell.setBounds(L.shell)
     this.tabs.show(active, L.panes)
@@ -404,6 +413,40 @@ export class SwyrWindow {
       const wc = v.webContents
       if (!wc.isDestroyed() && wc.getURL().startsWith('swyr:')) wc.send('swyr:state', vs)
     }
+  }
+
+  /** the swipe arrow on the pane that shows wc: opened once per gesture, then moved with cheap events */
+  showSwipe(wc: WebContents, dir: 'back' | 'forward', progress: number, armed: boolean): void {
+    const id = this.tabs.idOf(wc)
+    const pane = id ? visiblePanes(this).ids.indexOf(id) : -1
+    if (pane < 0) return
+    const o = this.overlayState
+    // another overlay (the command bar, a dialog, a prompt) stays; the swipe still works, without the arrow
+    if (o && o.kind !== 'swipe' && o.kind !== 'toast') return
+    if (this.swipeTimer) {
+      clearTimeout(this.swipeTimer)
+      this.swipeTimer = null
+    }
+    if (o?.kind === 'swipe' && o.pane === pane && o.dir === dir) {
+      o.progress = progress
+      o.armed = armed
+    } else {
+      this.openOverlay({ kind: 'swipe', pane, dir, progress, armed }, false)
+    }
+    if (!this.overlay.webContents.isDestroyed()) this.overlay.webContents.send('swyr:event', { type: 'swipe', progress, armed })
+  }
+
+  /** the gesture ended: the arrow finishes its move (in on commit, out on cancel) and goes */
+  endSwipe(done: 'commit' | 'cancel'): void {
+    const o = this.overlayState
+    if (o?.kind !== 'swipe') return
+    if (!this.overlay.webContents.isDestroyed()) this.overlay.webContents.send('swyr:event', { type: 'swipe', progress: done === 'commit' ? 1 : 0, armed: done === 'commit', done })
+    if (this.swipeTimer) clearTimeout(this.swipeTimer)
+    const seq = o.seq
+    this.swipeTimer = setTimeout(() => {
+      this.swipeTimer = null
+      if (this.overlayState?.kind === 'swipe' && this.overlayState.seq === seq) this.closeOverlay(false)
+    }, SWIPE_LINGER_MS)
   }
 
   sendEvent(event: unknown): void {

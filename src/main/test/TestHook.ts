@@ -1,5 +1,5 @@
 // Test hook (SWYR_TEST=1 only): globalThis.__swyr drives the app headlessly.
-import { app, nativeImage, type NativeImage, type WebContents, type WebContentsView } from 'electron'
+import { app, nativeImage, webContents, type NativeImage, type WebContents, type WebContentsView } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Rect, TestState } from '@shared/types'
@@ -10,6 +10,7 @@ import { activePartition, platformRuntime, testAppLinks } from '../commands/plat
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
+import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -51,6 +52,11 @@ export interface SwyrTestHook {
   leaveAnswers?(answers: Array<'leave' | 'stay'>): void
   /** every objection of a page to an unload so far: whether the person was asked, and whether it was let through */
   leaveLog?(): Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
+  // trackpad swipe
+  /** hand swipe messages to the main-process handler as the page at urlPrefix (gestures/SwipeNav.ts); what each did */
+  swipeFeed?(urlPrefix: string, messages: unknown[]): string[]
+  /** the system settings the swipe machine sees */
+  swipePrefs?(p: { enabled?: boolean; natural?: boolean }): void
 }
 
 declare global {
@@ -214,6 +220,11 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay'))
   }
   hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
+  hook.swipeFeed = (urlPrefix, messages) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(urlPrefix))
+    return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']
+  }
+  hook.swipePrefs = (p) => setSwipePrefs(p)
   hook.sendInputIn = async (windowId, which, events) => {
     const core = await ready
     return sendTo(() => core.windows.find((x) => x.id === windowId && !x.closed), which, events)

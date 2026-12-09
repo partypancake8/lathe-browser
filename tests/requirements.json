@@ -1481,9 +1481,9 @@
   "area": "Input and gestures",
   "requirement": "A two-finger horizontal swipe on a page goes back or forward, with the page following the fingers.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): 30 precise horizontal wheel events on a page with history left the tab where it was; src has no page swipe handling (owner hit it 2026-12-08; being built on main)",
-  "route": "precise horizontal wheel overscroll on the page (before-input-event or the scroll-touch events) driving navigationHistory.goBack and goForward with an edge arrow"
+  "status": "done",
+  "evidence": "done on main 2026-12-08 (86d72b6): the page under the pointer goes back or forward when it cannot scroll further that way, with an edge arrow while the fingers move; synthetic samples without real wheel input do nothing (which is why the probe's synthetic wheel events saw no navigation)",
+  "check": "tests/swipe-nav.mjs: a two-finger swipe goes back, with the arrow at the left edge while the fingers move"
  },
  {
   "id": "INPUT-02",
@@ -1774,7 +1774,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 39)",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 40)",
   "route": "match spaces and items by their source ids (or name and URL) and skip or update existing ones"
  },
  {

@@ -152,6 +152,9 @@ export type OverlayState =
   | { kind: 'stylePanel'; seq: number }
   // round 8: a site asks for a permission (answered with permission.respond)
   | PermissionOverlay
+  // the arrow at a pane's edge while a two-finger swipe could go back or forward; progress updates arrive as
+  // 'swipe' events so a swipe does not resend the whole state
+  | { kind: 'swipe'; seq: number; pane: number; dir: 'back' | 'forward'; progress: number; armed: boolean }
 
 /** the permission prompt: which site asks for what */
 export interface PermissionOverlay {
@@ -223,8 +226,12 @@ export interface TestState extends PersistedState {
 }
 
 export interface ShellEvent {
-  type: 'focusUrl' | 'rename'
+  type: 'focusUrl' | 'rename' | 'swipe'
   itemId?: string
+  /** swipe: how far towards the threshold (0 to 1), past it, and how it ended */
+  progress?: number
+  armed?: boolean
+  done?: 'commit' | 'cancel'
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never

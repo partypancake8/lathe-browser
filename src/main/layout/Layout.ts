@@ -15,7 +15,7 @@ export const RATIO_MAX = 0.8
 export const MAX_PANES = 4
 
 /** 'content' covers just the content area (split drop zones) */
-export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastAction' | 'content'
+export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastAction' | 'content' | 'swipe'
 
 export interface SplitLayout {
   layout: 'horizontal' | 'vertical'
@@ -31,6 +31,8 @@ export interface LayoutInput {
   panes: number
   split?: SplitLayout
   overlay: OverlayLayout
+  /** overlay 'swipe': the pane the arrow sits on and the edge it comes in from */
+  swipe?: { pane: number; dir: 'back' | 'forward' }
 }
 
 export interface DividerRect {
@@ -125,6 +127,13 @@ export function ratiosForDrag(content: Rect, n: number, split: SplitLayout, inde
   return normalizeRatios(n, next)
 }
 
+/** the swipe arrow's view: a square on the left (back) or right (forward) edge of a pane, centred vertically */
+export const SWIPE_SIZE = 72
+export function swipeRect(pane: Rect, dir: 'back' | 'forward'): Rect {
+  const size = Math.min(SWIPE_SIZE, pane.width, pane.height)
+  return { x: dir === 'back' ? pane.x : pane.x + pane.width - size, y: pane.y + Math.round((pane.height - size) / 2), width: size, height: size }
+}
+
 export function computeLayout(input: LayoutInput): LayoutOutput {
   const width = Math.max(0, Math.round(input.width))
   const height = Math.max(0, Math.round(input.height))
@@ -165,6 +174,11 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
       // a toast with buttons (Pop-up blocked): wide enough for its text and both buttons
       const w = Math.min(560, content.width)
       overlay = { x: content.x + Math.round((content.width - w) / 2), y: height - 80, width: w, height: 60 }
+      break
+    }
+    case 'swipe': {
+      const p = panes[input.swipe?.pane ?? 0]
+      overlay = p ? swipeRect(p, input.swipe?.dir ?? 'back') : null
       break
     }
     default:
