@@ -1,7 +1,7 @@
 // How the favorites grid is split into rows: balanced rows, each row sharing the full width equally.
 /** the narrowest a tile may get before the grid adds a row, plus the gap between tiles (points) */
 export const FAV_MIN_TILE = 52
-export const FAV_GAP = 6
+export const FAV_GAP = 8
 
 /** tiles that fit side by side in a row of the given width */
 export function favoritesPerRow(width: number): number {

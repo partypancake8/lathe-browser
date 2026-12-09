@@ -2,6 +2,7 @@
 
 :root {
   --fg: #15171c;
+  --fg-muted: rgba(21, 23, 28, 0.72);
   --row-hover: rgba(255, 255, 255, 0.42);
   --row-active: rgba(255, 255, 255, 0.86);
   --tile: rgba(255, 255, 255, 0.5);
@@ -21,11 +22,22 @@
   --space-bg: #f1f1f1;
   --danger: #b42318;
   --scroll-thumb: rgba(21, 23, 28, 0.24);
+  /* the sidebar's measures: one row height, inset, icon gap and type scale shared by tabs, folders, splits, the
+     space header and New Tab, plus the favorite tiles */
+  --sb-row-h: 40px;
+  --sb-row-gap: 1px;
+  --sb-row-pad: 10px;
+  --sb-icon-gap: 10px;
+  --sb-title: 14.5px;
+  --sb-sub: 11.5px;
+  --sb-tile-h: 47px;
+  --sb-radius: 10px;
   color-scheme: light;
 }
 
 :root.dark {
   --fg: #f3f4f6;
+  --fg-muted: rgba(243, 244, 246, 0.74);
   --row-hover: rgba(255, 255, 255, 0.07);
   --row-active: rgba(255, 255, 255, 0.16);
   --tile: rgba(255, 255, 255, 0.08);
@@ -101,6 +113,41 @@
     inset: 0;
     pointer-events: none;
     mix-blend-mode: overlay;
+  }
+
+  /* sidebar rows: tabs, folders, splits, the space header and New Tab all sit on this one row */
+  .sb-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sb-row-gap);
+  }
+
+  .sb-row {
+    position: relative;
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--sb-icon-gap);
+    height: var(--sb-row-h);
+    padding-right: 6px;
+    border-radius: var(--sb-radius);
+  }
+
+  .sb-title {
+    font-size: var(--sb-title);
+    line-height: 18px;
+    font-weight: 500;
+  }
+
+  .sb-sub {
+    font-size: var(--sb-sub);
+    line-height: 14px;
+    font-weight: 500;
+    color: var(--fg-muted);
+  }
+
+  .sb-muted {
+    color: var(--fg-muted);
   }
 
   .icon-btn {

@@ -5,7 +5,7 @@
   "requirement": "Vertical sidebar",
   "priority": "P0",
   "status": "done",
-  "evidence": "Sidebar holds URL field, Favorites, Pinned, Today and the space switcher; parity checks the shell DOM, pane x >= sidebar width, capture r01-sidebar",
+  "evidence": "Sidebar holds Favorites, the space's name, Pinned, Today and the space switcher on one row system (40 pt rows, 47 pt tiles, 14.5 pt titles); New Tab heads Today and Clear sits at the divider's right end; parity checks the shell DOM, the shared row height and inset, pane x >= sidebar width, capture r01-sidebar",
   "check": "parity:1"
  },
  {
@@ -176,7 +176,7 @@
   "requirement": "Pinned-tab URL reset",
   "priority": "P1",
   "status": "done",
-  "evidence": "pinned tab navigated away shows the Back to pinned URL button in its row; clicking it returns to pinnedUrl",
+  "evidence": "pinned tab navigated away has a Back to pinned URL button in its row, hidden at rest and shown on hover or keyboard focus; clicking it returns to pinnedUrl",
   "check": "parity:20"
  },
  {
@@ -227,10 +227,10 @@
  {
   "id": "26",
   "area": "Arc design",
-  "requirement": "URL field in sidebar",
+  "requirement": "URL field in the toolbar",
   "priority": "P0",
   "status": "done",
-  "evidence": "the sidebar URL button shows the host and clicking it opens the Command Bar on the current tab",
+  "evidence": "the toolbar above the page holds back, forward and reload at its left end, then the URL field, which shows the host and opens the Command Bar on the current tab",
   "check": "parity:26"
  },
  {

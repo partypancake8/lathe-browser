@@ -6,7 +6,7 @@ import { childrenOf, itemTitle } from '@shared/ops'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
 import { justDragged } from './dnd'
-import { DropLine, ROW_INDENT, useItemDnd } from './TabRow'
+import { DropLine, ROW_INDENT, ROW_PAD, useItemDnd } from './TabRow'
 
 const SOURCE_LABELS: Record<LiveFolderSource, string> = {
   'github-prs': 'GitHub pull requests',
@@ -52,8 +52,8 @@ export function LiveFolderRow({ folder, depth, vs, space: _space }: { folder: It
       role="treeitem"
       aria-expanded={open}
       tabIndex={-1}
-      className={`group no-drag relative flex h-8 shrink-0 items-center gap-1.5 rounded-lg pr-1 outline-none hover:bg-[var(--row-hover)] ${dnd.isDragging ? 'opacity-40' : ''}`}
-      style={{ paddingLeft: 4 + depth * ROW_INDENT }}
+      className={`sb-row group no-drag outline-none hover:bg-[var(--row-hover)] ${dnd.isDragging ? 'opacity-40' : ''}`}
+      style={{ paddingLeft: ROW_PAD - 4 + depth * ROW_INDENT, gap: 6 }}
       onClick={() => {
         if (!justDragged()) void invoke('liveFolder.toggle', { itemId: folder.id })
       }}
@@ -69,7 +69,7 @@ export function LiveFolderRow({ folder, depth, vs, space: _space }: { folder: It
     >
       <ChevronRight size={14} strokeWidth={2.2} className="shrink-0 transition-transform duration-150" style={{ transform: open ? 'rotate(90deg)' : 'none' }} />
       <FolderSync size={16} strokeWidth={1.9} className="shrink-0" />
-      <span className="ml-0.5 min-w-0 flex-1 truncate text-[13px] font-semibold leading-[18px]">{itemTitle(folder)}</span>
+      <span className="sb-title ml-1 min-w-0 flex-1 truncate font-semibold">{itemTitle(folder)}</span>
       {error ? (
         <AlertCircle size={14} strokeWidth={2.2} className="shrink-0 text-[var(--danger)]" aria-label="Refresh failed" />
       ) : (

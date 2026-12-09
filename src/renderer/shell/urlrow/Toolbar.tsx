@@ -1,5 +1,5 @@
-// The toolbar above the page: URL field, site controls and extension buttons. With the sidebar hidden it also carries
-// the sidebar toggle and the history buttons, so they never disappear with the sidebar.
+// The toolbar above the page: back, forward and reload, the URL field, site controls and extension buttons. With the
+// sidebar hidden it also carries the sidebar toggle, so it never disappears with the sidebar.
 import type { ReactNode } from 'react'
 import { AppWindow, ArrowLeft, ArrowRight, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
@@ -56,12 +56,10 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
       className="drag flex shrink-0 items-center gap-1"
       style={{ height: TOOLBAR, paddingLeft: hidden ? (win.fullscreen ? 2 : 72) : 0 }}
     >
-      {hidden && (
-        <div className="flex shrink-0 items-center gap-0.5 pr-1">
-          <SidebarToggle shown={false} />
-          <HistoryButtons vs={vs} />
-        </div>
-      )}
+      <div className="flex shrink-0 items-center gap-0.5 pr-1" data-testid="history-buttons">
+        {hidden && <SidebarToggle shown={false} />}
+        <HistoryButtons vs={vs} />
+      </div>
       <UrlField item={active} loading={Boolean(rt?.loading)} />
       <div className="flex shrink-0 items-center gap-0.5" data-testid="site-controls">
         <BlockedPopups count={rt?.blockedPopups?.length ?? 0} />

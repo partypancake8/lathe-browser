@@ -6,7 +6,7 @@ import { childrenOf, itemTitle, windowSpaces } from '@shared/ops'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
 import { justDragged } from './dnd'
-import { DropLine, ROW_INDENT, RenameInput, useItemDnd } from './TabRow'
+import { DropLine, ROW_INDENT, ROW_PAD, RenameInput, useItemDnd } from './TabRow'
 
 function folderMenu(folder: Item, vs: ViewState, space: Space | undefined): MenuEntry[] {
   const others = windowSpaces(vs.state, vs.window.activeSpaceId).filter((x) => x.id !== space?.id)
@@ -43,10 +43,10 @@ export function FolderRow({ folder, depth, vs, space }: { folder: Item; depth: n
       role="treeitem"
       aria-expanded={open}
       tabIndex={-1}
-      className={`group no-drag relative flex h-8 shrink-0 items-center gap-1.5 rounded-lg pr-2 outline-none hover:bg-[var(--row-hover)] ${into ? 'drop-into' : ''} ${
+      className={`sb-row group no-drag outline-none hover:bg-[var(--row-hover)] ${into ? 'drop-into' : ''} ${
         dnd.isDragging ? 'opacity-40' : ''
       }`}
-      style={{ paddingLeft: 4 + depth * ROW_INDENT }}
+      style={{ paddingLeft: ROW_PAD - 4 + depth * ROW_INDENT, gap: 6 }}
       onClick={() => {
         if (!renaming && !justDragged()) void invoke('folder.toggle', { itemId: folder.id })
       }}
@@ -65,7 +65,7 @@ export function FolderRow({ folder, depth, vs, space }: { folder: Item; depth: n
       {renaming ? (
         <RenameInput item={folder} />
       ) : (
-        <span className="ml-0.5 min-w-0 flex-1 truncate text-[13px] font-semibold leading-[18px]">{itemTitle(folder)}</span>
+        <span className="sb-title ml-1 min-w-0 flex-1 truncate font-semibold">{itemTitle(folder)}</span>
       )}
       {!renaming && !open && count > 0 && <span className="shrink-0 rounded-md bg-[var(--select)] px-1.5 text-[11px] font-semibold leading-[18px]">{count}</span>}
       <DropLine indicator={dnd.indicator} depth={depth} />

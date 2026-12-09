@@ -4,7 +4,7 @@ import { computeLayout, normalizeRatios, splitRect, clampSidebar, TOOLBAR } from
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
-import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces } from '../src/shared/ops.ts'
+import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress } from '../src/shared/address.ts'
@@ -22,6 +22,19 @@ test('ops: a private space is listed only in its own window', () => {
   assert.deepEqual(windowSpaces(st, 'a').map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, null).map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
+})
+
+test('row labels: app name for inbox titles, site suffix dropped, local address below', () => {
+  const it = (title, url, extra = {}) => ({ id: 'x', kind: 'tab', section: 'pinned', title, url, customTitle: null, pinnedUrl: url, ...extra })
+  assert.deepEqual(rowLabel(it('Inbox (8,942) - someone@example.com - Gmail', 'https://mail.google.com/mail/u/0/#inbox')), { name: 'Gmail', sub: 'mail.google.com' })
+  assert.deepEqual(rowLabel(it('Inbox (12) - a@b.edu - School Mail', 'https://mail.google.com/mail/u/1/')), { name: 'School Mail', sub: 'mail.google.com' })
+  assert.deepEqual(rowLabel(it('Find your workspace | Slack', 'https://app.slack.com/client')), { name: 'Find your workspace', sub: null })
+  assert.deepEqual(rowLabel(it('paper boat - Google Search', 'https://www.google.com/search?q=paper+boat')), { name: 'paper boat', sub: null })
+  assert.deepEqual(rowLabel(it('Build log · notes', 'http://127.0.0.1:4329/')), { name: 'Build log · notes', sub: '127.0.0.1:4329' })
+  assert.deepEqual(rowLabel(it('Dev', 'http://localhost:3000/')), { name: 'Dev', sub: 'localhost:3000' })
+  assert.deepEqual(rowLabel(it('Docs - Project', 'https://docs.example.com/')), { name: 'Docs - Project', sub: null })
+  assert.deepEqual(rowLabel(it('Google Search', 'https://www.google.com/')), { name: 'Google Search', sub: null })
+  assert.deepEqual(rowLabel(it('Inbox (3) - me@x.com - Gmail', 'https://mail.google.com/', { customTitle: 'Mail' })), { name: 'Mail', sub: null })
 })
 
 test('favorites: balanced rows that adapt to the width', () => {

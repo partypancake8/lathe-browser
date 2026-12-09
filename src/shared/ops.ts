@@ -85,6 +85,41 @@ export function itemTitle(item: Item): string {
   return item.customTitle || item.title || item.url || 'Untitled'
 }
 
+const TITLE_SEP = / [-|–—] /
+const LOCAL_HOST = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[::1\]|[^.]+\.local)$/i
+/** an unread count like "(8,942)" or an email address: the parts of a web app's title that change or name the account */
+const VOLATILE = /\(\d[\d,.]*\+?\)|[\w.+-]+@[\w-]+\.[\w.-]+/
+
+/**
+ * What a tab row shows: a name, and the host as a small second line when the name alone does not say where the tab
+ * points. A name set by hand is kept as it is. A web app whose title carries an unread count or an account address
+ * ("Inbox (8,942) - me@example.com - Gmail") is shown by its app name, the title's last part, with the host below it,
+ * so a row does not change with every new message. A last part that only names the site ("… - Google Search",
+ * "… | Slack") is dropped, as the icon already says it. A page on a local address shows that address below its title.
+ */
+export function rowLabel(item: Item): { name: string; sub: string | null } {
+  const full = itemTitle(item)
+  if (item.kind !== 'tab' || item.customTitle) return { name: full, sub: null }
+  let host = ''
+  try {
+    const u = new URL(item.url)
+    if (/^https?:$/.test(u.protocol)) host = u.host
+  } catch {
+    host = ''
+  }
+  const bare = host.replace(/:\d+$/, '')
+  const parts = full.split(TITLE_SEP).map((p) => p.trim()).filter(Boolean)
+  if (host && parts.length >= 2 && VOLATILE.test(full)) return { name: parts[parts.length - 1], sub: host }
+  let name = full
+  const label = bare.replace(/^www\./, '').split('.').slice(-2, -1)[0]?.toLowerCase() ?? ''
+  if (label && !/^\d+$/.test(label) && parts.length >= 2) {
+    const last = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (last.includes(label) && last.length <= label.length + 12) name = full.slice(0, full.lastIndexOf(parts[parts.length - 1])).replace(/\s*[-|–—]\s*$/, '')
+  }
+  const sub = LOCAL_HOST.test(bare) && name !== host ? host : null
+  return { name, sub }
+}
+
 /** every item below a folder, depth first */
 export function descendantsOf(s: PersistedState, id: string): Item[] {
   const out: Item[] = []

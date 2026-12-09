@@ -1,4 +1,4 @@
-// The sidebar: window controls row, Favorites, Pinned, Today, bottom bar with the space switcher.
+// The sidebar: window controls row, Favorites, the space's name, Pinned, Today, bottom bar with the space switcher.
 import { SpaceIcon } from '../common/SpaceIcon'
 import { useEffect, useRef, useState, type ReactNode, type WheelEvent } from 'react'
 import {
@@ -23,12 +23,12 @@ import { invoke, useView } from '../common/store'
 import { activeSpace } from '../common/theme'
 import { computeDrop, dropCommand, sidebarCollision, useDndUi, type Drop, type DragData } from './sidebar/dnd'
 import { FavoritesGrid } from './sidebar/FavoritesGrid'
-import { Divider, PinnedList } from './sidebar/PinnedList'
+import { Divider, PinnedList, SpaceHeader } from './sidebar/PinnedList'
 import { TodayList } from './sidebar/TodayList'
 import { SpaceSwitcher } from './sidebar/SpaceSwitcher'
 import { MediaBar } from './MediaBar'
 import { UpdateBar } from './UpdateBar'
-import { HistoryButtons, SidebarToggle } from './urlrow/Toolbar'
+import { SidebarToggle } from './urlrow/Toolbar'
 
 /** pointer drags start after 5 px; Option-drags and drags from inputs or buttons marked data-no-dnd are left alone */
 class SidebarPointerSensor extends PointerSensor {
@@ -212,7 +212,6 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
           <SidebarToggle shown />
           <div className="flex-1" />
           {space?.incognito && <span className="rounded-md bg-[#17181c] px-1.5 py-0.5 text-[11px] font-bold text-white">Private</span>}
-          <HistoryButtons vs={vs} />
         </div>
 
         <div
@@ -248,6 +247,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
               {!blank && (
                 <>
                   <FavoritesGrid vs={vs} space={space} />
+                  <SpaceHeader space={space} />
                   <PinnedList vs={vs} space={space} />
                   <Divider hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined)} />
                 </>
@@ -280,15 +280,15 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
 function DragGhost({ item }: { item: Item }): ReactNode {
   if (item.section === 'favorites') {
     return (
-      <div className="flex h-11 w-14 items-center justify-center rounded-[10px] bg-[var(--card)] shadow-lg ring-1 ring-[var(--card-border)]">
-        <Favicon item={item} size={20} />
+      <div className="flex h-[var(--sb-tile-h)] w-16 items-center justify-center rounded-[var(--sb-radius)] bg-[var(--card)] shadow-lg ring-1 ring-[var(--card-border)]">
+        <Favicon item={item} size={16} />
       </div>
     )
   }
   return (
-    <div className="flex h-8 w-[220px] items-center gap-2 rounded-lg bg-[var(--card)] px-2 shadow-lg ring-1 ring-[var(--card-border)]">
+    <div className="sb-row w-[220px] bg-[var(--card)] px-2.5 shadow-lg ring-1 ring-[var(--card-border)]">
       {item.kind === 'folder' ? <Folder size={16} strokeWidth={1.9} /> : <Favicon item={item} size={16} />}
-      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{itemTitle(item)}</span>
+      <span className="sb-title min-w-0 flex-1 truncate font-semibold">{itemTitle(item)}</span>
     </div>
   )
 }
