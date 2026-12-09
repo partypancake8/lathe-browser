@@ -7,7 +7,7 @@ import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSug
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
-import { addressParts, elideAddress } from '../src/shared/address.ts'
+import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
 
 let n = 0
 const test = (name, fn) => {
@@ -225,8 +225,9 @@ test('address: a long subdomain never hides the site; the path goes first, then 
   assert.ok(!shown.includes('/signin'), 'the path is dropped before the host is cut: ' + shown)
   // room for the host: the path is cut at its end, the host stays whole
   assert.equal(elideAddress('https://www.example.com/a/very/long/path/name', 26), 'www.example.com/a/very/lo…')
-  // never cut the site itself, even with no room
-  assert.equal(elideAddress('https://a.b.c.example.com/', 4), 'example.com')
+  // the site is the last thing to give way, and then only in the middle of its name: the public suffix stays
+  assert.equal(elideAddress('https://a.b.c.example.com/', 11), 'example.com')
+  assert.equal(elideAddress('https://a.b.c.example.com/', 4), '…ple.com')
   // private suffixes count as their own site
   assert.equal(addressParts('https://x.someone.github.io/').site, 'someone.github.io')
 })
@@ -255,6 +256,44 @@ test('address: a host that mixes scripts shows its punycode form', () => {
   assert.equal(p.site, 'xn--pple-43d.com')
   assert.equal(addressParts('https://login.аpple.com/x').sub, 'login')
   assert.equal(elideAddress('https://аpple.com/', 80), 'xn--pple-43d.com')
+})
+
+test('sidebar host line: a shortened name always has its host, and the host keeps the real site in view', () => {
+  const it = (title, url) => ({ id: 'x', kind: 'tab', title, url, section: 'today', parentId: null })
+  const evil = 'https://mail.google.com.signin.verify.attacker.example/mail/u/0/'
+  // the attacker titles the page like a web app; the row shows the short name, so the host line must be there
+  assert.deepEqual(rowLabel(it('Inbox (3) - Gmail', evil)), { name: 'Gmail', sub: 'mail.google.com.signin.verify.attacker.example' })
+  // a row that shows the page's own title (or its start) adds no host line
+  assert.equal(rowLabel(it('Weekly notes', 'https://docs.example.com/x')).sub, null)
+  // the host line is drawn by AddressText from the tab URL with the path left out; in characters that is
+  // elideAddress on the origin: narrow (200 px sidebar), normal (260 px) and wide (400 px) widths
+  const line = (url, max) => elideAddress(new URL(url).origin, max)
+  const narrow = line(evil, 20)
+  const normal = line(evil, 30)
+  const wide = line(evil, 60)
+  for (const shown of [narrow, normal, wide]) assert.ok(shown.endsWith('attacker.example'), 'the site stays whole: ' + shown)
+  assert.equal(narrow, '…fy.attacker.example')
+  assert.equal(normal, '…ignin.verify.attacker.example')
+  assert.equal(wide, 'mail.google.com.signin.verify.attacker.example')
+  assert.ok(!narrow.startsWith('mail.google.com'), 'the misleading start is what gets cut')
+  // narrower than the site itself: the cut goes into the middle of the name, the end and the suffix stay
+  assert.equal(line('https://login.averyveryverylongattackername.example/', 20), 'averyver…ame.example')
+  // an IP address, localhost with a port and a punycode host
+  assert.equal(line('http://192.168.1.20:8080/admin', 30), '192.168.1.20:8080')
+  // no registrable name to cut into: an IP address and localhost stay whole
+  assert.equal(line('http://192.168.1.20:8080/admin', 12), '192.168.1.20:8080')
+  assert.deepEqual(rowLabel(it('Dev', 'http://localhost:3000/')), { name: 'Dev', sub: 'localhost:3000' })
+  assert.equal(line('http://localhost:3000/', 30), 'localhost:3000')
+  assert.equal(line('http://localhost:3000/', 10), 'localhost:3000')
+  assert.equal(line('https://mail.аpple.com/', 30), 'mail.xn--pple-43d.com')
+  assert.equal(line('https://login.secure.mail.аpple.com/', 20), '…il.xn--pple-43d.com')
+  assert.equal(line('https://login.secure.mail.аpple.com/', 12), 'xn--…43d.com')
+  // the pieces AddressText lays out when even the site is too wide
+  assert.deepEqual(siteEnds('attacker.example'), { head: 'attac', tail: 'ker.example' })
+  assert.deepEqual(siteEnds('example.co.uk'), { head: 'exam', tail: 'ple.co.uk' })
+  assert.deepEqual(siteEnds('localhost:3000'), { head: '', tail: 'localhost:3000' })
+  assert.deepEqual(siteEnds('example.com:8443'), { head: 'exam', tail: 'ple.com:8443' })
+  assert.deepEqual(siteEnds('abc.com'), { head: '', tail: 'abc.com' })
 })
 
 console.log(`unit: ${n} passed`)

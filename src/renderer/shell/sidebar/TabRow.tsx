@@ -11,6 +11,7 @@ import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { CornerUpLeft, X } from "lucide-react";
 import type { Item, MenuEntry, Space, ViewState } from "@shared/types";
 import { awayFromPinned, itemTitle, rowLabel, windowSpaces } from "@shared/ops";
+import { AddressText } from "../../common/AddressText";
 import { Favicon } from "../../common/Favicon";
 import { SEP, showMenu } from "../../common/menu";
 import { invoke } from "../../common/store";
@@ -295,16 +296,17 @@ export function TabRow({
             {label.name}
           </span>
           {label.sub && (
-            <span
-              className="sb-sub truncate"
+            // the host keeps its site in view however narrow the sidebar is: same rule as the toolbar address
+            <AddressText
+              url={item.url}
+              path={false}
+              className="sb-sub"
               style={
                 active
                   ? { color: "color-mix(in srgb, var(--fg) 85%, transparent)" }
                   : undefined
               }
-            >
-              {label.sub}
-            </span>
+            />
           )}
         </span>
       )}

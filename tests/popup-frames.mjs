@@ -367,6 +367,37 @@ try {
     await t.dispatch('tab.close', { id })
   })
 
+  await check('the sidebar host line keeps the real site in view at narrow, normal and wide sidebar widths', async () => {
+    // a page titled like a web app on a host that starts with another site's name: the row shows the short name
+    // and the host under it, and the host is cut from its left, never at the site
+    const url = `http://mail.google.com.signin.verify-account.session-renewal.attacker.localhost:${pA}/p/${encodeURIComponent('Inbox (3) - Gmail')}`
+    const id = await t.dispatch('tab.new', { url })
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title?.startsWith('Inbox (3)'), 'the look-alike page', 10000)
+    try {
+      for (const width of [200, 260, 400]) {
+        await t.dispatch('sidebar.setWidth', { width })
+        await sleep(350)
+        const m = await shell(`(() => {
+          const row = document.querySelector('[data-item-id=${JSON.stringify(id)}]')
+          const label = row.querySelector('[data-row-label]').getBoundingClientRect()
+          const line = row.querySelector('[data-row-label] [data-address]')
+          const site = line.querySelector('[data-address-site]')
+          const sub = line.querySelector('[data-address-sub]')
+          const r = site.getBoundingClientRect()
+          const lr = line.getBoundingClientRect()
+          return { site: site.textContent, inside: r.left >= label.left - 0.5 && r.right <= label.right + 0.5, whole: site.scrollWidth <= site.clientWidth + 1, subCut: sub.scrollWidth > sub.clientWidth, h: lr.height, lineH: parseFloat(getComputedStyle(line).lineHeight) }
+        })()`)
+        assert.equal(m.site, `.attacker.localhost:${pA}`, 'at ' + width)
+        assert.ok(m.inside && m.whole, `the site shows whole at ${width}: ` + JSON.stringify(m))
+        if (width < 400) assert.ok(m.subCut, `the subdomains are cut at ${width}: ` + JSON.stringify(m))
+        assert.ok(m.h >= m.lineH - 0.5, `nothing clipped vertically at ${width}: ` + JSON.stringify(m))
+      }
+    } finally {
+      await t.dispatch('sidebar.setWidth', { width: 260 })
+      await t.dispatch('tab.close', { id })
+    }
+  })
+
   await check('Leave or Stay: a page whose only click was inside a frame from another site counts as touched and is asked', async () => {
     await openTop('/leave')
     await quiet()

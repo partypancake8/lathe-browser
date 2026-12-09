@@ -290,7 +290,7 @@ The table lists what swyr must do to be a complete everyday macOS browser with A
 | MAC-02 | macOS fit | The current page can be shared through the macOS Share menu (AirDrop, Messages, Mail). | P2 | missing | no ShareMenu in src; route: Electron ShareMenu or the shareMenu role with the tab URL |
 | MAC-03 | macOS fit | Handoff: the active page can be continued on another Apple device. | P2 | missing | Info.plist declares NSUserActivityTypeBrowsingWeb but src never calls app.setUserActivity; route: app.setUserActivity("NSUserActivityTypeBrowsingWeb", {}, url) on tab activation |
 | MAC-04 | macOS fit | The Dock icon menu offers New Window and New Private Window, and the icon shows running downloads. | P2 | missing | no app.dock.setMenu or setBadge outside test code; route: app.dock.setMenu, app.dock.setBadge and app.dock.downloadFinished |
-| MAC-05 | macOS fit | Touch Bar controls. | P2 | out of scope | not required (owner brief 2026-12-08): no current Mac he uses has one |
+| MAC-05 | macOS fit | Touch Bar controls. | P2 | out of scope | not required: not applicable on current hardware |
 | MAC-06 | macOS fit | A window keeps a size and position that fit the connected displays across launches. | P1 | done | the round 3c suite restarts and compares bounds; check: tests/round3c-e2e.mjs: window bounds persist across launches |
 | A11Y-01 | Accessibility | VoiceOver names every sidebar row, toolbar button and command bar entry. | P1 | partial | src/renderer carries 69 aria-label attributes; VoiceOver itself was not run |
 | A11Y-02 | Accessibility | Every sidebar and toolbar control can be reached and used from the keyboard alone. | P1 | partial | not proven: no keyboard-only walk of the sidebar exists |

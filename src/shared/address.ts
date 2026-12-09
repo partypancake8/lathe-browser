@@ -6,7 +6,7 @@
 //
 // What is never shown: the user name and password of a URL (user:pass@host). The host is the ASCII form the URL
 // parser gives, so a name that mixes scripts (a Cyrillic letter among Latin ones) shows as its xn-- form.
-import { getDomain } from 'tldts-experimental'
+import { getDomain, getPublicSuffix } from 'tldts-experimental'
 
 export interface AddressParts {
   /** the subdomains in front of the site, without the dot that joins them to it ('' when there are none) */
@@ -41,8 +41,9 @@ export function addressParts(url: string): AddressParts | null {
 }
 
 /**
- * the address in at most max characters with the site whole: the path is cut first (ending in …), then the
- * subdomains lose characters from their left (starting with …); the site itself is never cut
+ * the address in at most max characters with the site in view: the path is cut first (ending in …), then the
+ * subdomains lose characters from their left (starting with …); only when the site alone is longer than max is its
+ * name cut in the middle, keeping the public suffix (see siteEnds). AddressText lays out the same order in CSS.
  */
 export function elideAddress(url: string, max: number): string {
   const p = addressParts(url)
@@ -53,5 +54,25 @@ export function elideAddress(url: string, max: number): string {
   if (host.length <= max) return host
   const keep = max - p.site.length - 2
   if (p.sub && keep > 0) return '…' + p.sub.slice(-keep) + '.' + p.site
-  return p.site
+  if (p.site.length <= max) return p.site
+  // not even the site fits: its name gives way in the middle, the end of the name, the public suffix and the port stay
+  const { head, tail } = siteEnds(p.site)
+  return head ? head.slice(0, Math.max(0, max - tail.length - 1)) + '…' + tail : p.site
+}
+
+/**
+ * the site in two pieces for when not even the site fits: head is the start of the registrable name and may be cut
+ * at its end; tail is the name's last three characters with the public suffix and the port, and always shows
+ * (example.co.uk is 'exam' + 'ple.co.uk'; shop.example.com:8443 has the site example.com:8443, 'exam' + 'ple.com:8443')
+ */
+export function siteEnds(site: string): { head: string; tail: string } {
+  const port = /:\d+$/.exec(site)?.[0] ?? ''
+  const host = site.slice(0, site.length - port.length)
+  // an IP address, localhost or a single name has no registrable name to cut into: it stays whole
+  if (!host || host.startsWith('[') || IPV4.test(host) || !host.includes('.')) return { head: '', tail: site }
+  const suffix = getPublicSuffix(host, { allowPrivateDomains: true }) ?? ''
+  if (!suffix || !host.endsWith('.' + suffix)) return { head: '', tail: site }
+  const name = host.slice(0, -suffix.length - 1)
+  const head = name.length > 4 ? name.slice(0, -3) : ''
+  return { head, tail: host.slice(head.length) + port }
 }

@@ -116,7 +116,10 @@ export function rowLabel(item: Item): { name: string; sub: string | null } {
     const last = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
     if (last.includes(label) && last.length <= label.length + 12) name = full.slice(0, full.lastIndexOf(parts[parts.length - 1])).replace(/\s*[-|–—]\s*$/, '')
   }
-  const sub = LOCAL_HOST.test(bare) && name !== host ? host : null
+  // a name that is not the start of the page's own title (a short name picked from inside it) always shows the
+  // host under it, so a page can never stand in for another site by its title alone
+  const picked = name !== full && !full.startsWith(name)
+  const sub = host && (picked || (LOCAL_HOST.test(bare) && name !== host)) ? host : null
   return { name, sub }
 }
 

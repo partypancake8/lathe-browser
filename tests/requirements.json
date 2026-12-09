@@ -2119,7 +2119,7 @@
   "requirement": "Touch Bar controls.",
   "priority": "P2",
   "status": "out of scope",
-  "evidence": "not required (owner brief 2026-12-08): no current Mac he uses has one"
+  "evidence": "not required: not applicable on current hardware"
  },
  {
   "id": "MAC-06",
