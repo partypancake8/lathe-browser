@@ -144,7 +144,7 @@ test('shortcuts: resolveBindings applies an override by binding id', () => {
   // the action and the rest of the table stay as they were
   assert.deepEqual(bindingAction(row), { command: 'commandbar.open', payload: { mode: 'current' } })
   assert.equal(resolved.find((b) => b.id === 'tab.new').accelerator, 'Cmd+T')
-  assert.ok(!resolved.some((b) => b.scope !== 'mini' && normalizeAccelerator(b.accelerator) === 'cmd+l'), 'Cmd+L is free in the main scope after the rebind')
+  assert.ok(!resolved.some((b) => normalizeAccelerator(b.accelerator) === 'cmd+l'), 'Cmd+L is free after the rebind')
   // empty and unknown overrides are ignored
   assert.deepEqual(resolveBindings({ 'commandbar.current': '', nope: 'Cmd+Q' }), DEFAULT_BINDINGS)
   assert.deepEqual(resolveBindings(undefined), DEFAULT_BINDINGS)

@@ -4,22 +4,19 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import type { MiniWindow } from '../windows/MiniWindow'
 import { refusedInput, schemeOf } from './urlPolicy'
 
 /**
  * shell, overlay: swyr's own UI views. internalPage: a tab showing a swyr:// page. webPage: a tab showing anything else.
- * miniChrome / miniPage: a Mini Window's bar and its page. previewPage: the Preview card's page.
  * extensionPage: a chrome-extension:// page anywhere.
  */
-export type SenderRole = 'shell' | 'overlay' | 'internalPage' | 'webPage' | 'miniChrome' | 'miniPage' | 'previewPage' | 'extensionPage'
+export type SenderRole = 'shell' | 'overlay' | 'internalPage' | 'webPage' | 'extensionPage'
 
 export interface Sender {
   role: SenderRole
   wc: WebContents
   url: string
   w?: SwyrWindow
-  mini?: MiniWindow
 }
 
 let coreRef: Core | null = null
@@ -30,8 +27,8 @@ export function setGuardCore(core: Core): void {
 
 const devUrl = (): string => process.env.ELECTRON_RENDERER_URL || ''
 
-/** the URL a swyr UI view (shell, overlay, mini chrome) must be showing for its messages to count */
-function isUiUrl(url: string, host: 'shell' | 'overlay' | 'mini'): boolean {
+/** the URL a swyr UI view (shell, overlay) must be showing for its messages to count */
+function isUiUrl(url: string, host: 'shell' | 'overlay'): boolean {
   if (url.startsWith(`swyr://${host}/`)) return true
   const dev = devUrl()
   return Boolean(dev) && url.startsWith(`${dev}/${host}/`)
@@ -45,16 +42,10 @@ export function classify(wc: WebContents, url = wc.getURL()): Sender | null {
     if (w.closed) continue
     if (wc === w.shell.webContents) return isUiUrl(url, 'shell') ? { role: 'shell', wc, url, w } : null
     if (wc === w.overlay.webContents) return isUiUrl(url, 'overlay') ? { role: 'overlay', wc, url, w } : null
-    if (w.preview.view && wc === w.preview.view.webContents) return { role: 'previewPage', wc, url, w }
     if (w.tabs.idOf(wc)) {
       const scheme = schemeOf(url)
       return { role: scheme === 'swyr' ? 'internalPage' : scheme === 'chrome-extension' ? 'extensionPage' : 'webPage', wc, url, w }
     }
-  }
-  for (const m of core.minis) {
-    if (m.closed) continue
-    if (wc === m.win.webContents) return isUiUrl(url, 'mini') ? { role: 'miniChrome', wc, url, mini: m } : null
-    if (m.page && wc === m.page.webContents) return { role: 'miniPage', wc, url, mini: m }
   }
   if (schemeOf(url) === 'chrome-extension') return { role: 'extensionPage', wc, url }
   return null

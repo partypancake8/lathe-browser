@@ -18,7 +18,6 @@ export function defaultSettings(): Settings {
     ],
     linkRules: [],
     adblock: true,
-    openExternalLinksInMiniWindow: false,
     appearance: 'auto',
     pipAuto: false,
     // round 3c

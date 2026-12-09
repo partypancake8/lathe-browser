@@ -7,7 +7,6 @@ import { CommandBar } from './CommandBar'
 import { FindBar } from './FindBar'
 import { SpaceEditor } from './SpaceEditor'
 import { Dialogs } from './dialogs/Dialogs'
-import { Preview } from './Preview'
 import { SplitDropZones } from '../shell/SplitDropZones'
 import { SiteSettings } from './SiteSettings'
 import { StylePanel } from './StylePanel'
@@ -73,8 +72,6 @@ export function App(): ReactNode {
         </div>
       )
     // round 2a
-    case 'preview':
-      return <Preview key={overlay.seq} vs={vs} />
     case 'splitDrop':
       return <SplitDropZones key={overlay.seq} hover={overlay.edge} />
     // round 3a

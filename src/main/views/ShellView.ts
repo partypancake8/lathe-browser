@@ -4,16 +4,16 @@ import path from 'node:path'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 
-export function preloadPath(name: 'index' | 'page' | 'mini'): string {
+export function preloadPath(name: 'index' | 'page'): string {
   return path.join(__dirname, `../preload/${name}.js`)
 }
 
-export function rendererUrl(host: 'shell' | 'overlay' | 'mini'): string {
+export function rendererUrl(host: 'shell' | 'overlay'): string {
   const dev = process.env.ELECTRON_RENDERER_URL
   return dev ? `${dev}/${host}/index.html` : `swyr://${host}/`
 }
 
-/** swyr's own UI pages (shell, overlay, mini chrome) reload themselves when their renderer process dies */
+/** swyr's own UI pages (shell, overlay) reload themselves when their renderer process dies */
 export function reviveOnCrash(wc: WebContents, url: string): void {
   wc.on('render-process-gone', (_e, details) => {
     if (details.reason === 'clean-exit' || wc.isDestroyed() || appQuitting()) return

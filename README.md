@@ -29,7 +29,7 @@ Use `npm ci`, not `npm install`, so the lockfile decides every version. SECURITY
 
 ## Headless tests
 
-Tests launch the built app with `SWYR_TEST=1` through Playwright's `_electron.launch`. In that mode windows are never shown and every page starts muted (set `SWYR_AUDIO=1` to hear it). `SWYR_USER_DATA` points the profile at a temporary folder, and the test drives the app through `globalThis.__swyr` (getState, dispatch, dispatchIn, waitIdle, capture, captureMini, evalInActiveTab, partitionOf, activePartition).
+Tests launch the built app with `SWYR_TEST=1` through Playwright's `_electron.launch`. In that mode windows are never shown and every page starts muted (set `SWYR_AUDIO=1` to hear it). `SWYR_USER_DATA` points the profile at a temporary folder, and the test drives the app through `globalThis.__swyr` (getState, dispatch, dispatchIn, waitIdle, capture, evalInActiveTab, partitionOf, activePartition).
 
 - `npm test` runs every suite one after another, never in parallel, and ends with the parity suite.
 - `node tests/parity.mjs` re-proves every feature marked done in the table below. It prints `PARITY <row> ok` for each row, or `PARITY <row> FAIL <reason>` and exits non-zero. Pages come from a local HTTP server, so it needs no network. Set `SWYR_TEST_OUT=<dir>` to keep its captures.
@@ -73,10 +73,10 @@ The table lists every row of the feature inventory swyr set out to match. A row 
 | 26 | URL field in sidebar | done | the sidebar URL button shows the host and clicking it opens the Command Bar on the current tab |
 | 27 | Copy URL | done | page.copyUrl returns the URL, clipboard holds it, toast shown |
 | 28 | Copy URL as Markdown | done | page.copyUrlMarkdown writes [Title](url) to the clipboard |
-| 29 | Mini Window | done | mini.new opens a small separate window with its own chrome (captureMini r29-mini) |
-| 30 | Mini Window open-in-space | done | mini.openInMain with a spaceId moves the page into that space and switches to it |
-| 31 | Open Link in Mini Window | done | page context-menu event lists Open Link in Mini Window; clicking it opens a Mini Window on the link; openExternalLinksInMiniWindow sends external links to a Mini Window |
-| 32 | Preview | done | a cross-site link in a pinned tab opens the Preview card while the pinned tab stays (capture r32-preview); preview.expand keeps it as a Today tab |
+| 29 | Mini Window | out-of-scope | out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab) |
+| 30 | Mini Window open-in-space | out-of-scope | out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab) |
+| 31 | Open Link in Mini Window | out-of-scope | out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab) |
+| 32 | Preview | out-of-scope | out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab) |
 | 33 | Link Rules | done | rules route open-url links by site, by source app, or both (parity: the same localhost link goes to Side from Slack and to Home from Mail, matched by name or bundle id; a source-only rule; Settings pane and rule editor have a From app field); macOS open-url carries no sender, so the source app is detected with the frontmost-app heuristic (lsappinfo front, osascript fallback, 300 ms cap) at the moment the link arrives |
 | 34 | Styles | done | two style.save styles apply on one site, style.toggle turns one off, Library Styles section lists them (added this round) |
 | 35 | Styles colour / font editor | done | style.save colours bg/fg, font Georgia, fontScale: computed body colours and font change; Styles panel capture r35-style-panel |
@@ -149,7 +149,7 @@ Releases publish themselves from GitHub Actions. To release, bump `version` in p
 
 ## Site compatibility
 
-swyr presents itself to websites as the matching Google Chrome build, so sign-in pages (Google included) and video players treat it as Chrome. Every session sends Chrome's reduced user agent, `Chrome/<major>.0.0.0`, with the major version always equal to the bundled Chromium and no Electron or swyr token. This applies wherever a session is created: profiles, private windows, the mini window, previews and extension pages. The `Sec-CH-UA` client hint headers and `navigator.userAgentData` carry Chrome's brand list (GREASE, Chromium and Google Chrome, in Chrome's order), and secure navigations send these headers as Chrome's do. Web pages also see `window.chrome` with `app`, `csi`, `loadTimes` and `runtime`, as in Chrome.
+swyr presents itself to websites as the matching Google Chrome build, so sign-in pages (Google included) and video players treat it as Chrome. Every session sends Chrome's reduced user agent, `Chrome/<major>.0.0.0`, with the major version always equal to the bundled Chromium and no Electron or swyr token. This applies wherever a session is created: profiles, private windows and extension pages. The `Sec-CH-UA` client hint headers and `navigator.userAgentData` carry Chrome's brand list (GREASE, Chromium and Google Chrome, in Chrome's order), and secure navigations send these headers as Chrome's do. Web pages also see `window.chrome` with `app`, `csi`, `loadTimes` and `runtime`, as in Chrome.
 
 The built-in ad blocker never blocks YouTube's video and image CDNs, YouTube's own player, API and playback reports on YouTube pages, or media that a site serves from its own domain. Ad and tracker hosts stay blocked.
 
@@ -161,11 +161,11 @@ Extensions reach desktop apps such as 1Password, Bitwarden and KeePassXC through
 
 ## Security
 
-Isolation. Every renderer runs in Chromium's sandbox: swyr calls `app.enableSandbox()` before startup, so no view can opt out. Every view (sidebar, overlay, tabs, Preview, Mini Window bar and page, extension popups and any window the extensions library opens) runs with context isolation on, Node integration off in pages, workers and frames, web security on, insecure content blocked, and `<webview>` refused. Internal `swyr://` pages are served with a Content-Security-Policy that loads scripts only from swyr's own bundles, with no inline script, no eval and no remote code, and forbids framing.
+Isolation. Every renderer runs in Chromium's sandbox: swyr calls `app.enableSandbox()` before startup, so no view can opt out. Every view (sidebar, overlay, tabs, extension popups and any window the extensions library opens) runs with context isolation on, Node integration off in pages, workers and frames, web security on, insecure content blocked, and `<webview>` refused. Internal `swyr://` pages are served with a Content-Security-Policy that loads scripts only from swyr's own bundles, with no inline script, no eval and no remote code, and forbids framing.
 
 Internal pages. Web content can never open a `swyr://` page or a local file. Links, `location` changes, redirects, frames and `window.open` to `swyr://` or `file://` are blocked, the protocol handler answers 403 to any `swyr://` request that a web page started, and the context menu offers only Copy Link for such links. `javascript:` and `vbscript:` URLs never load through any command. URLs typed in the Command Bar or the URL field, or sent by an internal page, are also refused when they are `data:` pages or local files. The one exception is the History page reopening a local file: `history.visit` from `swyr://history` may open a `file://` URL only when that exact URL is in your history.
 
-IPC. Web pages get no `window.swyr`, no `ipcRenderer`, no `require` and no `process`. Their preload only sets Chrome's `window.chrome` and brand list and forwards the mouse back and forward buttons. Every IPC channel goes through one guard (`src/main/security/IpcGuard.ts`) that checks who sent the message: the sidebar and overlay may run any command except test-only ones, `swyr://` pages in tabs may run a short list, the Mini Window bar only its own commands, and web pages only the mouse buttons and the ad blocker's cosmetic filters. Messages from sub-frames are refused unless the channel needs them. Payloads are type-checked, local file paths are dropped (files are always picked in a dialog swyr opens), and refused URLs fail before any command runs.
+IPC. Web pages get no `window.swyr`, no `ipcRenderer`, no `require` and no `process`. Their preload only sets Chrome's `window.chrome` and brand list and forwards the mouse back and forward buttons. Every IPC channel goes through one guard (`src/main/security/IpcGuard.ts`) that checks who sent the message: the sidebar and overlay may run any command except test-only ones, `swyr://` pages in tabs may run a short list, and web pages only the mouse buttons and the ad blocker's cosmetic filters. Messages from sub-frames are refused unless the channel needs them. Payloads are type-checked, local file paths are dropped (files are always picked in a dialog swyr opens), and refused URLs fail before any command runs.
 
 External links. `link.openExternal` opens `http` and `https` links in swyr and hands only `mailto`, `tel`, `sms`, `facetime`, `zoommtg`, `slack`, `spotify`, `vscode` and `x-apple.systempreferences` links to macOS. Anything else returns false.
 
@@ -193,7 +193,7 @@ The search box at the top of `swyr://settings` indexes every setting and every s
 
 - `src/main`: windows (BaseWindow + WebContentsViews), layout, state store, command registry, shortcuts, menus, profiles, auto-archive, the `swyr://` protocol and the test hook.
 - `src/preload`: the bridge for the shell, overlay and internal pages, the tab preload (Chrome's `window.chrome` and brand list on web pages, mouse back and forward buttons) and the extension preload (native messaging errors, popup sizing).
-- `src/renderer`: the sidebar shell, the overlay (command bar, find and replace, space editor, Preview, Site Settings, Styles panel) and the internal pages (`swyr://newtab`, `settings`, `archive`, `library`, `history`, `styles`, `note`, `canvas`, `onboarding`).
+- `src/renderer`: the sidebar shell, the overlay (command bar, find and replace, space editor, Site Settings, Styles panel) and the internal pages (`swyr://newtab`, `settings`, `archive`, `library`, `history`, `styles`, `note`, `canvas`, `onboarding`).
 - `src/shared`: state types, command metadata and default shortcuts.
 
 ## License

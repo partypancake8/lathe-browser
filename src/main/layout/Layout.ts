@@ -10,15 +10,12 @@ export const SIDEBAR_MAX = 400
 export const SIDEBAR_DEFAULT = 260
 
 export const PANE_RADIUS = 10
-export const PREVIEW_RADIUS = 14
-export const PREVIEW_HEADER = 44
-export const PREVIEW_SCALE = 0.8
 export const RATIO_MIN = 0.2
 export const RATIO_MAX = 0.8
 export const MAX_PANES = 4
 
-/** 'content' covers just the content area (split drop zones); 'preview' is full window plus a preview card */
-export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastAction' | 'content' | 'preview'
+/** 'content' covers just the content area (split drop zones) */
+export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastAction' | 'content'
 
 export interface SplitLayout {
   layout: 'horizontal' | 'vertical'
@@ -42,13 +39,6 @@ export interface DividerRect {
   rect: Rect
 }
 
-export interface PreviewRects {
-  /** the whole card: header strip on top of the page */
-  card: Rect
-  /** the preview page view */
-  page: Rect
-}
-
 export interface LayoutOutput {
   shell: Rect
   content: Rect
@@ -56,7 +46,6 @@ export interface LayoutOutput {
   /** the gaps between panes, where the shell draws the draggable dividers */
   dividers: DividerRect[]
   overlay: Rect | null
-  preview: PreviewRects | null
 }
 
 export const clampSidebar = (w: number): number => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
@@ -136,19 +125,6 @@ export function ratiosForDrag(content: Rect, n: number, split: SplitLayout, inde
   return normalizeRatios(n, next)
 }
 
-/** the preview card: a page view at 80 % of the content area with a header strip above it, centred */
-export function previewRects(content: Rect): PreviewRects {
-  const pw = Math.round(content.width * PREVIEW_SCALE)
-  const ph = Math.round(Math.min(content.height * PREVIEW_SCALE, content.height - PREVIEW_HEADER - 16))
-  const ch = ph + PREVIEW_HEADER
-  const x = content.x + Math.round((content.width - pw) / 2)
-  const y = content.y + Math.round((content.height - ch) / 2)
-  return {
-    card: { x, y, width: pw, height: ch },
-    page: { x, y: y + PREVIEW_HEADER, width: pw, height: Math.max(0, ph) }
-  }
-}
-
 export function computeLayout(input: LayoutInput): LayoutOutput {
   const width = Math.max(0, Math.round(input.width))
   const height = Math.max(0, Math.round(input.height))
@@ -164,14 +140,9 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
   const panes = input.panes > 0 ? splitRect(content, input.panes, input.split) : []
   const dividers = panes.length > 1 ? dividerRects(panes, input.split?.layout ?? 'horizontal') : []
   let overlay: Rect | null
-  let preview: PreviewRects | null = null
   switch (input.overlay) {
     case 'full':
       overlay = shell
-      break
-    case 'preview':
-      overlay = shell
-      preview = previewRects(content)
       break
     case 'content':
       overlay = content
@@ -199,5 +170,5 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
     default:
       overlay = null
   }
-  return { shell, content, panes, dividers, overlay, preview }
+  return { shell, content, panes, dividers, overlay }
 }

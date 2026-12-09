@@ -34,6 +34,9 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
   if (version < 1) {
     // version 0 had no schema field; nothing else to convert yet
   }
+  // the Mini Window is gone: its setting and the "always open this site in a mini window" link rules are dropped
+  delete (out.settings as unknown as Record<string, unknown>).openExternalLinksInMiniWindow
+  if (Array.isArray(out.settings.linkRules)) out.settings.linkRules = out.settings.linkRules.filter((r) => r && !(r as { mini?: unknown }).mini)
   // spaces carried an emoji before 0.2.3; they now carry a Lucide icon name
   for (const sp of out.spaces) if (sp && typeof sp === 'object') migrateSpaceIcon(sp as unknown as Record<string, unknown>)
   if (!out.spaces.length) {

@@ -41,8 +41,7 @@ export function ShortcutsPane({ vs }: { vs: ViewState }): ReactNode {
     return list.filter((b) => b.title.toLowerCase().includes(q) || acceleratorLabel(b.accelerator).toLowerCase().includes(q) || b.command.includes(q))
   }, [list, query])
   const groups: { title: string; note?: string; rows: ShortcutEntry[] }[] = [
-    { title: 'Everywhere', rows: filtered.filter((b) => !b.scope) },
-    { title: 'Mini Window', note: 'These apply inside the small single-tab window. Cmd+L there edits its address field; in the main window Cmd+L opens the Command Bar.', rows: filtered.filter((b) => b.scope === 'mini') }
+    { title: 'Everywhere', rows: filtered }
   ]
   const changed = list.filter((b) => b.overridden).length
 

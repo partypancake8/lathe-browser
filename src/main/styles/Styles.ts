@@ -1,5 +1,5 @@
 // Styles: per-site colors, fonts, text size, hidden elements and custom CSS / JS, applied live to every
-// web page (tabs, Preview, Mini Windows). CSS goes in with webContents.insertCSS and the returned keys are
+// web page (tabs and split panes). CSS goes in with webContents.insertCSS and the returned keys are
 // kept, so turning a style off or editing it updates the page at once without a reload. Style JavaScript cannot be
 // taken back, so when a style whose JS ran is turned off, deleted or edited, the page reloads to reset its state.
 import type { WebContents } from 'electron'

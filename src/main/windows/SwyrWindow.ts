@@ -10,7 +10,6 @@ import { createOverlayView } from '../views/OverlayView'
 import { TabViews } from '../views/TabViews'
 import { offscreenWindowOptions, showOffscreen, shownTestWindows } from '../test/Offscreen'
 import type { Core } from './WindowManager'
-import { PreviewController } from '../views/PreviewView'
 import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
@@ -32,11 +31,9 @@ export class SwyrWindow {
   readonly overlay: WebContentsView
   readonly tabs: TabViews
   // round 2a
-  readonly preview: PreviewController
   readonly media: MediaTracker
   private paneRects: WindowRuntime['paneRects'] = []
   private dividers: WindowRuntime['dividers'] = []
-  private previewBounds: WindowRuntime['previewBounds'] = null
   activeSpaceId: string
   activeItemId: string | null = null
   overlayState: OverlayState | null = null
@@ -87,7 +84,6 @@ export class SwyrWindow {
     this.shell = createShellView(bg)
     this.overlay = createOverlayView()
     this.media = new MediaTracker(this)
-    this.preview = new PreviewController(this)
     this.tabs = new TabViews(this)
     this.win.contentView.addChildView(this.shell)
 
@@ -130,7 +126,6 @@ export class SwyrWindow {
       forgetDialogs(this)
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
       try {
-        this.preview.dispose()
         this.tabs.releaseAll()
         for (const v of [this.shell, this.overlay]) if (!v.webContents.isDestroyed()) v.webContents.close()
       } catch (err) {
@@ -257,7 +252,6 @@ export class SwyrWindow {
     if (o.kind === 'find') return o.replace ? 'findReplace' : 'find'
     if (o.kind === 'sidebar') return 'sidebar'
     if (o.kind === 'toast') return o.popup ? 'toastAction' : 'toast'
-    if (o.kind === 'preview') return this.preview.isOpen() ? 'preview' : 'full'
     if (o.kind === 'splitDrop') return 'content'
     return 'full'
   }
@@ -281,7 +275,6 @@ export class SwyrWindow {
     this.tabs.show(active, L.panes)
     this.paneRects = L.panes
     this.dividers = L.dividers.map((d) => ({ ...d, layout: split?.layout ?? 'horizontal' }))
-    this.previewBounds = L.preview
     const content = this.win.contentView
     if (L.overlay) {
       // adding an existing child moves it to the top of the z-order
@@ -292,8 +285,6 @@ export class SwyrWindow {
       content.removeChildView(this.overlay)
       this.overlayAttached = false
     }
-    if (L.preview && this.preview.isOpen()) this.preview.attach(L.preview.page)
-    else this.preview.detach()
     this.win.setWindowButtonVisibility(visible || this.overlayState?.kind === 'sidebar' || this.fullscreen)
   }
 
@@ -314,8 +305,6 @@ export class SwyrWindow {
       clearTimeout(this.toastTimer)
       this.toastTimer = null
     }
-    // another overlay replaces an open preview
-    if (state.kind !== 'preview' && state.kind !== 'toast' && this.preview.isOpen()) this.preview.dispose()
     this.overlayState = { ...state, seq: ++this.overlaySeq } as OverlayState
     this.layout()
     if (focus) this.overlay.webContents.focus()
@@ -325,7 +314,6 @@ export class SwyrWindow {
   closeOverlay(refocus = true): void {
     if (!this.overlayState) return
     if (this.overlayState.kind === 'find') this.activeContents()?.stopFindInPage('clearSelection')
-    if (this.overlayState.kind === 'preview') this.preview.dispose()
     const closed = this.overlayState
     this.overlayState = null
     this.layout()
@@ -372,8 +360,6 @@ export class SwyrWindow {
       focusedPane: this.focusedPane(),
       paneRects: this.paneRects,
       dividers: this.dividers,
-      preview: this.preview.isOpen() && this.preview.state ? { ...this.preview.state } : null,
-      previewBounds: this.preview.isOpen() ? this.previewBounds : null,
       media: this.media.runtime(),
       // round 3c
       incognito: this.incognito,
@@ -427,7 +413,6 @@ export class SwyrWindow {
   ownsContents(wc: WebContents): 'shell' | 'overlay' | 'tab' | null {
     if (wc === this.shell.webContents) return 'shell'
     if (wc === this.overlay.webContents) return 'overlay'
-    if (this.preview.view && wc === this.preview.view.webContents) return null
     return this.tabs.idOf(wc) ? 'tab' : null
   }
 }

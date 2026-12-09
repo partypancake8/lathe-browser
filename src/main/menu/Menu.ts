@@ -57,7 +57,6 @@ export class AppMenu {
   dockMenu(): Menu {
     return Menu.buildFromTemplate([
       { label: 'New Window', click: () => this.run('window.new') },
-      { label: 'New Mini Window', click: () => this.run('mini.new') },
       { label: 'New Private Window', click: () => this.run('window.newIncognito') }
     ])
   }
@@ -95,7 +94,6 @@ export class AppMenu {
         submenu: [
           this.cmd('New Tab', 'tab.new'),
           this.cmd('New Window', 'window.new'),
-          this.cmd('New Mini Window', 'mini.new'),
           this.cmd('New Private Window', 'window.newIncognito'),
           this.cmd('New Blank Window', 'window.newBlank'),
           sep,
@@ -257,7 +255,6 @@ export class AppMenu {
           { role: 'zoom' },
           sep,
           this.cmd('New Window', 'window.new'),
-          this.cmd('New Mini Window', 'mini.new'),
           this.cmd('New Private Window', 'window.newIncognito'),
           sep,
           { role: 'front' }

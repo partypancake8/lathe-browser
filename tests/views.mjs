@@ -1,4 +1,4 @@
-// Headless flows for Split View, Preview, Mini Window and media (round 2a). Captures land in SWYR_TEST_OUT.
+// Headless flows for Split View, pinned tab navigation and media (round 2a). Captures land in SWYR_TEST_OUT.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -109,70 +109,23 @@ try {
   s = await t.waitFor((s) => !split(s) && !s.items.some((i) => i.parentId === sp.id), 'split archived')
   s = await t.waitFor((s) => sp.panes.itemIds.every((id) => !s.windows[0].loaded.includes(id)), 'pane views released')
 
-  step('a cross-site link in a pinned tab opens Preview; Escape closes it')
+  step('a cross-site link in a pinned tab navigates the pinned tab itself; its window.open opens a tab')
   await t.dispatch('tab.new', { url: 'https://example.com/pinned' })
   s = await t.waitFor((s) => s.items.some((i) => /example\.com\/pinned/.test(i.url) && /Example/.test(i.title)), 'pinned page')
   const pin = s.items.find((i) => /example\.com\/pinned/.test(i.url))
   await t.dispatch('tab.pin', { id: pin.id })
   await tabJs('https://example.com/pinned', `location.href = 'https://example.org/from-pinned'; 1`)
-  s = await t.waitFor((s) => s.windows[0].preview?.url.includes('example.org/from-pinned'), 'preview from link')
-  assert.equal(s.windows[0].preview.fromItemId, pin.id)
-  assert.match(s.items.find((i) => i.id === pin.id).url, /example\.com\/pinned/, 'pinned tab stays on its page')
-  await key('swyr://overlay', 'Escape', [])
-  s = await t.waitFor((s) => !s.windows[0].preview && !s.windows[0].overlay, 'escape closed preview')
+  s = await t.waitFor((s) => /example\.org\/from-pinned/.test(s.items.find((i) => i.id === pin.id)?.url ?? ''), 'the pinned tab followed the link')
+  assert.equal(s.windows[0].overlay, null, 'no overlay')
+  assert.equal(s.windows.length, 1, 'no other window')
   // a click in the page first: swyr's popup blocker lets a page open a window only right after a person acts in it
   await t.app.evaluate(({ webContents }, u) => {
     const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(u))
     for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 5, y: 5, button: 'left', clickCount: 1 })
-  }, 'https://example.com/pinned')
-  await tabJs('https://example.com/pinned', `window.open('https://example.net/popup'); 1`)
-  s = await t.waitFor((s) => s.windows[0].preview?.url.includes('example.net/popup'), 'preview from window.open')
-  await t.dispatch('commandbar.open', { mode: 'new' })
-  s = await t.state()
-  assert.equal(s.windows[0].preview, null, 'another overlay replaces the preview')
-  await t.dispatch('commandbar.close')
-
-  step('preview expand keeps the live page as a Today tab')
-  await t.dispatch('preview.open', { url: 'https://example.org/keep', fromItemId: pin.id })
-  await t.waitFor((s) => s.windows[0].preview?.title === 'Example Domain', 'preview loaded')
-  const n = (await t.state()).items.length
-  const newId = await t.dispatch('preview.expand')
-  s = await t.state()
-  assert.equal(s.items.length, n + 1)
-  assert.equal(s.windows[0].activeItemId, newId)
-  assert.ok(s.windows[0].loaded.includes(newId))
-  assert.equal(s.windows[0].tabs[newId].loading, false, 'adopted view, not reloaded')
-
-  step('mini window: create, capture, chrome IPC, open in a chosen space')
-  await t.dispatch('space.new', { name: 'Work' })
-  s = await t.state()
-  const work = s.spaces.find((x) => x.name === 'Work')
-  await t.dispatch('space.switch', { index: 0 })
-  const miniId = await t.dispatch('mini.new', { url: 'https://example.com/mini' })
-  s = await t.waitFor((s) => s.windows.find((w) => w.kind === 'mini')?.url.includes('example.com/mini'), 'mini loaded')
-  const mini = s.windows.find((w) => w.kind === 'mini')
-  assert.equal(mini.id, miniId)
-  assert.equal(mini.bounds.width, 560)
-  assert.equal(mini.bounds.height, 720)
-  assert.equal(s.windows[0].kind, 'main')
-  await sleep(1200)
-  assert.ok(await t.app.evaluate((_e, f) => globalThis.__swyr.captureMini(f), frame('v03-mini')))
-  // the chrome's own channel only runs mini.* commands
-  const denied = await t.app.evaluate(async ({ BrowserWindow }, id) => {
-    const wc = BrowserWindow.fromId(id).webContents
-    return wc.executeJavaScript(`window.swyrMini.invoke('tab.new', {}).then(() => 'ran', () => 'denied')`)
-  }, miniId)
-  assert.equal(denied, 'denied')
-  await key('https://example.com/mini', 'O', ['meta'])
-  s = await t.waitFor((s) => !s.windows.some((w) => w.kind === 'mini'), 'cmd+o moved the mini page')
-  const moved = s.items.find((i) => /example\.com\/mini/.test(i.url))
-  assert.equal(moved.section, 'today')
-  assert.equal(s.windows[0].activeItemId, moved.id)
-  await t.dispatch('mini.new', { url: 'https://example.org/second' })
-  await t.waitFor((s) => s.windows.some((w) => w.kind === 'mini'), 'second mini')
-  await t.dispatch('mini.openInMain', { spaceId: work.id })
-  s = await t.waitFor((s) => s.items.some((i) => /example\.org\/second/.test(i.url) && i.spaceId === work.id), 'moved into Work')
-  assert.equal(s.windows[0].activeSpaceId, work.id)
+  }, 'https://example.org/from-pinned')
+  await tabJs('https://example.org/from-pinned', `window.open('https://example.net/popup'); 1`)
+  s = await t.waitFor((s) => s.items.some((i) => /example\.net\/popup/.test(i.url) && i.section === 'today'), 'a tab from window.open')
+  assert.equal(s.windows[0].overlay, null, 'no overlay')
 
   step('media: playing tab shows in the sidebar from another tab; toggle pauses it')
   await t.dispatch('tab.new', { url: 'https://example.com/media' })
@@ -197,7 +150,7 @@ try {
   s = await t.waitFor((s) => s.windows[0].media?.playing, 'media runtime')
   const mediaId = s.windows[0].media.itemId
   await t.dispatch('settings.set', { pipAuto: true })
-  await t.dispatch('tab.activate', { id: s.items.find((i) => /example\.org\/second/.test(i.url)).id })
+  await t.dispatch('tab.activate', { id: s.items.find((i) => /example\.net\/popup/.test(i.url)).id })
   s = await t.state()
   assert.notEqual(s.windows[0].activeItemId, mediaId)
   assert.ok(s.windows[0].loaded.includes(mediaId), 'playing tab stays loaded')

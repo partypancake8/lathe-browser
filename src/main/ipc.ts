@@ -69,10 +69,10 @@ export function registerIpc(core: Core): void {
     const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
     return clone(await core.commands.run(command, p, sender.w))
   })
-  // page preload: mouse back/forward buttons, from tab and mini window pages only; the sender navigates its own
+  // page preload: mouse back/forward buttons, from tab pages only; the sender navigates its own
   // history, so a split pane goes back in that pane. Only right after a real click in that page (its mouse-down
   // reaches main as input): a page cannot fake the button to start navigations of its own from main
-  on('swyr:mouseNav', ['webPage', 'internalPage', 'miniPage'], (sender, dir) => {
+  on('swyr:mouseNav', ['webPage', 'internalPage'], (sender, dir) => {
     if (dir !== 'back' && dir !== 'forward') return
     if (Date.now() - inputAt(sender.wc) > MOUSE_NAV_MS) return
     const h = sender.wc.navigationHistory

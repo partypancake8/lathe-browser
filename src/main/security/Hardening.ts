@@ -57,11 +57,11 @@ function hardenContents(wc: WebContents): void {
     const s = schemeOf(e.url)
     if ((s === 'swyr' || s === 'file') && !isInternal(wc.getURL())) e.preventDefault()
   })
-  // the default for webContents that set no handler of their own (tabs, Preview and Mini Windows set theirs):
+  // the default for webContents that set no handler of their own (tabs set theirs):
   // only web pages may open, and the new window gets the secure preferences
   wc.setWindowOpenHandler(({ url }) => {
     // swyr's own UI views never open windows (a popup would inherit their preload)
-    if (/^swyr:\/\/(shell|overlay|mini)\//.test(wc.getURL()) || !webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
+    if (/^swyr:\/\/(shell|overlay)\//.test(wc.getURL()) || !webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
     return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: securePrefs() } }
   })
 }
