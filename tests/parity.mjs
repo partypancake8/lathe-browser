@@ -29,6 +29,10 @@ const pages = {
   '/download': `<!doctype html><title>Download</title><a id="dl" href="/file.txt">get the file</a>`,
   '/styled': `<!doctype html><title>Styled</title><h1 id="zap" style="margin:40px;padding:20px;font-size:40px">Zap me</h1><p id="box">box</p><p>body text</p>`,
   '/media': `<!doctype html><title>Media</title><h1>Media</h1>`,
+  '/ime': `<!doctype html><title>Ime</title><input id="f"><script>const f = document.getElementById('f'); window.__ime = []
+for (const n of ['compositionstart', 'compositionupdate', 'compositionend']) f.addEventListener(n, (e) => window.__ime.push(n + ':' + e.data))
+f.focus()</script>`,
+  '/hr': `<!doctype html><title>Hard reload</title><h1>hr</h1>`,
   '/upload': `<!doctype html><title>Upload</title><input id="f" type="file"><pre id="out"></pre>
 <script>document.getElementById('f').addEventListener('change', async (e) => { const f = e.target.files[0]; document.getElementById('out').textContent = f.name + ':' + (await f.text()) })</script>`,
   '/drop': `<!doctype html><title>Drop</title><div id="zone" style="position:fixed;inset:0">drop here</div><pre id="out"></pre>
@@ -42,8 +46,10 @@ const PDF = Buffer.from(
   '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj ' +
     '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'
 )
+const hrLog = []
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
+  if (u.pathname === '/hr') hrLog.push(req.headers['cache-control'] ?? null)
   if (u.pathname === '/doc.pdf') {
     res.writeHead(200, { 'content-type': 'application/pdf' })
     return res.end(PDF)
@@ -1477,6 +1483,94 @@ try {
     const edit = menu.find((m) => m[0] === 'Edit')[1]
     for (const l of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Paste and Match Style', 'Delete', 'Select All']) assert.ok(edit.includes(l), 'Edit has ' + l)
     assert.ok(menu[0][1].includes('Services'), 'the app menu has Services')
+  })
+
+
+  await row('NET-07', async () => {
+    // the network goes away (emulated offline): the page shows the offline error page with Retry, and Retry loads it once back online
+    const target = A('/p/OfflineProbe')
+    await open(A('/p/OfflineBase'))
+    const conditions = (offline) => ({ offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+    await ev(async ({ webContents }, [from, c]) => {
+      const wc = webContents.getAllWebContents().find((w) => w.getURL() === from)
+      wc.debugger.attach('1.3')
+      await wc.debugger.sendCommand('Network.enable')
+      await wc.debugger.sendCommand('Network.emulateNetworkConditions', c)
+    }, [A('/p/OfflineBase'), conditions(true)])
+    try {
+      assert.equal(await tabEval('navigator.onLine'), false, 'the page sees navigator.onLine false')
+      await ev(({ webContents }, [from, to]) => {
+        webContents.getAllWebContents().find((w) => w.getURL() === from).loadURL(to).catch(() => undefined)
+      }, [A('/p/OfflineBase'), target])
+      let text = ''
+      for (let i = 0; i < 40 && !/You're offline/.test(text); i++) {
+        await sleep(250)
+        text = await tabEval(`document.body.innerText`).catch(() => '')
+      }
+      assert.match(text, /You're offline/, 'offline error page: ' + text.slice(0, 120))
+      assert.equal(await tabEval(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('Retry'))`), true, 'a Retry button')
+    } finally {
+      await ev(async ({ webContents }) => {
+        for (const wc of webContents.getAllWebContents()) {
+          if (wc.isDestroyed() || !wc.debugger.isAttached()) continue
+          try {
+            await wc.debugger.sendCommand('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+          } catch {
+            /* gone */
+          }
+          wc.debugger.detach()
+        }
+      })
+    }
+    await tabEval(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('Retry')).click()`)
+    await t.waitFor((s) => active(s)?.title === 'OfflineProbe', 'Retry loaded the page once online')
+  })
+
+  await row('TXT-01', async () => {
+    // Japanese-style composition (CDP IME events) reaches a page field as composition events and ends as text
+    await open(A('/ime'))
+    await ev(async ({ webContents }, u) => {
+      const wc = webContents.getAllWebContents().find((w) => w.getURL() === u)
+      wc.debugger.attach('1.3')
+      try {
+        await wc.debugger.sendCommand('Input.imeSetComposition', { text: 'にほん', selectionStart: 3, selectionEnd: 3 })
+        await wc.debugger.sendCommand('Input.insertText', { text: '日本' })
+      } finally {
+        wc.debugger.detach()
+      }
+    }, A('/ime'))
+    await sleep(300)
+    const r = await tabEval(`({ events: window.__ime, value: document.getElementById('f').value })`)
+    assert.equal(r.events[0], 'compositionstart:', JSON.stringify(r))
+    assert.ok(r.events.some((e) => e === 'compositionupdate:にほん'), JSON.stringify(r))
+    assert.equal(r.events[r.events.length - 1], 'compositionend:日本', JSON.stringify(r))
+    assert.equal(r.value, '日本')
+  })
+
+  await row('GFX-01', async () => {
+    await open(A('/p/Graphics'))
+    const g = await tabEval(`(async () => {
+      const ctx = (n) => { const g = document.createElement('canvas').getContext(n); return g ? g.getParameter(g.VERSION) : null }
+      const a = navigator.gpu ? await navigator.gpu.requestAdapter() : null
+      return { webgl: ctx('webgl'), webgl2: ctx('webgl2'), webgpu: Boolean(a) }
+    })()`)
+    assert.match(g.webgl, /WebGL 1/, 'WebGL: ' + JSON.stringify(g))
+    assert.match(g.webgl2, /WebGL 2/, 'WebGL 2: ' + JSON.stringify(g))
+    assert.equal(g.webgpu, true, 'a WebGPU adapter: ' + JSON.stringify(g))
+  })
+
+  await row('STOR-02', async () => {
+    // a plain reload may revalidate (max-age=0); Force Reload sends no-cache so nothing comes from the cache
+    await open(A('/hr'))
+    const n0 = hrLog.length
+    await t.dispatch('tab.reload', {})
+    await sleep(1000)
+    await t.dispatch('tab.hardReload', {})
+    await sleep(1000)
+    const seen = hrLog.slice(n0)
+    assert.ok(seen.length >= 2, 'two reload requests: ' + JSON.stringify(seen))
+    assert.notEqual(seen[0], 'no-cache', 'a plain reload does not force no-cache')
+    assert.equal(seen[seen.length - 1], 'no-cache', 'Force Reload sends Cache-Control: no-cache')
   })
 
   await t.dispatch('debug.titles').catch(() => null)

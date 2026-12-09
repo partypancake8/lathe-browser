@@ -20,17 +20,31 @@ const pdf = Buffer.from(
 )
 const pages = {
   '/blank': '<!doctype html><title>Blank</title><h1>blank</h1>',
+  '/ime': `<!doctype html><title>Ime</title><input id="f"><pre id="log"></pre>
+<script>const f = document.getElementById('f'); window.__ime = []
+for (const n of ['compositionstart', 'compositionupdate', 'compositionend']) f.addEventListener(n, (e) => window.__ime.push(n + ':' + e.data))
+f.focus()</script>`,
   '/upload': `<!doctype html><title>Upload</title><input id="f" type="file"><pre id="out"></pre>
 <script>document.getElementById('f').addEventListener('change', async (e) => { const f = e.target.files[0]; document.getElementById('out').textContent = f.name + ':' + (await f.text()) })</script>`,
   '/drop': `<!doctype html><title>Drop</title><div id="zone" style="position:fixed;inset:0">drop here</div><pre id="out"></pre>
 <script>const z = document.getElementById('zone'); z.addEventListener('dragover', (e) => e.preventDefault());
 z.addEventListener('drop', async (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; document.getElementById('out').textContent = f ? f.name + ':' + (await f.text()) : 'no file' })</script>`
 }
+const hrLog = []
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
   if (u.pathname === '/doc.pdf') {
     res.writeHead(200, { 'content-type': 'application/pdf' })
     return res.end(pdf)
+  }
+  if (u.pathname === '/echo' || u.pathname === '/hr') {
+    if (u.pathname === '/hr') hrLog.push(req.headers)
+    res.writeHead(200, { 'content-type': u.pathname === '/hr' ? 'text/html' : 'application/json' })
+    return res.end(u.pathname === '/hr' ? '<!doctype html><title>Hard reload</title><h1>hr</h1>' : JSON.stringify(req.headers))
+  }
+  if (u.pathname === '/proxy.pac') {
+    res.writeHead(200, { 'content-type': 'application/x-ns-proxy-autoconfig' })
+    return res.end('function FindProxyForURL(url, host) { return host === "pac-probe.invalid" ? "PROXY 127.0.0.1:9" : "DIRECT" }')
   }
   const body = pages[u.pathname]
   res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' })
@@ -205,6 +219,91 @@ try {
   const r2 = await t.dispatch('import.arc', { path: sample })
   const c2 = count(await t.state())
   note('arc-import-twice', { c0, r1, c1, r2, c2 })
+
+
+  // ----- round 2: network, search, text input, privacy, graphics, battery, storage, system state (read only)
+  await open(A('/blank'))
+  note('net-state', await tabEval(`({ onLine: navigator.onLine, connection: typeof navigator.connection, dnt: navigator.doNotTrack, gpc: navigator.globalPrivacyControl ?? 'n/a' })`))
+  note('net-main', await ev(({ net }) => ({ isOnline: net.isOnline() })))
+  note('privacy-headers', await tabEval(`fetch('/echo').then((r) => r.json()).then((h) => ({ 'sec-gpc': h['sec-gpc'] ?? null, dnt: h['dnt'] ?? null }))`))
+  note(
+    'graphics',
+    await tabEval(`(async () => {
+      const gl = (n) => { try { const c = document.createElement('canvas'); const g = c.getContext(n); return g ? (g.getParameter(g.VERSION) || 'ok') : 'none' } catch (e) { return 'error ' + e.name } }
+      let gpu = 'none'
+      try { if (navigator.gpu) { const a = await navigator.gpu.requestAdapter(); gpu = a ? 'adapter' : 'no adapter' } } catch (e) { gpu = 'error ' + e.name }
+      return { webgl: gl('webgl'), webgl2: gl('webgl2'), webgpu: gpu, hdr: matchMedia('(dynamic-range: high)').matches, gamut: matchMedia('(color-gamut: p3)').matches, offscreen: typeof OffscreenCanvas }
+    })()`)
+  )
+  note('gpu-status', await ev(({ app }) => app.getGPUFeatureStatus()))
+  note('process-types', await ev(({ app }) => app.getAppMetrics().map((m) => m.type).sort()))
+  note('minimum-font', await ev(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().includes('/blank')).map((w) => w.getLastWebPreferences()?.minimumFontSize ?? 'unset')))
+  note('login-item', await ev(({ app }) => { const l = app.getLoginItemSettings(); return { openAtLogin: l.openAtLogin, status: l.status } }))
+  note('default-client', await ev(({ app }) => ({ http: app.isDefaultProtocolClient('http'), https: app.isDefaultProtocolClient('https'), mailto: app.isDefaultProtocolClient('mailto') })))
+  note('displays', await ev(({ screen }) => screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds, scale: d.scaleFactor }))))
+  note(
+    'proxy',
+    await ev(async ({ session }, pac) => {
+      const sys = await session.defaultSession.resolveProxy('http://pac-probe.invalid/')
+      const ses = session.fromPartition('probe-proxy-' + Date.now())
+      await ses.setProxy({ pacScript: pac })
+      return { defaultSession: sys, pacSession: await ses.resolveProxy('http://pac-probe.invalid/'), pacOther: await ses.resolveProxy('http://other.invalid/') }
+    }, A('/proxy.pac'))
+  )
+  note('dns', await ev(({ app }) => (typeof app.configureHostResolver === 'function' ? 'app.configureHostResolver exists' : 'no app.configureHostResolver')))
+  note('storage', await tabEval(`navigator.storage.estimate().then((e) => ({ quotaMB: Math.round(e.quota / 1e6), usageKB: Math.round(e.usage / 1e3) }))`))
+  // hard reload bypasses the cache: the request after tab.hardReload carries no-cache, a plain reload does not
+  const hrId = await open(A('/hr'))
+  const hr0 = hrLog.length
+  await t.dispatch('tab.reload', {})
+  await sleep(1200)
+  const plain = hrLog.slice(hr0).map((h) => h['cache-control'] ?? null)
+  const hr1 = hrLog.length
+  await t.dispatch('tab.hardReload', {})
+  await sleep(1200)
+  note('hard-reload', { plainReloadCacheControl: plain, hardReloadCacheControl: hrLog.slice(hr1).map((h) => h['cache-control'] ?? null) })
+  // Duplicate Tab, and the same address opened twice
+  const n0 = (await t.state()).items.length
+  await t.dispatch('tab.duplicate', { id: hrId })
+  await sleep(600)
+  const n1 = (await t.state()).items.length
+  await open(A('/hr'))
+  note('duplicate-tab', { before: n0, afterDuplicate: n1, afterSameAddressAgain: (await t.state()).items.length })
+  // search engine setting: a custom template is kept
+  await t.dispatch('settings.set', { searchEngine: A('/search?q=%s') })
+  note('search-engine-custom', (await t.state()).settings.searchEngine)
+  // composition events (Japanese, Chinese, Korean input) reach a page field
+  await open(A('/ime'))
+  note('ime-cdp', await cdp(A('/ime'), [['Input.imeSetComposition', { text: 'にほん', selectionStart: 3, selectionEnd: 3 }], ['Input.insertText', { text: '日本' }]]))
+  await sleep(300)
+  note('ime-page', await tabEval(`({ events: window.__ime, value: document.getElementById('f').value })`))
+  // offline: the error page, then back online and Retry
+  await open(A('/blank'))
+  await ev(async ({ webContents }, u) => {
+    const wc = webContents.getAllWebContents().find((w) => w.getURL() === u)
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+    await wc.debugger.sendCommand('Network.enable')
+    await wc.debugger.sendCommand('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+  }, A('/blank'))
+  note('offline-onLine', await tabEval('navigator.onLine'))
+  await ev(({ webContents }, [from, to]) => {
+    const wc = webContents.getAllWebContents().find((w) => w.getURL() === from)
+    wc.loadURL(to).catch(() => undefined)
+  }, [A('/blank'), A('/blank?offline=1')])
+  await sleep(2500)
+  note('offline-page', await tabEval(`({ title: document.title, text: document.body.innerText.slice(0, 160), retry: [...document.querySelectorAll('button')].some((b) => b.innerText.includes('Retry')) })`).catch((e) => 'eval error ' + e.message))
+  await ev(async ({ webContents }) => {
+    for (const wc of webContents.getAllWebContents()) {
+      if (wc.debugger.isAttached()) {
+        try { await wc.debugger.sendCommand('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }) } catch { /* gone */ }
+        wc.debugger.detach()
+      }
+    }
+  })
+  await tabEval(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('Retry'))?.click()`).catch(() => undefined)
+  await sleep(2500)
+  const after = active(await t.state())
+  note('offline-retry', { url: after?.url, title: after?.title })
 
   // ----- the menus
   note('app-menu', await ev(({ Menu }) => Menu.getApplicationMenu().items.map((m) => [m.label, m.submenu?.items.filter((x) => x.type !== 'separator').map((x) => x.label || x.role) ?? []])))

@@ -2286,5 +2286,434 @@
   "priority": "P2",
   "status": "out of scope",
   "evidence": "ruled out by the owner; passwords live in the password manager extension (SIGN-10)"
+ },
+ {
+  "id": "NET-01",
+  "area": "Network",
+  "requirement": "The macOS system proxy (HTTP, HTTPS, SOCKS) and a PAC script are followed, and a change takes effect without relaunching.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "src never calls session.setProxy, so Chromium's own system-proxy mode applies; probe: a PAC set on a throwaway session resolved the matching host to PROXY and every other host to DIRECT (session.resolveProxy), and the default session resolved DIRECT with no system proxy; not proven against the real macOS proxy setting, which a hidden run must not change",
+  "route": "nothing to build while src keeps the default; to prove it, one hand check with a PAC address in System Settings > Network > Proxies and session.resolveProxy on the default session"
+ },
+ {
+  "id": "NET-02",
+  "area": "Network",
+  "requirement": "Connecting or disconnecting a VPN, or switching Wi-Fi, does not break open tabs: new loads use the new route and a load cut by the change shows a page with Retry; the system DNS servers in force after the change are used.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "Chromium's network service watches interface changes and swyr maps ERR_NETWORK_CHANGED (-21) to a \"Your network changed\" error page with Retry (src/renderer/pages/error/messages.ts); src overrides no resolver, so the system DNS servers apply; not proven: a VPN or a DNS change cannot be made in a hidden run",
+  "route": "Chromium covers it; prove it by hand with a VPN client and a DNS server switch, and with NET-07 for the error page"
+ },
+ {
+  "id": "NET-03",
+  "area": "Network",
+  "requirement": "Secure DNS (DNS over HTTPS) can be turned on in Settings with a chosen provider.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "no DNS setting and no call to app.configureHostResolver in src; Electron 45 has the API (probe: app.configureHostResolver exists), so swyr runs on Chromium's default resolver mode",
+  "route": "app.configureHostResolver({ secureDnsMode: 'secure' or 'automatic', secureDnsServers: ['https://<provider>/dns-query'] }) from a Settings row, called after ready and again on change"
+ },
+ {
+  "id": "NET-04",
+  "area": "Network",
+  "requirement": "On public Wi-Fi with a sign-in page, swyr notices the captive portal and offers \"Sign in to network\".",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "no probe request and no captive portal code in src; Electron ships no captive portal detector (Chrome's lives in its own browser layer); macOS's own sign-in window for Wi-Fi portals handles the common case when the Mac joins the network, but not a portal met later in a browser",
+  "route": "on a network change (net online events, powerMonitor resume) fetch a plain-http probe such as http://captive.apple.com/hotspot-detect.html with net.fetch and redirect manual; a redirect or a body other than \"Success\" means a portal, so show a toolbar notice that opens the portal address in a tab"
+ },
+ {
+  "id": "NET-05",
+  "area": "Network",
+  "requirement": "A portal's plain http:// sign-in page opens even when HTTPS-first is on.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "http:// loads normally today (every local page in the parity suite is plain http) and swyr has no HTTPS-first yet (SEC-06 is missing), so the portal case cannot fail now; once SEC-06 exists this combination needs its own check",
+  "route": "when building SEC-06, skip the upgrade for the portal probe host and for any host whose https attempt fails or redirects, and fall back to http with the warning SEC-06 already needs"
+ },
+ {
+  "id": "NET-06",
+  "area": "Network",
+  "requirement": "After the Mac sleeps and wakes, or the network changes, open tabs, downloads, WebSockets and calls recover on their own.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "Chromium re-opens sockets for new requests after sleep; swyr listens to powerMonitor resume only for auto-archive (AutoArchive.ts) and has no recovery code of its own; an interrupted download has no retry (FILE-03); not proven: sleep and wake cannot be run headless",
+  "route": "Chromium covers tabs and sockets; add powerMonitor resume and net online handlers that reload tabs sitting on an error page and retry interrupted downloads (FILE-03's route)"
+ },
+ {
+  "id": "NET-07",
+  "area": "Network",
+  "requirement": "With no network a page load shows an offline error page with Retry, Retry loads the page once the network is back, and navigator.onLine follows.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "parity emulates offline through the debugger: navigator.onLine is false, the load shows \"You're offline\" with a Retry button, and clicking Retry after going online loads the page; PAGE-29 covers a refused connection, this covers ERR_INTERNET_DISCONNECTED",
+  "check": "parity:NET-07"
+ },
+ {
+  "id": "SRCH-01",
+  "area": "Search and address",
+  "requirement": "The search engine chosen in Settings (Google, DuckDuckGo, Bing, Kagi) is the one the command bar and the address field use for typed searches.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "resolveWithSettings builds the search address from settings.searchEngine for the command bar and the current-tab address field (CommandBar.tsx); the unit check resolves a query with DuckDuckGo chosen; site search keywords still win (parity 45)",
+  "check": "tests/unit.mjs: resolveWithSettings('cats', s).url, 'https://duckduckgo.com/?q=cats'"
+ },
+ {
+  "id": "SRCH-02",
+  "area": "Search and address",
+  "requirement": "A custom search engine (any address with %s) can be typed into Settings.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "settings.set keeps any template with %s (probe) and the command bar uses it, but Settings offers only the four engines and a \"Custom\" entry that appears when the stored value is none of them (settings/main.tsx); there is no field to type one",
+  "route": "a text field under the engine menu that checks for %s and writes settings.searchEngine"
+ },
+ {
+  "id": "SRCH-03",
+  "area": "Search and address",
+  "requirement": "Suggestions appear as you type in the command bar and address field for the chosen engine.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "main fetches the engine's suggest endpoint without cookies (Suggest.ts): Google, DuckDuckGo and Bing are mapped, Kagi and custom engines give none, private windows get none; the endpoint mapping is a unit check, the network fetch itself is not exercised by a test",
+  "check": "tests/unit.mjs: suggestEndpoint('https://duckduckgo.com/?q=%s')",
+  "route": "a suggest-address field for custom engines and a Kagi mapping from its documented suggestion address; a fetch test against a local stand-in through SWYR_SUGGEST_URL"
+ },
+ {
+  "id": "UPD-01",
+  "area": "Updates",
+  "requirement": "Settings shows the current version, when swyr last checked, and a Check for updates button that reports the result; the app menu has the same check.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "the Updates section shows \"swyr <version>\", the last check time and the button (settings/main.tsx) and the app menu item asks and reports (Updater.ts); tests/updater.mjs proves update.check reaches the feed and stamps checkedAt, but the rendered Settings text is read by a test only for a local build (UPD-03)",
+  "check": "tests/updater.mjs: checkedAt set",
+  "route": "read the [data-setting=\"updates\"] row in tests/updater.mjs the way qa/reliability.mjs does for the local case"
+ },
+ {
+  "id": "UPD-02",
+  "area": "Updates",
+  "requirement": "A found update downloads in the background and Restart to update relaunches into the new version.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "autoDownload and quitAndInstall are wired (Updater.ts) and tests/updater.mjs proves an offered version reaches the sidebar and that update.install does nothing when no update is ready; the relaunch itself is skipped in test mode and signed, unnotarized updates were never proven end to end (SEC-02)",
+  "check": "tests/updater.mjs: 9.9.9",
+  "route": "no headless route; one hand test from an installed release to the next, as SEC-02 needs"
+ },
+ {
+  "id": "UPD-03",
+  "area": "Updates",
+  "requirement": "A copy installed from a local build says plainly that it does not update itself, in Settings and in Check for Updates, and shows no error.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "a build without app-update.yml reports status local: Settings shows \"Installed locally\" with the reason and the menu check says \"Installed locally. This copy of swyr does not update itself.\"; this is the \"says plainly\" half of SEC-03, whose evidence predates commit a64b6d0 (updates stay quiet on locally installed builds)",
+  "check": "qa/reliability.mjs: local build: update check stays quiet"
+ },
+ {
+  "id": "CERT-01",
+  "area": "Certificates and smart cards",
+  "requirement": "A site that asks for a client certificate gets one from the system keychain, with a choice when the Mac holds several.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "src has no select-client-certificate handler, so Electron's default applies and takes the first certificate from the store without asking (Electron docs for the app event); there is no chooser; not proven: needs a keychain identity and a server that asks",
+  "route": "app.on('select-client-certificate', (event, contents, url, list, callback)) with event.preventDefault() and a chooser dialog that calls callback(chosen)"
+ },
+ {
+  "id": "CERT-02",
+  "area": "Certificates and smart cards",
+  "requirement": "A smart card or hardware token certificate (PIV, CAC) works for sign-in at sites that ask for it.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "tokens macOS exposes through the keychain reach Chromium like any client certificate and swyr changes nothing; not proven: needs a card reader and a server that asks",
+  "route": "same chooser as CERT-01; one hand check with a token"
+ },
+ {
+  "id": "CERT-03",
+  "area": "Certificates and smart cards",
+  "requirement": "A root certificate an employer or school put in the system keychain is trusted, so intranet and school sites load without a certificate error.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "src has no setCertificateVerifyProc, so Chromium's verifier uses the macOS trust store; SEC-04 proves an untrusted certificate stops with an error page; not proven: a hidden run must not add a root to the keychain",
+  "route": "nothing to build; one hand check with a site signed by a root added to the login keychain, removed afterwards"
+ },
+ {
+  "id": "BKM-01",
+  "area": "Bookmarks",
+  "requirement": "A page can be saved as a bookmark without keeping it open as a tab, filed in a folder, and found again by title or address.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "swyr has no bookmark list: the stand-ins are pinned tabs and favorites (parity 12) and sidebar folders, which keep a page as a sidebar row, and closed tabs go to the Archive, which the command bar searches (ARC-04); nothing saves a page without a row or a tab",
+  "route": "a saved-page item kind (or an archive flag that is never auto-archived), a Save Page to Bookmarks command and a Bookmarks folder in the Library"
+ },
+ {
+  "id": "BKM-02",
+  "area": "Bookmarks",
+  "requirement": "Bookmarks, pinned tabs and folders can be exported as a standard bookmarks HTML file that other browsers import.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "data.export writes the whole profile in swyr's own format (DATA-01) and import.chrome reads Chrome bookmarks (row 80), but nothing writes the Netscape bookmarks HTML",
+  "route": "render items and folders as Netscape bookmark HTML (nested DL, DT and A) from a Library command"
+ },
+ {
+  "id": "TXT-01",
+  "area": "Input and gestures",
+  "requirement": "IME composition (Japanese, Chinese, Korean) works in a page's text field: composition events fire and the converted text lands in the field.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "parity sends Input.imeSetComposition then Input.insertText to a focused field: compositionstart, compositionupdate and compositionend reach the page and the field holds the converted text; swyr adds no key handling in tab views that could swallow composition keys",
+  "check": "parity:TXT-01"
+ },
+ {
+  "id": "TXT-02",
+  "area": "Input and gestures",
+  "requirement": "IME composition works in the command bar: Enter that picks a candidate does not run the search, and the converted text stays in the field.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "the field is a cmdk input and cmdk skips its key handling while a composition is open (it checks isComposing and keyCode 229, node_modules/cmdk); the Escape and Cmd+Enter handlers in CommandBar.tsx do not look at composition; not proven in the overlay: no test types composition into the command bar"
+ },
+ {
+  "id": "TXT-03",
+  "area": "Input and gestures",
+  "requirement": "Dictation (the dictation key) and the Emoji & Symbols panel (Fn or Ctrl+Cmd+Space) insert text into page fields and the command bar.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "both reach the focused Chromium field through the macOS text input system and swyr changes nothing; the page context menu has no Emoji & Symbols item (PAGE-08); system UI, not proven headless"
+ },
+ {
+  "id": "PASS-01",
+  "area": "Sign-in and identity",
+  "requirement": "On a sign-up form, the password manager extension offers to save the new login and suggests a strong password.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "built-in saving, a saved-logins list and generated passwords are ruled out by the owner (row 79, OOS-01) and stay out; what is left is the extension route (SIGN-10): the extension sees new-password fields in swyr; not proven headless against a real vault"
+ },
+ {
+  "id": "OPEN-01",
+  "area": "Page interaction",
+  "requirement": "Before a link hands off to another app (Zoom, Slack, Spotify, Maps), swyr asks \"Open in <app>?\" and names the site.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "link.openExternal passes a listed scheme (mailto, tel, sms, facetime, zoommtg, slack, spotify) to macOS right after the click (PAGE-25 proves the hand-off), with no prompt; maps: and other schemes are not on the list (urlPolicy.ts) and are refused",
+  "route": "an overlay dialog with Open and Cancel in link.openExternal for kind app; add maps: and similar schemes to PAGE_APP_SCHEMES once the prompt exists"
+ },
+ {
+  "id": "OPEN-02",
+  "area": "Page interaction",
+  "requirement": "The prompt can remember \"always open this app from this site\", and Site Settings can take the choice back.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no per-site and per-scheme setting exists beside the site permissions (SiteSettings.ts)",
+  "route": "store {site, scheme} allow entries in settings, skip the prompt when one matches, list and remove them in Site Settings"
+ },
+ {
+  "id": "KEY-01",
+  "area": "Keyboard shortcuts",
+  "requirement": "Every keyboard shortcut can be changed in Settings > Shortcuts, the change is kept, and Reset puts the default back.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "round 3c sets tab.reopen to Cmd+Shift+Y through shortcuts.set, reads it back from settings and from shortcuts.list (overridden), and shortcuts.reset clears it; a Settings pane lists every binding",
+  "check": "tests/round3c-e2e.mjs: assert.equal(s.settings.shortcuts['tab.reopen'], 'Cmd+Shift+Y')"
+ },
+ {
+  "id": "KEY-02",
+  "area": "Keyboard shortcuts",
+  "requirement": "A shortcut that another action already uses, or one without a modifier, is refused with the name of the action in the way.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "shortcuts.set returns ok false with the conflicting binding (tab.togglePin for Cmd+D) and refuses a bare Y; qa behaviour repeats it with Cmd+W",
+  "check": "tests/round3c-e2e.mjs: assert.equal(r.conflict.id, 'tab.togglePin')"
+ },
+ {
+  "id": "PRIV-01",
+  "area": "Security and privacy",
+  "requirement": "swyr sends the Global Privacy Control signal (Sec-GPC: 1) on every request and exposes navigator.globalPrivacyControl; Do Not Track can be switched on.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "probe: a page's own request carries no Sec-GPC and no DNT header, and navigator.globalPrivacyControl is undefined",
+  "route": "session.webRequest.onBeforeSendHeaders adds Sec-GPC: 1 (and DNT: 1 when asked) on every session; the navigator property needs a script in the page's main world, set from a preload with webFrame.executeJavaScript"
+ },
+ {
+  "id": "PRIV-02",
+  "area": "Security and privacy",
+  "requirement": "Fingerprinting surfaces (canvas readback, audio, fonts, hardware details) are limited for pages that read them.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no such code in src: swyr's identity layer only sets Chrome's UA string and client hint brands (installChromeIdentity); Electron exposes no fingerprint protection setting; tracker blocking itself is row 78",
+  "route": "no known route short of preload spoofing, which breaks sites that rely on the real values"
+ },
+ {
+  "id": "PRIV-03",
+  "area": "Security and privacy",
+  "requirement": "A site's menu shows what was blocked on the page: a count and the list of blocked trackers.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "Site Settings info carries adblockEnabled and blockedCount (parity 44); the list of blocked addresses is not kept or shown",
+  "check": "parity:44"
+ },
+ {
+  "id": "DISP-01",
+  "area": "Tabs and windows",
+  "requirement": "A window moved to another display keeps its layout, scale and sidebar, and a window whose display is unplugged comes back on a remaining display.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "validBounds checks saved bounds against the connected displays at launch and pulls an off-screen window back (WindowManager.ts, MAC-06); Chromium re-lays out on a scale change; the probe saw one 1920 x 1080 display, so a move between displays and an unplug are not proven; a split view lives inside one window",
+  "check": "tests/round3c-e2e.mjs: window bounds persist across launches"
+ },
+ {
+  "id": "DISP-02",
+  "area": "Tabs and windows",
+  "requirement": "In full screen the sidebar hides and reveals at the left edge, and a window in Stage Manager resizes the layout without gaps.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "row 74 proves the full-screen sidebar hide and hover reveal with the window's own events (real full screen would take over the display); Stage Manager is a system window mode, not proven headless",
+  "check": "parity:74"
+ },
+ {
+  "id": "TABS-01",
+  "area": "Tabs and windows",
+  "requirement": "Typing part of the title or address of an open tab finds it in the command bar and switches to it.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the command bar lists open tabs by title and address above History and the Archive (ARC-04); the same unit check ranks them",
+  "check": "tests/unit.mjs: sectionOrder"
+ },
+ {
+  "id": "TABS-02",
+  "area": "Tabs and windows",
+  "requirement": "swyr shows how many tabs are open and gives an overview of all of them.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "the sidebar lists tabs per space; there is no tab count and no overview across spaces",
+  "route": "a count from the window's items in the sidebar header and a command bar mode that lists every tab"
+ },
+ {
+  "id": "TABS-03",
+  "area": "Tabs and windows",
+  "requirement": "Duplicate Tab copies a tab, and opening an address that is already open can switch to that tab instead of making a second one.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "tab.duplicate is in the Tabs menu, the tab's context menu and the command bar, and the probe saw it add one tab; opening the same address twice made two tabs; no test asserts what the copy loads",
+  "route": "a Settings option that makes tab.new activate an open item with the same address"
+ },
+ {
+  "id": "STOR-01",
+  "area": "Data and reliability",
+  "requirement": "Site Settings shows how much storage a site uses (cookies, local storage, cache) and a quota that Chromium enforces.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "Site Settings can clear a site's data (SEC-12) but shows no usage numbers (its info has permissions, adblockEnabled, blockedCount, styles, extensions and zoom, parity 44); probe: navigator.storage.estimate() reports a quota of about 388 GB here, Chromium's default, and swyr sets none",
+  "route": "CDP Storage.getUsageAndQuota(origin) through webContents.debugger, shown beside the clear button"
+ },
+ {
+  "id": "STOR-02",
+  "area": "Data and reliability",
+  "requirement": "Force Reload (Cmd+Shift+R) loads the page again without the cache, and a plain reload may use it.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "parity: a plain reload sent Cache-Control max-age=0 and Force Reload sent no-cache to a local page",
+  "check": "parity:STOR-02"
+ },
+ {
+  "id": "LOGIN-01",
+  "area": "macOS fit",
+  "requirement": "swyr can start at login, from a Settings toggle.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no setLoginItemSettings in src; probe: app.getLoginItemSettings() reports openAtLogin false, status not-found",
+  "route": "app.setLoginItemSettings({ openAtLogin }) from a Settings row (macOS 13 and later registers the main app, which needs the signed app in /Applications)"
+ },
+ {
+  "id": "LOGIN-02",
+  "area": "macOS fit",
+  "requirement": "swyr keeps being the default browser, and Settings offers the button again if another app took it.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "isDefaultBrowser reads app.isDefaultProtocolClient for http and https on every platform.state call, and Settings shows \"swyr is not your default browser\" with a button; swyr never takes the setting back on its own and the test hook stubs setAsDefaultProtocolClient, so the real hand-over is not proven (probe: the test build is not the default for http, https or mailto)"
+ },
+ {
+  "id": "BATT-01",
+  "area": "macOS fit",
+  "requirement": "Video decodes in hardware, so playback stays cool and the battery lasts.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "probe: app.getGPUFeatureStatus() reports video_decode and gpu_compositing enabled; the status does not say a given stream used hardware; MED-01 proves the codecs play"
+ },
+ {
+  "id": "BATT-02",
+  "area": "macOS fit",
+  "requirement": "An idle swyr with tabs open causes no wake-ups beyond the background tabs' one timer a second.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "PERF-05 proves tab throttling and qa/perf measures idle CPU with ten background tabs (idle_cpu_10_bg_tabs_shown_pct); the shell and overlay views are created with backgroundThrottling false (ShellView.ts, OverlayView.ts), so their timers run unthrottled while the window is hidden; wake-ups per second are not measured",
+  "check": "qa/perf.mjs: idle_cpu_10_bg_tabs_shown_pct"
+ },
+ {
+  "id": "GFX-01",
+  "area": "Media",
+  "requirement": "WebGL, WebGL 2 and WebGPU work in pages.",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "parity creates WebGL and WebGL 2 contexts and gets a WebGPU adapter in a tab; the probe's status shows webgl and webgpu enabled",
+  "check": "parity:GFX-01"
+ },
+ {
+  "id": "GFX-02",
+  "area": "Media",
+  "requirement": "HDR video plays in HDR on an HDR display.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "not proven: probe: matchMedia(\"(dynamic-range: high)\") is false on the headless display, so HDR output cannot be seen; Chromium decodes HDR in its own video path and MED-01 proves VP9 and AV1 play"
+ },
+ {
+  "id": "GFX-03",
+  "area": "Media",
+  "requirement": "After the GPU process crashes, pages keep drawing and swyr stays usable.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "Chromium restarts the GPU process on its own; src handles only render-process-gone for tabs (PAGE-33) and has no child-process-gone handler; not proven: no hidden check crashes the GPU process",
+  "route": "app.on('child-process-gone') for details.type GPU: log it and reload the visible tab"
+ },
+ {
+  "id": "TEXT-01",
+  "area": "Accessibility",
+  "requirement": "A minimum font size can be set so small page text is never smaller than it.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no minimumFontSize in the tab web preferences (probe: unset) and no setting; page zoom per site exists (row 84, PAGE-27)",
+  "route": "webPreferences.minimumFontSize on new tab views plus a Settings control; views already open need recreating"
+ },
+ {
+  "id": "TEXT-02",
+  "area": "Accessibility",
+  "requirement": "Text in an image on a page can be selected and copied (Live Text).",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "nothing in src, and Electron has no Live Text API",
+  "route": "no known route"
+ },
+ {
+  "id": "MACI-01",
+  "area": "macOS fit",
+  "requirement": "swyr offers actions to Spotlight and the Shortcuts app (open a link, new tab, search).",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "extendInfo has URL schemes, HTML document types and NSUserActivityTypes for browsing handoff (package.json) but no App Intents",
+  "route": "no known route in stock Electron: App Intents need a native Swift addon built into the app bundle"
+ },
+ {
+  "id": "MACI-02",
+  "area": "macOS fit",
+  "requirement": "swyr has an AppleScript dictionary (open URL, list tabs, run script in a tab).",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no NSAppleScriptEnabled or OSAScriptingDefinition in extendInfo and no .sdef in resources",
+  "route": "no known route in stock Electron: a scripting definition plus a native handler in an addon"
+ },
+ {
+  "id": "MACI-03",
+  "area": "macOS fit",
+  "requirement": "The Services menu works: the app menu lists other apps' services for selected text and swyr provides its own (open selection as a link, search).",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "parity MAC-01 checks that the app menu has Services (role services); swyr provides none of its own (no NSServices in extendInfo) and the page context menu has no Services (PAGE-06)",
+  "check": "parity:MAC-01"
  }
 ]
