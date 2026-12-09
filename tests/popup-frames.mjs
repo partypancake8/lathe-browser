@@ -1,7 +1,9 @@
 // The popup blocker with frames from another site: a click or key press inside a frame of another site (its own
 // process, so the input never reaches the top document's widget) counts for that frame and the pages above it, the
-// way Chromium's user activation works, while a page nobody acted in still opens nothing. Also the Pop-up blocked
-// toast: its Open button opens the blocked pop-up once, and Always allow lets that one site open pop-ups.
+// way Chromium's user activation works, while a page nobody acted in still opens nothing. Also blocked pop-ups: they
+// show in the toolbar of their own tab (never over the page, never for a tab in the background), queue instead of
+// replacing each other, and the menu under the toolbar names each one, waits a moment before it takes a click,
+// opens one once, or always allows pop-ups on the tab's site. And the URL field keeps the site of a long host in view.
 // One hidden launch; the top page comes from 127.0.0.1 and its frame from localhost (another site). Clicks and keys go
 // in through the page's DevTools input channel, which the browser routes into the frame like real input; the pages
 // are local, nothing here touches the network.
@@ -10,7 +12,7 @@ import http from 'node:http'
 import { launch, sleep } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
-watchdog('popup-frames', 6)
+watchdog('popup-frames', 8)
 process.env.SWYR_WARM_TABS ??= '2'
 
 let pA = 0
@@ -149,69 +151,220 @@ try {
     assert.equal(popups(s, 'TwoB').length, 0, 'the second pop-up of the same click')
   })
 
-  let blockedId = null
-  await check('a page nobody clicked in opens nothing, and the Pop-up blocked toast appears', async () => {
+  // ----- blocked pop-ups: a toolbar indicator for the tab in front and a menu under it, never anything over the page
+  const autoId = () => t.state().then((s) => s.items.find((i) => (i.url || '') === A('/auto'))?.id)
+  const rtOf = (s, id) => s.windows[0].tabs[id] ?? {}
+  const shell = async (js) => ev((_e, [id, js]) => globalThis.__swyr.shellEvalIn(id, js), [(await t.state()).windows[0].id, js])
+  const indicator = () => shell("(() => { const b = document.querySelector('[data-testid=popup-indicator]'); return b ? b.textContent : null })()")
+  /** run JavaScript in the overlay view (the menu) */
+  const overlayJs = (js) =>
+    ev(async ({ webContents }, js) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && /^swyr:\/\/overlay\/|\/overlay\//.test(w.getURL()))
+      return wc ? wc.executeJavaScript(js, true) : null
+    }, js)
+  const menuRows = () => overlayJs("[...document.querySelectorAll('[data-testid=popup-open]')].map((b) => ({ url: b.dataset.url, text: b.textContent, disabled: b.disabled }))")
+  const autoOpen = (url, name) => wcEval(url, (wc, n) => wc.executeJavaScript(`window.__auto(${JSON.stringify(n)})`, false), name)
+  const N = (i) => 'NoInput' + i
+  let firstId = null
+
+  await check('a page nobody acted in opens nothing and puts nothing over the page: the toolbar shows it, and a click where the old toast was does nothing', async () => {
     const id = await openTop('/auto')
     await quiet()
-    await wcEval(A('/auto'), (wc) => wc.executeJavaScript("window.__auto('NoInput')", false))
-    const o = await (async () => {
-      for (let i = 0; i < 20; i++) {
-        const o = await overlay()
-        if (o?.kind === 'toast' && o.popup) return o
-        await sleep(100)
-      }
-      return overlay()
-    })()
-    assert.equal(o?.kind, 'toast', 'a toast: ' + JSON.stringify(o))
-    assert.equal(o.message, 'Pop-up blocked')
-    assert.ok(o.popup?.id, 'the toast can open the pop-up')
-    assert.equal(o.popup.host, `127.0.0.1:${pA}`)
-    blockedId = o.popup.id
-    await sleep(800)
-    const s = await t.state()
-    assert.equal(popups(s, 'NoInput').length, 0, 'no pop-up')
-    assert.equal(s.windows[0].activeItemId, id)
-  })
-
-  await check("the toast's Open opens the blocked pop-up, once", async () => {
-    assert.ok(blockedId)
-    const r = await t.dispatch('popup.openBlocked', { id: blockedId })
-    assert.ok(r, 'opened')
-    await t.waitFor((s) => popups(s, 'NoInput').length === 1, 'the blocked pop-up opened', 8000)
-    assert.equal(await t.dispatch('popup.openBlocked', { id: blockedId }), false, 'a second Open does nothing')
-    await sleep(500)
-    assert.equal(popups(await t.state(), 'NoInput').length, 1)
-  })
-
-  await check('Always allow lets that site open pop-ups with no click, and no other site', async () => {
-    await t.dispatch('tab.activate', { id: (await t.state()).items.find((i) => (i.url || '') === A('/auto')).id })
-    await quiet()
-    await wcEval(A('/auto'), (wc) => wc.executeJavaScript("window.__auto('Again')", false))
-    let o = null
-    for (let i = 0; i < 20 && !(o?.popup); i++) {
-      o = await overlay()
-      await sleep(100)
+    await autoOpen(A('/auto'), N(0))
+    let s = await t.waitFor((s) => rtOf(s, id).blockedPopups?.length === 1, 'the blocked pop-up listed for its tab', 5000)
+    firstId = rtOf(s, id).blockedPopups[0].id
+    assert.equal(rtOf(s, id).blockedPopups[0].url, A('/p/' + N(0)))
+    assert.equal(rtOf(s, id).popupSite, `127.0.0.1:${pA}`)
+    // the page keeps calling window.open with nobody clicking
+    for (let i = 1; i < 8; i++) {
+      await autoOpen(A('/auto'), N(i))
+      await sleep(40)
     }
-    assert.ok(o?.popup?.id, 'blocked again before it is allowed')
-    assert.ok(await t.dispatch('popup.allowSite', { id: o.popup.id }), 'allowed')
-    let s = await t.waitFor((s) => popups(s, 'Again').length === 1, 'the blocked pop-up opened on Always allow', 8000)
-    assert.equal(s.settings.sitePermissions?.[`http://127.0.0.1:${pA}`]?.popups, 'allow', 'stored in Site Settings')
-    // the same site now opens pop-ups with nobody clicking
-    await t.dispatch('tab.activate', { id: s.items.find((i) => (i.url || '') === A('/auto')).id })
+    await sleep(500)
+    s = await t.state()
+    const list = rtOf(s, id).blockedPopups
+    assert.equal(list.length, 5, 'a few at most are listed')
+    assert.deepEqual(list.map((b) => b.url), [0, 1, 2, 3, 4].map((i) => A('/p/' + N(i))), 'queued, newest last, the first one kept')
+    assert.equal(list[0].id, firstId, 'the first one keeps its id and its target')
+    assert.equal(s.windows[0].overlay, null, 'nothing over the page: ' + JSON.stringify(s.windows[0].overlay))
+    assert.equal(await indicator(), '5 pop-ups blocked')
+    // a click where the old toast's Open and Always allow buttons used to be (bottom centre of the page)
+    const size = await ev(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getContentSize())
+    const rects = await ev(({ BaseWindow }, u) => {
+      const win = BaseWindow.getAllWindows()[0]
+      const v = win.contentView.children.find((c) => c.webContents && !c.webContents.isDestroyed() && c.webContents.getURL() === u)
+      return v ? v.getBounds() : null
+    }, A('/auto'))
+    assert.ok(rects, 'the page view')
+    const H = size[1]
+    const content = { x: rects.x, w: rects.width }
+    const toastW = Math.min(560, content.w)
+    const left = content.x + Math.round((content.w - toastW) / 2)
+    const y = H - 80 + 30
+    for (const x of [left + 120, left + toastW / 2, left + toastW - 120]) {
+      // into the page, as the browser routes a real click there
+      await click('/auto', x - rects.x, y - rects.y)
+      // and into swyr's own views at the same window point
+      for (const which of ['shell', 'overlay']) {
+        await ev((_e, [which, x, y]) => globalThis.__swyr.sendInput(which, [
+          { type: 'mouseDown', x, y, button: 'left', clickCount: 1 },
+          { type: 'mouseUp', x, y, button: 'left', clickCount: 1 }
+        ]), [which, Math.round(x), Math.round(y)])
+      }
+    }
+    // nor can anything be opened or allowed without the menu open in front
+    assert.equal(await t.dispatch('popup.openBlocked', { id: firstId }), false, 'no Open without the menu')
+    assert.equal(await t.dispatch('popup.allowSite', {}), false, 'no Always allow without the menu')
+    await sleep(1500)
+    s = await t.state()
+    for (let i = 0; i < 8; i++) assert.equal(popups(s, N(i)).length, 0, 'no pop-up ' + N(i))
+    assert.equal(s.settings.sitePermissions?.[`http://127.0.0.1:${pA}`]?.popups, undefined, 'no setting stored')
+    assert.notEqual(s.windows[0].overlay?.kind, 'popupMenu', 'the menu did not open')
+    assert.equal(rtOf(s, id).blockedPopups.length, 5, 'still listed')
+    assert.equal(s.windows[0].activeItemId, id)
+    // those clicks were real clicks in the page: let their activation run out
     await quiet()
-    await wcEval(A('/auto'), (wc) => wc.executeJavaScript("window.__auto('Allowed')", false))
+  })
+
+  await check('the menu names each blocked pop-up, takes no click for a moment after it opens or changes, and opens one once', async () => {
+    const id = await autoId()
+    assert.ok(firstId)
+    assert.equal(await t.dispatch('popup.menu'), true)
+    assert.equal((await overlay())?.kind, 'popupMenu')
+    // too soon after it opened: nothing
+    assert.equal(await t.dispatch('popup.openBlocked', { id: firstId }), false, 'the first moment takes no click')
+    let rows = await menuRows()
+    for (let i = 0; i < 10 && !rows?.length; i++) {
+      await sleep(100)
+      rows = await menuRows()
+    }
+    assert.equal(rows.length, 5)
+    assert.equal(rows[0].url, A('/p/' + N(0)), 'the first row is still the first one blocked')
+    assert.ok(rows[0].text.startsWith('Open pop-up to'), rows[0].text)
+    assert.ok(rows[0].text.includes(`127.0.0.1:${pA}`), 'names the host: ' + rows[0].text)
+    assert.ok(rows[0].text.includes('/p/' + N(0)), 'shows the address: ' + rows[0].text)
+    const allowText = await overlayJs("document.querySelector('[data-testid=popup-allow]')?.textContent")
+    assert.equal(allowText, `Always allow pop-ups on 127.0.0.1:${pA}`)
+    await sleep(750)
+    assert.equal(await overlayJs("document.querySelector('[data-testid=popup-menu]')?.dataset.armed"), 'yes')
+    assert.ok(await t.dispatch('popup.openBlocked', { id: firstId }), 'opened')
+    await t.waitFor((s) => popups(s, N(0)).length === 1, 'the blocked pop-up opened', 8000)
+    // the tab that opened comes to the front: the menu belongs to the other tab and acts no more
+    assert.equal(await t.dispatch('popup.openBlocked', { id: firstId }), false, 'a second Open does nothing')
+    await t.dispatch('tab.activate', { id })
+    assert.equal(await t.dispatch('popup.menu'), true)
+    await sleep(750)
+    const s = await t.state()
+    const second = rtOf(s, id).blockedPopups[0]
+    assert.equal(second.url, A('/p/' + N(1)))
+    assert.equal(rtOf(s, id).blockedPopups.length, 4)
+    // a new blocked pop-up while the menu is open: added at the end, the first row keeps its target, and the menu
+    // waits again before it takes a click
+    await autoOpen(A('/auto'), 'Late')
+    await t.waitFor((s) => rtOf(s, id).blockedPopups?.length === 5, 'the new one queued', 5000)
+    const after = rtOf(await t.state(), id).blockedPopups
+    assert.equal(after[0].id, second.id)
+    assert.equal(after[0].url, second.url)
+    assert.equal(after[4].url, A('/p/Late'))
+    assert.equal(await t.dispatch('popup.openBlocked', { id: second.id }), false, 'the menu changed a moment ago')
+    await sleep(750)
+    assert.ok(await t.dispatch('popup.openBlocked', { id: second.id }))
+    await t.waitFor((s) => popups(s, N(1)).length === 1, 'the second one opened', 8000)
+    assert.equal(popups(await t.state(), N(0)).length, 1, 'the first one opened once')
+  })
+
+  await check('a blocked pop-up of a tab in the background shows nothing until that tab is in front, and goes when the tab moves to another site', async () => {
+    const front = (await t.state()).items.find((i) => (i.url || '') === A('/top')).id
+    const bg = await t.dispatch('tab.new', { url: B('/auto') })
+    await t.waitFor((s) => s.items.find((i) => i.id === bg)?.title === 'Top', 'the other site', 10000)
+    await t.dispatch('tab.activate', { id: front })
+    await t.waitFor((s) => s.windows[0].activeItemId === front, 'front tab')
+    await quiet()
+    await wcEval(B('/auto'), (wc) => wc.executeJavaScript("window.__auto('Background')", false))
+    let s = await t.waitFor((s) => rtOf(s, bg).blockedPopups?.length === 1, 'kept for the background tab', 5000)
+    assert.equal(s.windows[0].overlay, null, 'nothing on screen')
+    await sleep(300)
+    assert.equal(await indicator(), null, 'no indicator for the tab in front')
+    assert.equal(await t.dispatch('popup.menu'), false, 'no menu for the tab in front')
+    assert.equal(popups(s, 'Background').length, 0)
+    await t.dispatch('tab.activate', { id: bg })
+    await t.waitFor((s) => s.windows[0].activeItemId === bg, 'background tab in front')
+    let shown = null
+    for (let i = 0; i < 20 && !shown; i++) {
+      await sleep(100)
+      shown = await indicator()
+    }
+    assert.equal(shown, 'Pop-up blocked')
+    assert.equal(rtOf(await t.state(), bg).popupSite, `localhost:${pB}`)
+    // to another site: forgotten
+    await t.dispatch('tab.navigate', { itemId: bg, url: A('/p/Elsewhere') })
+    await t.waitFor((s) => !rtOf(s, bg).blockedPopups, 'cleared on navigation to another site', 8000)
+    await sleep(300)
+    assert.equal(await indicator(), null)
+  })
+
+  await check('a refused address is never listed: the URL policy stops it before the pop-up blocker, and a blank window is not offered', async () => {
+    const id = (await autoId()) ?? (await openTop('/auto'))
+    await t.dispatch('tab.activate', { id })
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'Top' && rtOf(s, id).loading === false, 'the page in front', 10000)
+    await sleep(300)
+    const before = rtOf(await t.state(), id).blockedPopups?.length ?? 0
+    await wcEval(A('/auto'), (wc) => wc.executeJavaScript("window.open('file:///etc/hosts'); window.open('swyr://settings'); window.open('javascript:alert(1)')", false))
+    await sleep(800)
+    const list = rtOf(await t.state(), id).blockedPopups ?? []
+    assert.equal(list.length, before, JSON.stringify(list))
+    assert.ok(list.every((b) => /^http:/.test(b.url)), JSON.stringify(list))
+  })
+
+  await check("Always allow from the menu stores Pop-ups: Allow for the tab's site and lets it open pop-ups with no click, and no other site", async () => {
+    const id = await autoId()
+    await t.dispatch('tab.activate', { id })
+    await quiet()
+    if (!rtOf(await t.state(), id).blockedPopups?.length) await autoOpen(A('/auto'), 'Again')
+    await t.waitFor((s) => rtOf(s, id).blockedPopups?.length > 0, 'something blocked', 5000)
+    assert.equal(await t.dispatch('popup.menu', { show: true }), true)
+    assert.equal(await t.dispatch('popup.allowSite', {}), false, 'not in the first moment')
+    await sleep(750)
+    assert.ok(await t.dispatch('popup.allowSite', {}), 'allowed')
+    let s = await t.state()
+    assert.equal(s.settings.sitePermissions?.[`http://127.0.0.1:${pA}`]?.popups, 'allow', 'stored in Site Settings')
+    assert.equal(rtOf(s, id).popupSiteAllowed, true)
+    await t.dispatch('overlay.close')
+    // the same site now opens pop-ups with nobody clicking
+    await quiet()
+    await autoOpen(A('/auto'), 'Allowed')
     await t.waitFor((s) => popups(s, 'Allowed').length === 1, 'a pop-up with no click on the allowed site', 8000)
     // another site still cannot
     const other = await t.dispatch('tab.new', { url: B('/auto') })
     await t.waitFor((s) => s.items.find((i) => i.id === other)?.title === 'Top', 'the other site', 10000)
     await quiet()
-    await ev(async ({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.mainFrame.url === u).executeJavaScript("window.__auto('OtherSite')", false), B('/auto'))
+    await wcEval(B('/auto'), (wc) => wc.executeJavaScript("window.__auto('OtherSite')", false))
     await sleep(1500)
     s = await t.state()
     assert.equal(popups(s, 'OtherSite').length, 0, 'another site is still blocked')
     // Site Settings reset takes it back
     await t.dispatch('siteSettings.setPermission', { origin: `http://127.0.0.1:${pA}`, permission: 'popups', value: null })
     assert.equal((await t.state()).settings.sitePermissions?.[`http://127.0.0.1:${pA}`]?.popups, undefined)
+  })
+
+  await check('the URL field keeps the site in view when the host is longer than the field', async () => {
+    const sub = ['login', 'account-security-check', 'verify-your-identity-now', 'service-update-required', 'session-renewal-portal', 'x'.repeat(40)].join('.')
+    const url = `http://${sub}.real-site.localhost:${pA}/p/LongHost`
+    const id = await t.dispatch('tab.new', { url })
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title?.startsWith('LongHost'), 'the long host page', 10000)
+    await sleep(300)
+    const m = await shell(`(() => {
+      const field = document.querySelector('[data-testid=url-field]').getBoundingClientRect()
+      const site = document.querySelector('[data-testid=url-display] [data-address-site]')
+      const subEl = document.querySelector('[data-testid=url-display] [data-address-sub]')
+      const r = site.getBoundingClientRect()
+      return { site: site.textContent, inside: r.left >= field.left && r.right <= field.right, whole: site.scrollWidth <= site.clientWidth + 1, subCut: subEl.scrollWidth > subEl.clientWidth, path: document.querySelector('[data-testid=url-display] [data-address-path]')?.getBoundingClientRect().width ?? 0 }
+    })()`)
+    assert.equal(m.site, `.real-site.localhost:${pA}`)
+    assert.ok(m.inside && m.whole, 'the site shows whole: ' + JSON.stringify(m))
+    assert.ok(m.subCut, 'the subdomains are cut instead: ' + JSON.stringify(m))
+    assert.ok(m.path < 1, 'the path went first: ' + JSON.stringify(m))
+    await t.dispatch('tab.close', { id })
   })
 
   await check('Leave or Stay: a page whose only click was inside a frame from another site counts as touched and is asked', async () => {

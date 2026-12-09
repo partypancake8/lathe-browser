@@ -89,6 +89,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'split.setRatios', title: 'Resize Split Panes' },
   { name: 'split.drop', title: 'Drop Tab into Split View' },
   { name: 'split.dropZones', title: 'Split Drop Zones' },
+  { name: 'popup.menu', title: 'Blocked Pop-ups' },
   { name: 'popup.openBlocked', title: 'Open Blocked Pop-up' },
   { name: 'popup.allowSite', title: 'Always Allow Pop-ups on This Site' },
   { name: 'media.toggle', title: 'Play or Pause Media', palette: true },

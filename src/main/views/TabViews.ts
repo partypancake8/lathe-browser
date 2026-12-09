@@ -13,7 +13,7 @@ import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
-import { popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
+import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
 
 export const WARM_CACHE = 8
@@ -288,6 +288,7 @@ export class TabViews {
       this.attached = this.attached.filter((x) => x !== id)
     }
     this.views.delete(id)
+    clearBlocked(this.w, id)
     this.runtime.delete(id)
     this.revived.delete(id)
     this.settled.delete(id)
@@ -443,7 +444,10 @@ export class TabViews {
       core.emitIdle()
       setTimeout(() => this.settle(id), 0)
     })
-    wc.on('did-navigate', (_e, url) => setUrl(url))
+    wc.on('did-navigate', (_e, url) => {
+      blockedOnNavigate(this.w, id, url)
+      setUrl(url)
+    })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
       if (isMainFrame) setUrl(url)
     })
@@ -473,9 +477,10 @@ export class TabViews {
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
       // and only from the frame the person acted in or one of its ancestors (see UserGesture); a site the person
-      // allowed pop-ups on (from the blocked toast or Site Settings) opens them without one
+      // allowed pop-ups on (from the blocked pop-ups menu or Site Settings) opens them without one. A blocked one is
+      // kept for this tab and shown in the toolbar only while this tab is in front (see commands/popups)
       if (!popupsAllowed(core, wc) && !takeGesture(wc, referrer?.url)) {
-        popupBlocked(this.w, wc, url)
+        popupBlocked(this.w, id, wc, url)
         return { action: 'deny' }
       }
       if (disposition === 'background-tab') {
@@ -574,6 +579,7 @@ export class TabViews {
     }
     if (evicted) this.nameIfUnsettled(id)
     this.views.delete(id)
+    clearBlocked(this.w, id)
     this.runtime.delete(id)
     this.revived.delete(id)
     this.settled.delete(id)
@@ -589,7 +595,8 @@ export class TabViews {
   /** close every view without touching the (already destroyed) window */
   releaseAll(): void {
     clearInterval(this.unloadTimer)
-    for (const [, v] of this.views) {
+    for (const [id, v] of this.views) {
+      forgetBlocked(id)
       extensionsService()?.tabRemoved(v.webContents) // round 2c
       if (!v.webContents.isDestroyed()) v.webContents.close()
     }

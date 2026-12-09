@@ -130,12 +130,19 @@ export interface TabRuntime {
   canGoBack: boolean
   canGoForward: boolean
   zoom: number
+  /** pop-ups the blocker stopped in this tab's page, oldest first (the toolbar shows them while the tab is in front) */
+  blockedPopups?: BlockedPopup[]
+  /** the site those pop-ups could be allowed on (the tab's top page), empty when it is not a web site */
+  popupSite?: string
+  /** that site already has Pop-ups: Allow */
+  popupSiteAllowed?: boolean
 }
 
-/** a pop-up the blocker stopped: the toast offers to open it once or to always allow pop-ups on the site */
+/** a pop-up the blocker stopped: the toolbar's blocked pop-ups menu can open it once */
 export interface BlockedPopup {
   id: string
-  host: string
+  /** where the pop-up would go */
+  url: string
 }
 
 export type OverlayState =
@@ -143,13 +150,15 @@ export type OverlayState =
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
-  | { kind: 'toast'; message: string; seq: number; popup?: BlockedPopup }
+  | { kind: 'toast'; message: string; seq: number }
   | DialogOverlay
   // round 2a
   | { kind: 'splitDrop'; seq: number; edge?: SplitEdge | null; baseId?: string | null }
   // round 3a: popovers anchored to the URL row
   | { kind: 'siteSettings'; seq: number }
   | { kind: 'stylePanel'; seq: number }
+  // the blocked pop-ups menu of one tab, opened from its toolbar indicator
+  | { kind: 'popupMenu'; itemId: string; seq: number }
   // round 8: a site asks for a permission (answered with permission.respond)
   | PermissionOverlay
   // the arrow at a pane's edge while a two-finger swipe could go back or forward; progress updates arrive as
@@ -430,7 +439,7 @@ export type SitePermission =
   | 'windowManagement'
   | 'localFonts'
   | 'localNetwork'
-  // a site may open pop-ups without a click first (set from the Pop-up blocked toast)
+  // a site may open pop-ups without a click first (set from the blocked pop-ups menu)
   | 'popups'
 export type PermissionDecision = 'allow' | 'deny'
 

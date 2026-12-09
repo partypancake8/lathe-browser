@@ -188,7 +188,9 @@ try {
       const f = document.querySelector('[data-testid="url-field"]').getBoundingClientRect()
       const g = document.querySelector('[data-testid="url-display"]').getBoundingClientRect()
       const txt = document.querySelector('[data-testid="url-display"] > span:last-child')
-      return { fl: f.left, fr: f.right, gl: g.left, gr: g.right, text: txt.textContent, clipped: txt.scrollWidth > txt.clientWidth, ellipsis: getComputedStyle(txt).textOverflow }
+      // a web address is cut in its path first (the site always shows), so the path is the part that ends in an ellipsis
+      const cut = txt.querySelector('[data-address-path]') ?? txt
+      return { fl: f.left, fr: f.right, gl: g.left, gr: g.right, text: txt.textContent, clipped: cut.scrollWidth > cut.clientWidth, ellipsis: getComputedStyle(cut).textOverflow }
     })()`)
     const c = await geo()
     assert.ok(Math.abs((c.gl + c.gr) / 2 - (c.fl + c.fr) / 2) <= 1.5, 'address centred in the field: ' + JSON.stringify(c))
@@ -206,7 +208,7 @@ try {
     assert.ok(Math.abs((hc.gl + hc.gr) / 2 - (hc.fl + hc.fr) / 2) <= 1.5, 'still centred with the sidebar hidden: ' + JSON.stringify(hc))
     await t.dispatch('sidebar.toggle')
     await t.waitFor((s) => win(s).sidebarVisible, 'sidebar back')
-    // a long address stays inside the field: the host shows first and the end is cut with an ellipsis
+    // a long address stays inside the field: the host shows first and the end of the path is cut with an ellipsis
     const longUrl = A('/p/' + 'LongPathSegment/'.repeat(30) + 'end')
     const longId = await open(longUrl)
     let lc = null

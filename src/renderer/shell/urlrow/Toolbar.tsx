@@ -1,10 +1,10 @@
 // The toolbar above the page: URL field, site controls and extension buttons. With the sidebar hidden it also carries
 // the sidebar toggle and the history buttons, so they never disappear with the sidebar.
 import type { ReactNode } from 'react'
-import { ArrowLeft, ArrowRight, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowRight, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
-import { displayUrl } from '@shared/url'
 import { Favicon } from '../../common/Favicon'
+import { AddressText } from '../../common/AddressText'
 import { invoke } from '../../common/store'
 import { focusedItem } from '../SplitRow'
 import { ExtensionActions } from './ExtensionActions'
@@ -64,6 +64,7 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
       )}
       <UrlField item={active} loading={Boolean(rt?.loading)} />
       <div className="flex shrink-0 items-center gap-0.5" data-testid="site-controls">
+        <BlockedPopups count={rt?.blockedPopups?.length ?? 0} />
         {/* round 3a: Styles and Site Settings for the active site */}
         {web && (
           <>
@@ -81,8 +82,29 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
   )
 }
 
+/**
+ * the blocked pop-ups of the tab in front, in the toolbar (never over the page): it opens the menu that names each
+ * one; a tab in the background shows nothing until it is in front
+ */
+function BlockedPopups({ count }: { count: number }): ReactNode {
+  if (!count) return null
+  const label = count === 1 ? 'Pop-up blocked' : `${count} pop-ups blocked`
+  return (
+    <button
+      type="button"
+      data-testid="popup-indicator"
+      className="no-drag mr-0.5 flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[var(--field)] px-2 text-[12.5px] font-semibold hover:bg-[var(--row-hover)]"
+      title="Show the blocked pop-ups"
+      onClick={() => invoke('popup.menu')}
+    >
+      <AppWindow size={15} strokeWidth={1.9} />
+      {label}
+    </button>
+  )
+}
+
 function UrlField({ item, loading }: { item: Item | undefined; loading: boolean }): ReactNode {
-  const text = item ? (item.url.startsWith('swyr://newtab') ? 'Search or enter URL' : displayUrl(item.url)) : 'Search or enter URL'
+  const empty = !item || item.url.startsWith('swyr://newtab')
   return (
     <button
       data-testid="url-field"
@@ -90,10 +112,15 @@ function UrlField({ item, loading }: { item: Item | undefined; loading: boolean 
       title={item?.url}
       onClick={() => invoke('commandbar.open', { mode: 'current' })}
     >
-      {/* the icon and the address sit centred in the field as one group; a long address ends in an ellipsis, its host stays in view */}
+      {/* the icon and the address sit centred in the field as one group; a long address loses its path first, then the
+          left of its host: the site (registrable domain) always stays in view */}
       <span data-testid="url-display" className="flex min-w-0 max-w-full items-center gap-2">
-        {item && !item.url.startsWith('swyr://newtab') ? <Favicon item={item} size={14} /> : null}
-        <span className="min-w-0 truncate text-[13px] font-medium">{text}</span>
+        {!empty && item ? <Favicon item={item} size={14} /> : null}
+        {empty ? (
+          <span className="min-w-0 truncate text-[13px] font-medium">Search or enter URL</span>
+        ) : (
+          <AddressText url={item?.url ?? ''} className="text-[13px] font-medium" />
+        )}
       </span>
       {loading && (
         <span className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">

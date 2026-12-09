@@ -11,7 +11,7 @@ import { SplitDropZones } from '../shell/SplitDropZones'
 import { SiteSettings } from './SiteSettings'
 import { StylePanel } from './StylePanel'
 import { PermissionPrompt } from './PermissionPrompt'
-import { PopupToast } from './PopupToast'
+import { PopupMenu } from './PopupMenu'
 import { SwipeArrow } from './SwipeArrow'
 
 export function App(): ReactNode {
@@ -64,7 +64,6 @@ export function App(): ReactNode {
     case 'dialog':
       return <Dialogs key={overlay.seq} vs={vs} dialog={overlay} />
     case 'toast':
-      if (overlay.popup) return <PopupToast key={overlay.seq} message={overlay.message} popup={overlay.popup} />
       return (
         <div className="flex h-full items-center justify-center p-1">
           <div className="rounded-full bg-[var(--fg)] px-4 py-2 text-[13px] font-semibold text-(color:--card)" style={{ boxShadow: 'var(--shadow)' }}>
@@ -80,6 +79,8 @@ export function App(): ReactNode {
       return <SiteSettings key={overlay.seq} vs={vs} />
     case 'stylePanel':
       return <StylePanel key={overlay.seq} vs={vs} />
+    case 'popupMenu':
+      return <PopupMenu key={overlay.seq} vs={vs} itemId={overlay.itemId} />
     // round 8
     case 'permission':
       return <PermissionPrompt key={overlay.promptId} vs={vs} prompt={overlay} />

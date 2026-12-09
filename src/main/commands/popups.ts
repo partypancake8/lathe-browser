@@ -51,21 +51,40 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
   }
 }
 
-// ----- the pop-up blocker's toast: open a blocked pop-up once, or always allow pop-ups on the site
+// ----- blocked pop-ups: an indicator in the toolbar (never over the page) and a menu under it that names each one
+//
+// The page decides when a pop-up is blocked, so nothing it causes may put a clickable control where the person is
+// about to click, or change what a control on screen does just before a click. So: each tab keeps its own blocked
+// pop-ups, and the toolbar shows them only while that tab is the one in front; a tab in the background puts nothing
+// on screen. They queue (newest last, a few at most) instead of replacing each other, so the first one stays what it
+// was. The menu opens only from the toolbar indicator, and for a moment after it opens, or after what it lists
+// changes, its items do nothing (checked here, not only in the menu). Ids stay in main and the shell: a page never
+// sees them.
 
 interface Blocked {
+  id: string
   url: string
   /** the page that asked, for the URL policy check when it is opened after all */
   openerUrl: string
-  /** the site the pop-ups are allowed on: the top page's origin, as in Chrome */
-  origin: string
-  windowId: number
-  session: Session
 }
 
-const blocked = new Map<string, Blocked>()
+interface TabBlocked {
+  list: Blocked[]
+  /** the site the pop-ups can be allowed on: the tab's committed top page's origin, as in Chrome */
+  origin: string
+  session: Session
+  /** when the list last changed */
+  changedAt: number
+}
+
+const byTab = new Map<string, TabBlocked>()
+/** when each tab's menu was last opened */
+const menuOpenedAt = new Map<string, number>()
 let blockedSeq = 0
-const BLOCKED_KEPT = 20
+/** how many blocked pop-ups one tab keeps; later ones are not listed (the first ones keep their place) */
+export const BLOCKED_KEPT = 5
+/** how long the menu's items ignore clicks after it opens or its list changes */
+export const MENU_ARM_MS = 600
 
 /** whether the site of the page in wc may open pop-ups without a click first (Site Settings, Pop-ups: Allow) */
 export function popupsAllowed(core: Core, wc: WebContents): boolean {
@@ -73,47 +92,126 @@ export function popupsAllowed(core: Core, wc: WebContents): boolean {
   return Boolean(origin) && decisions(core, origin, wc.session).popups === 'allow'
 }
 
-/** a pop-up the blocker stopped: remember it and show the toast that can still open it */
-export function popupBlocked(w: SwyrWindow, wc: WebContents, url: string): void {
-  const openerUrl = wc.getURL()
-  const origin = originOf(openerUrl)
-  let host = ''
+const webOrigin = (origin: string): boolean => /^https?:/.test(origin)
+
+function hostOfOrigin(origin: string): string {
   try {
-    host = new URL(openerUrl).host
+    return new URL(origin).host
   } catch {
-    /* no host: the toast still offers to open it */
+    return ''
   }
-  const id = `p${++blockedSeq}`
-  blocked.set(id, { url, openerUrl, origin, windowId: w.id, session: wc.session })
-  for (const key of blocked.keys()) if (blocked.size > BLOCKED_KEPT) blocked.delete(key)
-  // pop-ups can be allowed for web sites only (not for a file:// page)
-  w.toast('Pop-up blocked', { id, host: /^https?:/.test(origin) ? host : '' })
 }
 
-function takeBlocked(p: Record<string, unknown>): Blocked | null {
-  const id = typeof p.id === 'string' ? p.id : ''
-  const b = blocked.get(id)
-  if (!b) return null
-  blocked.delete(id)
-  // the same check as when the page asked: web pages open web pages only, never swyr://, files or script URLs
-  return webContentMayOpen(b.url, b.openerUrl) ? b : null
+/** copy a tab's blocked pop-ups into its runtime, which the shell and overlay receive */
+function publish(w: SwyrWindow, itemId: string): void {
+  const rt = w.tabs.runtime.get(itemId)
+  const tb = byTab.get(itemId)
+  if (rt) {
+    if (tb?.list.length) {
+      rt.blockedPopups = tb.list.map((b) => ({ id: b.id, url: b.url }))
+      rt.popupSite = webOrigin(tb.origin) ? hostOfOrigin(tb.origin) : ''
+      rt.popupSiteAllowed = webOrigin(tb.origin) && decisions(w.core, tb.origin, tb.session).popups === 'allow'
+    } else {
+      delete rt.blockedPopups
+      delete rt.popupSite
+      delete rt.popupSiteAllowed
+    }
+  }
+  if (!tb?.list.length && w.overlayState?.kind === 'popupMenu' && w.overlayState.itemId === itemId) w.closeOverlay(false)
+  w.core.scheduleBroadcast()
+}
+
+/** a pop-up the blocker stopped in tab itemId: remember it for that tab (shown only while the tab is in front) */
+export function popupBlocked(w: SwyrWindow, itemId: string, wc: WebContents, url: string): void {
+  // only web addresses are offered (a blank window, which a page fills in by script, has nothing to open)
+  if (!/^https?:/i.test(url)) return
+  const openerUrl = wc.getURL()
+  const origin = originOf(openerUrl)
+  let tb = byTab.get(itemId)
+  if (!tb || tb.origin !== origin || tb.session !== wc.session) {
+    tb = { list: [], origin, session: wc.session, changedAt: 0 }
+    byTab.set(itemId, tb)
+  }
+  // the same address again, or a full list: nothing changes (the listed ones keep their place and target)
+  if (tb.list.length >= BLOCKED_KEPT || tb.list.some((b) => b.url === url)) return
+  tb.list.push({ id: `p${++blockedSeq}`, url, openerUrl })
+  tb.changedAt = Date.now()
+  publish(w, itemId)
+}
+
+/** forget a tab's blocked pop-ups: the tab closed, its page went away, or it moved to another site */
+export function clearBlocked(w: SwyrWindow, itemId: string): void {
+  menuOpenedAt.delete(itemId)
+  if (!byTab.delete(itemId)) return
+  publish(w, itemId)
+}
+
+/** the same, for a window that is going away: nothing is redrawn */
+export function forgetBlocked(itemId: string): void {
+  menuOpenedAt.delete(itemId)
+  byTab.delete(itemId)
+}
+
+/** the tab's top page committed a navigation to url: blocked pop-ups of another site go */
+export function blockedOnNavigate(w: SwyrWindow, itemId: string, url: string): void {
+  const tb = byTab.get(itemId)
+  if (tb && originOf(url) !== tb.origin) clearBlocked(w, itemId)
+}
+
+/**
+ * the tab whose menu may act now: the menu is open for the tab in front, the tab's page is still on the site the
+ * pop-ups were blocked on, and the menu has been open, unchanged, long enough for the click to be meant for it
+ */
+function actionable(w: SwyrWindow | undefined): { w: SwyrWindow; itemId: string; tb: TabBlocked } | null {
+  if (!w || w.overlayState?.kind !== 'popupMenu') return null
+  const itemId = w.overlayState.itemId
+  if (itemId !== w.focusedItemId()) return null
+  const tb = byTab.get(itemId)
+  const wc = w.tabs.get(itemId)?.webContents
+  if (!tb || !wc || wc.isDestroyed() || originOf(wc.getURL()) !== tb.origin) return null
+  const since = Math.max(tb.changedAt, menuOpenedAt.get(itemId) ?? Infinity)
+  if (Date.now() - since < MENU_ARM_MS) return null
+  return { w, itemId, tb }
 }
 
 export function registerPopupCommands(c: Commands): void {
-  c.register('popup.openBlocked', async ({ core, w }, p) => {
-    const b = takeBlocked(p)
-    const target = b ? (core.windows.find((x) => x.id === b.windowId && !x.closed) ?? w) : null
-    if (!b || !target) return false
-    if (target.overlayState?.kind === 'toast') target.closeOverlay(false)
-    return core.commands.run('tab.new', { url: b.url }, target)
+  // the toolbar indicator: opens (or closes) the menu of the tab in front, when it has blocked pop-ups
+  c.register('popup.menu', ({ w }, p) => {
+    if (!w) return false
+    const itemId = w.focusedItemId()
+    const open = typeof p.show === 'boolean' ? p.show : !(w.overlayState?.kind === 'popupMenu' && w.overlayState.itemId === itemId)
+    if (!open || !itemId || !byTab.get(itemId)?.list.length) {
+      if (w.overlayState?.kind === 'popupMenu') w.closeOverlay()
+      return false
+    }
+    menuOpenedAt.set(itemId, Date.now())
+    publish(w, itemId)
+    w.openOverlay({ kind: 'popupMenu', itemId })
+    return true
   })
 
-  c.register('popup.allowSite', async ({ core, w }, p) => {
-    const b = takeBlocked(p)
-    const target = b ? (core.windows.find((x) => x.id === b.windowId && !x.closed) ?? w) : null
-    if (!b || !target || !/^https?:/.test(b.origin)) return false
-    setDecision(core, b.origin, 'popups', 'allow', b.session)
-    if (target.overlayState?.kind === 'toast') target.closeOverlay(false)
-    return core.commands.run('tab.new', { url: b.url }, target)
+  // Open pop-up to <host>: opens that one blocked pop-up once, through the same URL policy as when the page asked
+  c.register('popup.openBlocked', async ({ core, w }, p) => {
+    const a = actionable(w)
+    const id = typeof p.id === 'string' ? p.id : ''
+    const b = a?.tb.list.find((x) => x.id === id)
+    if (!a || !b) return false
+    a.tb.list = a.tb.list.filter((x) => x !== b)
+    a.tb.changedAt = Date.now()
+    if (!a.tb.list.length) byTab.delete(a.itemId)
+    publish(a.w, a.itemId)
+    // web pages open web pages only, never swyr://, files or script URLs
+    if (!webContentMayOpen(b.url, b.openerUrl)) return false
+    return core.commands.run('tab.new', { url: b.url }, a.w)
+  })
+
+  // Always allow pop-ups on <site>: stores Pop-ups: Allow for the tab's top site; the listed ones stay to open
+  c.register('popup.allowSite', ({ core, w }) => {
+    const a = actionable(w)
+    if (!a || !webOrigin(a.tb.origin)) return false
+    setDecision(core, a.tb.origin, 'popups', 'allow', a.tb.session)
+    a.tb.changedAt = Date.now()
+    publish(a.w, a.itemId)
+    return true
   })
 }

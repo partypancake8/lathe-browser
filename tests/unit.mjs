@@ -7,6 +7,7 @@ import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSug
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces } from '../src/shared/ops.ts'
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
+import { addressParts, elideAddress } from '../src/shared/address.ts'
 
 let n = 0
 const test = (name, fn) => {
@@ -194,6 +195,53 @@ test('command bar: search and suggestions rank above weakly matching tabs', () =
   assert.equal(suggestEndpoint('https://kagi.com/search?q=%s'), null)
   assert.deepEqual(parseSuggestions(['q', ['a', 'b', 3], [], { x: 1 }]), ['a', 'b'])
   assert.deepEqual(parseSuggestions({ q: 1 }), [])
+})
+
+test('address: a long subdomain never hides the site; the path goes first, then the left of the host', () => {
+  const long = 'https://login.account-security.verify-your-identity.service-update.example.co.uk/signin/step/two?x=1'
+  assert.deepEqual(addressParts(long), {
+    sub: 'login.account-security.verify-your-identity.service-update',
+    site: 'example.co.uk',
+    path: '/signin/step/two',
+    query: '?x=1'
+  })
+  const shown = elideAddress(long, 40)
+  assert.ok(shown.endsWith('.example.co.uk'), shown)
+  assert.ok(shown.startsWith('…'), shown)
+  assert.ok(shown.length <= 40, shown)
+  assert.ok(!shown.includes('/signin'), 'the path is dropped before the host is cut: ' + shown)
+  // room for the host: the path is cut at its end, the host stays whole
+  assert.equal(elideAddress('https://www.example.com/a/very/long/path/name', 26), 'www.example.com/a/very/lo…')
+  // never cut the site itself, even with no room
+  assert.equal(elideAddress('https://a.b.c.example.com/', 4), 'example.com')
+  // private suffixes count as their own site
+  assert.equal(addressParts('https://x.someone.github.io/').site, 'someone.github.io')
+})
+
+test('address: user name and password are never shown', () => {
+  const p = addressParts('https://bank.example.com:secret@evil.example.net/login')
+  assert.deepEqual(p, { sub: 'evil', site: 'example.net', path: '/login', query: '' })
+  assert.ok(!JSON.stringify(p).includes('secret') && !JSON.stringify(p).includes('bank'))
+  assert.ok(!elideAddress('https://user:pw@www.example.org/', 80).includes('pw'))
+  assert.ok(!elideAddress('https://user:pw@www.example.org/', 80).includes('user'))
+})
+
+test('address: IP addresses, localhost with a port and single names show whole', () => {
+  assert.deepEqual(addressParts('http://192.168.1.20:8080/admin'), { sub: '', site: '192.168.1.20:8080', path: '/admin', query: '' })
+  assert.deepEqual(addressParts('http://[::1]:3000/'), { sub: '', site: '[::1]:3000', path: '', query: '' })
+  assert.deepEqual(addressParts('http://localhost:5173/app'), { sub: '', site: 'localhost:5173', path: '/app', query: '' })
+  assert.equal(addressParts('http://intranet/').site, 'intranet')
+  assert.equal(addressParts('https://shop.example.com:8443/').site, 'example.com:8443')
+  assert.equal(addressParts('swyr://settings'), null)
+  assert.equal(addressParts('file:///tmp/a.html'), null)
+})
+
+test('address: a host that mixes scripts shows its punycode form', () => {
+  // a Cyrillic а among Latin letters
+  const p = addressParts('https://аpple.com/')
+  assert.equal(p.site, 'xn--pple-43d.com')
+  assert.equal(addressParts('https://login.аpple.com/x').sub, 'login')
+  assert.equal(elideAddress('https://аpple.com/', 80), 'xn--pple-43d.com')
 })
 
 console.log(`unit: ${n} passed`)
