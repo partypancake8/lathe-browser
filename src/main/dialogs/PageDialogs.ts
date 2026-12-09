@@ -107,7 +107,7 @@ function windowOf(wc: WebContents): SwyrWindow | undefined {
   return s && s.role === 'webPage' ? s.w : undefined
 }
 
-/** where a page lives and whether the person can see it: a tab (or split pane), a Mini Window or the Preview card */
+/** where a page lives and whether the person can see it: a tab or a split pane */
 interface Owner {
   win: BaseWindow
   visible: boolean
@@ -125,9 +125,7 @@ function ownerOf(wc: WebContents): Owner | null {
       const visible = w.tabs.visible().includes(id)
       return { win: w.win, visible, show: visible ? undefined : () => w.activate(id, { focus: false }) }
     }
-    if (w.preview.view?.webContents === wc) return { win: w.win, visible: w.preview.isAttached() }
   }
-  for (const m of core.minis) if (!m.closed && !m.win.isDestroyed() && m.page?.webContents === wc) return { win: m.win, visible: true }
   return null
 }
 
@@ -238,8 +236,8 @@ function watch(wc: WebContents): void {
 }
 
 /**
- * the one door for navigations swyr starts in a page: Back, Forward, Reload and every load, in tabs, Mini Windows
- * and previews alike. Until it begins, the page's own navigations cannot take its place (see will-navigate below).
+ * the one door for navigations swyr starts in a page: Back, Forward, Reload and every load, in tabs
+ * and split panes alike. Until it begins, the page's own navigations cannot take its place (see will-navigate below).
  * byPerson: the person asked for it (a command, a shortcut, the address field), so a page that objects gets the
  * Leave question even out of sight, and a cancelled sign-in may ask again. false: swyr started it by itself (an error
  * page, a reload after a crash or a style change). 'button': the mouse Back or Forward button in the page; its click
@@ -487,7 +485,7 @@ export function installPageDialogs(core: Core): void {
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
     const w = wc && !wc.isDestroyed() ? windowOf(wc) : undefined
-    // requests with no tab behind them (service workers, Mini Windows, previews) are cancelled as before
+    // requests with no tab behind them (service workers, extension pages) are cancelled as before
     if (!wc || !w || w.closed) return
     // only the page the tab is going to may ask: a request that is a navigation, to the URL the tab's main frame is
     // navigating to right now. Sub-resources and frames get the server's 401 and no dialog.

@@ -80,7 +80,6 @@ export class ContextMenus {
     } else if (params.linkURL) {
       t.push(
         { label: 'Open Link in New Tab', click: this.run(w, 'tab.new', { url: params.linkURL, background: true }) },
-        { label: 'Open Link in Mini Window', click: this.run(w, 'mini.new', { url: params.linkURL }) },
         { label: 'Open Link in Split View', click: this.run(w, 'split.add', { url: params.linkURL }) },
         { label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) },
         sep

@@ -2,8 +2,7 @@
 // reading, pointer lock and the like gets a prompt in its window's overlay (OverlayState kind 'permission') with
 // Allow and Block. The answer is remembered per site (settings.sitePermissions, or in memory for private windows),
 // a prompt nobody answers in 60 seconds is denied, and closing the prompt without answering denies once.
-// Mini Windows have no overlay: they ask with a sheet on the Mini Window (denied in headless test runs).
-import { dialog, type Session, type WebContents } from 'electron'
+import type { Session, WebContents } from 'electron'
 import type { PermissionOverlay, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -27,7 +26,8 @@ const LABELS: Record<SitePermission, string> = {
   idleDetection: 'know when you are away',
   windowManagement: 'manage windows on your displays',
   localFonts: 'use the fonts on this Mac',
-  localNetwork: 'connect to devices on your network'
+  localNetwork: 'connect to devices on your network',
+  popups: 'open pop-ups'
 }
 
 export function describePermissions(perms: SitePermission[]): string {
@@ -124,32 +124,11 @@ export function pendingPrompts(w: SwyrWindow): number {
   return queues.get(w)?.length ?? 0
 }
 
-function ask(core: Core, wc: WebContents, ses: Session, origin: string, perms: SitePermission[], callback: (allow: boolean) => void): void {
+function ask(wc: WebContents, ses: Session, origin: string, perms: SitePermission[], callback: (allow: boolean) => void): void {
   const sender = classify(wc)
   const w = sender?.w
-  if (!w || (sender.role !== 'webPage' && sender.role !== 'previewPage')) {
-    // a Mini Window asks with a sheet on its own window; anything else (extension popups, hidden pages) is denied
-    if (sender?.role === 'miniPage' && sender.mini && !core.test) {
-      const win = sender.mini.win
-      void dialog
-        .showMessageBox(win, {
-          type: 'question',
-          buttons: ['Allow', 'Block'],
-          defaultId: 1,
-          cancelId: 1,
-          message: `${hostOf(origin)} wants to ${describePermissions(perms)}`,
-          detail: isPrivateSession(ses) ? 'swyr forgets this answer when the window closes.' : 'swyr remembers this answer for the site. Change it in Site Settings.'
-        })
-        .then((r) => {
-          const allow = r.response === 0
-          for (const perm of perms) setDecision(core, origin, perm, allow ? 'allow' : 'deny', ses)
-          callback(allow)
-        })
-        .catch(() => callback(false))
-      return
-    }
-    return callback(false)
-  }
+  // only pages in tabs ask; anything else (extension popups, hidden pages) is denied
+  if (!w || sender.role !== 'webPage') return callback(false)
   const q = queues.get(w) ?? []
   const same = q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perms.join())
   if (same) {
@@ -187,7 +166,7 @@ const watched = new WeakSet<WebContents>()
 function openAppLink(core: Core, wc: WebContents | null, url: string | undefined, requestingUrl: string | undefined): void {
   if (!wc || wc.isDestroyed() || !url || externalOpenKind(url, true) !== 'app') return
   const sender = classify(wc)
-  if (!sender?.w || (sender.role !== 'webPage' && sender.role !== 'previewPage')) return
+  if (!sender?.w || sender.role !== 'webPage') return
   if (!takeGesture(wc, requestingUrl)) return
   void core.commands.run('link.openExternal', { url }, sender.w).catch(() => undefined)
 }
@@ -211,7 +190,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     const known = remembered(decisions(core, origin, ses), perms)
     if (known !== null) return callback(known)
     if (!wc || wc.isDestroyed()) return callback(false)
-    ask(core, wc, ses, origin, perms, callback)
+    ask(wc, ses, origin, perms, callback)
   })
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
@@ -219,7 +198,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
   })
 }
 
-/** swyr's own UI session (shell, overlay, Mini Window bar): clipboard writes and fullscreen only */
+/** swyr's own UI session (shell, overlay): clipboard writes and fullscreen only */
 export function attachUiPermissions(ses: Session): void {
   const ok = new Set(['clipboard-sanitized-write', 'fullscreen'])
   const dev = process.env.ELECTRON_RENDERER_URL ? originOf(process.env.ELECTRON_RENDERER_URL) : ''

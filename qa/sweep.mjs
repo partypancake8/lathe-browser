@@ -18,7 +18,7 @@ const shots = path.join(outDir, 'shots')
 const page = (title, body = '') => `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1>${body}`)}`
 const TEXT = '<p>' + 'the quick brown fox jumps over the lazy dog, gjpqy. '.repeat(40) + '</p>'
 
-// local pages for the surfaces that need a real origin (reader view, link preview, permission prompt, loading)
+// local pages for the surfaces that need a real origin (reader view, permission prompt, loading)
 const hung = new Set()
 const server = http.createServer((req, res) => {
   const name = decodeURIComponent((req.url || '/').slice(1).split('?')[0]) || 'root'
@@ -130,8 +130,8 @@ async function selftest() {
 }
 
 async function setSize(width, height) {
-  // main windows are BaseWindows (BrowserWindow.getAllWindows does not list them); Mini Windows keep their size
-  const ids = (await t.state()).windows.filter((x) => x.kind !== 'mini').map((x) => x.id)
+  // main windows are BaseWindows (BrowserWindow.getAllWindows does not list them)
+  const ids = (await t.state()).windows.map((x) => x.id)
   const got = await t.app.evaluate(({ BaseWindow }, [w, h, ids]) => {
     const out = []
     for (const win of BaseWindow.getAllWindows()) {
@@ -231,8 +231,7 @@ const settingsPane = (pane) => async () => {
   await waitForJs(t, 'swyr://settings', `document.querySelector('[data-settings-pane]')?.dataset.settingsPane === '${pane}'`, 'pane ' + pane)
 }
 
-// ----- surfaces: each one opens itself, names the renderer and root to scan, and closes again. A surface may set
-// `mini` to capture a Mini Window instead of the main window.
+// ----- surfaces: each one opens itself, names the renderer and root to scan, and closes again.
 let fx
 const scratch = {}
 const SURFACES = [
@@ -453,16 +452,6 @@ const SURFACES = [
     targets: [[P('article'), null]]
   },
   {
-    name: 'link preview',
-    async open() {
-      await t.dispatch('tab.activate', { id: fx.id('docs') })
-      await t.dispatch('preview.open', { url: P('previewed'), fromItemId: fx.id('docs') })
-      await sleep(900)
-    },
-    close: () => t.dispatch('preview.close'),
-    targets: [['swyr://overlay', null]]
-  },
-  {
     name: 'permission prompt',
     async open() {
       if (!scratch.perm) scratch.perm = await openTab(P('permission'))
@@ -493,16 +482,6 @@ const SURFACES = [
       else await t.dispatch('tab.activate', { id: scratch.loading })
     },
     targets: [['swyr://shell', '[data-section="today"]']]
-  },
-  {
-    name: 'mini window',
-    mini: true,
-    async open() {
-      scratch.mini = await t.dispatch('mini.new', { url: P('mini') })
-      await waitForJs(t, 'swyr://mini', `Boolean(document.querySelector('button'))`, 'mini chrome', 5000).catch(() => undefined)
-    },
-    close: () => t.dispatch('mini.close', { id: scratch.mini }),
-    targets: [['swyr://mini', null]]
   },
   {
     name: 'downloads panel, empty',
@@ -573,7 +552,7 @@ async function sweep(selftested) {
         try {
           await sf.open()
           await sleep(700)
-          const ok = sf.mini ? await t.app.evaluate((_e, f) => globalThis.__swyr.captureMini(f), shot) : await t.capture(shot)
+          const ok = await t.capture(shot)
           if (!ok) throw new Error('capture failed')
           for (const [prefix, root, exclude] of sf.targets) {
             const found = await scan(prefix, root, exclude)

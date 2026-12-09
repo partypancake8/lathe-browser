@@ -7,11 +7,11 @@ import { CommandBar } from './CommandBar'
 import { FindBar } from './FindBar'
 import { SpaceEditor } from './SpaceEditor'
 import { Dialogs } from './dialogs/Dialogs'
-import { Preview } from './Preview'
 import { SplitDropZones } from '../shell/SplitDropZones'
 import { SiteSettings } from './SiteSettings'
 import { StylePanel } from './StylePanel'
 import { PermissionPrompt } from './PermissionPrompt'
+import { PopupToast } from './PopupToast'
 
 export function App(): ReactNode {
   const vs = useView((s) => s.vs)
@@ -63,6 +63,7 @@ export function App(): ReactNode {
     case 'dialog':
       return <Dialogs key={overlay.seq} vs={vs} dialog={overlay} />
     case 'toast':
+      if (overlay.popup) return <PopupToast key={overlay.seq} message={overlay.message} popup={overlay.popup} />
       return (
         <div className="flex h-full items-center justify-center p-1">
           <div className="rounded-full bg-[var(--fg)] px-4 py-2 text-[13px] font-semibold text-(color:--card)" style={{ boxShadow: 'var(--shadow)' }}>
@@ -71,8 +72,6 @@ export function App(): ReactNode {
         </div>
       )
     // round 2a
-    case 'preview':
-      return <Preview key={overlay.seq} vs={vs} />
     case 'splitDrop':
       return <SplitDropZones key={overlay.seq} hover={overlay.edge} />
     // round 3a

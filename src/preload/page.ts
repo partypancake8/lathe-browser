@@ -1,4 +1,4 @@
-// Preload for tab, mini window and preview pages. Only swyr:// internal pages get an API (window.swyr, checked
+// Preload for tab pages (split panes and pop-up tabs included). Only swyr:// internal pages get an API (window.swyr, checked
 // again by main on every call). Web pages get no API and no Node or Electron objects: only Chrome's look
 // (navigator.userAgentData brands and window.chrome, see chromeLook.ts), set before page scripts run, and the mouse
 // back/forward channel. Reader, Styles and the hide-element picker run from main in isolated worlds.

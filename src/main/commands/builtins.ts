@@ -325,7 +325,7 @@ export function registerBuiltins(c: Commands): void {
   c.register('settings.set', ({ core }, p) => {
     // secrets never go through settings: the GitHub token is set with liveFolder.setToken, which encrypts it
     if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
-    const allowed: (keyof Settings)[] = ['archiveAfter', 'searchEngine', 'appearance', 'adblock', 'pipAuto', 'openExternalLinksInMiniWindow', 'shortcuts', 'siteSearch']
+    const allowed: (keyof Settings)[] = ['archiveAfter', 'searchEngine', 'appearance', 'adblock', 'pipAuto', 'shortcuts', 'siteSearch']
     core.store.update((s) => {
       for (const key of allowed) if (key in p) (s.settings as unknown as Record<string, unknown>)[key] = p[key]
     })

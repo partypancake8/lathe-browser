@@ -60,7 +60,7 @@ try {
   const cmdT = table.find((b) => b.id === 'tab.new')
   assert.equal(cmdT.accelerator, 'Cmd+T')
   assert.equal(table.find((b) => b.command === 'page.readerMode').accelerator, 'Cmd+Alt+R')
-  assert.equal(table.find((b) => b.command === 'mini.openInMain').scope, 'mini')
+  assert.ok(!table.some((b) => b.command.startsWith('mini.') || b.command.startsWith('preview.')), 'no Mini Window or Preview keys')
   let r = await t.dispatch('shortcuts.set', { id: 'tab.reopen', accelerator: 'Cmd+D' })
   assert.equal(r.ok, false)
   assert.equal(r.conflict.id, 'tab.togglePin')
@@ -71,8 +71,6 @@ try {
   s = await t.state()
   assert.equal(s.settings.shortcuts['tab.reopen'], 'Cmd+Shift+Y')
   assert.equal((await t.dispatch('shortcuts.list')).find((b) => b.id === 'tab.reopen').overridden, true)
-  // a mini-scope key may repeat a main-scope key, but not another mini binding
-  assert.equal((await t.dispatch('shortcuts.set', { id: 'mini.close', accelerator: 'Cmd+O' })).ok, false)
   await t.dispatch('shortcuts.reset', { id: 'tab.reopen' })
   s = await t.state()
   assert.equal(s.settings.shortcuts['tab.reopen'], undefined)

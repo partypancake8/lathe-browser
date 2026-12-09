@@ -91,9 +91,6 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         <Row setting="pipAuto" label="Picture in Picture" detail="Videos keep playing in a floating window when you switch tabs.">
           <Toggle label="Picture in Picture automatically" on={s.pipAuto} onChange={(v) => set({ pipAuto: v })} />
         </Row>
-        <Row setting="openExternalLinksInMiniWindow" label="Open links from other apps in a Mini Window" detail="Links without a Link Rule open in a small window instead of the current space.">
-          <Toggle label="Open external links in a Mini Window" on={s.openExternalLinksInMiniWindow} onChange={(v) => set({ openExternalLinksInMiniWindow: v })} />
-        </Row>
       </Section>
 
       <Section title="Appearance">
@@ -362,7 +359,7 @@ function LinkRulesPane({ vs }: { vs: ViewState }): ReactNode {
           />
         ) : (
           <Row key={r.id ?? r.pattern} label={label(r)} detail={`Opens in ${spaceName(r.spaceId)}`}>
-            {!r.mini && <Button onClick={() => setEditing(r.id)}>Edit</Button>}
+            <Button onClick={() => setEditing(r.id)}>Edit</Button>
             <Button onClick={() => invoke('linkRules.remove', { id: r.id, pattern: r.pattern })}>Remove</Button>
           </Row>
         )

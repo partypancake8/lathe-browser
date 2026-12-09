@@ -1,4 +1,4 @@
-// Site Settings popover: ad blocking, styles, zoom, permissions, site data, mini window and extensions
+// Site Settings popover: ad blocking, styles, zoom, permissions, site data and extensions
 // for the active site. Opened from the URL row (siteSettings.open), anchored under it.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { AppWindow, Bell, Blocks, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ShieldCheck, Trash2, Type, ZoomIn } from 'lucide-react'
@@ -20,7 +20,8 @@ export const PERMISSION_LABELS: Record<SitePermission, { label: string; icon: ty
   idleDetection: { label: 'Idle detection', icon: Clock, ask: 'know when you are away' },
   windowManagement: { label: 'Window management', icon: Monitor, ask: 'manage windows on your displays' },
   localFonts: { label: 'Local fonts', icon: Type, ask: 'use the fonts on this Mac' },
-  localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' }
+  localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' },
+  popups: { label: 'Pop-ups', icon: AppWindow, ask: 'open pop-ups' }
 }
 
 /** the card frame shared by the toolbar popovers, under the site controls at the right end of the toolbar */
@@ -184,9 +185,6 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         </Group>
         {!isFile && (
           <Group title="This site">
-            <Line icon={<AppWindow size={16} strokeWidth={1.9} />} label="Always open in a mini window" detail="Links from other apps open small">
-              <Toggle label="Always open this site in a mini window" on={info.mini} onChange={(v) => run('siteSettings.setMini', { enabled: v })} />
-            </Line>
             <Line icon={<Trash2 size={16} strokeWidth={1.9} />} label="Clear cookies and site data for this site">
               <Button kind="danger" onClick={() => run('siteSettings.clearData')}>
                 Clear

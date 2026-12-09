@@ -7,14 +7,13 @@ import { profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { leavesSite, previewSource } from '../commands/preview'
 import { isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
-import { popupContents, popupTab } from '../commands/popups'
+import { popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
 
 export const WARM_CACHE = 8
@@ -130,7 +129,7 @@ export class TabViews {
   }
 
   /**
-   * take over a live view (from Preview or a Mini Window) as the view of `item`;
+   * take over a live view (a popup's contents, see popupTab) as the view of `item`;
    * the previous owner must have removed its listeners already
    */
   adopt(item: Item, view: WebContentsView): WebContentsView {
@@ -466,24 +465,17 @@ export class TabViews {
     })
     wc.on('will-navigate', (e) => {
       // web pages may not navigate a tab into the privileged swyr:// pages
+      // (pinned tabs and favorites navigate like any tab: links, redirects and sign-in round trips stay in the tab)
       if (isInternalUrl(e.url) && !isInternalUrl(wc.getURL())) e.preventDefault()
-      // pinned tabs and favorites keep their site: links that leave it open in Preview
-      else if (e.isMainFrame && previewSource(item()) && leavesSite(wc.getURL(), e.url)) {
-        e.preventDefault()
-        void core.commands.run('preview.open', { url: e.url, fromItemId: id }, this.w)
-      }
     })
     wc.setWindowOpenHandler(({ url, disposition, referrer }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
-      // and only from the frame the person acted in (or one it speaks for, see UserGesture)
-      if (!takeGesture(wc, referrer?.url)) {
-        this.w.toast('Pop-up blocked')
-        return { action: 'deny' }
-      }
-      if (disposition !== 'background-tab' && /^https?:/i.test(url) && previewSource(item())) {
-        void core.commands.run('preview.open', { url, fromItemId: id }, this.w)
+      // and only from the frame the person acted in or one of its ancestors (see UserGesture); a site the person
+      // allowed pop-ups on (from the blocked toast or Site Settings) opens them without one
+      if (!popupsAllowed(core, wc) && !takeGesture(wc, referrer?.url)) {
+        popupBlocked(this.w, wc, url)
         return { action: 'deny' }
       }
       if (disposition === 'background-tab') {

@@ -353,7 +353,6 @@ function DoneStep({ overrides }: { overrides: Record<string, string> }): ReactNo
     { keys: key('sidebar.toggle', 'Cmd+S'), text: 'Show or hide the sidebar' },
     { keys: key('tab.togglePin', 'Cmd+D'), text: 'Pin a tab so it stays' },
     { keys: '⌃1 … ⌃9', text: 'Jump to a space' },
-    { keys: key('mini.new', 'Cmd+Alt+N'), text: 'Open a Mini Window' },
     { keys: key('split.add', 'Ctrl+Shift+='), text: 'Add a page to Split View' }
   ]
   return (

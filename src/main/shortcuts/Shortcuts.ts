@@ -81,7 +81,7 @@ export class Shortcuts {
   reloadBindings(): void {
     this.bindings = resolveBindings(this.core.store.state.settings.shortcuts)
     this.raw = this.bindings
-      .filter((b) => b.scope !== 'mini' && b.accelerator)
+      .filter((b) => b.accelerator)
       .map((b) => parseAccelerator(b.accelerator, b))
   }
 
@@ -91,11 +91,11 @@ export class Shortcuts {
     this.core.menu.refresh()
   }
 
-  /** the first main-scope binding of a command (optionally with a payload) */
+  /** the first binding of a command (optionally with a payload) */
   accelerator(command: string, payload?: unknown): Binding | undefined {
     const key = payload === undefined ? undefined : JSON.stringify(payload)
     return this.bindings.find(
-      (b) => b.scope !== 'mini' && b.command === command && (key === undefined ? b.payload === undefined : JSON.stringify(b.payload) === key)
+      (b) => b.command === command && (key === undefined ? b.payload === undefined : JSON.stringify(b.payload) === key)
     )
   }
 
@@ -128,14 +128,13 @@ export class Shortcuts {
       command: b.command,
       accelerator: b.accelerator,
       default: defaults.get(b.id) ?? b.accelerator,
-      ...(b.scope ? { scope: b.scope } : {}),
       ...(b.payload !== undefined ? { payload: b.payload } : {}),
       title: bindingTitle(b),
       overridden: Boolean(overrides[b.id])
     }))
   }
 
-  /** the binding that already uses an accelerator in the same scope (bindings of the same action do not conflict) */
+  /** the binding that already uses an accelerator (bindings of the same action do not conflict) */
   conflict(id: string, accelerator: string): Binding | undefined {
     const target = this.bindings.find((b) => b.id === id)
     const norm = normalizeAccelerator(accelerator)
@@ -144,7 +143,6 @@ export class Shortcuts {
     return this.bindings.find(
       (b) =>
         b.id !== id &&
-        (b.scope ?? 'main') === (target.scope ?? 'main') &&
         normalizeAccelerator(b.accelerator) === norm &&
         JSON.stringify(bindingAction(b)) !== action
     )

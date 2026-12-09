@@ -89,19 +89,8 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'split.setRatios', title: 'Resize Split Panes' },
   { name: 'split.drop', title: 'Drop Tab into Split View' },
   { name: 'split.dropZones', title: 'Split Drop Zones' },
-  { name: 'preview.open', title: 'Open Preview' },
-  { name: 'preview.close', title: 'Close Preview' },
-  { name: 'preview.expand', title: 'Open Preview as Tab' },
-  { name: 'mini.new', title: 'New Mini Window', palette: true },
-  { name: 'mini.openInMain', title: 'Open in Main Window' },
-  { name: 'mini.close', title: 'Close Mini Window' },
-  { name: 'mini.navigate', title: 'Navigate Mini Window' },
-  { name: 'mini.back', title: 'Back' },
-  { name: 'mini.forward', title: 'Forward' },
-  { name: 'mini.reload', title: 'Reload Page' },
-  { name: 'mini.stop', title: 'Stop Loading' },
-  { name: 'mini.focusUrl', title: 'Edit Address' },
-  { name: 'mini.spaceMenu', title: 'Choose Space' },
+  { name: 'popup.openBlocked', title: 'Open Blocked Pop-up' },
+  { name: 'popup.allowSite', title: 'Always Allow Pop-ups on This Site' },
   { name: 'media.toggle', title: 'Play or Pause Media', palette: true },
   { name: 'media.close', title: 'Stop Media', palette: true },
   { name: 'media.activate', title: 'Go to Playing Tab', palette: true },
@@ -147,7 +136,6 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'siteSettings.info', title: 'Site Information' },
   { name: 'siteSettings.setPermission', title: 'Change Site Permission' },
   { name: 'siteSettings.clearData', title: 'Clear Cookies and Site Data', palette: true },
-  { name: 'siteSettings.setMini', title: 'Always Open This Site in a Mini Window' },
   { name: 'siteSettings.setAdblock', title: 'Ad Blocking for This Site' },
   { name: 'page.readerMode', title: 'Reader Mode', palette: true },
   { name: 'page.copyUrlMarkdown', title: 'Copy URL as Markdown', palette: true },
@@ -227,9 +215,6 @@ export interface Binding {
   accelerator: string
   /** handled by before-input-event instead of a menu accelerator */
   raw?: boolean
-  // round 2a
-  /** 'mini': only active inside a Mini Window (its own before-input-event handler) */
-  scope?: 'mini'
   // round 3c
   /** label for commands whose metadata lives in another module */
   title?: string
@@ -258,7 +243,6 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'window.newIncognito', command: 'window.newIncognito', accelerator: 'Cmd+Shift+N' },
   { id: 'window.newBlank', command: 'window.newBlank', accelerator: 'Ctrl+Cmd+N' },
   { id: 'window.close', command: 'window.close', accelerator: 'Cmd+Shift+W' },
-  { id: 'mini.new', command: 'mini.new', accelerator: 'Cmd+Alt+N', raw: true },
   // moving around
   { id: 'tab.prev', command: 'tab.prev', accelerator: 'Cmd+Alt+Up' },
   { id: 'tab.next', command: 'tab.next', accelerator: 'Cmd+Alt+Down' },
@@ -339,14 +323,6 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'app.hideOthers', command: 'app.hideOthers', accelerator: 'Cmd+Shift+H' },
   { id: 'window.minimize', command: 'window.minimize', accelerator: 'Cmd+M' },
   { id: 'app.quit', command: 'app.quit', accelerator: 'Cmd+Q' },
-  // Mini Window
-  { id: 'mini.openInMain', command: 'mini.openInMain', accelerator: 'Cmd+O', scope: 'mini' },
-  { id: 'mini.spaceMenu', command: 'mini.spaceMenu', accelerator: 'Cmd+Shift+O', scope: 'mini' },
-  { id: 'mini.close', command: 'mini.close', accelerator: 'Cmd+W', scope: 'mini' },
-  { id: 'mini.focusUrl', command: 'mini.focusUrl', accelerator: 'Cmd+L', scope: 'mini' },
-  { id: 'mini.back', command: 'mini.back', accelerator: 'Cmd+[', scope: 'mini' },
-  { id: 'mini.forward', command: 'mini.forward', accelerator: 'Cmd+]', scope: 'mini' },
-  { id: 'mini.reload', command: 'mini.reload', accelerator: 'Cmd+R', scope: 'mini' }
 ]
 
 export function resolveBindings(overrides: Record<string, string> | undefined): Binding[] {

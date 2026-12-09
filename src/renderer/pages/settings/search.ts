@@ -18,7 +18,6 @@ const STATIC: SettingEntry[] = [
   { id: 'archiveAfter', pane: 'general', label: 'Archive Today tabs after', detail: 'Today tabs you have not opened in this long move to the Archive.', keywords: 'archive timer auto close tabs cleanup 12 hours 24 hours 7 days 30 days never' },
   { id: 'searchEngine', pane: 'general', label: 'Search engine', keywords: 'google duckduckgo bing kagi default search query' },
   { id: 'pipAuto', pane: 'general', label: 'Picture in Picture', detail: 'Videos keep playing in a floating window when you switch tabs.', keywords: 'pip video floating player' },
-  { id: 'openExternalLinksInMiniWindow', pane: 'general', label: 'Open links from other apps in a Mini Window', detail: 'Links without a Link Rule open in a small window.', keywords: 'external links mini window little' },
   { id: 'appearance', pane: 'general', label: 'Theme', detail: 'Match system, light or dark.', keywords: 'appearance dark mode light mode color' },
   { id: 'sidebarWidth', pane: 'general', label: 'Sidebar width', detail: '200 to 400 points.', keywords: 'sidebar size wide narrow' },
   { id: 'adblock', pane: 'general', label: 'Block ads and trackers', detail: 'EasyList and EasyPrivacy.', keywords: 'ad blocker adblock trackers privacy content blocking' },
@@ -51,7 +50,7 @@ const SHORTCUTS: SettingEntry[] = DEFAULT_BINDINGS.map((b) => ({
   id: shortcutSettingId(b.id),
   pane: 'shortcuts',
   label: bindingTitle(b),
-  detail: `Keyboard shortcut ${acceleratorLabel(b.accelerator)}${b.scope === 'mini' ? ' in a Mini Window' : ''}`,
+  detail: `Keyboard shortcut ${acceleratorLabel(b.accelerator)}`,
   keywords: `shortcut keyboard key ${b.command}`
 }))
 

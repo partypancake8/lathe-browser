@@ -214,8 +214,8 @@ export class Adblock {
   private ensureIpc(): void {
     if (this.ipcReady) return
     this.ipcReady = true
-    // web pages in tabs, mini windows and the preview, in every frame (the cosmetic preload runs in sub-frames too)
-    const roles = ['webPage', 'miniPage', 'previewPage'] as const
+    // web pages in tabs, in every frame (the cosmetic preload runs in sub-frames too)
+    const roles = ['webPage'] as const
     handleEvent(
       COSMETIC_CHANNELS[0],
       roles,

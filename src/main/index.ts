@@ -46,7 +46,7 @@ installHardening()
 registerSchemePrivileges()
 // site compatibility: every session (created anywhere) sends Chrome's user agent and client hint brands
 installChromeIdentity()
-// headless test runs stay silent: every webContents (tabs, panes, mini, preview, window.open children) starts muted,
+// headless test runs stay silent: every webContents (tabs, panes, window.open children) starts muted,
 // unless SWYR_AUDIO=1; muted media still fires media-started-playing, so the media bar sees it as playing
 if (TEST && process.env.SWYR_AUDIO !== '1') {
   app.on('web-contents-created', (_e, wc) => {

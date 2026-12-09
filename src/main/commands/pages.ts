@@ -5,10 +5,9 @@ import { app, clipboard, ClipboardItem, dialog, type WebContents } from 'electro
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { Item, LinkRule, PermissionDecision, SiteInfo, SitePermission } from '@shared/types'
+import type { Item, PermissionDecision, SiteInfo, SitePermission } from '@shared/types'
 import { itemTitle } from '@shared/ops'
-import { newId } from '../util/id'
-import type { CommandContext, CommandHandler, Commands } from './Commands'
+import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
@@ -21,8 +20,6 @@ import { attachPermissions, respond as respondPermission } from '../sitesettings
 import { onProfileSession } from '../profiles/Profiles'
 import { platformRuntime } from './platform'
 import { hostAllowed } from '../adblock/Adblock'
-import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
-import { openInMiniWindow } from './mini'
 import { isFile } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 
@@ -151,7 +148,6 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
   const plat = platformRuntime()
   const profileId = item?.profileId ?? w?.space().profileId
   const bareHost = host.replace(/^www\./, '')
-  const miniRule = web && bareHost ? s.settings.linkRules.find((r) => r.mini && r.pattern === normalizePattern(bareHost)) : undefined
   return {
     itemId: item?.id ?? null,
     url,
@@ -166,7 +162,6 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     styles: web ? stylesFor(s.styles ?? [], url, false) : [],
     zoom: wc && !wc.isDestroyed() ? wc.getZoomLevel() : 0,
     permissions: origin ? decisions(core, origin, wc?.session) : {},
-    mini: Boolean(miniRule),
     extensions: plat.extensions
       .filter((e) => e.enabled && e.profileId === profileId)
       .map((e) => ({ id: e.id, name: e.name, iconDataUrl: e.iconDataUrl }))
@@ -299,26 +294,6 @@ export function registerPageCommands(c: Commands): void {
     w?.toast(`Cleared cookies and site data for ${new URL(origin).hostname}`)
     return true
   })
-  c.register('siteSettings.setMini', ({ core, w }, p) => {
-    let host = ''
-    try {
-      const u = new URL(pageUrl(w))
-      if (/^https?:$/.test(u.protocol)) host = u.hostname.replace(/^www\./, '')
-    } catch {
-      host = ''
-    }
-    if (!host || !w) return false
-    const pattern = normalizePattern(host)
-    const on = typeof p.enabled === 'boolean' ? p.enabled : !core.store.state.settings.linkRules.some((r) => r.mini && r.pattern === pattern)
-    core.store.update((s) => {
-      s.settings.linkRules = s.settings.linkRules.filter((r) => !(r.mini && r.pattern === pattern))
-      if (on) {
-        const rule: LinkRule = { id: newId('rule'), pattern, spaceId: w.activeSpaceId, profileId: w.space().profileId, mini: true }
-        s.settings.linkRules.push(rule)
-      }
-    })
-    return on
-  })
   c.register('siteSettings.setAdblock', async ({ core, w }, p) => {
     let host = ''
     try {
@@ -329,23 +304,6 @@ export function registerPageCommands(c: Commands): void {
     if (!host) return false
     // allow = ads allowed on this site (blocking off)
     return core.commands.run('adblock.allowSite', { host, allow: p.allow === true }, w)
-  })
-
-  // links from outside swyr: a site marked "always open in a mini window" opens in one
-  const handlers = (c as unknown as { handlers?: Map<string, CommandHandler> }).handlers
-  const openExternal = handlers?.get('link.openExternal')
-  c.register('link.openExternal', async (ctx, p) => {
-    try {
-      const url = str(p.url)
-      if (url && /^https?:\/\//i.test(url)) {
-        const rule = matchRule(ctx.core.store.state.settings.linkRules, url, sourceFromPayload(p))
-        if (rule?.mini && openInMiniWindow(url, ctx.core) !== null) return 'mini'
-      }
-      return openExternal ? await openExternal(ctx, p) : false
-    } catch (err) {
-      console.error('[swyr] link.openExternal', err instanceof Error ? err.message : err)
-      return false
-    }
   })
 
   // ----- Reader

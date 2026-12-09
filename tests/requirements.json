@@ -256,36 +256,32 @@
   "area": "Arc design",
   "requirement": "Mini Window",
   "priority": "P2",
-  "status": "done",
-  "evidence": "mini.new opens a small separate window with its own chrome (captureMini r29-mini)",
-  "check": "parity:29"
+  "status": "out of scope",
+  "evidence": "out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab)"
  },
  {
   "id": "30",
   "area": "Arc design",
   "requirement": "Mini Window open-in-space",
   "priority": "P2",
-  "status": "done",
-  "evidence": "mini.openInMain with a spaceId moves the page into that space and switches to it",
-  "check": "parity:30"
+  "status": "out of scope",
+  "evidence": "out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab)"
  },
  {
   "id": "31",
   "area": "Arc design",
   "requirement": "Open Link in Mini Window",
   "priority": "P2",
-  "status": "done",
-  "evidence": "page context-menu event lists Open Link in Mini Window; clicking it opens a Mini Window on the link; openExternalLinksInMiniWindow sends external links to a Mini Window",
-  "check": "parity:31"
+  "status": "out of scope",
+  "evidence": "out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab)"
  },
  {
   "id": "32",
   "area": "Arc design",
   "requirement": "Preview",
   "priority": "P2",
-  "status": "done",
-  "evidence": "a cross-site link in a pinned tab opens the Preview card while the pinned tab stays (capture r32-preview); preview.expand keeps it as a Today tab",
-  "check": "parity:32"
+  "status": "out of scope",
+  "evidence": "out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab)"
  },
  {
   "id": "33",
@@ -812,18 +808,18 @@
   "area": "Sign-in and identity",
   "requirement": "A click inside a cross-site frame can open a pop-up for that frame (Gmail \"Add another account\", embedded sign-in buttons).",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "owner hit it 2026-12-08: the popup blocker binds the click to the top frame (B-015 design), so a frame's own popup is refused; fix in progress on main",
-  "route": "tie the user gesture to the frame that received it (UserGesture.ts) instead of only the top frame"
+  "status": "done",
+  "evidence": "fixed on main 2026-12-08 (e57102b): the gesture now counts for the frame that was clicked; tests/popup-frames.mjs also covers postMessage-driven popups and target=_blank in frames",
+  "check": "tests/popup-frames.mjs: a click in a frame from another site lets that frame open a pop-up, and the pop-up keeps its opener"
  },
  {
   "id": "SIGN-07",
   "area": "Sign-in and identity",
   "requirement": "A blocked pop-up can be opened from the \"Pop-up blocked\" notice, and the site can be allowed from there.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "TabViews.ts setWindowOpenHandler shows a toast \"Pop-up blocked\" with no action; fix in progress on main",
-  "route": "give the toast an Open button that replays the denied window.open URL as a tab, plus Always allow for the site"
+  "status": "done",
+  "evidence": "fixed on main 2026-12-08 (e57102b): the Pop-up blocked toast has Open (once) and Always allow on this site, stored in Site Settings; both are checked in tests/popup-frames.mjs",
+  "check": "tests/popup-frames.mjs: the toast's Open opens the blocked pop-up, once"
  },
  {
   "id": "SIGN-08",
@@ -1202,7 +1198,7 @@
   "requirement": "Right-click on a link also offers Open Link in New Window, Open Link in Private Window and Save Link As.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): link menu is Open Link in New Tab, Mini Window, Split View, Copy Link, then Back, Forward, Reload, Inspect",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): link menu is Open Link in New Tab, Open Link in Split View, Copy Link, then Back, Forward, Reload, Inspect",
   "route": "menu entries on window.new, window.newIncognito and webContents.downloadURL"
  },
  {
@@ -1647,26 +1643,26 @@
   "requirement": "A link from another app (Mail, Slack, Messages) opens as a normal tab in the main window, through Link Rules.",
   "priority": "P0",
   "status": "done",
-  "evidence": "an app open-url event opens a tab (parity row 81)",
-  "check": "parity:81"
+  "evidence": "an app open-url event opens a normal tab in the main window and no second window exists (tests/tab-navigation.mjs); Link Rules routing in parity row 81",
+  "check": "tests/tab-navigation.mjs: a link from another app opens a normal tab in the main window, and no second window exists"
  },
  {
   "id": "TAB-12",
   "area": "Tabs and windows",
   "requirement": "Navigation and redirect chains in a pinned or favorite tab (SSO, OAuth, SAML POST, cross-site links) complete in that same tab.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "TabViews.ts will-navigate sends cross-site main-frame navigations of pinned tabs and favorites to Preview; owner asked 2026-12-08 for them to load in the tab; removal in progress on main",
-  "route": "drop the Preview interception in will-navigate and setWindowOpenHandler"
+  "status": "done",
+  "evidence": "done on main 2026-12-08 (867103c): pinned tabs and favorites follow cross-site links, a two-site redirect chain with a cookie set halfway, and a cross-site form POST in the same tab",
+  "check": "tests/tab-navigation.mjs: tab completes a redirect chain across two sites in the same tab, cookies intact"
  },
  {
   "id": "TAB-13",
   "area": "Tabs and windows",
   "requirement": "No page content is ever shown in a floating overlay card or a secondary mini window.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "Preview (row 32) and the Mini Window (rows 29 to 31) exist; owner asked 2026-12-08 for both to go; removal in progress on main",
-  "route": "remove PreviewView, MiniWindow and their commands, menu items and settings"
+  "status": "done",
+  "evidence": "Preview and the Mini Window were removed on main 2026-12-08 (867103c); after each cross-site navigation tests/tab-navigation.mjs asserts no overlay and one window",
+  "check": "tests/tab-navigation.mjs: tab follows a link to another site in the same tab"
  },
  {
   "id": "TAB-14",
@@ -1778,7 +1774,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 37)",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 39)",
   "route": "match spaces and items by their source ids (or name and URL) and skip or update existing ones"
  },
  {

@@ -99,6 +99,6 @@ export function setupDefaultSession(): void {
   app.userAgentFallback = chromeLikeUserAgent(app.userAgentFallback)
   applyChromeIdentity(session.defaultSession)
   handleProtocol(session.defaultSession)
-  // the default session only shows swyr's own UI (shell, overlay, Mini Window bar)
+  // the default session only shows swyr's own UI (shell, overlay)
   attachUiPermissions(session.defaultSession)
 }

@@ -16,7 +16,6 @@ import { Adblock, hostAllowed } from '../adblock/Adblock'
 import { Downloads } from '../downloads/Downloads'
 import { Extensions, WEB_STORE_URL, setExtensions } from '../extensions/Extensions'
 import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
-import { openInMiniWindow } from './mini'
 import { ARC_SIDEBAR_PATH, readSidebarFile, summarize, type ImportedNode, type ImportedSidebar } from '../import/ArcImport'
 import {
   forgetProfileSession,
@@ -438,7 +437,6 @@ export function registerPlatformCommands(c: Commands): void {
       'appearance',
       'adblock',
       'pipAuto',
-      'openExternalLinksInMiniWindow',
       'shortcuts',
       'siteSearch',
       'sidebarWidth',
@@ -627,7 +625,7 @@ export function registerPlatformCommands(c: Commands): void {
     const profileId = profileById(core, str(p.profileId))?.id ?? space.profileId
     const rule: LinkRule = { id: newId('rule'), pattern, spaceId: space.id, profileId }
     if (sourceApp) rule.sourceApp = sourceApp
-    const same = (r: LinkRule): boolean => !r.mini && r.pattern === pattern && (r.sourceApp ?? '').toLowerCase() === (sourceApp ?? '').toLowerCase()
+    const same = (r: LinkRule): boolean => r.pattern === pattern && (r.sourceApp ?? '').toLowerCase() === (sourceApp ?? '').toLowerCase()
     core.store.update((s) => (s.settings.linkRules = [...s.settings.linkRules.filter((r) => !same(r)), rule]))
     return rule.id
   })
@@ -687,7 +685,6 @@ export function registerPlatformCommands(c: Commands): void {
       if (!core.test) target.win.focus()
       return result
     }
-    if (s.settings.openExternalLinksInMiniWindow && openInMiniWindow(url, core) !== null) return 'mini'
     const target = pick()
     result = await core.commands.run('tab.new', { url }, target)
     if (!core.test) target.win.focus()

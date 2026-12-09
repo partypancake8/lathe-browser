@@ -618,61 +618,7 @@ try {
     assert.equal(await clip(), `[RecentX](${A('/p/RecentX')})`)
   })
 
-  let miniUrl
-  await row(29, async () => {
-    const id = await t.dispatch('mini.new', { url: B('/p/Mini') })
-    s = await t.waitFor((s) => s.windows.find((w) => w.kind === 'mini')?.url.includes('/p/Mini'), 'mini window')
-    const mini = s.windows.find((w) => w.kind === 'mini')
-    assert.equal(mini.id, id)
-    assert.ok(mini.bounds.width <= 600, 'small window')
-    await sleep(1000)
-    assert.ok(await ev((_e, f) => globalThis.__swyr.captureMini(f), frame('r29-mini')))
-    miniUrl = mini.url
-  })
-
-  await row(30, async () => {
-    await t.dispatch('mini.openInMain', { spaceId: side })
-    s = await t.waitFor((s) => !s.windows.some((w) => w.kind === 'mini') && byUrl(s, '/p/Mini'), 'moved to the main window')
-    assert.equal(byUrl(s, '/p/Mini').spaceId, side, 'landed in the chosen space')
-    assert.equal(win(s).activeSpaceId, side)
-    assert.ok(miniUrl)
-    await t.dispatch('space.switch', { id: home })
-  })
-
-  await row(31, async () => {
-    await open(A('/links'))
-    // the native context menu never pops up headless: emit the page's context-menu event, read the menu, click an entry
-    await ev(({ webContents }, url) => {
-      const wc = webContents.getAllWebContents().find((w) => w.getURL() === url)
-      wc.emit('context-menu', { preventDefault() {} }, { linkURL: url.replace('/links', '/p/Linked'), x: 10, y: 10, isEditable: false, selectionText: '', editFlags: {} })
-    }, A('/links'))
-    const labels = await t.dispatch('contextMenu.last')
-    assert.ok(labels.includes('Open Link in Mini Window'), labels.join('|'))
-    assert.equal(await t.dispatch('contextMenu.click', { label: 'Open Link in Mini Window' }), true)
-    await t.waitFor((s) => s.windows.some((w) => w.kind === 'mini' && w.url.includes('/p/Linked')), 'link opened in a Mini Window')
-    await t.dispatch('mini.close')
-    await t.waitFor((s) => !s.windows.some((w) => w.kind === 'mini'), 'mini closed')
-    // and external links can default to a Mini Window
-    await t.dispatch('settings.set', { openExternalLinksInMiniWindow: true })
-    assert.equal(await t.dispatch('link.openExternal', { url: B('/p/External') }), 'mini')
-    await t.waitFor((s) => s.windows.some((w) => w.kind === 'mini' && w.url.includes('/p/External')), 'external link in a Mini Window')
-    await t.dispatch('mini.close')
-    await t.dispatch('settings.set', { openExternalLinksInMiniWindow: false })
-    await t.waitFor((s) => !s.windows.some((w) => w.kind === 'mini'), 'mini closed')
-  })
-
-  await row(32, async () => {
-    await t.dispatch('tab.activate', { id: pinned })
-    await t.waitIdle()
-    await wcJs(A('/p/Pinned'), `location.href = ${JSON.stringify(B('/p/Peek'))}; 1`)
-    s = await t.waitFor((s) => win(s).preview?.url.includes('/p/Peek'), 'cross-site link from a pinned tab opens Preview')
-    assert.equal(s.items.find((i) => i.id === pinned).url, A('/p/Pinned'), 'pinned tab stays')
-    await t.waitFor((s) => win(s).preview?.title === 'Peek', 'preview loaded')
-    await sleep(500)
-    assert.ok(await t.capture(frame('r32-preview')))
-    const id = await t.dispatch('preview.expand')
-    s = await t.waitFor((s) => !win(s).preview && s.items.find((i) => i.id === id)?.section === 'today', 'expanded into a tab')
-  })
+  // rows 29 to 32 (Mini Window, Preview) are out of scope: removed on the owner's request 2026-12-08
 
   await row(33, async () => {
     await t.dispatch('linkRules.add', { pattern: 'localhost', spaceId: side })

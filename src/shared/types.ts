@@ -92,7 +92,6 @@ export interface Settings {
   siteSearch: SiteSearch[]
   linkRules: LinkRule[]
   adblock: boolean
-  openExternalLinksInMiniWindow: boolean
   appearance: Appearance
   pipAuto: boolean
 }
@@ -133,15 +132,20 @@ export interface TabRuntime {
   zoom: number
 }
 
+/** a pop-up the blocker stopped: the toast offers to open it once or to always allow pop-ups on the site */
+export interface BlockedPopup {
+  id: string
+  host: string
+}
+
 export type OverlayState =
   | { kind: 'commandbar'; mode: 'new' | 'current'; query: string; seq: number }
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
-  | { kind: 'toast'; message: string; seq: number }
+  | { kind: 'toast'; message: string; seq: number; popup?: BlockedPopup }
   | DialogOverlay
   // round 2a
-  | { kind: 'preview'; seq: number }
   | { kind: 'splitDrop'; seq: number; edge?: SplitEdge | null; baseId?: string | null }
   // round 3a: popovers anchored to the URL row
   | { kind: 'siteSettings'; seq: number }
@@ -186,9 +190,6 @@ export interface WindowRuntime {
   paneRects: Rect[]
   /** the gaps between panes (where the shell draws draggable dividers) */
   dividers: SplitDivider[]
-  preview: PreviewRuntime | null
-  /** preview card frame (header + page) and the page bounds, window coordinates */
-  previewBounds: { card: Rect; page: Rect } | null
   media: MediaRuntime | null
 }
 
@@ -201,34 +202,10 @@ export interface SplitDivider {
 }
 
 // round 2a
-export interface PreviewRuntime {
-  url: string
-  title: string
-  fromItemId: string | null
-}
-
-// round 2a
 export interface MediaRuntime {
   itemId: string
   title: string
   playing: boolean
-}
-
-// round 2a
-export interface MiniWindowRuntime {
-  id: number
-  kind: 'mini'
-  activeItemId: string
-  url: string
-  bounds: Rect
-}
-
-// round 2a: what the main process sends to a mini window's chrome
-export interface MiniViewState {
-  mini: MiniWindowRuntime & { title: string; favicon: string | null; loading: boolean; canGoBack: boolean; canGoForward: boolean }
-  spaces: Space[]
-  activeSpaceId: string | null
-  systemDark: boolean
 }
 
 /** what the main process sends to a shell or overlay renderer */
@@ -242,8 +219,7 @@ export interface ViewState {
 
 /** what the test hook returns */
 export interface TestState extends PersistedState {
-  // round 2a: mini windows are listed after the main windows
-  windows: Array<(WindowRuntime & { kind: 'main' }) | MiniWindowRuntime>
+  windows: Array<WindowRuntime & { kind: 'main' }>
 }
 
 export interface ShellEvent {
@@ -447,16 +423,13 @@ export type SitePermission =
   | 'windowManagement'
   | 'localFonts'
   | 'localNetwork'
+  // a site may open pop-ups without a click first (set from the Pop-up blocked toast)
+  | 'popups'
 export type PermissionDecision = 'allow' | 'deny'
 
 export interface Settings {
   /** decisions per origin, recorded when pages ask (Site Settings lists and revokes them) */
   sitePermissions?: Record<string, Partial<Record<SitePermission, PermissionDecision>>>
-}
-
-export interface LinkRule {
-  /** open matching links in a Mini Window instead of a space ("Always open this site in a mini window") */
-  mini?: boolean
 }
 
 export interface TabRuntime {
@@ -501,7 +474,6 @@ export interface SiteInfo {
   styles: Style[]
   zoom: number
   permissions: Partial<Record<SitePermission, PermissionDecision>>
-  mini: boolean
   extensions: { id: string; name: string; iconDataUrl?: string }[]
 }
 
@@ -599,7 +571,6 @@ export interface ShortcutEntry {
   accelerator: string
   /** the built-in accelerator (accelerator differs when the user changed it) */
   default: string
-  scope?: 'mini'
   payload?: unknown
   title: string
   overridden: boolean
