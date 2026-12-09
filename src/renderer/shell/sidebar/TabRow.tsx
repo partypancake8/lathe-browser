@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNod
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import { CornerUpLeft, X } from 'lucide-react'
 import type { Item, MenuEntry, Space, ViewState } from '@shared/types'
-import { awayFromPinned, itemTitle, windowSpaces } from '@shared/ops'
+import { awayFromPinned, itemTitle, rowLabel, windowSpaces } from '@shared/ops'
 import { Favicon } from '../../common/Favicon'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
@@ -11,6 +11,8 @@ import { ITEM_MIME, itemDndId, useDndUi, type DragData, type Indicator } from '.
 import { SplitIcons, splitTitle, splitTooltip } from '../SplitRow'
 
 export const ROW_INDENT = 16
+/** a row's inset before its icon (matches --sb-row-pad) */
+export const ROW_PAD = 10
 
 /** draggable + droppable wiring shared by tab rows, folder rows and favorite tiles */
 export function useItemDnd(item: Item): {
@@ -65,7 +67,7 @@ export function useItemDnd(item: Item): {
 
 export function DropLine({ indicator, depth }: { indicator: Indicator | null; depth: number }): ReactNode {
   if (!indicator || indicator.position === 'inside') return null
-  const left = 8 + (indicator.depth ?? depth) * ROW_INDENT
+  const left = ROW_PAD + (indicator.depth ?? depth) * ROW_INDENT
   return <span className="drop-line" style={indicator.position === 'before' ? { top: -1, left } : { bottom: -1, left }} />
 }
 
@@ -125,6 +127,7 @@ export function TabRow({ item, depth, vs, space }: { item: Item; depth: number; 
   const split = item.kind === 'split'
   const showClose = item.section === 'today' || loaded || split
   const title = split ? splitTitle(item, vs) : itemTitle(item)
+  const label = split ? { name: title, sub: null } : rowLabel(item)
   // the active row is kept in view: a tab activated from elsewhere (command bar, a new tab, a shortcut) could sit
   // below the end of a long list, under the footer
   const rowEl = useRef<HTMLDivElement | null>(null)
@@ -147,10 +150,10 @@ export function TabRow({ item, depth, vs, space }: { item: Item; depth: number; 
       {...(renaming ? {} : dnd.nativeDrag)}
       role="button"
       tabIndex={-1}
-      className={`group no-drag relative flex h-8 shrink-0 items-center gap-2 rounded-lg pr-1 outline-none ${
+      className={`sb-row group no-drag outline-none ${
         active ? 'bg-[var(--row-active)] shadow-sm' : 'hover:bg-[var(--row-hover)]'
       } ${dnd.isDragging ? 'opacity-40' : ''}`}
-      style={{ paddingLeft: 8 + depth * ROW_INDENT }}
+      style={{ paddingLeft: ROW_PAD + depth * ROW_INDENT }}
       onMouseDown={(e) => {
         if (e.button === 0 && !renaming) void invoke('tab.activate', { id: item.id })
         if (e.button === 1) void invoke('tab.close', { id: item.id })
@@ -174,14 +177,17 @@ export function TabRow({ item, depth, vs, space }: { item: Item; depth: number; 
       {renaming ? (
         <RenameInput item={item} />
       ) : (
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-[18px]" style={{ fontWeight: active ? 600 : 500 }}>
-          {title}
+        <span className="flex min-w-0 flex-1 flex-col" data-row-label>
+          <span className="sb-title truncate" style={{ fontWeight: active ? 600 : 500 }}>
+            {label.name}
+          </span>
+          {label.sub && <span className="sb-sub truncate">{label.sub}</span>}
         </span>
       )}
       {!renaming && away && (
         <button
           data-no-dnd
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)]"
+          className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)] group-hover:flex group-focus-within:flex"
           title="Back to pinned URL"
           aria-label="Back to pinned URL"
           onMouseDown={(e) => e.stopPropagation()}
@@ -196,7 +202,7 @@ export function TabRow({ item, depth, vs, space }: { item: Item; depth: number; 
       {!renaming && showClose && (
         <button
           data-no-dnd
-          className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)] group-hover:flex"
+          className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)] group-hover:flex group-focus-within:flex"
           title={split ? (item.section === 'today' ? 'Close split (⌘W closes the focused pane)' : 'Unload split') : item.section === 'today' ? 'Archive tab (⌘W)' : 'Unload tab'}
           aria-label={item.section === 'today' ? 'Archive tab' : 'Unload tab'}
           onMouseDown={(e) => e.stopPropagation()}
@@ -246,7 +252,7 @@ export function RenameInput({ item }: { item: Item }): ReactNode {
       onPointerDown={(e) => e.stopPropagation()}
       onBlur={() => finish(value)}
       aria-label="Name"
-      className="min-w-0 flex-1 rounded-md bg-[var(--card)] px-1.5 py-0.5 text-[13px] outline-none ring-1 ring-[var(--accent)]"
+      className="sb-title min-w-0 flex-1 rounded-md bg-[var(--card)] px-1.5 py-0.5 outline-none ring-1 ring-[var(--accent)]"
     />
   )
 }

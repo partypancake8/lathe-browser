@@ -45,7 +45,7 @@ The table lists every row of the feature inventory swyr set out to match. A row 
 <!-- feature-table:start -->
 | Row | Feature | Status | Note |
 |---|---|---|---|
-| 1 | Vertical sidebar | done | Sidebar holds URL field, Favorites, Pinned, Today and the space switcher; parity checks the shell DOM, pane x >= sidebar width, capture r01-sidebar |
+| 1 | Vertical sidebar | done | Sidebar holds Favorites, the space's name, Pinned, Today and the space switcher on one row system (40 pt rows, 47 pt tiles, 14.5 pt titles); New Tab heads Today and Clear sits at the divider's right end; parity checks the shell DOM, the shared row height and inset, pane x >= sidebar width, capture r01-sidebar |
 | 2 | Sidebar collapse | done | Cmd+S menu item runs sidebar.toggle; sidebarVisible false and the page pane starts at x < 20; capture r02-sidebar-hidden |
 | 3 | Hover sidebar reveal | done | synthetic mouseMove onto the 6 px left-edge hot zone opens the sidebar overlay (sidebar.peek), capture r03-hover-reveal; real pointer gesture itself unverified headless |
 | 4 | Spaces | done | space.new with own pinned tabs; Ctrl+1 / Ctrl+2 keys through the shell switch spaces and hide the other space rows |
@@ -64,13 +64,13 @@ The table lists every row of the feature inventory swyr set out to match. A row 
 | 17 | Folders | done | folder.new in Pinned, nested folder.new with parentId, tab.move into it, folder.toggle collapses and hides its rows |
 | 18 | Tab reordering | done | tab.move reorders Today and crosses the divider (pins with pinnedUrl, unpins clears it); the mouse drag gesture itself is unverified headless (tests/e2e-sidebar.mjs drives it with synthetic mouse events) |
 | 19 | Tab renaming | done | tab.rename sets customTitle on a pinned tab and its sidebar row shows the new name |
-| 20 | Pinned-tab URL reset | done | pinned tab navigated away shows the Back to pinned URL button in its row; clicking it returns to pinnedUrl |
+| 20 | Pinned-tab URL reset | done | pinned tab navigated away has a Back to pinned URL button in its row, hidden at rest and shown on hover or keyboard focus; clicking it returns to pinnedUrl |
 | 21 | Split View | done | Ctrl+Shift+= key splits, split.add to 4 panes (5th refused), vertical layout, one combined sidebar row data-split=4, capture r21-split4 |
 | 22 | Split drag-to-split | done | split.dropZones shows edge targets (capture r22-drop-zones), split.drop edge left, split.setRatios by divider position, split.swap; the drag gestures themselves are unverified headless |
 | 23 | Split focus / close | done | Ctrl+Shift+1, Ctrl+Shift+] and [ keys move pane focus; Ctrl+Shift+- closes the focused pane; split.remove dissolves |
 | 24 | Command Bar | done | commandbar.open new; clicking the URL suggestion opens a new tab, commands are listed by title; capture r24-commandbar |
 | 25 | Cmd+L vs Cmd+T | done | commandbar.open current is prefilled with the tab URL; choosing a URL navigates the same item in place with no new tab |
-| 26 | URL field in sidebar | done | the sidebar URL button shows the host and clicking it opens the Command Bar on the current tab |
+| 26 | URL field in the toolbar | done | the toolbar above the page holds back, forward and reload at its left end, then the URL field, which shows the host and opens the Command Bar on the current tab |
 | 27 | Copy URL | done | page.copyUrl returns the URL, clipboard holds it, toast shown |
 | 28 | Copy URL as Markdown | done | page.copyUrlMarkdown writes [Title](url) to the clipboard |
 | 29 | Mini Window | out-of-scope | out of scope: removed on the owner's request 2026-12-08 (pages, sign-in redirects and links from other apps open in a normal tab) |

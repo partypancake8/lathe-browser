@@ -7,7 +7,8 @@ import { invoke } from '../../common/store'
 import { useDndUi, zoneDndId, type DragData } from './dnd'
 import { FolderRow } from './FolderRow'
 import { LiveFolderRow } from './LiveFolderRow' // round 3b
-import { TabRow } from './TabRow'
+import { ROW_PAD, TabRow } from './TabRow'
+import { SpaceIcon } from '../../common/SpaceIcon'
 
 interface Row {
   item: Item
@@ -34,7 +35,7 @@ export function PinnedList({ vs, space }: { vs: ViewState; space: Space }): Reac
   const zoneOn = useDndUi((s) => s.indicator?.overId === zoneDndId('pinned'))
   const rows = pinnedRows(vs, space)
   return (
-    <div ref={zone.setNodeRef} className="flex flex-col" data-section="pinned" role="tree" aria-label="Pinned">
+    <div ref={zone.setNodeRef} className="sb-list" data-section="pinned" role="tree" aria-label="Pinned">
       {rows.map(({ item, depth }) =>
         item.kind === 'folder' ? (
           <FolderRow key={item.id} folder={item} depth={depth} vs={vs} space={space} />
@@ -45,30 +46,42 @@ export function PinnedList({ vs, space }: { vs: ViewState; space: Space }): Reac
         )
       )}
       {rows.length === 0 && dragging && (
-        <div className={`drop-zone flex h-8 items-center justify-center text-[12px] font-semibold ${zoneOn ? 'drop-zone-on' : ''}`}>Drop here to pin</div>
+        <div className={`drop-zone flex h-[var(--sb-row-h)] items-center justify-center text-[12px] font-semibold ${zoneOn ? 'drop-zone-on' : ''}`}>Drop here to pin</div>
       )}
     </div>
   )
 }
 
+/** the line between Pinned and Today; Clear sits at its right end while there are Today tabs */
 export function Divider({ hasToday }: { hasToday: boolean }): ReactNode {
   const data: DragData = { kind: 'zone', zone: 'divider' }
   const zone = useDroppable({ id: zoneDndId('divider'), data })
   const ind = useDndUi((s) => (s.indicator?.overId === zoneDndId('divider') ? s.indicator : null))
   return (
-    <div ref={zone.setNodeRef} className="group relative my-1 flex h-5 shrink-0 items-center px-2">
+    <div ref={zone.setNodeRef} className="relative flex h-[18px] shrink-0 items-center gap-2.5 pr-2.5" style={{ paddingLeft: ROW_PAD }} data-divider>
       <div className={`h-px flex-1 ${ind ? 'bg-[var(--accent)]' : 'bg-[var(--divider)]'}`} />
       {hasToday && (
         <button
           data-no-dnd
-          className="no-drag absolute right-1 rounded-md px-1.5 text-[11px] font-semibold leading-[18px] opacity-0 transition-opacity hover:bg-[var(--row-hover)] group-hover:opacity-100 focus:opacity-100"
-          style={{ background: 'var(--field)' }}
+          className="no-drag -my-1 shrink-0 rounded-md px-1 text-[12.5px] font-semibold leading-[20px] opacity-85 hover:bg-[var(--row-hover)] hover:opacity-100"
           title="Archive all Today tabs (⇧⌘K)"
           onClick={() => invoke('tab.archiveAllToday')}
         >
           ↓ Clear
         </button>
       )}
+    </div>
+  )
+}
+
+/** the active space's icon and name, between Favorites and Pinned */
+export function SpaceHeader({ space }: { space: Space }): ReactNode {
+  return (
+    <div className="sb-row sb-muted mb-[var(--sb-row-gap)]" style={{ paddingLeft: ROW_PAD }} data-space-header>
+      <span className="flex w-4 shrink-0 justify-center">
+        <SpaceIcon name={space.icon} size={16} strokeWidth={2} />
+      </span>
+      <span className="sb-title min-w-0 flex-1 truncate font-semibold">{space.name}</span>
     </div>
   )
 }

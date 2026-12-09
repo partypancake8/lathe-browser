@@ -165,6 +165,28 @@ try {
     assert.equal(await shellJs(`Boolean(document.querySelector('[data-sidebar-root] [data-section="today"] [data-item="${alpha}"]'))`), true, 'tab row in the sidebar')
     assert.ok(win(s).paneRects[0].x >= s.settings.sidebarWidth, 'page starts right of the sidebar')
     assert.equal(await shellJs(`Boolean(document.querySelector('[data-space]'))`), true, 'space switcher')
+    // one row system: tab rows, the space header and New Tab share the row height and inset; the space's name sits
+    // above Pinned; New Tab heads Today; Clear shows at the divider's right end while Today has tabs
+    const lay = await shellJs(`(() => {
+      const root = document.querySelector('[data-sidebar-root]')
+      const box = (el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } }
+      const today = root.querySelector('[data-section="today"]')
+      const first = today.querySelector('.sb-row')
+      const clear = [...root.querySelectorAll('[data-divider] button')].find((b) => b.textContent.includes('Clear'))
+      return {
+        header: root.querySelector('[data-space-header]')?.innerText, headerBox: box(root.querySelector('[data-space-header]')),
+        row: box(root.querySelector('[data-item="${alpha}"]')), newTab: box(root.querySelector('[data-new-tab]')),
+        firstIsNewTab: first?.hasAttribute('data-new-tab'), clear: clear ? { ...box(clear), opacity: getComputedStyle(clear).opacity } : null,
+        divider: box(root.querySelector('[data-divider]')), history: [...root.querySelectorAll('button')].some((b) => /^(Back|Forward|Reload)/.test(b.title))
+      }
+    })()`)
+    assert.equal(lay.header, s.spaces[0].name, 'space header: ' + JSON.stringify(lay))
+    assert.ok([lay.row.h, lay.newTab.h, lay.headerBox.h].every((h) => h === 40), 'rows share one height: ' + JSON.stringify(lay))
+    assert.ok(lay.row.x === lay.newTab.x && lay.row.w === lay.newTab.w, 'rows share one inset')
+    assert.equal(lay.firstIsNewTab, true, 'New Tab heads Today')
+    assert.ok(lay.newTab.y < lay.row.y, 'Today tabs come after New Tab')
+    assert.ok(lay.clear && Number(lay.clear.opacity) > 0.5 && lay.clear.x + lay.clear.w > lay.divider.x + lay.divider.w - 16, 'Clear at the divider end: ' + JSON.stringify(lay.clear))
+    assert.equal(lay.history, false, 'back, forward and reload are not in the sidebar')
     await sleep(400)
     assert.ok(await t.capture(frame('r01-sidebar')))
   })
@@ -181,6 +203,10 @@ try {
     assert.equal(where.inSidebar, false, 'no URL field in the sidebar')
     assert.equal(where.inToolbar, true, 'URL field in the toolbar')
     assert.ok(where.left >= where.sidebarRight && where.bottom <= 40, 'URL field above the page, right of the sidebar: ' + JSON.stringify(where))
+    // back, forward and reload sit at the toolbar's left end, before the URL field
+    const hist = await shellJs(`(() => { const tb = document.querySelector('[data-toolbar]'); const h = tb.querySelector('[data-testid="history-buttons"]').getBoundingClientRect(); const f = tb.querySelector('[data-testid="url-field"]').getBoundingClientRect(); const titles = [...tb.querySelectorAll('[data-testid="history-buttons"] button')].map((b) => b.title); return { titles, right: h.right, fieldLeft: f.left, left: h.left } })()`)
+    assert.deepEqual(hist.titles.map((x) => x.split(' ')[0]), ['Back', 'Forward', 'Reload'], 'history buttons in the toolbar: ' + JSON.stringify(hist))
+    assert.ok(hist.right <= hist.fieldLeft && hist.left >= where.sidebarRight, 'history buttons left of the URL field')
     s = await t.state()
     assert.ok(win(s).paneRects[0].y >= 40, 'page starts under the toolbar')
     // at rest the icon and address sit centred in the field as one group
@@ -430,6 +456,11 @@ try {
     await t.waitFor((s) => s.items.find((i) => i.id === pinned).url.includes('Elsewhere'), 'navigated away')
     await sleep(500)
     assert.ok(await shellJs(`Boolean(document.querySelector('[data-item="${pinned}"] button[aria-label="Back to pinned URL"]'))`), 'back-to-pinned control')
+    // hidden at rest, shown when the row has keyboard focus (and on hover)
+    const badge = `document.querySelector('[data-item="${pinned}"] button[aria-label="Back to pinned URL"]')`
+    assert.equal(await shellJs(`getComputedStyle(${badge}).display`), 'none', 'no badge at rest')
+    assert.equal(await shellJs(`(document.querySelector('[data-item="${pinned}"]').focus(), getComputedStyle(${badge}).display)`), 'flex', 'badge with keyboard focus')
+    await shellJs(`document.activeElement?.blur(); true`)
     await shellJs(`document.querySelector('[data-item="${pinned}"] button[aria-label="Back to pinned URL"]').click()`)
     await t.waitFor((s) => s.items.find((i) => i.id === pinned).url === A('/p/Pinned'), 'reset to the pinned URL')
   })

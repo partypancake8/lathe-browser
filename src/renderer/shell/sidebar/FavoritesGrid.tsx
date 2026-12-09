@@ -42,8 +42,10 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       tabIndex={-1}
       title={itemTitle(item)}
       aria-label={itemTitle(item)}
-      className={`no-drag relative flex h-11 min-w-0 flex-1 items-center justify-center rounded-[10px] outline-none ${
-        active ? 'bg-[var(--tile-active)] shadow-sm' : 'bg-[var(--tile)] hover:bg-[var(--row-active)]'
+      className={`group no-drag relative flex h-[var(--sb-tile-h)] min-w-0 flex-1 items-center justify-center rounded-[var(--sb-radius)] outline-none ${
+        active
+          ? 'bg-[color-mix(in_srgb,var(--accent)_24%,var(--tile-active))] shadow-sm ring-2 ring-inset ring-[color-mix(in_srgb,var(--accent)_80%,transparent)]'
+          : 'bg-[var(--tile)] hover:bg-[var(--row-active)]'
       } ${dnd.isDragging ? 'opacity-40' : ''}`}
       onMouseDown={(e) => {
         if (e.button === 0) void invoke('tab.activate', { id: item.id })
@@ -53,12 +55,12 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       data-section="favorites"
     >
       <span style={{ opacity: loaded || active ? 1 : 0.8 }}>
-        <Favicon item={item} size={20} />
+        <Favicon item={item} size={16} />
       </span>
       {away && (
         <button
           data-no-dnd
-          className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--card)] shadow-sm"
+          className="absolute right-1 top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-[var(--card)] shadow-sm group-hover:flex group-focus-within:flex"
           title="Back to pinned URL"
           aria-label="Back to pinned URL"
           onMouseDown={(e) => e.stopPropagation()}
@@ -100,7 +102,7 @@ export function FavoritesGrid({ vs, space }: { vs: ViewState; space: Space }): R
   }, [favorites.length > 0])
   if (!favorites.length && !dragging) return <div ref={zone.setNodeRef} />
   return (
-    <div ref={zone.setNodeRef} className={`mb-2 rounded-xl ${zoneOn && favorites.length ? 'bg-[var(--row-hover)]' : ''}`} data-section="favorites">
+    <div ref={zone.setNodeRef} className={`mb-1.5 rounded-xl ${zoneOn && favorites.length ? 'bg-[var(--row-hover)]' : ''}`} data-section="favorites">
       {favorites.length ? (
         <div ref={gridRef} className="flex flex-col" style={{ gap: FAV_GAP }}>
           {favoritesRows(favorites.length, width).map((n, r, rows) => {
@@ -115,7 +117,7 @@ export function FavoritesGrid({ vs, space }: { vs: ViewState; space: Space }): R
           })}
         </div>
       ) : (
-        <div className={`drop-zone flex h-11 items-center justify-center text-[12px] font-semibold ${zoneOn ? 'drop-zone-on' : ''}`}>Drop here to add to Favorites</div>
+        <div className={`drop-zone flex h-[var(--sb-tile-h)] items-center justify-center text-[12px] font-semibold ${zoneOn ? 'drop-zone-on' : ''}`}>Drop here to add to Favorites</div>
       )}
     </div>
   )
