@@ -1,6 +1,8 @@
-// Feature parity proof: one headless launch that exercises every feature-table row marked "done" in the parity audit
-// and prints `PARITY <row> ok` (or `PARITY <row> FAIL <reason>`). Pages come from a local HTTP server on two host names
-// (127.0.0.1 and localhost are different sites), so nothing here needs the network.
+// Feature parity proof: one headless launch that exercises the rows of tests/requirements.json that name a parity
+// check and prints `PARITY <row> ok` (or `PARITY <row> FAIL <reason>`). Pages come from a local HTTP server on two host
+// names (127.0.0.1 and localhost are different sites), so nothing here needs the network. At the end it verifies the
+// whole requirements table (tests/requirements.mjs): every done row has a check that passed or exists, the README copy
+// matches, and the open rows are counted by priority. Rows honestly marked partial or missing never fail the run.
 // Usage: node tests/parity.mjs [repo]   (captures land in SWYR_TEST_OUT or a temporary folder)
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -9,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { launch, repo, sleep } from './harness.mjs'
+import { verifyRequirements } from './requirements.mjs'
 
 const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-parity-'))
 fs.mkdirSync(out, { recursive: true })
@@ -26,11 +29,29 @@ const pages = {
   '/download': `<!doctype html><title>Download</title><a id="dl" href="/file.txt">get the file</a>`,
   '/styled': `<!doctype html><title>Styled</title><h1 id="zap" style="margin:40px;padding:20px;font-size:40px">Zap me</h1><p id="box">box</p><p>body text</p>`,
   '/media': `<!doctype html><title>Media</title><h1>Media</h1>`,
+  '/upload': `<!doctype html><title>Upload</title><input id="f" type="file"><pre id="out"></pre>
+<script>document.getElementById('f').addEventListener('change', async (e) => { const f = e.target.files[0]; document.getElementById('out').textContent = f.name + ':' + (await f.text()) })</script>`,
+  '/drop': `<!doctype html><title>Drop</title><div id="zone" style="position:fixed;inset:0">drop here</div><pre id="out"></pre>
+<script>const z = document.getElementById('zone'); z.addEventListener('dragover', (e) => e.preventDefault());
+z.addEventListener('drop', async (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; document.getElementById('out').textContent = f ? f.name + ':' + (await f.text()) : 'no file' })</script>`,
   '/feed.xml': `<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>
 <item><title>Feed one</title><link>http://127.0.0.1/p/one</link></item><item><title>Feed two</title><link>http://127.0.0.1/p/two</link></item></channel></rss>`
 }
+// a one-page PDF for the built-in viewer
+const PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj ' +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'
+)
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
+  if (u.pathname === '/doc.pdf') {
+    res.writeHead(200, { 'content-type': 'application/pdf' })
+    return res.end(PDF)
+  }
+  if (u.pathname === '/installer.dmg') {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="parity-installer.dmg"' })
+    return res.end('not really a disk image')
+  }
   if (u.pathname === '/file.txt') {
     res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="parity-file.txt"' })
     return res.end('hello from swyr parity')
@@ -1340,10 +1361,152 @@ try {
     assert.ok(s.items.some((i) => i.section === 'favorites' && i.url === 'https://github.com/'), 'picked web app is a Favorite')
   })
 
+  // ----- requirement rows beyond the original feature table (tests/requirements.json)
+  /** the DevTools protocol on one page through webContents.debugger (Electron's own API, no extra process) */
+  const cdp = (url, steps) =>
+    ev(async ({ webContents }, [u, st]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+      if (!wc) throw new Error('no contents for ' + u)
+      const d = wc.debugger
+      if (!d.isAttached()) d.attach('1.3')
+      try {
+        let node = null
+        for (const [method, params] of st) {
+          if (method === 'querySelector') {
+            const doc = await d.sendCommand('DOM.getDocument', {})
+            node = (await d.sendCommand('DOM.querySelector', { nodeId: doc.root.nodeId, selector: params.selector })).nodeId
+          } else await d.sendCommand(method, method === 'DOM.setFileInputFiles' ? { ...params, nodeId: node } : params)
+        }
+      } finally {
+        d.detach()
+      }
+      return true
+    }, [url, steps])
+  /** the page context menu swyr would show for these params (menus never pop up headless) */
+  const menuFor = async (url, params) => {
+    await ev(({ webContents }, [u, p]) => {
+      const wc = webContents.getAllWebContents().find((w) => w.getURL() === u)
+      wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: '', srcURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {}, ...p })
+    }, [url, params])
+    return t.dispatch('contextMenu.last')
+  }
+  const reqFiles = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-parity-files-'))
+  const upload = path.join(reqFiles, 'parity-upload.txt')
+  fs.writeFileSync(upload, 'parity bytes')
+
+  await row('MED-01', async () => {
+    await open(A('/media'))
+    const c = await tabEval(`(() => { const v = document.createElement('video'), a = document.createElement('audio')
+      return [v.canPlayType('video/mp4; codecs="avc1.42E01E"'), v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'), v.canPlayType('video/webm; codecs="vp9"'),
+        v.canPlayType('video/mp4; codecs="av01.0.05M.08"'), a.canPlayType('audio/mp4; codecs="mp4a.40.2"'), a.canPlayType('audio/ogg; codecs="opus"'),
+        a.canPlayType('audio/mpeg'), String(MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'))] })()`)
+    assert.deepEqual(c, ['probably', 'probably', 'probably', 'probably', 'probably', 'probably', 'probably', 'true'], 'H.264, HEVC, VP9, AV1, AAC, Opus, MP3, MSE H.264')
+  })
+
+  await row('FILE-14', async () => {
+    const id = await open(A('/doc.pdf'))
+    s = await t.state()
+    assert.equal(s.items.find((i) => i.id === id).url, A('/doc.pdf'), 'the tab keeps the PDF URL')
+    assert.ok(!(s.downloads || []).some((d) => d.filename.endsWith('.pdf')), 'no download started')
+    let frames = []
+    for (let i = 0; i < 20 && !frames.some((f) => f.startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/')); i++) {
+      await sleep(250)
+      frames = await ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.mainFrame.framesInSubtree.map((f) => f.url) ?? [], A('/doc.pdf'))
+    }
+    assert.ok(frames.some((f) => f.startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/')), 'the PDF viewer frame loads: ' + frames.join(' '))
+    assert.ok(await t.capture(frame('req-file-14-pdf')))
+  })
+
+  await row('FILE-10', async () => {
+    await open(A('/upload'))
+    await cdp(A('/upload'), [['querySelector', { selector: '#f' }], ['DOM.setFileInputFiles', { files: [upload] }]])
+    let got = ''
+    for (let i = 0; i < 20 && got !== 'parity-upload.txt:parity bytes'; i++) {
+      await sleep(150)
+      got = await tabEval(`document.getElementById('out').textContent`)
+    }
+    assert.equal(got, 'parity-upload.txt:parity bytes', 'the page read the file')
+  })
+
+  await row('FILE-12', async () => {
+    await open(A('/drop'))
+    const drag = (type) => ['Input.dispatchDragEvent', { type, x: 100, y: 100, data: { items: [], files: [upload], dragOperationsMask: 1 } }]
+    await cdp(A('/drop'), [drag('dragEnter'), drag('dragOver'), drag('drop')])
+    let got = ''
+    for (let i = 0; i < 20 && got !== 'parity-upload.txt:parity bytes'; i++) {
+      await sleep(150)
+      got = await tabEval(`document.getElementById('out')?.textContent ?? 'navigated away'`)
+    }
+    assert.equal(got, 'parity-upload.txt:parity bytes', 'the drop handler got the file')
+    s = await t.state()
+    assert.equal(active(s).url, A('/drop'), 'the tab did not navigate to the file')
+  })
+
+  await row('FILE-07', async () => {
+    await t.dispatch('tab.new', { url: A('/installer.dmg') })
+    s = await t.waitFor((s) => (s.downloads || []).some((d) => d.filename.startsWith('parity-installer') && d.state === 'completed'), 'dmg downloaded')
+    assert.equal(s.downloads.find((d) => d.filename.startsWith('parity-installer')).dangerous, true, 'a disk image is flagged')
+  })
+
+  await row('FILE-17', async () => {
+    await open(A('/p/Saved'))
+    const file = path.join(reqFiles, 'saved-page.html')
+    assert.equal(await t.dispatch('page.saveAs', { path: file }), file)
+    assert.match(fs.readFileSync(file, 'utf8'), /page Saved text/)
+  })
+
+  await row('PAGE-01', async () => {
+    await open(A('/links'))
+    const link = await menuFor(A('/links'), { linkURL: A('/p/Linked') })
+    for (const l of ['Open Link in New Tab', 'Copy Link']) assert.ok(link.includes(l), 'link menu has ' + l + ': ' + link.join('|'))
+    assert.equal(await t.dispatch('contextMenu.click', { label: 'Copy Link' }), true)
+    assert.equal(await clip(), A('/p/Linked'))
+    const page = await menuFor(A('/links'), {})
+    for (const l of ['Back', 'Forward', 'Reload', 'Inspect']) assert.ok(page.includes(l), 'page menu has ' + l + ': ' + page.join('|'))
+  })
+
+  await row('PAGE-05', async () => {
+    const sel = await menuFor(A('/links'), { selectionText: 'hello world' })
+    assert.ok(sel.includes('copy') && sel.includes('Search for "hello world"'), sel.join('|'))
+  })
+
+  await row('PAGE-07', async () => {
+    const ed = await menuFor(A('/links'), { isEditable: true, editFlags: { canCut: true, canCopy: true, canPaste: true } })
+    for (const l of ['cut', 'copy', 'paste']) assert.ok(ed.includes(l), 'editable menu has ' + l + ': ' + ed.join('|'))
+  })
+
+  await row('PAGE-10', async () => {
+    const sp = await ev(({ webContents }, u) => {
+      const ses = webContents.getAllWebContents().find((w) => w.getURL() === u).session
+      return { on: ses.isSpellCheckerEnabled(), langs: ses.getSpellCheckerLanguages() }
+    }, A('/links'))
+    assert.equal(sp.on, true, 'spellchecker on for web pages')
+    assert.ok(sp.langs.length >= 1, 'a dictionary language is set')
+  })
+
+  await row('ARC-01', async () => {
+    await open(A('/p/Framed'))
+    s = await t.state()
+    const r = win(s).paneRects[0]
+    const size = await ev(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getContentSize())
+    assert.ok(r.x >= s.settings.sidebarWidth && r.y >= 40, 'sidebar left, toolbar above: ' + JSON.stringify(r))
+    assert.ok(r.x + r.width < size[0] && r.y + r.height < size[1], 'a margin of the frame shows right of and below the page: ' + JSON.stringify({ r, size }))
+  })
+
+  await row('MAC-01', async () => {
+    const menu = await ev(({ Menu }) => Menu.getApplicationMenu().items.map((m) => [m.label, m.submenu?.items.map((x) => x.label || x.role) ?? []]))
+    const edit = menu.find((m) => m[0] === 'Edit')[1]
+    for (const l of ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Paste and Match Style', 'Delete', 'Select All']) assert.ok(edit.includes(l), 'Edit has ' + l)
+    assert.ok(menu[0][1].includes('Services'), 'the app menu has Services')
+  })
+
   await t.dispatch('debug.titles').catch(() => null)
 } finally {
   await t.close()
   server.close()
 }
 console.log(`parity: ${passed.length} rows proven, ${failed.length} failed${failed.length ? ' (' + failed.join(', ') + ')' : ''}; frames in ${out}`)
-process.exit(failed.length ? 1 : 0)
+const req = verifyRequirements(new Set(passed.map(String)))
+for (const l of req.lines) console.log(l)
+for (const p of req.problems) console.log('REQUIREMENT FAIL', p)
+process.exit(failed.length || req.problems.length ? 1 : 0)

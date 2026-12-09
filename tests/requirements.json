@@ -1,0 +1,2294 @@
+[
+ {
+  "id": "1",
+  "area": "Arc design",
+  "requirement": "Vertical sidebar",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Sidebar holds URL field, Favorites, Pinned, Today and the space switcher; parity checks the shell DOM, pane x >= sidebar width, capture r01-sidebar",
+  "check": "parity:1"
+ },
+ {
+  "id": "2",
+  "area": "Arc design",
+  "requirement": "Sidebar collapse",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "Cmd+S menu item runs sidebar.toggle; sidebarVisible false and the page pane starts at x < 20; capture r02-sidebar-hidden",
+  "check": "parity:2"
+ },
+ {
+  "id": "3",
+  "area": "Arc design",
+  "requirement": "Hover sidebar reveal",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "synthetic mouseMove onto the 6 px left-edge hot zone opens the sidebar overlay (sidebar.peek), capture r03-hover-reveal; real pointer gesture itself unverified headless",
+  "check": "parity:3"
+ },
+ {
+  "id": "4",
+  "area": "Arc design",
+  "requirement": "Spaces",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "space.new with own pinned tabs; Ctrl+1 / Ctrl+2 keys through the shell switch spaces and hide the other space rows",
+  "check": "parity:4"
+ },
+ {
+  "id": "5",
+  "area": "Arc design",
+  "requirement": "Space color / gradient",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "space.edit with three colour stops at 135 deg; shell .space-bg computes a 3-stop linear-gradient(135deg), capture r05-gradient",
+  "check": "parity:5"
+ },
+ {
+  "id": "6",
+  "area": "Arc design",
+  "requirement": "Space icon",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "space.new icon (a Lucide icon name such as briefcase) renders as an svg on its [data-space] switcher button; the space editor offers a searchable Lucide icon picker",
+  "check": "parity:6"
+ },
+ {
+  "id": "7",
+  "area": "Input and gestures",
+  "requirement": "Space swipe",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "synthetic precise horizontal mouseWheel events on the sidebar switch the space; a real two-finger trackpad swipe is unverified headless",
+  "check": "parity:7"
+ },
+ {
+  "id": "8",
+  "area": "Arc design",
+  "requirement": "Next/prev space",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "Cmd+Opt+Right / Left keys through the shell run space.next / space.prev",
+  "check": "parity:8"
+ },
+ {
+  "id": "9",
+  "area": "Sign-in and identity",
+  "requirement": "Per-space profile",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "space.edit profileId links Work to the Alt profile; activePartition of its tab is persist:profile-<alt>; Favorites shared only within a profile",
+  "check": "parity:9"
+ },
+ {
+  "id": "10",
+  "area": "Sign-in and identity",
+  "requirement": "Profiles",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "profile.new makes a second partition; a cookie set in one profile session is absent in the other",
+  "check": "parity:10"
+ },
+ {
+  "id": "11",
+  "area": "Arc design",
+  "requirement": "Favorites",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "tab.favorite moves the tab to the profile grid (spaceId null); Cmd+1 menu item opens it, Opt+1..Opt+9 open the Nth favorite tile; shown in another space of the same profile, hidden in a space of another profile",
+  "check": "parity:11"
+ },
+ {
+  "id": "12",
+  "area": "Arc design",
+  "requirement": "Pinned tabs",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Cmd+D menu item runs tab.togglePin; pinnedUrl set, row under [data-section=pinned]; never auto-archived (row 14)",
+  "check": "parity:12"
+ },
+ {
+  "id": "13",
+  "area": "Arc design",
+  "requirement": "Today tabs",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "tab.new lands in section today below the divider ([data-section=today] row)",
+  "check": "parity:13"
+ },
+ {
+  "id": "14",
+  "area": "Arc design",
+  "requirement": "Auto-archive timer",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "settings archiveAfter 24h: archive.runAuto at +23 h keeps the tab, at +25 h archives it with reason auto, pinned stays; never archives nothing at +400 days",
+  "check": "parity:14"
+ },
+ {
+  "id": "15",
+  "area": "Arc design",
+  "requirement": "Archive view",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "tab.close puts the tab in the Archive; archive.open page lists it (capture r15-archive), archive.restore brings it back; searchable in the Command Bar (row 66)",
+  "check": "parity:15"
+ },
+ {
+  "id": "16",
+  "area": "Arc design",
+  "requirement": "Clear Today tabs",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "tab.archiveAllToday (Cmd+Shift+K) archives every Today tab of the space, pinned tabs survive",
+  "check": "parity:16"
+ },
+ {
+  "id": "17",
+  "area": "Arc design",
+  "requirement": "Folders",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "folder.new in Pinned, nested folder.new with parentId, tab.move into it, folder.toggle collapses and hides its rows",
+  "check": "parity:17"
+ },
+ {
+  "id": "18",
+  "area": "Arc design",
+  "requirement": "Tab reordering",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "tab.move reorders Today and crosses the divider (pins with pinnedUrl, unpins clears it); the mouse drag gesture itself is unverified headless (tests/e2e-sidebar.mjs drives it with synthetic mouse events)",
+  "check": "parity:18"
+ },
+ {
+  "id": "19",
+  "area": "Arc design",
+  "requirement": "Tab renaming",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "tab.rename sets customTitle on a pinned tab and its sidebar row shows the new name",
+  "check": "parity:19"
+ },
+ {
+  "id": "20",
+  "area": "Arc design",
+  "requirement": "Pinned-tab URL reset",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "pinned tab navigated away shows the Back to pinned URL button in its row; clicking it returns to pinnedUrl",
+  "check": "parity:20"
+ },
+ {
+  "id": "21",
+  "area": "Arc design",
+  "requirement": "Split View",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "Ctrl+Shift+= key splits, split.add to 4 panes (5th refused), vertical layout, one combined sidebar row data-split=4, capture r21-split4",
+  "check": "parity:21"
+ },
+ {
+  "id": "22",
+  "area": "Arc design",
+  "requirement": "Split drag-to-split",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "split.dropZones shows edge targets (capture r22-drop-zones), split.drop edge left, split.setRatios by divider position, split.swap; the drag gestures themselves are unverified headless",
+  "check": "parity:22"
+ },
+ {
+  "id": "23",
+  "area": "Arc design",
+  "requirement": "Split focus / close",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "Ctrl+Shift+1, Ctrl+Shift+] and [ keys move pane focus; Ctrl+Shift+- closes the focused pane; split.remove dissolves",
+  "check": "parity:23"
+ },
+ {
+  "id": "24",
+  "area": "Arc design",
+  "requirement": "Command Bar",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "commandbar.open new; clicking the URL suggestion opens a new tab, commands are listed by title; capture r24-commandbar",
+  "check": "parity:24"
+ },
+ {
+  "id": "25",
+  "area": "Arc design",
+  "requirement": "Cmd+L vs Cmd+T",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "commandbar.open current is prefilled with the tab URL; choosing a URL navigates the same item in place with no new tab",
+  "check": "parity:25"
+ },
+ {
+  "id": "26",
+  "area": "Arc design",
+  "requirement": "URL field in sidebar",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the sidebar URL button shows the host and clicking it opens the Command Bar on the current tab",
+  "check": "parity:26"
+ },
+ {
+  "id": "27",
+  "area": "Arc design",
+  "requirement": "Copy URL",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "page.copyUrl returns the URL, clipboard holds it, toast shown",
+  "check": "parity:27"
+ },
+ {
+  "id": "28",
+  "area": "Arc design",
+  "requirement": "Copy URL as Markdown",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "page.copyUrlMarkdown writes [Title](url) to the clipboard",
+  "check": "parity:28"
+ },
+ {
+  "id": "29",
+  "area": "Arc design",
+  "requirement": "Mini Window",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "mini.new opens a small separate window with its own chrome (captureMini r29-mini)",
+  "check": "parity:29"
+ },
+ {
+  "id": "30",
+  "area": "Arc design",
+  "requirement": "Mini Window open-in-space",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "mini.openInMain with a spaceId moves the page into that space and switches to it",
+  "check": "parity:30"
+ },
+ {
+  "id": "31",
+  "area": "Arc design",
+  "requirement": "Open Link in Mini Window",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "page context-menu event lists Open Link in Mini Window; clicking it opens a Mini Window on the link; openExternalLinksInMiniWindow sends external links to a Mini Window",
+  "check": "parity:31"
+ },
+ {
+  "id": "32",
+  "area": "Arc design",
+  "requirement": "Preview",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "a cross-site link in a pinned tab opens the Preview card while the pinned tab stays (capture r32-preview); preview.expand keeps it as a Today tab",
+  "check": "parity:32"
+ },
+ {
+  "id": "33",
+  "area": "Tabs and windows",
+  "requirement": "Link Rules",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "rules route open-url links by site, by source app, or both (parity: the same localhost link goes to Side from Slack and to Home from Mail, matched by name or bundle id; a source-only rule; Settings pane and rule editor have a From app field); macOS open-url carries no sender, so the source app is detected with the frontmost-app heuristic (lsappinfo front, osascript fallback, 300 ms cap) at the moment the link arrives",
+  "check": "parity:33"
+ },
+ {
+  "id": "34",
+  "area": "Arc design",
+  "requirement": "Styles",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "two style.save styles apply on one site, style.toggle turns one off, Library Styles section lists them (added this round)",
+  "check": "parity:34"
+ },
+ {
+  "id": "35",
+  "area": "Arc design",
+  "requirement": "Styles colour / font editor",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "style.save colours bg/fg, font Georgia, fontScale: computed body colours and font change; Styles panel capture r35-style-panel",
+  "check": "parity:35"
+ },
+ {
+  "id": "36",
+  "area": "Arc design",
+  "requirement": "Hide element picker",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "style.pickElement plus a real synthetic click on the page element hides it and persists the selector per site",
+  "check": "parity:36"
+ },
+ {
+  "id": "37",
+  "area": "Arc design",
+  "requirement": "Styles custom CSS/JS",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "style.save css and js: after reload the CSS rule and the script effect are present; code editor page capture r37-style-code",
+  "check": "parity:37"
+ },
+ {
+  "id": "38",
+  "area": "Arc design",
+  "requirement": "Style sharing",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "style.export copies a swyr-style: share code; style.import installs it as a new style that applies (added this round, Library and Styles page buttons)",
+  "check": "parity:38"
+ },
+ {
+  "id": "39",
+  "area": "Extensions",
+  "requirement": "Extensions",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "extensions.loadUnpacked loads a Chrome MV3 extension with its action; extensions.openStore opens the Chrome Web Store tab; extensions page opens",
+  "check": "parity:39"
+ },
+ {
+  "id": "40",
+  "area": "Arc design",
+  "requirement": "Canvases",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "canvas.new mounts the board (<canvas> element), canvas.addText and addLink persist elements, pinnable, Ctrl+Shift+E binding; capture r40-canvas",
+  "check": "parity:40"
+ },
+ {
+  "id": "41",
+  "area": "Arc design",
+  "requirement": "Notes",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "note.new and note.setContent: editor shows the text, document file saved, note pinned, Ctrl+N binding; capture r41-note",
+  "check": "parity:41"
+ },
+ {
+  "id": "42",
+  "area": "Arc design",
+  "requirement": "Notes in split",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "note.new with split true opens the note as a pane of a split (Ctrl+Opt+N); capture r42-note-split",
+  "check": "parity:42"
+ },
+ {
+  "id": "43",
+  "area": "Arc design",
+  "requirement": "Live Folders",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "liveFolder.new rss source on a local feed, liveFolder.refresh fills the folder with the feed items; capture r43-live-folder",
+  "check": "parity:43"
+ },
+ {
+  "id": "44",
+  "area": "Security and privacy",
+  "requirement": "Site Settings",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "siteSettings.info returns permissions, ad blocking, blocked count, styles, extensions, zoom; setPermission deny persists; popover capture r44-site-settings",
+  "check": "parity:44"
+ },
+ {
+  "id": "45",
+  "area": "Arc design",
+  "requirement": "Site Search",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "settings.siteSearch with a custom keyword: typing \"lo kittens\" resolves to the site search URL; built-in yt, gh, w shortcuts",
+  "check": "parity:45"
+ },
+ {
+  "id": "46",
+  "area": "Media",
+  "requirement": "Picture in Picture auto",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "pipAuto on: switching away from a tab with a playing video requests picture-in-picture (request recorded by a page stub, since the PiP window itself is an on-screen window unverified headless)",
+  "check": "parity:46"
+ },
+ {
+  "id": "47",
+  "area": "Media",
+  "requirement": "Media controls in sidebar",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "playing audio shows the [data-media] bar in another space; media.toggle pauses and resumes; capture r47-media-bar",
+  "check": "parity:47"
+ },
+ {
+  "id": "48",
+  "area": "Media",
+  "requirement": "Mini player",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "the sidebar media bar is a compact (<= 48 px) player with play/pause, go-to-tab and stop",
+  "check": "parity:48"
+ },
+ {
+  "id": "49",
+  "area": "Files",
+  "requirement": "Downloads",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "a served attachment downloads to the chosen folder (state completed, file contents checked); downloads.open panel capture r49-downloads-panel; Library Downloads section lists it (added this round)",
+  "check": "parity:49"
+ },
+ {
+  "id": "50",
+  "area": "Arc design",
+  "requirement": "Library",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "library.open lists Archive, Spaces, Downloads, Notes, Canvases, Styles and Media; capture r50-library",
+  "check": "parity:50"
+ },
+ {
+  "id": "51",
+  "area": "Page interaction",
+  "requirement": "Developer mode",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "page.viewSource opens view-source:, Cmd+Opt+I/J/U bound; page.devtools and page.console stop in test mode because DevTools opens its own on-screen window (window itself unverified headless)",
+  "check": "parity:51"
+ },
+ {
+  "id": "52",
+  "area": "Page interaction",
+  "requirement": "Reader mode",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "page.readerMode on an article keeps the body text and drops the noise; capture r52-reader; toggles back",
+  "check": "parity:52"
+ },
+ {
+  "id": "53",
+  "area": "Out of scope",
+  "requirement": "Link previews (AI)",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI feature tied to the old vendor paid service; swyr ships no AI features by design"
+ },
+ {
+  "id": "54",
+  "area": "Out of scope",
+  "requirement": "Instant Links",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI generated answers in the Command Bar; no AI features by design"
+ },
+ {
+  "id": "55",
+  "area": "Out of scope",
+  "requirement": "Tidy Tab Titles",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI renaming of tabs; no AI features by design (tabs can be renamed by hand, row 19)"
+ },
+ {
+  "id": "56",
+  "area": "Out of scope",
+  "requirement": "Tidy Downloads",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI renaming of downloads; no AI features by design"
+ },
+ {
+  "id": "57",
+  "area": "Out of scope",
+  "requirement": "Ask on Page",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI question answering on a page (already removed upstream); no AI features by design"
+ },
+ {
+  "id": "58",
+  "area": "Out of scope",
+  "requirement": "Chat in Command Bar",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "third-party AI chat entry; no AI features by design"
+ },
+ {
+  "id": "59",
+  "area": "Out of scope",
+  "requirement": "Tidy Tabs",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "AI grouping of Today tabs; no AI features by design"
+ },
+ {
+  "id": "60",
+  "area": "Page interaction",
+  "requirement": "Capture",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "page.capture writes a PNG of the page (and can copy it), Cmd+Shift+2 binding",
+  "check": "parity:60"
+ },
+ {
+  "id": "61",
+  "area": "Out of scope",
+  "requirement": "Account sync",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "needs an account service; swyr is account-free and local only by design"
+ },
+ {
+  "id": "62",
+  "area": "Out of scope",
+  "requirement": "Shared Spaces",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "needs a hosted sharing service; swyr is local only by design"
+ },
+ {
+  "id": "63",
+  "area": "Arc design",
+  "requirement": "Themes",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "space.edit appearance dark / light switches the shell theme per space, plus gradient (row 5) and noise (row 65)",
+  "check": "parity:63"
+ },
+ {
+  "id": "64",
+  "area": "Arc design",
+  "requirement": "Auto dark mode",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "appearance auto follows nativeTheme: dark system gives the dark shell, light system the light shell",
+  "check": "parity:64"
+ },
+ {
+  "id": "65",
+  "area": "Arc design",
+  "requirement": "Texture / noise slider",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "space.edit theme.noise 0 vs 0.8 changes the grain overlay opacity in the shell",
+  "check": "parity:65"
+ },
+ {
+  "id": "66",
+  "area": "Arc design",
+  "requirement": "Search / tab find",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Command Bar query lists the open tab under Open tabs and the archived tab under Archive (fuzzy); capture r66-search",
+  "check": "parity:66"
+ },
+ {
+  "id": "67",
+  "area": "Arc design",
+  "requirement": "Go to sidebar item N",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "Cmd+2 menu item runs tab.goTo and activates the second sidebar item",
+  "check": "parity:67"
+ },
+ {
+  "id": "68",
+  "area": "Arc design",
+  "requirement": "Cycle recent tabs",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "Ctrl+Tab key returns to the previously used tab (tab.cycleRecent over the five most recent)",
+  "check": "parity:68"
+ },
+ {
+  "id": "69",
+  "area": "Tabs and windows",
+  "requirement": "Cmd+W behavior",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Cmd+W menu item archives the Today tab (reason closed); Cmd+W in a window with no tab left closes that window (added this round)",
+  "check": "parity:69"
+ },
+ {
+  "id": "70",
+  "area": "Tabs and windows",
+  "requirement": "Reopen closed tab",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Cmd+Shift+T menu item restores the last archived tab",
+  "check": "parity:70"
+ },
+ {
+  "id": "71",
+  "area": "Tabs and windows",
+  "requirement": "New window",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "window.new opens a second main window; closing it leaves one",
+  "check": "parity:71"
+ },
+ {
+  "id": "72",
+  "area": "Tabs and windows",
+  "requirement": "New blank window",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "window.newBlank (Ctrl+Cmd+N) opens a blank window with no spaces: no [data-space] switcher, no Favorites or Pinned, a neutral theme, its own Today list and a New Tab; runtime flags it blank, space switching is a no-op there, spaces in state are unchanged, and closing it removes only its own tabs (parity checks the second window's shell DOM via shellEvalIn)",
+  "check": "parity:72"
+ },
+ {
+  "id": "73",
+  "area": "Sign-in and identity",
+  "requirement": "Private window",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "window.newIncognito: own incognito partition, its visits are not in history",
+  "check": "parity:73"
+ },
+ {
+  "id": "74",
+  "area": "macOS fit",
+  "requirement": "Full-screen",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "window.fullscreen stops in test mode (real full screen takes the display); emitted enter-full-screen hides the sidebar and hover reveal works; the OS full screen itself is unverified headless",
+  "check": "parity:74"
+ },
+ {
+  "id": "75",
+  "area": "Arc design",
+  "requirement": "Window chrome",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "no title bar (content size equals window size), traffic lights at 14,14 inside the sidebar top row with 72 px inset; the drawn traffic lights are unverified headless",
+  "check": "parity:75"
+ },
+ {
+  "id": "76",
+  "area": "macOS fit",
+  "requirement": "Menu bar items",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "application menu is swyr, File, Edit, View, Spaces, Archive, Tabs, Window, Help with Settings in the app menu",
+  "check": "parity:76"
+ },
+ {
+  "id": "77",
+  "area": "Arc design",
+  "requirement": "Settings panes",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "swyr://settings has General, Profiles, Link Rules, Shortcuts, Extensions, Advanced and ad blocking, plus a search box that finds any setting or shortcut across the panes; Cmd+, binding; capture r77-settings (no AI pane by design)",
+  "check": "parity:77"
+ },
+ {
+  "id": "78",
+  "area": "Security and privacy",
+  "requirement": "Ad blocking",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "built-in blocker on by default; the adtest fixture page counts blocked tracker requests per tab",
+  "check": "parity:78"
+ },
+ {
+  "id": "79",
+  "area": "Sign-in and identity",
+  "requirement": "Password manager / autofill",
+  "priority": "P1",
+  "status": "out of scope",
+  "evidence": "Electron exposes no Chromium password manager or autofill; the recommended path is a password manager extension (Bitwarden, 1Password) from the Chrome Web Store"
+ },
+ {
+  "id": "80",
+  "area": "Data and reliability",
+  "requirement": "Import from other browsers",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "proven: Chrome, Safari (Bookmarks.plist via plutil) and Firefox (places.sqlite) bookmarks as folders in Pinned of the current space from the File menu and the onboarding Import step, the old sidebar file, and history from Chrome/Edge/Brave, Firefox and Safari; gap: passwords are not imported because Electron has no password store (use a password manager extension)",
+  "check": "parity:80"
+ },
+ {
+  "id": "81",
+  "area": "Tabs and windows",
+  "requirement": "Default browser",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "browser.makeDefault, http/https URL types in Info.plist; an app open-url event opens a tab through Link Rules",
+  "check": "parity:81"
+ },
+ {
+  "id": "82",
+  "area": "Security and privacy",
+  "requirement": "Chromium engine",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Chromium 156 (process.versions.chrome), Chrome user agent without Electron tokens, Chrome extensions load (row 39)",
+  "check": "parity:82"
+ },
+ {
+  "id": "83",
+  "area": "Page interaction",
+  "requirement": "Find in page",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "find.update counts matches, find.next / find.prev move; Find and Replace (Cmd+Opt+F, added this round) replaces one or all matches in editable fields; capture r83-find-replace",
+  "check": "parity:83"
+ },
+ {
+  "id": "84",
+  "area": "Page interaction",
+  "requirement": "Zoom",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "Cmd+= key zooms in, zoom.out and zoom.reset step and reset the level",
+  "check": "parity:84"
+ },
+ {
+  "id": "85",
+  "area": "Out of scope",
+  "requirement": "Mobile companion",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "mobile app, not part of a desktop browser"
+ },
+ {
+  "id": "86",
+  "area": "Arc design",
+  "requirement": "Onboarding",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "swyr://onboarding steps Welcome, Import, Make it yours, Defaults (with the web app picker added this round), Done; onboarding.complete applies colours, archive timer, ad blocker and picked Favorites; no account step because swyr has no account",
+  "check": "parity:86"
+ },
+ {
+  "id": "SIGN-01",
+  "area": "Sign-in and identity",
+  "requirement": "A site's passkey sign-in and passkey creation (WebAuthn with a platform authenticator) work with Touch ID or iCloud Keychain passkeys.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() is false; src never calls app.configureWebAuthn; resources/entitlements.mac.plist has no keychain-access-groups or associated-domains entitlement",
+  "route": "app.configureWebAuthn (Electron 45, macOS): touchID mode needs a keychain-access-groups entitlement and keeps device-bound keys (no iCloud sync); platformPasskeys mode uses ASAuthorization and needs associated domains per site, so passkeys on any site need Apple's managed web-browser public-key-credential entitlement plus a provisioning profile and a Developer ID or App Store signature"
+ },
+ {
+  "id": "SIGN-02",
+  "area": "Sign-in and identity",
+  "requirement": "A USB or NFC security key (FIDO2 or U2F) can be used for sign-in and two-step verification.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "not proven: no key on the test machine and no headless way to press one; WebAuthn is present (typeof PublicKeyCredential is function) and Chromium's FIDO HID path is separate from the WebHID chooser swyr refuses",
+  "route": "check by hand once with a key; if it fails, app.configureWebAuthn or the Chromium FIDO switches"
+ },
+ {
+  "id": "SIGN-03",
+  "area": "Sign-in and identity",
+  "requirement": "Signing in to a Google account completes, with no \"this browser may not be secure\" block, and the session stays signed in.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "not proven: tests never drive a real account; qa/sitecheck.mjs \"google docs reaches the editor or the sign-in page\" passed on 2026-11-14 (insecure-browser block false); the Chrome user agent and client hints are proven by parity row 82",
+  "check": "qa/sitecheck.mjs: google docs reaches the editor or the sign-in page"
+ },
+ {
+  "id": "SIGN-04",
+  "area": "Sign-in and identity",
+  "requirement": "Microsoft (login.microsoftonline.com) and other SSO sign-ins, including SAML POST and multi-hop redirect chains, complete.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "not proven against a real identity provider; the redirect and POST mechanics pass on local pages",
+  "check": "qa/behaviour.mjs: redirects: 302 then 301 land on the final page and the tab shows its URL"
+ },
+ {
+  "id": "SIGN-05",
+  "area": "Sign-in and identity",
+  "requirement": "An OAuth or \"Sign in with\" popup opened from a click keeps its opener: it can post back, and the opener or the popup can close it.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes (B-008)",
+  "check": "qa/behaviour.mjs: a popup can be closed by the page that opened it"
+ },
+ {
+  "id": "SIGN-06",
+  "area": "Sign-in and identity",
+  "requirement": "A click inside a cross-site frame can open a pop-up for that frame (Gmail \"Add another account\", embedded sign-in buttons).",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "owner hit it 2026-12-08: the popup blocker binds the click to the top frame (B-015 design), so a frame's own popup is refused; fix in progress on main",
+  "route": "tie the user gesture to the frame that received it (UserGesture.ts) instead of only the top frame"
+ },
+ {
+  "id": "SIGN-07",
+  "area": "Sign-in and identity",
+  "requirement": "A blocked pop-up can be opened from the \"Pop-up blocked\" notice, and the site can be allowed from there.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "TabViews.ts setWindowOpenHandler shows a toast \"Pop-up blocked\" with no action; fix in progress on main",
+  "route": "give the toast an Open button that replays the denied window.open URL as a tab, plus Always allow for the site"
+ },
+ {
+  "id": "SIGN-08",
+  "area": "Sign-in and identity",
+  "requirement": "Two accounts of the same site can be signed in side by side, one per profile, without sharing cookies.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "a cookie set in one profile session is absent in the other",
+  "check": "parity:10"
+ },
+ {
+  "id": "SIGN-09",
+  "area": "Sign-in and identity",
+  "requirement": "A site behind HTTP basic or digest auth asks for a name and password, and the right answer loads it.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes (B-006)",
+  "check": "qa/behaviour.mjs: sign-in dialog: a site behind basic auth asks, and the right name and password load it"
+ },
+ {
+  "id": "SIGN-10",
+  "area": "Sign-in and identity",
+  "requirement": "A password manager extension (1Password, Bitwarden) installs, reaches its desktop app and fills logins on pages.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "native messaging to a desktop host is proven in the signed app by tests/packaged-platform.mjs; filling a real vault on a real site is not proven headless",
+  "check": "tests/packaged-platform.mjs: PACKAGED PLATFORM native messaging ok"
+ },
+ {
+  "id": "SIGN-11",
+  "area": "Sign-in and identity",
+  "requirement": "Addresses and payment cards can be filled into checkout forms (built in, or through the password manager extension).",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "Electron has no autofill (electron issue 54142 open); swyr has no form filler",
+  "route": "fill identities and cards through 1Password or Bitwarden; no built-in route in Electron"
+ },
+ {
+  "id": "SIGN-12",
+  "area": "Sign-in and identity",
+  "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after swyr restarts.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads both back",
+  "check": "tests/requirements-e2e.mjs: SIGN-12 a persistent cookie and localStorage survive a restart"
+ },
+ {
+  "id": "SIGN-13",
+  "area": "Sign-in and identity",
+  "requirement": "A private window shares no cookies or storage with normal windows and keeps no history.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes; parity row 73 covers history",
+  "check": "qa/behaviour.mjs: a private window shares no cookies or storage with normal windows"
+ },
+ {
+  "id": "SIGN-14",
+  "area": "Sign-in and identity",
+  "requirement": "Google One Tap and other FedCM sign-in prompts appear (or the site falls back to its popup).",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "FedCM needs Chrome's identity dialog, which is in the browser UI layer Electron does not have; sites fall back to their redirect or popup flow",
+  "route": "no known route in Electron; rely on the site fallback"
+ },
+ {
+  "id": "MED-01",
+  "area": "Media",
+  "requirement": "Ordinary web video and audio play: H.264, HEVC, VP9, AV1, AAC, Opus and MP3, including Media Source streaming.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "canPlayType returns \"probably\" for each, MediaSource.isTypeSupported(H.264) true",
+  "check": "parity:MED-01"
+ },
+ {
+  "id": "MED-02",
+  "area": "Media",
+  "requirement": "A YouTube video plays for a minute without a player error.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "qa/sitecheck.mjs passed on 2026-11-14 (played 75 s, no player error); not re-run today because tests must not drive real Google sites through the harness",
+  "check": "qa/sitecheck.mjs: youtube video plays for 60 s"
+ },
+ {
+  "id": "MED-03",
+  "area": "Media",
+  "requirement": "Protected (Widevine DRM) video and music play: Netflix, Disney+, Max, Prime Video, Spotify web.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): requestMediaKeySystemAccess(\"com.widevine.alpha\") fails with NotSupportedError (Clear Key works); README Site compatibility says so",
+  "route": "swap stock Electron for the castlabs Electron for Content Security build (v45.5.0+wvcus exists) and VMP-sign each release with castlabs EVS before code signing; some services may still refuse an uncertified browser"
+ },
+ {
+  "id": "MED-04",
+  "area": "Media",
+  "requirement": "HTML fullscreen video: a click enters it, Esc leaves it and the layout comes back.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: HTML fullscreen: a click enters it, Esc leaves it and the layout comes back"
+ },
+ {
+  "id": "MED-05",
+  "area": "Media",
+  "requirement": "A video can go into a Picture in Picture window from the page or the media controls.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "document.pictureInPictureEnabled is true (probe) and parity row 46 proves the request; the floating window itself is on screen and not proven headless"
+ },
+ {
+  "id": "MED-06",
+  "area": "Media",
+  "requirement": "Media keys and AirPods controls play and pause the playing tab, and macOS Now Playing shows its title.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven: navigator.mediaSession exists and Chromium's hardware media key handling is not turned off in src, but key presses and Now Playing are system UI outside a hidden run"
+ },
+ {
+  "id": "MED-07",
+  "area": "Media",
+  "requirement": "A tab can be muted and unmuted from its sidebar row, the Tabs menu and the command bar, and the row shows it is muted.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa behaviour \"mute tab\" fails (B-011): no mute command exists",
+  "check": "qa/behaviour.mjs: mute tab: a playing tab can be muted from swyr",
+  "route": "webContents.setAudioMuted plus a row control"
+ },
+ {
+  "id": "MED-08",
+  "area": "Media",
+  "requirement": "Autoplay with sound waits for a click on the page unless the site is allowed in Site Settings.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "qa behaviour \"autoplay with sound\" passes only because swyr has no autoplay setting; Electron's default policy lets every page autoplay with sound",
+  "route": "webPreferences.autoplayPolicy \"document-user-activation-required\" with a per-site override"
+ },
+ {
+  "id": "MED-09",
+  "area": "Media",
+  "requirement": "A tab or video can be cast to a Chromecast.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no cast code in src; Electron has no Media Router",
+  "route": "no known route in Electron"
+ },
+ {
+  "id": "MED-10",
+  "area": "Media",
+  "requirement": "Audio and video can go to an AirPlay speaker or screen.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "only system-wide: macOS sends the app's audio to an AirPlay output and Screen Mirroring works; there is no per-video AirPlay button (WebKit only)",
+  "route": "no known route for a per-video picker"
+ },
+ {
+  "id": "DEV-01",
+  "area": "Calls and devices",
+  "requirement": "After Allow, a video call site gets the camera.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "the prompt and its remembered answer pass (qa behaviour); the camera entitlement and NSCameraUsageDescription are present; real capture needs the camera and the macOS privacy grant, not proven headless",
+  "check": "qa/behaviour.mjs: permission prompt: clicking Allow grants it and the answer sticks"
+ },
+ {
+  "id": "DEV-02",
+  "area": "Calls and devices",
+  "requirement": "After Allow, a call site gets the microphone.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "as DEV-01: audio-input entitlement and NSMicrophoneUsageDescription present; real capture not proven headless"
+ },
+ {
+  "id": "DEV-03",
+  "area": "Calls and devices",
+  "requirement": "Screen, window or tab sharing works in Meet, Zoom web, Teams and Slack huddles (getDisplayMedia with a picker).",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): getDisplayMedia fails with NotAllowedError \"Permission denied\"; src has no setDisplayMediaRequestHandler; README says screen capture is denied",
+  "route": "session.setDisplayMediaRequestHandler with useSystemPicker (macOS 15+, Electron 32.1+) or a desktopCapturer picker; needs the Screen Recording grant and NSAudioCaptureUsageDescription for system audio"
+ },
+ {
+  "id": "DEV-04",
+  "area": "Calls and devices",
+  "requirement": "WebUSB, WebHID, Web Serial and Web Bluetooth requests are refused on purpose, without a chooser or a crash.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "requestPolicy(\"hid\") is deny; no device chooser handlers in src",
+  "check": "tests/security.mjs: permission policy"
+ },
+ {
+  "id": "DEV-05",
+  "area": "Calls and devices",
+  "requirement": "Camera, microphone, notification and location answers are remembered per site and can be changed in Site Settings.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "security suite step 7 and parity row 44",
+  "check": "tests/security.mjs: 7. permission requests prompt in the overlay and are remembered"
+ },
+ {
+  "id": "DEV-06",
+  "area": "Calls and devices",
+  "requirement": "While a tab uses the camera, microphone or screen, its sidebar row shows it, and one click stops it.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no capture indicator in src (no isCapturing or media-started-capturing handling)",
+  "route": "webContents media-started-playing style events: listen to \"media-access\" via session permission checks and track MediaStream use per webContents"
+ },
+ {
+  "id": "FILE-01",
+  "area": "Files",
+  "requirement": "A download shows progress while it runs and can be cancelled, leaving no partial file.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: a large slow download can be cancelled and leaves no partial file"
+ },
+ {
+  "id": "FILE-02",
+  "area": "Files",
+  "requirement": "A running download can be paused and resumed.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "Downloads.ts never calls pause or resume (pass-1 B7 confirmed)",
+  "route": "DownloadItem.pause, resume and canResume"
+ },
+ {
+  "id": "FILE-03",
+  "area": "Files",
+  "requirement": "A failed or interrupted download can be retried or resumed from the downloads panel.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "interrupted entries have no Retry in DownloadsPanel.tsx",
+  "route": "session.createInterruptedDownload or downloadURL again"
+ },
+ {
+  "id": "FILE-04",
+  "area": "Files",
+  "requirement": "A setting asks where to save each download, and links offer Save Link As.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "Downloads.ts saves straight into the folder with no dialog (pass-1 B7 confirmed)",
+  "route": "DownloadItem.setSaveDialogOptions inside will-download"
+ },
+ {
+  "id": "FILE-05",
+  "area": "Files",
+  "requirement": "The download folder can be chosen, and files land there with their content intact.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "parity row 49 downloads into the chosen folder and reads the file back",
+  "check": "parity:49"
+ },
+ {
+  "id": "FILE-06",
+  "area": "Files",
+  "requirement": "A finished download opens with one click and can be shown in Finder.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "downloads.openFile and downloads.reveal exist; not proven headless because both put another app's window on screen"
+ },
+ {
+  "id": "FILE-07",
+  "area": "Files",
+  "requirement": "Disk images, installers, apps and scripts are flagged as dangerous in the downloads list and ask before they open.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "a served .dmg completes with dangerous true",
+  "check": "parity:FILE-07"
+ },
+ {
+  "id": "FILE-08",
+  "area": "Files",
+  "requirement": "Two downloads with the same name get unique names and both keep their content.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: two downloads of the same name at once do not overwrite each other"
+ },
+ {
+  "id": "FILE-09",
+  "area": "Files",
+  "requirement": "A blob: download made by the page saves its content.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: a blob: download made by the page saves its content"
+ },
+ {
+  "id": "FILE-10",
+  "area": "Files",
+  "requirement": "A file chosen for an <input type=file> reaches the page with its name and bytes (uploads to Gmail, Drive, forms).",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the input is filled the way the picker fills it (DevTools protocol DOM.setFileInputFiles) and the page reads the bytes",
+  "check": "parity:FILE-10"
+ },
+ {
+  "id": "FILE-11",
+  "area": "Files",
+  "requirement": "The macOS open panel appears for a file input and for showOpenFilePicker.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "not proven: the panel is a native window on screen; Electron shows NSOpenPanel by default and swyr does not override it"
+ },
+ {
+  "id": "FILE-12",
+  "area": "Files",
+  "requirement": "A file dragged from Finder onto a page is delivered to the page's drop handler, and the tab does not navigate away.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "a synthetic drag with a file (Input.dispatchDragEvent) reaches the page; a real Finder drag is unverified headless",
+  "check": "parity:FILE-12"
+ },
+ {
+  "id": "FILE-13",
+  "area": "Files",
+  "requirement": "An image or link dragged out of a page lands in Finder or another app.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "not proven: needs a real drag to another app"
+ },
+ {
+  "id": "FILE-14",
+  "area": "Files",
+  "requirement": "A PDF link opens in the built-in viewer inside the tab instead of downloading.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the tab keeps the PDF URL, no download starts, and the Chromium PDF viewer frame loads (probe capture probe-pdf.png shows the viewer toolbar)",
+  "check": "parity:FILE-14"
+ },
+ {
+  "id": "FILE-15",
+  "area": "Files",
+  "requirement": "The PDF viewer's Download and Print buttons save and print the PDF.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven: both open native panels on screen"
+ },
+ {
+  "id": "FILE-16",
+  "area": "Files",
+  "requirement": "Cmd+P opens the macOS print dialog with a preview, and Save as PDF works from it.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "page.print calls webContents.print with the system dialog, and File has Print…; the dialog is on screen and not proven headless"
+ },
+ {
+  "id": "FILE-17",
+  "area": "Files",
+  "requirement": "Save Page As writes the page as HTML with its resources.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "page.saveAs to a path writes the file",
+  "check": "parity:FILE-17"
+ },
+ {
+  "id": "FILE-18",
+  "area": "Files",
+  "requirement": "Local files open in swyr: File > Open File… (Cmd+O), and double-clicking an .html or .pdf in Finder when swyr is its app.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): the File menu has no Open File item; src has no open-file handler although Info.plist declares HTML documents",
+  "route": "dialog.showOpenDialog for Cmd+O and app.on(\"open-file\") feeding tab.new"
+ },
+ {
+  "id": "PAGE-01",
+  "area": "Page interaction",
+  "requirement": "Right-click on a link offers Open Link in New Tab and Copy Link.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the link menu lists both",
+  "check": "parity:PAGE-01"
+ },
+ {
+  "id": "PAGE-02",
+  "area": "Page interaction",
+  "requirement": "Right-click on a link also offers Open Link in New Window, Open Link in Private Window and Save Link As.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): link menu is Open Link in New Tab, Mini Window, Split View, Copy Link, then Back, Forward, Reload, Inspect",
+  "route": "menu entries on window.new, window.newIncognito and webContents.downloadURL"
+ },
+ {
+  "id": "PAGE-03",
+  "area": "Page interaction",
+  "requirement": "Right-click on an image offers Open Image in New Tab, Save Image As, Copy Image and Copy Image Address.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): the image menu is only Back, Forward, Reload, Inspect (pass-1 B5 confirmed)",
+  "route": "params.mediaType \"image\": webContents.copyImageAt(x, y), downloadURL(srcURL), clipboard.writeText(srcURL)"
+ },
+ {
+  "id": "PAGE-04",
+  "area": "Page interaction",
+  "requirement": "Right-click on a video offers Loop, Show Controls, Picture in Picture and Save Video As.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): the video menu is only Back, Forward, Reload, Inspect",
+  "route": "params.mediaFlags with a small page script for loop and controls, downloadURL for save"
+ },
+ {
+  "id": "PAGE-05",
+  "area": "Page interaction",
+  "requirement": "Right-click on selected text offers Copy and Search for \"<text>\".",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the selection menu lists both",
+  "check": "parity:PAGE-05"
+ },
+ {
+  "id": "PAGE-06",
+  "area": "Page interaction",
+  "requirement": "Right-click on selected text also offers Look Up \"<text>\", Speech and Share.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): not in the selection menu",
+  "route": "webContents.showDefinitionForSelection, the shareMenu role; macOS Services in page menus has no Electron API"
+ },
+ {
+  "id": "PAGE-07",
+  "area": "Page interaction",
+  "requirement": "Right-click in a text field offers Cut, Copy and Paste, enabled to match what is possible.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the editable menu lists them",
+  "check": "parity:PAGE-07"
+ },
+ {
+  "id": "PAGE-08",
+  "area": "Page interaction",
+  "requirement": "Right-click in a text field also offers Undo, Redo, Paste and Match Style, Select All and Emoji & Symbols.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): editable menu is cut, copy, paste only",
+  "route": "menu roles undo, redo, pasteAndMatchStyle, selectAll"
+ },
+ {
+  "id": "PAGE-09",
+  "area": "Page interaction",
+  "requirement": "Right-click on a misspelled word offers spelling suggestions that replace it, and Add to Dictionary.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): with misspelledWord and two dictionarySuggestions the menu shows none (pass-1 B6 confirmed)",
+  "route": "params.dictionarySuggestions, webContents.replaceMisspelling, session.addWordToSpellCheckerDictionary"
+ },
+ {
+  "id": "PAGE-10",
+  "area": "Page interaction",
+  "requirement": "The spellchecker is on for web pages and underlines misspelled words as you type.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the page session reports the spellchecker on with en-US; the red underline itself is drawn by Chromium",
+  "check": "parity:PAGE-10"
+ },
+ {
+  "id": "PAGE-11",
+  "area": "Page interaction",
+  "requirement": "Right-click on the page background offers Back, Forward, Reload and Inspect.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the page menu lists them",
+  "check": "parity:PAGE-01"
+ },
+ {
+  "id": "PAGE-12",
+  "area": "Page interaction",
+  "requirement": "Right-click on the page background also offers Save As, Print, View Page Source and Copy URL.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): page menu is Back, Forward, Reload, Inspect",
+  "route": "entries on the existing page.saveAs, page.print, page.viewSource and page.copyUrl commands"
+ },
+ {
+  "id": "PAGE-13",
+  "area": "Page interaction",
+  "requirement": "Translate a page into English from the menu or the command bar.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no translate code in src (pass-1 B14 confirmed); Electron has no Chromium Translate",
+  "route": "a translate extension from the Web Store, or a translate service call; no built-in route"
+ },
+ {
+  "id": "PAGE-14",
+  "area": "Page interaction",
+  "requirement": "alert() is shown, and a page that loops alert() cannot lock swyr.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: alert loop: a page that calls alert() 30 times after a click leaves swyr responsive"
+ },
+ {
+  "id": "PAGE-15",
+  "area": "Page interaction",
+  "requirement": "confirm() asks and returns the answer the person gave.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven: no check asks a confirm() and reads the answer"
+ },
+ {
+  "id": "PAGE-16",
+  "area": "Page interaction",
+  "requirement": "prompt() asks for text and returns it instead of throwing.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa behaviour fails: \"prompt() is not supported.\" (B-010 open)",
+  "check": "qa/behaviour.mjs: prompt(): a page asking for text gets an answer instead of an exception",
+  "route": "a synchronous round trip from the page preload (ipcRenderer.sendSync) to an overlay dialog"
+ },
+ {
+  "id": "PAGE-17",
+  "area": "Page interaction",
+  "requirement": "A page with unsaved work asks Leave or Stay before a typed URL, Back, Reload or Cmd+W takes it away.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour leave-dialog checks pass; tests/leave-hostile.mjs covers hostile pages",
+  "check": "qa/behaviour.mjs: leave dialog: Cmd+W on a page that asks to stay asks first; Stay keeps it, Leave closes it"
+ },
+ {
+  "id": "PAGE-18",
+  "area": "Page interaction",
+  "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "BUGS.md 29 and 30 open: these paths close pages without beforeunload"
+ },
+ {
+  "id": "PAGE-19",
+  "area": "Page interaction",
+  "requirement": "A page cannot open pop-ups without a click: five popups on load open nothing.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: window.open without a click is blocked: a page opening five popups on load opens no tab"
+ },
+ {
+  "id": "PAGE-20",
+  "area": "Page interaction",
+  "requirement": "target=_blank opens a new foreground tab and Cmd+click opens a background tab.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour checks pass",
+  "check": "qa/behaviour.mjs: Cmd+click on a link opens it in a background tab"
+ },
+ {
+  "id": "PAGE-21",
+  "area": "Page interaction",
+  "requirement": "After Allow, a site's notifications appear in macOS Notification Center and clicking one goes to its tab.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "the prompt is proven (DEV-05); delivery and the click-through are system UI and would show on screen, not proven"
+ },
+ {
+  "id": "PAGE-22",
+  "area": "Page interaction",
+  "requirement": "After Allow, a site gets the location (maps, weather, store finders).",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven; the prompt exists, but Info.plist has no NSLocationUsageDescription and the entitlements have no location key, so macOS may refuse Location Services",
+  "route": "add NSLocationUsageDescription and com.apple.security.personal-information.location"
+ },
+ {
+  "id": "PAGE-23",
+  "area": "Page interaction",
+  "requirement": "Pages can copy to the clipboard after a click, and reading the clipboard asks first.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "clipboard write is granted and clipboard read asks (README Permissions); no page-level check"
+ },
+ {
+  "id": "PAGE-24",
+  "area": "Page interaction",
+  "requirement": "A site can register as the handler for mailto or a web+ scheme (registerProtocolHandler), with a prompt.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): registerProtocolHandler is accepted silently and nothing is registered",
+  "route": "handle the custom scheme in will-navigate with a per-site permission; no Electron API"
+ },
+ {
+  "id": "PAGE-25",
+  "area": "Page interaction",
+  "requirement": "mailto:, tel: and zoommtg: links hand off to the right app after a click without leaving the page.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: mailto: link: a click hands it to the mail app path without leaving the page"
+ },
+ {
+  "id": "PAGE-26",
+  "area": "Page interaction",
+  "requirement": "Pointer lock and keyboard lock (games, remote desktops) ask and then work.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "the prompts exist (PermissionPrompts.ts); not proven"
+ },
+ {
+  "id": "PAGE-27",
+  "area": "Page interaction",
+  "requirement": "Zoom is remembered per site: another tab of the same site follows, Cmd+0 resets.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: zoom: Cmd+= and Cmd+- change it, the same site in another tab follows, Cmd+0 resets"
+ },
+ {
+  "id": "PAGE-28",
+  "area": "Page interaction",
+  "requirement": "Native form controls work: select lists, date and time pickers, colour pickers.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "select passes qa behaviour; date and colour pickers are native popups, not proven",
+  "check": "qa/behaviour.mjs: select: typing a letter on a focused select picks the matching option"
+ },
+ {
+  "id": "PAGE-29",
+  "area": "Page interaction",
+  "requirement": "Network failures show an error page with Retry, and the tab keeps its URL.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour checks pass",
+  "check": "qa/behaviour.mjs: connection refused shows the error page with Retry, and the tab keeps its URL"
+ },
+ {
+  "id": "PAGE-30",
+  "area": "Page interaction",
+  "requirement": "Redirects (301, 302, meta refresh, location.replace) land on the final page.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour checks pass",
+  "check": "qa/behaviour.mjs: redirects: a meta refresh and a script location.replace both arrive"
+ },
+ {
+  "id": "PAGE-31",
+  "area": "Page interaction",
+  "requirement": "Back after a form POST shows the posted page without sending the form again.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: back after a form POST shows the posted page without sending the form again"
+ },
+ {
+  "id": "PAGE-32",
+  "area": "Page interaction",
+  "requirement": "A hung page shows a \"page is not responding\" notice with Wait and Close, and swyr stays usable.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "src has no unresponsive handler",
+  "route": "webContents \"unresponsive\" and \"responsive\" events, forcefullyCrashRenderer for Close"
+ },
+ {
+  "id": "PAGE-33",
+  "area": "Page interaction",
+  "requirement": "A crashed tab comes back on its own and Reload works after it.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: renderer crash: the tab comes back on its own and Cmd+R works after it"
+ },
+ {
+  "id": "INPUT-01",
+  "area": "Input and gestures",
+  "requirement": "A two-finger horizontal swipe on a page goes back or forward, with the page following the fingers.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): 30 precise horizontal wheel events on a page with history left the tab where it was; src has no page swipe handling (owner hit it 2026-12-08; being built on main)",
+  "route": "precise horizontal wheel overscroll on the page (before-input-event or the scroll-touch events) driving navigationHistory.goBack and goForward with an edge arrow"
+ },
+ {
+  "id": "INPUT-02",
+  "area": "Input and gestures",
+  "requirement": "With the trackpad set to three-finger swipe between pages, a three-finger swipe goes back or forward.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no BrowserWindow swipe handler in src (BaseWindow windows)",
+  "route": "the macOS swipe event on the window (needs \"Swipe with two or three fingers\")"
+ },
+ {
+  "id": "INPUT-03",
+  "area": "Input and gestures",
+  "requirement": "Pinch to zoom magnifies the page and pinching back restores it.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): a synthesized pinch left visualViewport.scale at 1; Electron turns visual zoom off unless setVisualZoomLevelLimits is called, and src never calls it",
+  "route": "webContents.setVisualZoomLevelLimits(1, 3) on every tab"
+ },
+ {
+  "id": "INPUT-04",
+  "area": "Input and gestures",
+  "requirement": "Smart zoom (two-finger double tap) zooms to the block under the pointer.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "same cause as INPUT-03: visual zoom is off",
+  "route": "as INPUT-03"
+ },
+ {
+  "id": "INPUT-05",
+  "area": "Input and gestures",
+  "requirement": "Scrolling past the top or bottom rubber-bands, and a flick keeps scrolling with momentum.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "not proven: both come from Chromium's macOS scrolling, which swyr does not change; needs a real trackpad"
+ },
+ {
+  "id": "INPUT-06",
+  "area": "Input and gestures",
+  "requirement": "Force Touch (or three-finger tap) on a word shows the macOS Look Up panel.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "not proven: Look Up is a system panel on screen; Chromium handles the event, swyr adds nothing"
+ },
+ {
+  "id": "INPUT-07",
+  "area": "Input and gestures",
+  "requirement": "The mouse Back and Forward buttons go back and forward, and a page cannot fake them.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour checks pass (B-023)",
+  "check": "qa/behaviour.mjs: leave dialog: a mouse Back button the page script makes up does nothing"
+ },
+ {
+  "id": "INPUT-08",
+  "area": "Input and gestures",
+  "requirement": "Cmd+[ and Cmd+] go back and forward.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: back and forward: Cmd+[ and Cmd+] walk the history"
+ },
+ {
+  "id": "INPUT-09",
+  "area": "Input and gestures",
+  "requirement": "Cmd+Left and Cmd+Right go back and forward when no text field has focus, as in Chrome and Arc.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "src/shared/commands.ts binds only Cmd+[ / Cmd+] and Cmd+Shift+[ / ]",
+  "route": "two more default bindings that skip editable focus"
+ },
+ {
+  "id": "TAB-01",
+  "area": "Tabs and windows",
+  "requirement": "Cmd+T opens the command bar, a typed URL and Enter open it in a new tab, Esc leaves the tabs as they were.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour checks pass",
+  "check": "qa/behaviour.mjs: new tab: Cmd+T, type a URL, Enter opens it in a new tab"
+ },
+ {
+  "id": "TAB-02",
+  "area": "Tabs and windows",
+  "requirement": "Reopen closed tab puts the tab back where it was in the list.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes (B-001)",
+  "check": "qa/behaviour.mjs: reopen closed tab: the tab returns to its place in the list"
+ },
+ {
+  "id": "TAB-03",
+  "area": "Tabs and windows",
+  "requirement": "A tab can be moved into a folder and to another space.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: move tab: drag a Today tab onto a folder, then move it to another space"
+ },
+ {
+  "id": "TAB-04",
+  "area": "Tabs and windows",
+  "requirement": "A tab can be moved to another window, by drag or from its menu.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "tab.move has no window target and the tab menu has no Move to Window",
+  "route": "tab.move with a window id: detach the WebContentsView and attach it to the other window"
+ },
+ {
+  "id": "TAB-05",
+  "area": "Tabs and windows",
+  "requirement": "Two windows keep separate active tabs, and closing one keeps the other's tabs.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes (B-012)",
+  "check": "qa/behaviour.mjs: two windows keep separate active tabs"
+ },
+ {
+  "id": "TAB-06",
+  "area": "Tabs and windows",
+  "requirement": "Quitting and starting again restores tabs, pinned tabs, folders, spaces, split views and the active tab.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: quit and relaunch restores tabs, pinned tabs, folders, spaces, split view and the active tab"
+ },
+ {
+  "id": "TAB-07",
+  "area": "Tabs and windows",
+  "requirement": "After a crash or a forced quit, starting again recovers the tabs.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: after an unclean exit (the app process killed mid-session) a relaunch recovers the tabs"
+ },
+ {
+  "id": "TAB-08",
+  "area": "Tabs and windows",
+  "requirement": "Every open window comes back after a restart, each with its own size and position.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): two windows before the restart, one after; only the last main window's bounds are saved (tests/round3c-e2e.mjs \"window bounds persist across launches\")",
+  "check": "tests/round3c-e2e.mjs: window bounds persist across launches",
+  "route": "save the window list with bounds and active space in state.json"
+ },
+ {
+  "id": "TAB-10",
+  "area": "Tabs and windows",
+  "requirement": "Background tabs are unloaded to save memory and come back in place with their history and form state; at most 8 stay loaded.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "P-006 (unload after 30 minutes and under memory pressure); the 8-view cap is proven by the e2e suite",
+  "check": "tests/e2e.mjs: warm cache keeps at most 8 views"
+ },
+ {
+  "id": "TAB-11",
+  "area": "Tabs and windows",
+  "requirement": "A link from another app (Mail, Slack, Messages) opens as a normal tab in the main window, through Link Rules.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "an app open-url event opens a tab (parity row 81)",
+  "check": "parity:81"
+ },
+ {
+  "id": "TAB-12",
+  "area": "Tabs and windows",
+  "requirement": "Navigation and redirect chains in a pinned or favorite tab (SSO, OAuth, SAML POST, cross-site links) complete in that same tab.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "TabViews.ts will-navigate sends cross-site main-frame navigations of pinned tabs and favorites to Preview; owner asked 2026-12-08 for them to load in the tab; removal in progress on main",
+  "route": "drop the Preview interception in will-navigate and setWindowOpenHandler"
+ },
+ {
+  "id": "TAB-13",
+  "area": "Tabs and windows",
+  "requirement": "No page content is ever shown in a floating overlay card or a secondary mini window.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "Preview (row 32) and the Mini Window (rows 29 to 31) exist; owner asked 2026-12-08 for both to go; removal in progress on main",
+  "route": "remove PreviewView, MiniWindow and their commands, menu items and settings"
+ },
+ {
+  "id": "TAB-14",
+  "area": "Tabs and windows",
+  "requirement": "A long press or right-click on Back or Forward lists the tab's history to jump to.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "the toolbar buttons have no menu",
+  "route": "navigationHistory.getAllEntries in a native menu"
+ },
+ {
+  "id": "TAB-15",
+  "area": "Tabs and windows",
+  "requirement": "The History page lists visits by day, searches them, and deletes one visit, a range or everything.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "history.query is proven (parity row 80); history.remove and history.clear have no check",
+  "check": "parity:80"
+ },
+ {
+  "id": "ARC-01",
+  "area": "Arc design",
+  "requirement": "The space colour frames the page: toolbar above, sidebar left and a thin margin right and below, with the page inset and its corners rounded, as in the reference arc-window.png.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the page pane is inset from the right and bottom window edges (pass-1 A1 disproved: the reference Arc window is the same framed layout; the flat look came from a test screenshot with a grey theme)",
+  "check": "parity:ARC-01"
+ },
+ {
+  "id": "ARC-02",
+  "area": "Arc design",
+  "requirement": "Motion as in Arc: the sidebar slides when it reveals or hides, spaces slide when switched, tabs animate when opened, closed and reordered, and the command bar eases in.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "pass-1 A2 partly confirmed: base.css has swyr-space-in-next and swyr-space-in-prev for space switches, folder chevrons rotate, dnd rows move; no reveal, tab open or close, or command bar animation found in src/renderer"
+ },
+ {
+  "id": "ARC-03",
+  "area": "Arc design",
+  "requirement": "Settings, Library and History open in their own surfaces (Settings window, Library panel) and never as ordinary rows among Today tabs.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): settings.open, library.open and history.open each make a tab in section today (pass-1 A5 confirmed, not a fixture artefact)",
+  "route": "open internal pages in a dedicated window or a sidebar panel that is not an Item"
+ },
+ {
+  "id": "ARC-04",
+  "area": "Arc design",
+  "requirement": "A command bar query that names an open tab lists that tab above History and Archive results.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "pass-1 A6 disproved for ordering: sectionOrder in src/shared/commandbarRank.ts puts tabs before history and archive in every order; tests/unit.mjs checks it",
+  "check": "tests/unit.mjs: sectionOrder"
+ },
+ {
+  "id": "ARC-05",
+  "area": "Arc design",
+  "requirement": "A page that is both an open tab and in History shows once in the command bar.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "not proven: pass-1 A6 saw duplicates in a screenshot; no check dedupes across sections"
+ },
+ {
+  "id": "ARC-08",
+  "area": "Arc design",
+  "requirement": "Favorites start right under the top row, with no empty band above them.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "pass-1 A3: the probe capture shows a band with only a divider between the top row and the first rows in a profile with no favorites; with favorites not measured"
+ },
+ {
+  "id": "ARC-09",
+  "area": "Arc design",
+  "requirement": "Default shortcuts follow Arc: Ctrl+1..9 switch spaces, Cmd+1..9 go to sidebar items, Cmd+S hides the sidebar, Cmd+D pins, Cmd+Opt+arrows step spaces.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "pass-1 A9 disproved: the same split as Arc (Opt+1..9 for favorites is an extra); parity rows 2, 4, 8, 12 and 67 prove the keys",
+  "check": "parity:67"
+ },
+ {
+  "id": "ARC-10",
+  "area": "Arc design",
+  "requirement": "Dragging the empty top of the sidebar moves the window, as in Arc.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven: window drag regions need a real pointer on screen"
+ },
+ {
+  "id": "ARC-11",
+  "area": "Arc design",
+  "requirement": "The sidebar width can be changed and is kept.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the e2e suite resizes it",
+  "check": "tests/e2e.mjs: sidebar width + hidden + peek"
+ },
+ {
+  "id": "ARC-12",
+  "area": "Arc design",
+  "requirement": "The sidebar can sit on the right side of the window.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no setting in src",
+  "route": "mirror the layout in Layout.ts and the shell"
+ },
+ {
+  "id": "ARC-13",
+  "area": "Arc design",
+  "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 37)",
+  "route": "match spaces and items by their source ids (or name and URL) and skip or update existing ones"
+ },
+ {
+  "id": "EXT-01",
+  "area": "Extensions",
+  "requirement": "An extension installs from the Chrome Web Store's \"Add to Chrome\" button after a confirmation.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "electron-chrome-web-store is wired with a confirmation dialog (Extensions.ts); not proven: needs the real store",
+  "check": "parity:39"
+ },
+ {
+  "id": "EXT-02",
+  "area": "Extensions",
+  "requirement": "Installed store extensions update themselves.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "autoUpdate is on outside tests (Extensions.ts); no check"
+ },
+ {
+  "id": "EXT-03",
+  "area": "Extensions",
+  "requirement": "Extension toolbar buttons show and open their popups under the button.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the platform suite loads an MV3 extension with an action",
+  "check": "tests/platform-e2e.mjs: unpacked extension with an action"
+ },
+ {
+  "id": "EXT-04",
+  "area": "Extensions",
+  "requirement": "An extension's options page opens from the extensions page.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "Extensions.ts opens options_ui or options_page; no check"
+ },
+ {
+  "id": "EXT-05",
+  "area": "Extensions",
+  "requirement": "Content scripts of an extension run on the pages they match.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "electron-chrome-extensions supports them; the test fixture has no content script, so not proven"
+ },
+ {
+  "id": "EXT-06",
+  "area": "Extensions",
+  "requirement": "MV3 service workers start, receive messages and wake on events.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "the fixture has a background script; waking after idle is not proven"
+ },
+ {
+  "id": "EXT-07",
+  "area": "Extensions",
+  "requirement": "declarativeNetRequest blockers (uBlock Origin Lite) block what they should.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "not proven: Electron's extension docs do not list declarativeNetRequest; swyr's own blocker (row 78) covers ads meanwhile",
+  "route": "try uBlock Origin Lite under the test hook; if its rules do nothing, keep the built-in blocker"
+ },
+ {
+  "id": "EXT-08",
+  "area": "Extensions",
+  "requirement": "Items an extension adds with chrome.contextMenus appear in the page's right-click menu.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "ContextMenus.page builds its own menu and never asks the extensions library for its items",
+  "route": "electron-chrome-extensions getContextMenuItems(webContents, params) appended to the page menu"
+ },
+ {
+  "id": "EXT-09",
+  "area": "Extensions",
+  "requirement": "Extensions reach desktop apps through native messaging (1Password, Bitwarden, KeePassXC).",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "proven in the signed app",
+  "check": "tests/packaged-platform.mjs: PACKAGED PLATFORM native messaging ok"
+ },
+ {
+  "id": "EXT-10",
+  "area": "Extensions",
+  "requirement": "Installing an extension names the sites it can read, and its site access can be limited later.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "the install question has generic text and there is no per-site access setting"
+ },
+ {
+  "id": "EXT-11",
+  "area": "Extensions",
+  "requirement": "An extension can be turned off and back on from the extensions page.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the platform suite toggles it",
+  "check": "tests/platform-e2e.mjs: extensions.toggle"
+ },
+ {
+  "id": "EXT-12",
+  "area": "Extensions",
+  "requirement": "Extension keyboard shortcuts (chrome.commands) work.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "the library implements commands.getAll and onCommand; swyr does not route the keys; not proven"
+ },
+ {
+  "id": "EXT-13",
+  "area": "Extensions",
+  "requirement": "Allowed extensions (the password manager) work in private windows.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "Extensions.ts loads none in private profiles; electron-chrome-extensions does not support in-memory sessions",
+  "route": "no known route in the library"
+ },
+ {
+  "id": "EXT-14",
+  "area": "Extensions",
+  "requirement": "Extensions that sign in through chrome.identity (launchWebAuthFlow) work.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "not in electron-chrome-extensions' API list",
+  "route": "implement identity.launchWebAuthFlow in a swyr window"
+ },
+ {
+  "id": "SEC-01",
+  "area": "Security and privacy",
+  "requirement": "The bundled Chromium carries Chrome's security fixes within about two weeks, and a check fails when it falls behind.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): Electron 45.2.3 with Chromium 156.0.8078.80; Electron 45.5.0 exists (castlabs mirror tag of 2026-12-03), so the bundled engine is three patch releases behind; nothing checks the age",
+  "route": "a scheduled CI job that compares package.json's electron with the newest patch of its major on npm and fails past 14 days; bump, test and release"
+ },
+ {
+  "id": "SEC-02",
+  "area": "Security and privacy",
+  "requirement": "A new engine reaches the installed app on its own through the update feed.",
+  "priority": "P0",
+  "status": "partial",
+  "evidence": "tests/updater.mjs proves an offered version reaches the sidebar; signed, unnotarized updates were never proven end to end (README Updates)",
+  "check": "tests/updater.mjs: 9.9.9"
+ },
+ {
+  "id": "SEC-03",
+  "area": "Security and privacy",
+  "requirement": "A copy installed from a local build also gets engine updates, or says plainly that it never will.",
+  "priority": "P0",
+  "status": "missing",
+  "evidence": "builds made with electron-builder --dir have no app-update.yml and stay quiet (BUGS.md 3), so a hand-built /Applications/swyr.app never updates",
+  "route": "install once from a released DMG (same certificate), or a rebuild step on every Electron bump, plus a visible \"updates off\" note in Settings"
+ },
+ {
+  "id": "SEC-04",
+  "area": "Security and privacy",
+  "requirement": "A certificate error stops the page with an error page; the page never renders.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: self-signed certificate: the error page appears, the page never renders and there is no way to proceed"
+ },
+ {
+  "id": "SEC-05",
+  "area": "Security and privacy",
+  "requirement": "From a certificate error page the person can proceed anyway for that host and session, behind a clear warning.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "by design today: the qa check asserts there is no way to proceed (pass-1 B12 confirmed)",
+  "route": "certificate-error event: preventDefault and callback(true) after an explicit click, remembered per host until quit"
+ },
+ {
+  "id": "SEC-06",
+  "area": "Security and privacy",
+  "requirement": "http:// addresses are tried over HTTPS first and fall back with a warning.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no upgrade code in src; Electron has no HTTPS-Upgrades switch",
+  "route": "webRequest onBeforeRequest rewrite to https with fallback on failure"
+ },
+ {
+  "id": "SEC-07",
+  "area": "Security and privacy",
+  "requirement": "Insecure active content on secure pages is blocked.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "every web view runs without allowRunningInsecureContent",
+  "check": "tests/security.mjs: 1. every webContents sandboxed and isolated"
+ },
+ {
+  "id": "SEC-08",
+  "area": "Security and privacy",
+  "requirement": "Known phishing and malware sites and downloads are stopped with a warning page.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no Safe Browsing in Electron (electron issue 4440, will not add); the ad blocker lists are not a malware service",
+  "route": "Google Safe Browsing API (Update API local list) checked in webRequest and on downloads"
+ },
+ {
+  "id": "SEC-09",
+  "area": "Security and privacy",
+  "requirement": "Every renderer runs sandboxed with context isolation, and web content cannot reach swyr:// pages or local files.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "security suite steps 1 and 3",
+  "check": "tests/security.mjs: 3. web content cannot reach swyr:// pages or local files"
+ },
+ {
+  "id": "SEC-10",
+  "area": "Security and privacy",
+  "requirement": "Web pages get no swyr bridge, no require and no process; internal pages get only their short command list.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "security suite step 5",
+  "check": "tests/security.mjs: 5. no bridge on web pages; internal pages are limited"
+ },
+ {
+  "id": "SEC-11",
+  "area": "Security and privacy",
+  "requirement": "Secrets (tokens) are encrypted with the Keychain key and never reach state.json or renderers.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "security suite step 6",
+  "check": "tests/security.mjs: 6. secrets stay out of renderers and state.json"
+ },
+ {
+  "id": "SEC-12",
+  "area": "Security and privacy",
+  "requirement": "Site Settings can reset a site's permissions and clear its cookies and storage.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "siteSettings.resetPermissions and clearData exist; parity row 44 covers permissions, clearing data has no check",
+  "check": "parity:44"
+ },
+ {
+  "id": "SEC-13",
+  "area": "Security and privacy",
+  "requirement": "Clear Browsing Data clears history, cookies and site data, cache and the downloads list, for the last hour, day, week or all time.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "only history.clear and per-site clearData exist (pass-1 B10 confirmed)",
+  "route": "session.clearStorageData, clearCache and History with a time range, behind one dialog and a menu item"
+ },
+ {
+  "id": "SEC-14",
+  "area": "Security and privacy",
+  "requirement": "Third-party cookies can be blocked everywhere or allowed per site.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no cookie setting in src",
+  "route": "strip Cookie and Set-Cookie on third-party requests in webRequest, with a per-site exception list"
+ },
+ {
+  "id": "SEC-15",
+  "area": "Security and privacy",
+  "requirement": "Site Settings shows whether the connection is secure and who issued the certificate.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "the popover lists permissions, blocking, styles and zoom only",
+  "route": "capture the certificate with setCertificateVerifyProc or the certificate on did-finish-load"
+ },
+ {
+  "id": "SEC-17",
+  "area": "Security and privacy",
+  "requirement": "Typed javascript: and data:text/html addresses never run; view-source: opens the source.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: address field: view-source: opens the source; javascript: and data:text/html typed there never run"
+ },
+ {
+  "id": "SEC-18",
+  "area": "Security and privacy",
+  "requirement": "A page cannot open System Settings or editor links, even after a click.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa behaviour check passes",
+  "check": "qa/behaviour.mjs: app links: a page cannot open vscode or System Settings links, even with a click"
+ },
+ {
+  "id": "SEC-19",
+  "area": "Security and privacy",
+  "requirement": "The released app is signed and notarized, so it opens without a Gatekeeper override.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "signed with an Apple Development certificate and not notarized (README); the first open needs right-click Open",
+  "route": "Developer ID certificate and notarytool in the release workflow"
+ },
+ {
+  "id": "SEC-20",
+  "area": "Security and privacy",
+  "requirement": "The packaged app has its fuses set (no Node, no NODE_OPTIONS, no inspector, asar integrity) and the hardened runtime.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "tests/packaged.mjs after npm run dist; the release workflow runs it",
+  "check": "tests/packaged.mjs: fuses"
+ },
+ {
+  "id": "SEC-21",
+  "area": "Security and privacy",
+  "requirement": "A crash of swyr itself leaves a local crash report the owner can attach to a bug.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "crashReporter is never started",
+  "route": "crashReporter.start({ uploadToServer: false })"
+ },
+ {
+  "id": "MAC-01",
+  "area": "macOS fit",
+  "requirement": "The Edit menu carries Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Delete and Select All, so standard text keys work in pages; the app menu has Services.",
+  "priority": "P0",
+  "status": "done",
+  "evidence": "the application menu lists them",
+  "check": "parity:MAC-01"
+ },
+ {
+  "id": "MAC-02",
+  "area": "macOS fit",
+  "requirement": "The current page can be shared through the macOS Share menu (AirDrop, Messages, Mail).",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no ShareMenu in src",
+  "route": "Electron ShareMenu or the shareMenu role with the tab URL"
+ },
+ {
+  "id": "MAC-03",
+  "area": "macOS fit",
+  "requirement": "Handoff: the active page can be continued on another Apple device.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "Info.plist declares NSUserActivityTypeBrowsingWeb but src never calls app.setUserActivity",
+  "route": "app.setUserActivity(\"NSUserActivityTypeBrowsingWeb\", {}, url) on tab activation"
+ },
+ {
+  "id": "MAC-04",
+  "area": "macOS fit",
+  "requirement": "The Dock icon menu offers New Window and New Private Window, and the icon shows running downloads.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no app.dock.setMenu or setBadge outside test code",
+  "route": "app.dock.setMenu, app.dock.setBadge and app.dock.downloadFinished"
+ },
+ {
+  "id": "MAC-05",
+  "area": "macOS fit",
+  "requirement": "Touch Bar controls.",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "not required (owner brief 2026-12-08): no current Mac he uses has one"
+ },
+ {
+  "id": "MAC-06",
+  "area": "macOS fit",
+  "requirement": "A window keeps a size and position that fit the connected displays across launches.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "the round 3c suite restarts and compares bounds",
+  "check": "tests/round3c-e2e.mjs: window bounds persist across launches"
+ },
+ {
+  "id": "A11Y-01",
+  "area": "Accessibility",
+  "requirement": "VoiceOver names every sidebar row, toolbar button and command bar entry.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "src/renderer carries 69 aria-label attributes; VoiceOver itself was not run"
+ },
+ {
+  "id": "A11Y-02",
+  "area": "Accessibility",
+  "requirement": "Every sidebar and toolbar control can be reached and used from the keyboard alone.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "not proven: no keyboard-only walk of the sidebar exists"
+ },
+ {
+  "id": "A11Y-03",
+  "area": "Accessibility",
+  "requirement": "With Reduce Motion on, swyr's animations stop.",
+  "priority": "P1",
+  "status": "missing",
+  "evidence": "no prefers-reduced-motion rule in src/renderer",
+  "route": "a prefers-reduced-motion media query in base.css that turns the keyframes off"
+ },
+ {
+  "id": "A11Y-04",
+  "area": "Accessibility",
+  "requirement": "Increase Contrast and Reduce Transparency are honoured in the sidebar and overlays.",
+  "priority": "P2",
+  "status": "missing",
+  "evidence": "no prefers-contrast or reduced-transparency handling in src/renderer",
+  "route": "media queries plus nativeTheme.shouldUseHighContrastColors"
+ },
+ {
+  "id": "A11Y-05",
+  "area": "Accessibility",
+  "requirement": "Web pages are readable with VoiceOver.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "Chromium builds the page accessibility tree when VoiceOver runs; not proven"
+ },
+ {
+  "id": "PERF-01",
+  "area": "Performance",
+  "requirement": "swyr starts to a usable window in under 1 s (cold, returning profile).",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa/perf median 316 ms (qa/perf-baseline.json \"after\")",
+  "check": "qa/perf.mjs: cold_start_ms"
+ },
+ {
+  "id": "PERF-02",
+  "area": "Performance",
+  "requirement": "Switching tabs takes under 50 ms, also with 60 pinned tabs and a 2000-entry archive.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa/perf medians 6.3 ms and 8.2 ms",
+  "check": "qa/perf.mjs: heavy_tab_switch_ms"
+ },
+ {
+  "id": "PERF-03",
+  "area": "Performance",
+  "requirement": "The command bar takes the first key within 50 ms of the shortcut.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa/perf median 6.9 ms",
+  "check": "qa/perf.mjs: command_bar_open_ms"
+ },
+ {
+  "id": "PERF-04",
+  "area": "Performance",
+  "requirement": "Quitting takes under 1 s.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa/perf median 56 ms",
+  "check": "qa/perf.mjs: quit_ms"
+ },
+ {
+  "id": "PERF-05",
+  "area": "Performance",
+  "requirement": "Background tabs are throttled: no animation frames and about one timer per second.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "qa/perf medians 0 frames/s and 1.3 callbacks/s in a shown window",
+  "check": "qa/perf.mjs: bg_tab_raf_per_s_shown"
+ },
+ {
+  "id": "PERF-06",
+  "area": "Performance",
+  "requirement": "Memory stays near Chrome's: one tab under 500 MB for the whole app, each more loaded tab under 80 MB.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "qa/perf medians: 695 MB with one tab and 1486 MB with ten (about 88 MB each); P-005 (an overlay renderer kept per window, about 108 MB) is open",
+  "check": "qa/perf.mjs: rss_1_tab_mb"
+ },
+ {
+  "id": "PERF-07",
+  "area": "Performance",
+  "requirement": "The performance budgets above are checked automatically before every release.",
+  "priority": "P2",
+  "status": "partial",
+  "evidence": "`npm run perf -- --compare` exists but neither npm test nor the release workflow runs it"
+ },
+ {
+  "id": "DATA-01",
+  "area": "Data and reliability",
+  "requirement": "The whole profile (spaces, tabs, notes, canvases, settings) can be exported and restored from the export.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "Export swyr Data writes everything except secrets (data.export); there is no import of that file",
+  "route": "a data.import command that reads the export"
+ },
+ {
+  "id": "DATA-02",
+  "area": "Data and reliability",
+  "requirement": "State is written atomically, so a crash mid-write never leaves a cut-off file.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "security suite atomic write step (BUGS.md 27)",
+  "check": "tests/security.mjs: atomic write"
+ },
+ {
+  "id": "REL-01",
+  "area": "Data and reliability",
+  "requirement": "Every row marked done has an automated check that passes, and the open rows are counted by priority on every test run.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "tests/parity.mjs verifies tests/requirements.json at its end",
+  "check": "tests/parity.mjs: verifyRequirements(new Set(passed.map(String)))"
+ },
+ {
+  "id": "REL-02",
+  "area": "Data and reliability",
+  "requirement": "Test runs never take focus or show a window on the owner's screen.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "tests/run.mjs starts the focus guard",
+  "check": "tests/run.mjs: startFocusGuard('test')"
+ },
+ {
+  "id": "REL-03",
+  "area": "Data and reliability",
+  "requirement": "A short real-site check (YouTube, Google search, Reddit, Google Docs) passes before each release.",
+  "priority": "P1",
+  "status": "partial",
+  "evidence": "npm run sitecheck passed all four on 2026-11-14; it is not part of npm test or the release workflow",
+  "check": "qa/sitecheck.mjs: reddit loads"
+ },
+ {
+  "id": "OOS-01",
+  "area": "Out of scope",
+  "requirement": "Importing saved passwords from Arc or Chrome.",
+  "priority": "P2",
+  "status": "out of scope",
+  "evidence": "ruled out by the owner; passwords live in the password manager extension (SIGN-10)"
+ }
+]
