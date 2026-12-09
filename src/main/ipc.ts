@@ -1,6 +1,6 @@
 // IPC between renderers and the command registry. Every channel goes through the guard in security/IpcGuard.ts:
 // swyr's UI views (shell, overlay) may run any command except the main-only ones, swyr:// pages in tabs run a
-// short list, and web pages get only the mouse back/forward channel and the note that they are about to navigate. Payloads are checked before any handler runs.
+// short list, and web pages get only the mouse back/forward channel, the trackpad swipe samples and the note that they are about to navigate. Payloads are checked before any handler runs.
 import type { Core } from './windows/WindowManager'
 import { PLATFORM_PAGE_COMMANDS } from './commands/platform'
 import { PAGE_3A_COMMANDS } from './commands/pages'
@@ -12,6 +12,7 @@ import { isFile, isScriptUrl } from './security/urlPolicy'
 import { historyHas } from './commands/pages'
 import { startNavigation } from './dialogs/PageDialogs'
 import { inputAt } from './security/UserGesture'
+import { handleSwipe, setSwipeCore } from './gestures/SwipeNav'
 
 /** how soon after the mouse-down a back or forward button's mouse-up must arrive */
 const MOUSE_NAV_MS = 2000
@@ -79,6 +80,9 @@ export function registerIpc(core: Core): void {
     if (dir === 'back' && h.canGoBack()) startNavigation(sender.wc, () => h.goBack(), 'button')
     if (dir === 'forward' && h.canGoForward()) startNavigation(sender.wc, () => h.goForward(), 'button')
   })
+  // page preload: trackpad swipe samples (gestures/SwipeNav.ts acts only while real wheel input reaches the page)
+  setSwipeCore(core)
+  on('swyr:swipe', ['webPage', 'internalPage'], (sender, msg) => void handleSwipe(sender.wc, msg))
   handle('swyr:getState', ['shell', 'overlay', 'internalPage'], (sender) => (sender.w ? sender.w.viewState() : null))
 }
 

@@ -1,4 +1,4 @@
-// The overlay view: command bar, find bar, space editor, sidebar preview and toasts.
+// The overlay view: command bar, find bar, space editor, sidebar peek, toasts and the swipe arrow.
 import { useEffect, type ReactNode } from 'react'
 import { useView, invoke } from '../common/store'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../common/theme'
@@ -12,6 +12,7 @@ import { SiteSettings } from './SiteSettings'
 import { StylePanel } from './StylePanel'
 import { PermissionPrompt } from './PermissionPrompt'
 import { PopupToast } from './PopupToast'
+import { SwipeArrow } from './SwipeArrow'
 
 export function App(): ReactNode {
   const vs = useView((s) => s.vs)
@@ -82,6 +83,8 @@ export function App(): ReactNode {
     // round 8
     case 'permission':
       return <PermissionPrompt key={overlay.promptId} vs={vs} prompt={overlay} />
+    case 'swipe':
+      return <SwipeArrow key={overlay.seq} dir={overlay.dir} progress={overlay.progress} armed={overlay.armed} />
     default:
       return null
   }

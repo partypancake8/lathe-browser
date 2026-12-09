@@ -5,6 +5,7 @@ import { app, session, type Session, type WebContents, type WebPreferences } fro
 import { isInternal, schemeOf, webContentMayNavigate, webContentMayOpen } from './urlPolicy'
 import { testPrefs } from '../test/NoFocus'
 import { watchGestures } from './UserGesture'
+import { watchSwipeInput } from '../gestures/SwipeNav'
 
 /** the web preferences every webContents in swyr runs with */
 export const SECURE_PREFS = {
@@ -40,6 +41,8 @@ function hardenSession(ses: Session): void {
 function hardenContents(wc: WebContents): void {
   // clicks and key presses, for the popup blocker and links to other apps
   watchGestures(wc)
+  // wheel input and the scrolls made from it, for the trackpad swipe between pages
+  watchSwipeInput(wc)
   // no <webview>: swyr never uses one, so a page that manages to add one gets nothing
   wc.on('will-attach-webview', (e) => e.preventDefault())
   // renderer-started navigations (links, location changes, forms) never reach swyr:// pages or local files from
