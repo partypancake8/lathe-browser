@@ -818,8 +818,8 @@
   "requirement": "A blocked pop-up can be opened from the \"Pop-up blocked\" notice, and the site can be allowed from there.",
   "priority": "P1",
   "status": "done",
-  "evidence": "fixed on main 2026-12-08 (e57102b): the Pop-up blocked toast has Open (once) and Always allow on this site, stored in Site Settings; both are checked in tests/popup-frames.mjs",
-  "check": "tests/popup-frames.mjs: the toast's Open opens the blocked pop-up, once"
+  "evidence": "a blocked pop-up shows as Pop-up blocked in the toolbar of its own tab; the menu under it opens it once (Open pop-up to the host) or always allows pop-ups on the site, stored in Site Settings; never over the page; checked in tests/popup-frames.mjs",
+  "check": "tests/popup-frames.mjs: the menu names each blocked pop-up, takes no click for a moment after it opens or changes, and opens one once"
  },
  {
   "id": "SIGN-08",
