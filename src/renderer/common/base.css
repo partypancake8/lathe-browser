@@ -2,7 +2,7 @@
 
 :root {
   --fg: #15171c;
-  --fg-muted: rgba(21, 23, 28, 0.62);
+  --fg-muted: rgba(21, 23, 28, 0.72);
   --row-hover: rgba(255, 255, 255, 0.42);
   --row-active: rgba(255, 255, 255, 0.86);
   --tile: rgba(255, 255, 255, 0.5);
@@ -37,7 +37,7 @@
 
 :root.dark {
   --fg: #f3f4f6;
-  --fg-muted: rgba(243, 244, 246, 0.6);
+  --fg-muted: rgba(243, 244, 246, 0.74);
   --row-hover: rgba(255, 255, 255, 0.07);
   --row-active: rgba(255, 255, 255, 0.16);
   --tile: rgba(255, 255, 255, 0.08);
