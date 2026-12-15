@@ -22,6 +22,7 @@ const STATIC: SettingEntry[] = [
   { id: 'sidebarWidth', pane: 'general', label: 'Sidebar width', detail: '200 to 400 points.', keywords: 'sidebar size wide narrow' },
   { id: 'adblock', pane: 'general', label: 'Block ads and trackers', detail: 'EasyList and EasyPrivacy.', keywords: 'ad blocker adblock trackers privacy content blocking' },
   { id: 'adblockAllow', pane: 'general', label: 'Sites allowed to show ads', keywords: 'ad blocker allow list whitelist exception site' },
+  { id: 'secureDns', pane: 'general', label: 'Secure DNS', detail: 'Encrypt DNS lookups with DNS over HTTPS.', keywords: 'dns over https doh encrypted lookups privacy network provider resolver cloudflare google quad9 custom' },
   { id: 'downloadDirectory', pane: 'general', label: 'Save downloads to', keywords: 'downloads folder location directory' },
   { id: 'updates', pane: 'general', label: 'Check for updates', detail: 'The current version and the last check.', keywords: 'update upgrade version release new software' },
   { id: 'defaultBrowser', pane: 'general', label: 'Default browser', detail: 'Make swyr the default browser.', keywords: 'default browser links other apps' },

@@ -1,0 +1,291 @@
+// Network: Secure DNS (DNS over HTTPS) from Settings, and the captive portal check.
+//
+// Secure DNS: settings.secureDns picks Off, Automatic (Chromium's default: DNS over HTTPS when the system's DNS
+// provider offers it), one provider only (Cloudflare, Google, Quad9) or a custom https template only. It is applied
+// with app.configureHostResolver at start and whenever the setting changes (reset included); it covers every profile.
+//
+// Captive portal: on a network change (the Mac comes back online, wakes from sleep) or when a page fails to load in
+// a way a sign-in page causes, swyr fetches a plain-http check page. The expected "Success" means the network is
+// open; a redirect or any other answer means a sign-in page stands in the way. The sidebar then shows a quiet
+// "Sign in to network" row that opens the sign-in page in an ordinary tab. swyr never opens a pop-up or a small
+// window for it. Test runs probe only a local server they name, never the internet.
+import { app, net, powerMonitor, type ConfigureHostResolverOptions, type WebContents } from 'electron'
+import type { CaptivePortalRuntime, SecureDnsChoice, Settings } from '@shared/types'
+import type { Core } from '../windows/WindowManager'
+import type { Commands } from '../commands/Commands'
+
+// ----- Secure DNS
+
+export const SECURE_DNS_CHOICES: readonly SecureDnsChoice[] = ['off', 'automatic', 'cloudflare', 'google', 'quad9', 'custom']
+
+/** the DNS-over-HTTPS templates of the providers on offer (as in Chrome's list) */
+export const DOH_PROVIDERS: Record<'cloudflare' | 'google' | 'quad9', { name: string; template: string }> = {
+  cloudflare: { name: 'Cloudflare (1.1.1.1)', template: 'https://chrome.cloudflare-dns.com/dns-query' },
+  google: { name: 'Google (Public DNS)', template: 'https://dns.google/dns-query{?dns}' },
+  quad9: { name: 'Quad9 (9.9.9.9)', template: 'https://dns.quad9.net/dns-query' }
+}
+
+export const isSecureDnsChoice = (v: unknown): v is SecureDnsChoice => typeof v === 'string' && (SECURE_DNS_CHOICES as readonly string[]).includes(v)
+
+/** a custom DNS-over-HTTPS template: an https URL (RFC 8484), optionally with the {?dns} variable; null when not */
+export function cleanDohTemplate(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  if (!t || t.length > 2048 || /\s/.test(t)) return null
+  try {
+    const u = new URL(t.replace('{?dns}', ''))
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password || u.hash) return null
+    return t
+  } catch {
+    return null
+  }
+}
+
+/** what app.configureHostResolver gets for the settings; null leaves Chromium's default alone (never set) */
+export function dnsConfigFor(s: Pick<Settings, 'secureDns' | 'secureDnsTemplate'>): ConfigureHostResolverOptions | null {
+  const choice = s.secureDns
+  if (!choice) return null
+  if (choice === 'off') return { secureDnsMode: 'off' }
+  if (choice === 'custom') {
+    const template = cleanDohTemplate(s.secureDnsTemplate)
+    return template ? { secureDnsMode: 'secure', secureDnsServers: [template] } : { secureDnsMode: 'automatic' }
+  }
+  if (choice === 'automatic') return { secureDnsMode: 'automatic' }
+  return { secureDnsMode: 'secure', secureDnsServers: [DOH_PROVIDERS[choice].template] }
+}
+
+// ----- Captive portal
+
+/** Apple's check page: a plain-http page whose body says Success when nothing stands in the way */
+export const CAPTIVE_PROBE_URL = 'http://captive.apple.com/hotspot-detect.html'
+const PROBE_TIMEOUT_MS = 6000
+/** a failed page load probes at most this often */
+const FAIL_PROBE_GAP_MS = 60_000
+/** while a sign-in page stands in the way, look again this often (it goes away once signed in) */
+const RECHECK_MS = 20_000
+const ONLINE_POLL_MS = 15_000
+
+/** net error codes a network sign-in page causes: DNS answers that go nowhere, cut connections, bad certificates */
+const PORTAL_ERRORS = new Set([
+  -7, // TIMED_OUT
+  -21, // NETWORK_CHANGED
+  -100, // CONNECTION_CLOSED
+  -101, // CONNECTION_RESET
+  -102, // CONNECTION_REFUSED
+  -105, // NAME_NOT_RESOLVED
+  -106, // INTERNET_DISCONNECTED
+  -109, // ADDRESS_UNREACHABLE
+  -118, // CONNECTION_TIMED_OUT
+  -137, // NAME_RESOLUTION_FAILED
+  -200, // CERT_COMMON_NAME_INVALID
+  -201, // CERT_DATE_INVALID
+  -202 // CERT_AUTHORITY_INVALID
+])
+export const isPortalError = (code: number): boolean => PORTAL_ERRORS.has(code)
+
+export type ProbeAnswer = { status: number; location?: string; body?: string } | null
+
+/** what one answer of the check page means: 'open', a sign-in page (its address) or 'unknown' (no answer) */
+export function readProbe(probeUrl: string, a: ProbeAnswer): 'open' | 'unknown' | { url: string } {
+  if (!a) return 'unknown'
+  if (a.status >= 300 && a.status < 400) {
+    let url = probeUrl
+    try {
+      const to = new URL(a.location ?? '', probeUrl)
+      if (to.protocol === 'http:' || to.protocol === 'https:') url = to.toString()
+    } catch {
+      /* a broken Location: open the check page itself, the portal answers it */
+    }
+    return { url }
+  }
+  if (a.status === 200 && /\bSuccess\b/.test(a.body ?? '')) return 'open'
+  return { url: probeUrl }
+}
+
+function fetchProbe(url: string): Promise<ProbeAnswer> {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (a: ProbeAnswer): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(a)
+    }
+    let req: Electron.ClientRequest
+    try {
+      req = net.request({ url, method: 'GET', redirect: 'manual', useSessionCookies: false, cache: 'no-store' })
+    } catch {
+      return resolve(null)
+    }
+    const timer = setTimeout(() => {
+      req.abort()
+      finish(null)
+    }, PROBE_TIMEOUT_MS)
+    req.setHeader('Cache-Control', 'no-cache')
+    req.on('redirect', (status, _method, redirectUrl) => {
+      req.abort()
+      finish({ status, location: redirectUrl })
+    })
+    req.on('response', (res) => {
+      let body = ''
+      res.on('data', (chunk) => {
+        if (body.length < 65536) body += chunk.toString('utf8')
+      })
+      res.on('end', () => finish({ status: res.statusCode, body }))
+      res.on('error', () => finish(null))
+    })
+    req.on('error', () => finish(null))
+    req.end()
+  })
+}
+
+interface NetworkState {
+  core: Core
+  notify: () => void
+  portal: CaptivePortalRuntime | null
+  /** the portal the person dismissed: not shown again until the network changes */
+  dismissed: string | null
+  /** the check page swyr asks (tests name a local one) */
+  probeUrl: string | null
+  /** when a failed page load last probed (those are spaced out; network changes always probe) */
+  lastFailProbe: number
+  running: Promise<string> | null
+  recheck: NodeJS.Timeout | null
+  appliedDns: ConfigureHostResolverOptions | null
+  dnsKey: string
+}
+
+let N: NetworkState | null = null
+
+export function captiveRuntime(): CaptivePortalRuntime | null {
+  return N && N.portal && N.portal.url !== N.dismissed ? { ...N.portal } : null
+}
+
+function setPortal(found: CaptivePortalRuntime | null): void {
+  if (!N) return
+  const before = JSON.stringify(captiveRuntime())
+  N.portal = found
+  if (!found) N.dismissed = null
+  if (N.recheck) clearTimeout(N.recheck)
+  N.recheck = null
+  if (found) {
+    N.recheck = setTimeout(() => void probe('recheck'), RECHECK_MS)
+    N.recheck.unref?.()
+  }
+  if (JSON.stringify(captiveRuntime()) !== before) N.notify()
+}
+
+/** run the check now: 'open', 'portal', 'unknown' (no answer) or 'off' (no check page, as in tests that name none) */
+export function probe(_reason: string): Promise<string> {
+  if (!N || !N.probeUrl) return Promise.resolve('off')
+  if (N.running) return N.running
+  const url = N.probeUrl
+  N.running = fetchProbe(url)
+    .then((a) => {
+      const r = readProbe(url, a)
+      if (r === 'unknown') return 'unknown'
+      if (r === 'open') {
+        setPortal(null)
+        return 'open'
+      }
+      setPortal({ url: r.url, detectedAt: Date.now() })
+      return 'portal'
+    })
+    .finally(() => {
+      if (N) N.running = null
+    })
+  return N.running
+}
+
+function networkChanged(reason: string): void {
+  if (!N) return
+  N.dismissed = null
+  void probe(reason)
+}
+
+function watchLoads(wc: WebContents): void {
+  wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+    if (!N || !isMainFrame || !isPortalError(code) || !/^https?:/i.test(url)) return
+    if (Date.now() - N.lastFailProbe < FAIL_PROBE_GAP_MS) return
+    N.lastFailProbe = Date.now()
+    void probe('load-failed')
+  })
+}
+
+function applyDns(): void {
+  if (!N) return
+  const s = N.core.store.state.settings
+  const key = JSON.stringify([s.secureDns ?? null, s.secureDns === 'custom' ? (s.secureDnsTemplate ?? null) : null])
+  if (key === N.dnsKey) return
+  N.dnsKey = key
+  // never set: Chromium's default stays; once set, going back to unset (a reset) is Automatic, the default
+  const config = dnsConfigFor(s) ?? (N.appliedDns ? { secureDnsMode: 'automatic' as const } : null)
+  if (!config) return
+  try {
+    app.configureHostResolver(config)
+    N.appliedDns = config
+  } catch (err) {
+    console.error('[swyr] secure DNS', err)
+  }
+}
+
+/** start Secure DNS and the captive portal check (once, after app ready); notify: the platform state changed */
+export function startNetwork(core: Core, notify: () => void): void {
+  if (N) return
+  const testProbe = process.env.SWYR_TEST === '1' ? process.env.SWYR_CAPTIVE_PROBE_URL || null : null
+  N = {
+    core,
+    notify,
+    portal: null,
+    dismissed: null,
+    probeUrl: core.test ? testProbe : CAPTIVE_PROBE_URL,
+    lastFailProbe: 0,
+    running: null,
+    recheck: null,
+    appliedDns: null,
+    dnsKey: ''
+  }
+  applyDns()
+  core.store.onChange(() => applyDns())
+  app.on('web-contents-created', (_e, wc) => watchLoads(wc))
+  powerMonitor.on('resume', () => networkChanged('resume'))
+  let online = net.isOnline()
+  const poll = setInterval(() => {
+    const now = net.isOnline()
+    if (now && !online) networkChanged('online')
+    online = now
+  }, ONLINE_POLL_MS)
+  poll.unref?.()
+  // the network swyr starts on
+  if (N.probeUrl) setTimeout(() => void probe('start'), core.test ? 0 : 4000).unref?.()
+}
+
+export function registerNetworkCommands(c: Commands): void {
+  /** run the captive portal check now; tests may name the check page (a local server) */
+  c.register('network.captiveCheck', ({ core }, p) => {
+    if (!N) return 'off'
+    if (core.test && typeof p.probeUrl === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(p.probeUrl)) N.probeUrl = p.probeUrl
+    if (p.networkChanged === true) {
+      networkChanged('changed')
+      return N.running ?? 'off'
+    }
+    return probe('command')
+  })
+  /** open the network sign-in page in an ordinary tab of this window */
+  c.register('network.captiveSignIn', async ({ core, w }) => {
+    const portal = N?.portal
+    if (!portal || !w) return null
+    const id = await core.commands.run('tab.new', { url: portal.url }, w)
+    if (N) N.dismissed = portal.url
+    N?.notify()
+    return id
+  })
+  c.register('network.captiveDismiss', () => {
+    if (!N?.portal) return false
+    N.dismissed = N.portal.url
+    N.notify()
+    return true
+  })
+  /** what Secure DNS is set to and what the host resolver was last given (null: Chromium's default, never changed) */
+  c.register('network.dnsState', ({ core }) => ({ choice: core.store.state.settings.secureDns ?? 'automatic', applied: N?.appliedDns ?? null }))
+}

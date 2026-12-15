@@ -69,6 +69,21 @@ export function webContentMayOpen(target: string, opener: string): boolean {
   return false
 }
 
+/**
+ * an image a page shows, as its context menu sees it (Save Image, Open Image in New Tab): web and blob images, and
+ * data: URLs that are images. Never a local file or a swyr:// page from the web, never a script URL.
+ */
+export function webImageKind(src: string, page: string): 'web' | 'blob' | 'data' | null {
+  if (!src || src.length > 2_000_000 || isScriptUrl(src)) return null
+  const scheme = schemeOf(src)
+  if (scheme === 'http' || scheme === 'https') return 'web'
+  if (scheme === 'blob') return 'blob'
+  if (scheme === 'data') return /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i.test(src) ? 'data' : null
+  if (scheme === 'file') return isFile(page) ? 'web' : null
+  if (scheme === 'swyr') return isInternal(page) ? 'web' : null
+  return null
+}
+
 /** a page at `current` starts a navigation (link click, location change, redirect, form) to `target` */
 export function webContentMayNavigate(target: string, current: string): boolean {
   const scheme = schemeOf(target)

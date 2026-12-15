@@ -4,7 +4,7 @@ import type { Item } from '@shared/types'
 import { resolveWithSettings } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { webContentMayOpen } from '../security/urlPolicy'
+import { webContentMayOpen, webImageKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 
 export class ContextMenus {
@@ -82,6 +82,19 @@ export class ContextMenus {
         { label: 'Open Link in New Tab', click: this.run(w, 'tab.new', { url: params.linkURL, background: true }) },
         { label: 'Open Link in Split View', click: this.run(w, 'split.add', { url: params.linkURL }) },
         { label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) },
+        sep
+      )
+    }
+    // an image: open it, save it through the downloads path (and its dangerous-file rules), copy it or its address.
+    // Open in a new tab only for web images (a data: or blob: image is no page of its own; it is saved or copied)
+    const image = params.mediaType === 'image' && params.srcURL ? webImageKind(params.srcURL, wc.getURL()) : null
+    if (image) {
+      const src = params.srcURL
+      if (image === 'web' && webContentMayOpen(src, wc.getURL())) t.push({ label: 'Open Image in New Tab', click: this.run(w, 'tab.new', { url: src, background: true }) })
+      t.push(
+        { label: 'Save Image', click: () => !wc.isDestroyed() && wc.downloadURL(src) },
+        { label: 'Copy Image', click: () => !wc.isDestroyed() && wc.copyImageAt(params.x, params.y) },
+        { label: 'Copy Image Address', click: () => void clipboard.writeText(src) },
         sep
       )
     }

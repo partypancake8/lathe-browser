@@ -176,6 +176,10 @@ export interface PermissionOverlay {
   permissions: SitePermission[]
   /** the request comes from a private window: the answer is not remembered after the window closes */
   incognito: boolean
+  /** a screen sharing request: what the page may share (the prompt is a picker) */
+  sources?: ScreenSource[]
+  /** a screen sharing request also asked for audio (shared with a tab) */
+  audio?: boolean
   seq: number
 }
 
@@ -389,6 +393,8 @@ export interface PlatformRuntime {
   downloadDirectory: string
   /** round 7: in-app updates from GitHub Releases */
   update: UpdateRuntime
+  /** a network sign-in page was found (the sidebar offers to open it in a tab); null when the network is open */
+  captivePortal?: CaptivePortalRuntime | null
 }
 
 /** local: a build installed by hand (electron-builder --dir), with no update feed; it never checks */
@@ -441,11 +447,38 @@ export type SitePermission =
   | 'localNetwork'
   // a site may open pop-ups without a click first (set from the blocked pop-ups menu)
   | 'popups'
+  // screen, window or tab sharing (getDisplayMedia): every request still shows the picker; Block stops asking
+  | 'screen'
 export type PermissionDecision = 'allow' | 'deny'
+
+/** Secure DNS (DNS over HTTPS): off, Chromium's automatic upgrade, a named provider only, or a custom template only */
+export type SecureDnsChoice = 'off' | 'automatic' | 'cloudflare' | 'google' | 'quad9' | 'custom'
 
 export interface Settings {
   /** decisions per origin, recorded when pages ask (Site Settings lists and revokes them) */
   sitePermissions?: Record<string, Partial<Record<SitePermission, PermissionDecision>>>
+  /** Secure DNS; unset is Chromium's default (automatic) */
+  secureDns?: SecureDnsChoice
+  /** the DNS-over-HTTPS server template used when secureDns is 'custom' (https only) */
+  secureDnsTemplate?: string
+}
+
+/** something a page may share through getDisplayMedia: a screen or window (desktopCapturer id) or a tab */
+export interface ScreenSource {
+  /** desktopCapturer id ("screen:...", "window:...") or "tab:<webContents id>" */
+  id: string
+  kind: 'screen' | 'window' | 'tab'
+  name: string
+  /** a small PNG data URL, when one could be made */
+  thumbnail?: string
+}
+
+/** a network sign-in page (captive portal) that stands between swyr and the internet */
+export interface CaptivePortalRuntime {
+  /** where to sign in: the address the check was sent to, or where it was redirected */
+  url: string
+  /** epoch ms of the check that found it */
+  detectedAt: number
 }
 
 export interface TabRuntime {

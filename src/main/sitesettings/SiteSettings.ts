@@ -19,7 +19,8 @@ export const SITE_PERMISSIONS: SitePermission[] = [
   'windowManagement',
   'localFonts',
   'localNetwork',
-  'popups'
+  'popups',
+  'screen'
 ]
 
 /** permissions Chrome grants without asking: allowed for every site */
@@ -71,6 +72,8 @@ export function permissionsFor(permission: string, mediaTypes?: string[]): SiteP
       return ['windowManagement']
     case 'local-fonts':
       return ['localFonts']
+    case 'display-capture':
+      return ['screen']
     case 'local-network':
     case 'local-network-access':
     case 'loopback-network':
