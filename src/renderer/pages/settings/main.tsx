@@ -9,7 +9,7 @@ import './settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { sortedSpaces } from '@shared/ops'
-import type { Appearance, ArchiveAfter, PlatformRuntime, Space, UpdateRuntime, ViewState } from '@shared/types'
+import type { Appearance, ArchiveAfter, PlatformRuntime, SecureDnsChoice, Space, UpdateRuntime, ViewState } from '@shared/types'
 import { usePlatformPage } from './usePlatformPage'
 import { Button, Card, Row, Section, Toggle, inputClass, selectClass } from './ui'
 import { searchSettings, type PaneId, type SettingEntry } from './search'
@@ -30,6 +30,60 @@ const ARCHIVE: { value: ArchiveAfter; label: string }[] = [
   { value: '30d', label: '30 days' },
   { value: 'never', label: 'Never' }
 ]
+
+const SECURE_DNS: { value: SecureDnsChoice; label: string }[] = [
+  { value: 'automatic', label: 'Automatic' },
+  { value: 'cloudflare', label: 'Cloudflare (1.1.1.1)' },
+  { value: 'google', label: 'Google (Public DNS)' },
+  { value: 'quad9', label: 'Quad9 (9.9.9.9)' },
+  { value: 'custom', label: 'Custom' },
+  { value: 'off', label: 'Off' }
+]
+
+function secureDnsDetail(choice: SecureDnsChoice): string {
+  if (choice === 'off') return 'Lookups go to your network’s DNS server unencrypted.'
+  if (choice === 'automatic') return 'Encrypted when your network’s DNS provider supports it, else unencrypted.'
+  if (choice === 'custom') return 'Every lookup goes encrypted to the server below, or fails.'
+  return 'Every lookup goes encrypted to this provider, or fails.'
+}
+
+function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template: string }): ReactNode {
+  const [text, setText] = useState(template)
+  const [bad, setBad] = useState(false)
+  useEffect(() => setText(template), [template])
+  const save = async (): Promise<void> => {
+    const t = text.trim()
+    const ok = /^https:\/\/[^\s]+$/i.test(t)
+    setBad(!ok)
+    if (ok) await set({ secureDnsTemplate: t })
+  }
+  return (
+    <>
+      <Row setting="secureDns" label="Secure DNS" detail={secureDnsDetail(choice)}>
+        <select className={selectClass} aria-label="Secure DNS provider" value={choice} onChange={(e) => set({ secureDns: e.target.value })}>
+          {SECURE_DNS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </Row>
+      {choice === 'custom' && (
+        <Row label="Custom DNS server" detail={bad ? 'Use an https address, like https://dns.example/dns-query.' : 'A DNS-over-HTTPS address (RFC 8484).'}>
+          <input
+            className={`${inputClass} w-72`}
+            placeholder="https://dns.example/dns-query"
+            aria-label="Custom DNS server"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={() => void save()}
+            onKeyDown={(e) => e.key === 'Enter' && void save()}
+          />
+        </Row>
+      )}
+    </>
+  )
+}
 
 const PANES = [
   { id: 'general', label: 'General', icon: Settings2 },
@@ -145,6 +199,10 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
             <Button onClick={() => set({ adblockAllow: allow.filter((x) => x !== h) })}>Remove</Button>
           </Row>
         ))}
+      </Section>
+
+      <Section title="Network">
+        <SecureDnsRows choice={s.secureDns ?? 'automatic'} template={s.secureDnsTemplate ?? ''} />
       </Section>
 
       <Section title="Downloads">

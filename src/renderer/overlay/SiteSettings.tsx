@@ -1,7 +1,7 @@
 // Site Settings popover: ad blocking, styles, zoom, permissions, site data and extensions
 // for the active site. Opened from the URL row (siteSettings.open), anchored under it.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { AppWindow, Bell, Blocks, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ShieldCheck, Trash2, Type, ZoomIn } from 'lucide-react'
+import { AppWindow, Bell, Blocks, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, Trash2, Type, ZoomIn } from 'lucide-react'
 import type { SiteInfo, SitePermission, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
 import { Favicon } from '../common/Favicon'
@@ -21,7 +21,8 @@ export const PERMISSION_LABELS: Record<SitePermission, { label: string; icon: ty
   windowManagement: { label: 'Window management', icon: Monitor, ask: 'manage windows on your displays' },
   localFonts: { label: 'Local fonts', icon: Type, ask: 'use the fonts on this Mac' },
   localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' },
-  popups: { label: 'Pop-ups', icon: AppWindow, ask: 'open pop-ups' }
+  popups: { label: 'Pop-ups', icon: AppWindow, ask: 'open pop-ups' },
+  screen: { label: 'Screen sharing', icon: ScreenShare, ask: 'share your screen' }
 }
 
 /** the card frame shared by the toolbar popovers, under the site controls at the right end of the toolbar */

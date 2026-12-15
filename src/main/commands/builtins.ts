@@ -16,6 +16,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { focusedPaneId, isSplit, parentSplit, routeSplitClose } from './split'
 import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
+import { registerNetworkCommands } from '../network/Network'
 import { isCodeUrl } from '../security/urlPolicy'
 import { closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
@@ -517,6 +518,7 @@ export function registerBuiltins(c: Commands): void {
   registerDocumentCommands(c) // round 3b: notes, canvases, live folders, library
   registerAppCommands(c) // round 3c: onboarding, window bounds, shortcut table, About, page commands
   registerSuggest(c) // Command Bar live search suggestions, fetched here, never from the overlay
+  registerNetworkCommands(c) // Secure DNS state, the captive portal check and its sign-in tab
 
   // test mode: native menus never pop up headless, so the last one is inspectable and clickable by label
   c.register('contextMenu.last', ({ core }) => core.contextMenus.lastLabels())

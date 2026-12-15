@@ -995,9 +995,10 @@
   "area": "Calls and devices",
   "requirement": "Screen, window or tab sharing works in Meet, Zoom web, Teams and Slack huddles (getDisplayMedia with a picker).",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): getDisplayMedia fails with NotAllowedError \"Permission denied\"; src has no setDisplayMediaRequestHandler; README says screen capture is denied",
-  "route": "session.setDisplayMediaRequestHandler with useSystemPicker (macOS 15+, Electron 32.1+) or a desktopCapturer picker; needs the Screen Recording grant and NSAudioCaptureUsageDescription for system audio"
+  "status": "partial",
+  "evidence": "getDisplayMedia goes through setDisplayMediaRequestHandler on every profile session, private windows included (src/main/sitesettings/ScreenShare.ts): only a web page in a tab, after a real click or key press, on a site not set to Block; swyr:// pages and extensions never. tests/page-parity.mjs proves hidden: no click is refused, a click shows swyr's picker (tabs of the same profile with thumbnails), Cancel refuses (AbortError), a tab share gives one live video track plus the tab's audio track, the picker asks every time, Block in Site Settings refuses without asking, a private window gets its own picker with only its own tabs. Not provable headless: the macOS system picker (used on macOS 15+ outside tests), screens and windows through desktopCapturer and the first-use Screen Recording permission, and a real Meet/Zoom/Teams call",
+  "route": "confirm once on the real Mac: share a screen in Meet (macOS picker, Screen Recording grant on first use); SWYR_SCREEN_PICKER=swyr forces swyr's picker with screens and windows",
+  "check": "tests/page-parity.mjs: DEV-03 Share gives the page a live video track of the chosen tab, with its sound"
  },
  {
   "id": "DEV-04",
@@ -1206,9 +1207,9 @@
   "area": "Page interaction",
   "requirement": "Right-click on an image offers Open Image in New Tab, Save Image As, Copy Image and Copy Image Address.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): the image menu is only Back, Forward, Reload, Inspect (pass-1 B5 confirmed)",
-  "route": "params.mediaType \"image\": webContents.copyImageAt(x, y), downloadURL(srcURL), clipboard.writeText(srcURL)"
+  "status": "done",
+  "evidence": "the page context menu on an image (src/main/menu/ContextMenus.ts) offers Open Image in New Tab (http/https only, background tab), Save Image (webContents.downloadURL into the downloads folder, dangerous names flagged), Copy Image (copyImageAt) and Copy Image Address; data: images get no Open item, script, file: and swyr:// sources on a web page get no image items. tests/page-parity.mjs checks every item: the address and the 4 x 3 picture on the clipboard, the saved bytes, a trick.command flagged dangerous, the background tab. Saved without a dialog, like every swyr download, so the label is Save Image",
+  "check": "tests/page-parity.mjs: PAGE-03 the image menu offers Open Image in New Tab, Save Image, Copy Image and Copy Image Address"
  },
  {
   "id": "PAGE-04",
@@ -2310,18 +2311,19 @@
   "area": "Network",
   "requirement": "Secure DNS (DNS over HTTPS) can be turned on in Settings with a chosen provider.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "no DNS setting and no call to app.configureHostResolver in src; Electron 45 has the API (probe: app.configureHostResolver exists), so swyr runs on Chromium's default resolver mode",
-  "route": "app.configureHostResolver({ secureDnsMode: 'secure' or 'automatic', secureDnsServers: ['https://<provider>/dns-query'] }) from a Settings row, called after ready and again on change"
+  "status": "done",
+  "evidence": "Settings > General > Network > Secure DNS: Automatic, Cloudflare, Google, Quad9, Custom (https template) or Off, persisted as settings.secureDns and applied with app.configureHostResolver at start, on change and on reset (src/main/network/Network.ts); found by the Settings search (secure dns, doh, dns over https, quad9). tests/page-parity.mjs picks each choice in the real Settings page and reads the resolver config, refuses http and script templates, shows a lookup in custom mode reaching a local stand-in DNS-over-HTTPS server and not falling back, and keeps the choice across a restart",
+  "check": "tests/page-parity.mjs: NET-03 picking a provider in Settings changes the host resolver"
  },
  {
   "id": "NET-04",
   "area": "Network",
   "requirement": "On public Wi-Fi with a sign-in page, swyr notices the captive portal and offers \"Sign in to network\".",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "no probe request and no captive portal code in src; Electron ships no captive portal detector (Chrome's lives in its own browser layer); macOS's own sign-in window for Wi-Fi portals handles the common case when the Mac joins the network, but not a portal met later in a browser",
-  "route": "on a network change (net online events, powerMonitor resume) fetch a plain-http probe such as http://captive.apple.com/hotspot-detect.html with net.fetch and redirect manual; a redirect or a body other than \"Success\" means a portal, so show a toolbar notice that opens the portal address in a tab"
+  "status": "partial",
+  "evidence": "src/main/network/Network.ts probes http://captive.apple.com/hotspot-detect.html at start, when the Mac comes back online (net.isOnline poll), after sleep (powerMonitor resume) and after a main-frame load fails with a network or certificate error (at most once a minute); a redirect or a body without Success shows a quiet sidebar row, Sign in to network, that opens the sign-in page in an ordinary tab (never a pop-up or window), rechecks every 20 s and clears once open. tests/page-parity.mjs drives a local fake check page: a failed load finds a redirecting portal, the sidebar row opens the sign-in tab with no new window, a portal that answers itself is found, an open network clears it, Hide keeps it away. Not yet seen on a real hotel or airport Wi-Fi",
+  "route": "confirm once on a real captive Wi-Fi",
+  "check": "tests/page-parity.mjs: NET-04 the row opens the sign-in page in an ordinary tab, never a new window"
  },
  {
   "id": "NET-05",

@@ -34,6 +34,7 @@ import { exportDocuments } from './documents' // round 3b
 import { updateRuntime } from '../updates/Updater' // round 7
 import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
+import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, startNetwork } from '../network/Network'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -110,7 +111,8 @@ export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
     defaultBrowser: P.defaultBrowser,
     adblockLists: P.adblock.lists,
     downloadDirectory: P.downloads.directory(),
-    update: updateRuntime()
+    update: updateRuntime(),
+    captivePortal: captiveRuntime()
   }
 }
 
@@ -271,6 +273,7 @@ export function initPlatform(core: Core): void {
   })
   void adblock.loadFullLists()
   core.store.onChange(() => notifyPlatform())
+  startNetwork(core, notifyPlatform) // Secure DNS and the captive portal check
 }
 
 // ----- helpers
@@ -441,7 +444,9 @@ export function registerPlatformCommands(c: Commands): void {
       'siteSearch',
       'sidebarWidth',
       'adblockAllow',
-      'downloadDirectory'
+      'downloadDirectory',
+      'secureDns',
+      'secureDnsTemplate'
     ]
     core.store.update((s) => {
       const st = s.settings as unknown as Record<string, unknown>
@@ -450,6 +455,12 @@ export function registerPlatformCommands(c: Commands): void {
         let v = p[key]
         if (key === 'sidebarWidth') v = typeof v === 'number' ? clampSidebar(v) : s.settings.sidebarWidth
         if (key === 'adblockAllow') v = Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter(Boolean))] : s.settings.adblockAllow
+        // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
+        if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
+        if (key === 'secureDnsTemplate') {
+          if (v === '' || v === null) v = undefined
+          else if ((v = cleanDohTemplate(v)) === null) continue
+        }
         if (key === 'shortcuts') v = v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, a]) => typeof a === 'string' && a)) : {}
         st[key] = v
       }

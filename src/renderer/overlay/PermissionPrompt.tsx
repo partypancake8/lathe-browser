@@ -1,9 +1,10 @@
 // The permission prompt: a site asks for notifications, location, the camera and so on. Allow and Block answer it
 // (permission.respond) and swyr remembers the answer for the site; Escape or a click outside closes it and denies
-// this one request without remembering anything.
-import type { ReactNode } from 'react'
-import { ShieldCheck } from 'lucide-react'
-import type { PermissionOverlay, ViewState } from '@shared/types'
+// this one request without remembering anything. A screen sharing request is a picker instead: the screens, windows
+// and tabs the page may share, with Share and Cancel (Cancel, Escape or a click outside refuses the request).
+import { useState, type ReactNode } from 'react'
+import { AppWindow, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
+import type { PermissionOverlay, ScreenSource, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
 import { Popover, PERMISSION_LABELS } from './SiteSettings'
 import { Button } from '../pages/settings/ui'
@@ -13,7 +14,68 @@ function askText(p: PermissionOverlay): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
 }
 
+const KIND_LABEL: Record<ScreenSource['kind'], string> = { screen: 'Entire screen', window: 'Window', tab: 'Tab' }
+const KIND_ICON = { screen: Monitor, window: AppWindow, tab: PanelTop }
+
+function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: PermissionOverlay; sources: ScreenSource[] }): ReactNode {
+  const [picked, setPicked] = useState<string | null>(sources.length === 1 ? sources[0].id : null)
+  const pickedKind = sources.find((s) => s.id === picked)?.kind
+  const share = (): void => void (picked && invoke('permission.respond', { allow: true, promptId: prompt.promptId, sourceId: picked }))
+  const cancel = (): void => void invoke('permission.respond', { allow: false, promptId: prompt.promptId })
+  const kinds = (['screen', 'window', 'tab'] as const).filter((k) => sources.some((s) => s.kind === k))
+  return (
+    <Popover vs={vs} width={560} label="Share your screen">
+      <div className="px-4 pb-2 pt-4">
+        <div className="break-words text-[15px] font-bold" data-testid="permission-host">
+          {prompt.host}
+        </div>
+        <div className="mt-0.5 text-[13.5px] font-medium">wants to share the contents of your screen. Pick what to share.</div>
+      </div>
+      <div className="min-h-0 overflow-y-auto px-4 pb-2" data-testid="screen-sources">
+        {kinds.map((k) => (
+          <div key={k} className="mb-2">
+            <div className="mb-1.5 text-[12px] font-bold uppercase tracking-wide">{KIND_LABEL[k]}</div>
+            <div className="grid grid-cols-3 gap-2">
+              {sources
+                .filter((s) => s.kind === k)
+                .map((s) => {
+                  const Icon = KIND_ICON[s.kind]
+                  const on = s.id === picked
+                  return (
+                    <button
+                      key={s.id}
+                      data-source={s.id}
+                      title={s.name}
+                      onClick={() => setPicked(s.id)}
+                      onDoubleClick={() => void invoke('permission.respond', { allow: true, promptId: prompt.promptId, sourceId: s.id })}
+                      className={`flex flex-col gap-1 rounded-[10px] p-1.5 text-left ${on ? 'bg-[var(--select)] outline outline-2 outline-[var(--accent)]' : 'hover:bg-[var(--select)]'}`}
+                    >
+                      <span className="flex aspect-video w-full items-center justify-center overflow-hidden rounded-md bg-[var(--field)]">
+                        {s.thumbnail ? <img src={s.thumbnail} alt="" className="h-full w-full object-contain" /> : <Icon size={22} strokeWidth={1.6} />}
+                      </span>
+                      <span className="truncate text-[12.5px] font-medium">{s.name}</span>
+                    </button>
+                  )
+                })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">
+        <span className="mr-auto text-[12px] font-medium">
+          {prompt.audio && pickedKind === 'tab' ? 'The tab’s sound is shared too.' : 'Stop sharing from the page at any time.'}
+        </span>
+        <Button onClick={cancel}>Cancel</Button>
+        <Button kind="primary" disabled={!picked} onClick={share}>
+          Share
+        </Button>
+      </div>
+    </Popover>
+  )
+}
+
 export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: PermissionOverlay }): ReactNode {
+  if (prompt.sources) return <ScreenPicker vs={vs} prompt={prompt} sources={prompt.sources} />
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
   const meta = PERMISSION_LABELS[prompt.permission]
   const Icon = meta?.icon ?? ShieldCheck

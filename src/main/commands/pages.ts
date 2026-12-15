@@ -17,6 +17,7 @@ import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, decisions, originOf, setDecision } from '../sitesettings/SiteSettings'
 import { attachPermissions, respond as respondPermission } from '../sitesettings/PermissionPrompts'
+import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession } from '../profiles/Profiles'
 import { platformRuntime } from './platform'
 import { hostAllowed } from '../adblock/Adblock'
@@ -70,7 +71,10 @@ function start(core: Core): Services {
       setReader(core, wc, false)
     })
   })
-  onProfileSession((ses, profile) => attachPermissions(core, ses, Boolean(profile.incognito)))
+  onProfileSession((ses, profile) => {
+    attachPermissions(core, ses, Boolean(profile.incognito))
+    attachScreenShare(core, ses)
+  })
   return S
 }
 
@@ -284,7 +288,7 @@ export function registerPageCommands(c: Commands): void {
   // the permission prompt in the overlay: Allow or Block for the request on screen
   c.register('permission.respond', ({ w }, p) => {
     if (typeof p.allow !== 'boolean') return false
-    return respondPermission(w, p.allow, str(p.promptId), p.remember !== false)
+    return respondPermission(w, p.allow, str(p.promptId), p.remember !== false, str(p.sourceId))
   })
   c.register('siteSettings.clearData', async ({ w }) => {
     const { wc } = active(w)
