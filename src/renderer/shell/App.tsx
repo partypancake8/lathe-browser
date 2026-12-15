@@ -8,6 +8,7 @@ import { Sidebar } from './Sidebar'
 import { SplitDividers, useTabDragWatcher } from './SplitDropZones'
 import { DownloadsPanel } from './DownloadsPanel'
 import { TOOLBAR, Toolbar } from './urlrow/Toolbar'
+import { SidePanelFrame } from './SidePanelFrame'
 
 const INSET = 8
 
@@ -47,6 +48,9 @@ export function App(): ReactNode {
   const active = vs.state.items.find((i) => i.id === vs.window.activeItemId)
   const split = (vs.window.paneRects?.length ?? 0) > 1
   const showsTab = split || Boolean(active && vs.window.loaded.includes(active.id))
+  // an extension side panel takes the right of the content area, beside the page
+  const panel = vs.window.sidePanel
+  const right = panel ? INSET + panel.frame.width + panel.divider.width : INSET
 
   return (
     <SpaceBackground space={space} dark={dark} className="h-full w-full overflow-hidden">
@@ -70,7 +74,7 @@ export function App(): ReactNode {
       </div>
       <div
         className={`absolute overflow-hidden rounded-[10px] ${split ? '' : 'bg-[var(--content)]'}`}
-        style={{ left, top: TOOLBAR, right: INSET, bottom: INSET, boxShadow: split ? 'none' : 'var(--shadow)' }}
+        style={{ left, top: TOOLBAR, right, bottom: INSET, boxShadow: split ? 'none' : 'var(--shadow)' }}
       >
         {!showsTab && (
           <div className="flex h-full flex-col items-center justify-center gap-3">
@@ -88,6 +92,7 @@ export function App(): ReactNode {
         )}
       </div>
       <SplitDividers vs={vs} />
+      <SidePanelFrame vs={vs} />
     </SpaceBackground>
   )
 }

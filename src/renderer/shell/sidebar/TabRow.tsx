@@ -25,6 +25,19 @@ import {
 import { SplitIcons, splitTitle, splitTooltip } from "../SplitRow";
 
 export const ROW_INDENT = 16;
+
+/** Chrome's tab group colours */
+const GROUP_COLORS: Record<string, string> = {
+  grey: "#5f6368",
+  blue: "#1a73e8",
+  red: "#d93025",
+  yellow: "#f9ab00",
+  green: "#188038",
+  pink: "#d01884",
+  purple: "#a142f4",
+  cyan: "#007b83",
+  orange: "#fa903e",
+};
 /** a row's inset before its icon (matches --sb-row-pad) */
 export const ROW_PAD = 10;
 
@@ -225,6 +238,7 @@ export function TabRow({
   const renaming = win.renamingItemId === item.id;
   const loaded = win.loaded.includes(item.id);
   const loading = Boolean(win.tabs[item.id]?.loading) && loaded;
+  const group = win.tabs[item.id]?.group;
   const away = awayFromPinned(item);
   const dnd = useItemDnd(item);
   const split = item.kind === "split";
@@ -275,6 +289,14 @@ export function TabRow({
       data-split={split ? (item.panes?.itemIds.length ?? 0) : undefined}
       title={renaming ? undefined : split ? splitTooltip(item, vs) : title}
     >
+      {group && (
+        // an extension's tab group: a bar in the group's colour at the row's left edge
+        <span
+          data-tab-group={group.id}
+          className="pointer-events-none absolute left-[3px] top-1/4 h-1/2 w-[3px] rounded-full"
+          style={{ background: GROUP_COLORS[group.color] ?? "var(--accent)" }}
+        />
+      )}
       {split ? (
         <SplitIcons item={item} vs={vs} />
       ) : (

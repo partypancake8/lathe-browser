@@ -180,6 +180,8 @@ export interface PermissionOverlay {
   sources?: ScreenSource[]
   /** a screen sharing request also asked for audio (shared with a tab) */
   audio?: boolean
+  /** an extension asks (the debugger API): the answer is kept with the extension, revocable in Extensions */
+  extension?: { id: string; name: string; iconDataUrl?: string }
   seq: number
 }
 
@@ -449,6 +451,8 @@ export type SitePermission =
   | 'popups'
   // screen, window or tab sharing (getDisplayMedia): every request still shows the picker; Block stops asking
   | 'screen'
+  // an extension attaches the debugger API to a tab (asked once per extension, kept with the extension's settings)
+  | 'debugger'
 export type PermissionDecision = 'allow' | 'deny'
 
 /** Secure DNS (DNS over HTTPS): off, Chromium's automatic upgrade, a named provider only, or a custom template only */
@@ -651,4 +655,43 @@ export interface LinkRule {
    * a link, so swyr records the frontmost app at the moment the link arrives
    */
   sourceApp?: string
+}
+
+// extension API support: the side panel API, the debugger API and tab groups
+
+export interface ExtensionSetting {
+  /** the extension's first debugger API attach was answered: allow attaches without asking again, deny refuses */
+  debugger?: 'allow' | 'deny'
+}
+
+export interface ExtensionRuntime {
+  /** the remembered debugger API answer (ExtensionSetting.debugger) */
+  debugger?: 'allow' | 'deny'
+}
+
+export interface Settings {
+  /** width of an extension's side panel, shared by every window */
+  sidePanelWidth?: number
+}
+
+/** the extension side panel shown in a window, docked at the right of the content area */
+export interface SidePanelRuntime {
+  extensionId: string
+  title: string
+  iconDataUrl?: string
+  /** the whole panel card (the shell draws its header); window coordinates */
+  frame: Rect
+  /** the gap between the page and the panel, where the shell draws the resize handle */
+  divider: Rect
+}
+
+export interface WindowRuntime {
+  sidePanel?: SidePanelRuntime | null
+}
+
+export interface TabRuntime {
+  /** names of the extensions whose debugger API is attached to this tab (the toolbar shows it) */
+  debuggedBy?: string[]
+  /** the extension tab group this tab is in */
+  group?: { id: number; title: string; color: string }
 }

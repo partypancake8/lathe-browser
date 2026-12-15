@@ -12,6 +12,7 @@ import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/Sour
 import { leaveTest } from '../dialogs/PageDialogs'
 import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
+import { extensionApis } from '../extensions/api'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -63,6 +64,13 @@ export interface SwyrTestHook {
   swipeFeed?(urlPrefix: string, messages: unknown[]): string[]
   /** the system settings the swipe machine sees */
   swipePrefs?(p: { enabled?: boolean; natural?: boolean }): void
+  // extension APIs
+  /** run JavaScript in the extension side panel page a main window shows (first window by default); null when none shows */
+  sidePanelEval?(js: string, windowId?: number): Promise<unknown>
+  /** save the side panel page a main window shows as a PNG; false when none shows */
+  sidePanelCapture?(filePath: string, windowId?: number): Promise<boolean>
+  /** notifications extensions created in this run (test runs never show them) */
+  extensionNotifications?(): Array<{ extensionId: string; id: string; title: string; message: string }>
 }
 
 declare global {
@@ -175,6 +183,11 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
         const img = v ? await grab(v) : null
         if (v && img) layers.push({ image: img, bounds: v.getBounds(), radius: TAB_RADIUS })
       }
+      const panel = extensionApis()?.sidePanels.shownView(w)
+      if (panel) {
+        const img = await grab(panel)
+        if (img) layers.push({ image: img, bounds: panel.getBounds(), radius: 10 })
+      }
       if (w.isOverlayAttached()) {
         const img = await grab(w.overlay)
         if (img) layers.push({ image: img, bounds: w.overlay.getBounds(), radius: 0 })
@@ -235,6 +248,25 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']
   }
   hook.swipePrefs = (p) => setSwipePrefs(p)
+  const panelOf = async (windowId?: number): Promise<WebContents | undefined> => {
+    const core = await ready
+    const w = windowId === undefined ? core.first() : core.windows.find((x) => x.id === windowId && !x.closed)
+    return w ? extensionApis()?.sidePanels.shownContents(w) : undefined
+  }
+  hook.sidePanelEval = async (js, windowId) => {
+    const wc = await panelOf(windowId)
+    return wc ? json(await wc.executeJavaScript(js, true)) : null
+  }
+  hook.sidePanelCapture = async (filePath, windowId) => {
+    const wc = await panelOf(windowId)
+    if (!wc) return false
+    const img = await wc.capturePage(undefined, { stayHidden: true })
+    if (img.isEmpty()) return false
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    fs.writeFileSync(filePath, img.toPNG())
+    return true
+  }
+  hook.extensionNotifications = () => (extensionApis()?.misc.state.notifications ?? []).map((n) => ({ ...n }))
   hook.sendInputIn = async (windowId, which, events) => {
     const core = await ready
     return sendTo(() => core.windows.find((x) => x.id === windowId && !x.closed), which, events)

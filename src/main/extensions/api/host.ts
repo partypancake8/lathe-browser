@@ -1,0 +1,60 @@
+// What the extension API layer needs from swyr's windows and tabs. platform.ts implements it on top of the window
+// manager, so the API modules never import the window code itself.
+import type { BaseWindow, WebContents, WebContentsView } from 'electron'
+import type { Rect, SidePanelRuntime, TabRuntime } from '@shared/types'
+
+/** a swyr browser window as the extension APIs see it */
+export interface ApiWindow {
+  readonly id: number
+  readonly win: BaseWindow
+  readonly closed: boolean
+  readonly incognito: boolean
+  /** the focused tab (the focused pane of a split) */
+  activeContents(): WebContents | undefined
+  /** lay the window out again (the side panel opened, closed or changed size) */
+  layout(): void
+  /** where the page area ends: the side panel attaches its view into the window's content view */
+  addChildView(view: WebContentsView): void
+  removeChildView(view: WebContentsView): void
+}
+
+export interface ExtensionApiHost {
+  test: boolean
+  windows(): ApiWindow[]
+  windowById(id: number): ApiWindow | undefined
+  /** the window a tab is in */
+  windowOfTab(wc: WebContents): ApiWindow | undefined
+  /** the window that last had focus */
+  focusedWindow(): ApiWindow | undefined
+  /** the tab's position among its window's tabs in sidebar order, or -1 */
+  tabIndex(wc: WebContents): number
+  /** the tab is pinned (or a favorite) in the sidebar */
+  tabPinned(wc: WebContents): boolean
+  /** runtime fields the shell shows for a tab (debugger indicator, tab group) */
+  setTabRuntime(wc: WebContents, patch: Partial<Pick<TabRuntime, 'debuggedBy' | 'group'>>): void
+  /** the window's side panel as the shell draws it */
+  setSidePanelRuntime(w: ApiWindow, panel: SidePanelRuntime | null): void
+  /** open a web page in a new foreground tab of a window (or the focused one) */
+  openTab(w: ApiWindow | undefined, url: string): Promise<WebContents | undefined>
+  closeTab(wc: WebContents): void
+  /** unload a background tab (tabs.discard); false when it cannot be unloaded now */
+  discardTab(wc: WebContents): Promise<boolean>
+  /**
+   * ask the person once, in the tab's window, whether an extension may use a powerful API on tabs; the answer is
+   * remembered with the extension's settings. Resolves true when allowed.
+   */
+  askExtensionPermission(tab: WebContents, ext: { id: string; name: string; iconDataUrl?: string }, permission: 'debugger'): Promise<boolean>
+  /** the remembered answer for an extension in a profile session, if any */
+  extensionPermission(profileSessionOf: WebContents | Electron.Session, extensionId: string, permission: 'debugger'): 'allow' | 'deny' | undefined
+  /** the extension's display name and toolbar icon */
+  extensionLabel(ses: Electron.Session, extensionId: string): { name: string; iconDataUrl?: string }
+  /** keyboard shortcuts typed in an extension's side panel reach swyr like in a tab */
+  wireShortcuts(wc: WebContents, w: ApiWindow): void
+  /** the side panel width (settings.sidePanelWidth) */
+  sidePanelWidth(): number
+  setSidePanelWidth(width: number): void
+  /** state changed: broadcast to the shells */
+  changed(): void
+}
+
+export type { Rect }

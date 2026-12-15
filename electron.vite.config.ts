@@ -42,7 +42,7 @@ export default defineConfig({
     build: {
       externalizeDeps: true,
       rollupOptions: {
-        input: { index: r('src/preload/index.ts'), page: r('src/preload/page.ts'), extension: r('src/preload/extension.ts') },
+        input: { index: r('src/preload/index.ts'), page: r('src/preload/page.ts'), extension: r('src/preload/extension.ts'), extensionApis: r('src/preload/extensionApis.ts') },
         output: { format: 'cjs', entryFileNames: '[name].js' }
       }
     },

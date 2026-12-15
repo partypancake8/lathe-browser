@@ -79,11 +79,12 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
   const meta = PERMISSION_LABELS[prompt.permission]
   const Icon = meta?.icon ?? ShieldCheck
+  const ext = prompt.extension
   return (
     <Popover vs={vs} width={360} label="Permission request">
       <div className="flex items-start gap-3 px-4 pb-3 pt-4">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--select)]">
-          <Icon size={18} strokeWidth={1.9} />
+          {ext?.iconDataUrl ? <img src={ext.iconDataUrl} alt="" width={18} height={18} className="h-[18px] w-[18px] rounded-[4px]" /> : <Icon size={18} strokeWidth={1.9} />}
         </span>
         <div className="min-w-0 flex-1">
           <div className="break-words text-[15px] font-bold" data-testid="permission-host">
@@ -93,7 +94,11 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
         </div>
       </div>
       <div className="px-4 pb-3 text-[12.5px] font-medium">
-        {prompt.incognito ? 'This is a private window: swyr forgets your answer when the window closes.' : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
+        {ext
+          ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
+          : prompt.incognito
+            ? 'This is a private window: swyr forgets your answer when the window closes.'
+            : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
       </div>
       <div className="flex justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">
         <Button onClick={() => answer(false)}>Block</Button>

@@ -28,7 +28,8 @@ const LABELS: Record<SitePermission, string> = {
   localFonts: 'use the fonts on this Mac',
   localNetwork: 'connect to devices on your network',
   popups: 'open pop-ups',
-  screen: 'share your screen'
+  screen: 'share your screen',
+  debugger: 'control and read this tab with the debugger'
 }
 
 export function describePermissions(perms: SitePermission[]): string {
@@ -47,6 +48,9 @@ interface Prompt {
   /** a screen sharing picker: what the page may share, and whether it asked for audio */
   sources?: ScreenSource[]
   audio?: boolean
+  /** an extension asks: its answer is kept by remember (with the extension's settings), not per site */
+  extension?: { id: string; name: string; iconDataUrl?: string }
+  remember?: (allow: boolean) => void
 }
 
 const queues = new Map<SwyrWindow, Prompt[]>()
@@ -69,7 +73,8 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
     permission: p.perms[0],
     permissions: p.perms,
     incognito: isPrivateSession(p.ses),
-    ...(p.sources ? { sources: p.sources, audio: Boolean(p.audio) } : {})
+    ...(p.sources ? { sources: p.sources, audio: Boolean(p.audio) } : {}),
+    ...(p.extension ? { extension: p.extension, host: p.extension.name } : {})
   }
 }
 
@@ -95,7 +100,8 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   q.splice(i, 1)
   if (!q.length) queues.delete(w)
   clearTimeout(prompt.timer)
-  if (remember && coreRef) for (const perm of prompt.perms) setDecision(coreRef, prompt.origin, perm, allow ? 'allow' : 'deny', prompt.ses)
+  if (remember && prompt.remember) prompt.remember(allow)
+  else if (remember && coreRef) for (const perm of prompt.perms) setDecision(coreRef, prompt.origin, perm, allow ? 'allow' : 'deny', prompt.ses)
   for (const cb of prompt.callbacks.splice(0)) {
     try {
       cb(allow, allow ? choice : undefined)
@@ -187,6 +193,51 @@ function ask(
 }
 
 const watched = new WeakSet<WebContents>()
+
+/**
+ * an extension asks to use a powerful API on a tab (the debugger API): the prompt shows in the tab's window, names the
+ * extension, and Allow or Block is kept by remember. Closing it without answering denies this once. Pending
+ * questions of the tab go when it closes or navigates, like a site's.
+ */
+export function askExtension(
+  w: SwyrWindow,
+  wc: WebContents,
+  extension: { id: string; name: string; iconDataUrl?: string },
+  perm: SitePermission,
+  remember: (allow: boolean) => void,
+  callback: (allow: boolean) => void
+): void {
+  if (w.closed || wc.isDestroyed()) return callback(false)
+  const origin = `chrome-extension://${extension.id}`
+  const q = queues.get(w) ?? []
+  const same = q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perm)
+  if (same) {
+    same.callbacks.push(callback)
+    return
+  }
+  const prompt: Prompt = {
+    id: newId('perm'),
+    wc,
+    ses: wc.session,
+    origin,
+    perms: [perm],
+    callbacks: [callback],
+    timer: setTimeout(() => settle(w, prompt, false, false), PROMPT_TIMEOUT_MS),
+    extension,
+    remember
+  }
+  prompt.timer.unref?.()
+  q.push(prompt)
+  queues.set(w, q)
+  if (!watched.has(wc)) {
+    watched.add(wc)
+    wc.once('destroyed', () => dropFor((p) => p.wc === wc))
+    wc.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) dropFor((p) => p.wc === wc)
+    })
+  }
+  if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
+}
 
 /**
  * a page asked to share its screen, a window or a tab: show the picker (the prompt with a list of sources) and hand

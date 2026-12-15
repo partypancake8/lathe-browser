@@ -1,7 +1,7 @@
 // One browser window: BaseWindow + shell view + tab views + overlay view.
 import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
-import type { Item, OverlayInput, OverlayState, Rect, Space, ViewState, WindowRuntime } from '@shared/types'
+import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces } from '@shared/ops'
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
@@ -15,6 +15,7 @@ import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../comm
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { forgetDialogs, onDialogOverlayClosed, onTabSelected } from '../dialogs/PageDialogs'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
+import { extensionApis } from '../extensions/api'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -56,6 +57,8 @@ export class SwyrWindow {
   // round 5
   readonly blank: boolean
   private boundsTimer: NodeJS.Timeout | null = null
+  /** the extension side panel the shell draws (set by the side panel API at layout) */
+  sidePanelRuntime: SidePanelRuntime | null = null
 
   constructor(
     readonly core: Core,
@@ -129,6 +132,7 @@ export class SwyrWindow {
     })
     this.win.on('closed', () => {
       this.closed = true
+      extensionApis()?.sidePanels.forgetWindow(this.id)
       forgetPermissionPrompts(this)
       forgetDialogs(this)
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
@@ -278,10 +282,13 @@ export class SwyrWindow {
       panes: active.length,
       split,
       overlay: this.overlayLayout(),
-      ...(this.overlayState?.kind === 'swipe' ? { swipe: { pane: this.overlayState.pane, dir: this.overlayState.dir } } : {})
+      ...(this.overlayState?.kind === 'swipe' ? { swipe: { pane: this.overlayState.pane, dir: this.overlayState.dir } } : {}),
+      sidePanel: this.sidePanelWidth()
     })
     this.shell.setBounds(L.shell)
     this.tabs.show(active, L.panes)
+    // the extension side panel beside the panes, under the overlay
+    extensionApis()?.sidePanels.place(this, L.sidePanel)
     this.paneRects = L.panes
     this.dividers = L.dividers.map((d) => ({ ...d, layout: split?.layout ?? 'horizontal' }))
     const content = this.win.contentView
@@ -295,6 +302,19 @@ export class SwyrWindow {
       this.overlayAttached = false
     }
     this.win.setWindowButtonVisibility(visible || this.overlayState?.kind === 'sidebar' || this.fullscreen)
+  }
+
+  /** the width of the extension side panel shown in this window (0 for none) */
+  sidePanelWidth(): number {
+    return extensionApis()?.sidePanels.widthFor(this) ?? 0
+  }
+
+  addChildView(view: WebContentsView): void {
+    if (!this.closed && !this.win.isDestroyed()) this.win.contentView.addChildView(view)
+  }
+
+  removeChildView(view: WebContentsView): void {
+    if (!this.closed && !this.win.isDestroyed()) this.win.contentView.removeChildView(view)
   }
 
   /** the content area (the region drop zones cover), window coordinates */
@@ -373,7 +393,8 @@ export class SwyrWindow {
       // round 3c
       incognito: this.incognito,
       // round 5
-      blank: this.blank
+      blank: this.blank,
+      sidePanel: this.sidePanelRuntime
     }
   }
 

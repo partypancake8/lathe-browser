@@ -1819,8 +1819,9 @@
   "area": "Extensions",
   "requirement": "Content scripts of an extension run on the pages they match.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "electron-chrome-extensions supports them; the test fixture has no content script, so not proven"
+  "status": "done",
+  "evidence": "the API test extension's content script runs on a local page and answers tabs.sendMessage",
+  "check": "tests/ext-apis-e2e.mjs: tabs.sendMessage to a content script"
  },
  {
   "id": "EXT-06",
@@ -1828,7 +1829,7 @@
   "requirement": "MV3 service workers start, receive messages and wake on events.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "the fixture has a background script; waking after idle is not proven"
+  "evidence": "the API test extension's service worker starts, answers messages and gets alarms.onAlarm; waking after the idle stop is not proven"
  },
  {
   "id": "EXT-07",
@@ -1836,7 +1837,7 @@
   "requirement": "declarativeNetRequest blockers (uBlock Origin Lite) block what they should.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "not proven: Electron's extension docs do not list declarativeNetRequest; swyr's own blocker (row 78) covers ads meanwhile",
+  "evidence": "declarativeNetRequest session rules are accepted and read back (the API test extension); blocking with a real blocker is not proven",
   "route": "try uBlock Origin Lite under the test hook; if its rules do nothing, keep the built-in blocker"
  },
  {
@@ -1844,9 +1845,9 @@
   "area": "Extensions",
   "requirement": "Items an extension adds with chrome.contextMenus appear in the page's right-click menu.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "ContextMenus.page builds its own menu and never asks the extensions library for its items",
-  "route": "electron-chrome-extensions getContextMenuItems(webContents, params) appended to the page menu"
+  "status": "done",
+  "evidence": "extension items (chrome.contextMenus, with update) are added to the page menu and a click reaches contextMenus.onClicked",
+  "check": "tests/ext-apis-e2e.mjs: contextMenus.onClicked"
  },
  {
   "id": "EXT-09",
@@ -1896,9 +1897,45 @@
   "area": "Extensions",
   "requirement": "Extensions that sign in through chrome.identity (launchWebAuthFlow) work.",
   "priority": "P2",
-  "status": "missing",
-  "evidence": "not in electron-chrome-extensions' API list",
-  "route": "implement identity.launchWebAuthFlow in a swyr window"
+  "status": "done",
+  "evidence": "identity.launchWebAuthFlow runs in a swyr tab (interactive) or a hidden page and returns the chromiumapp.org redirect; getAuthToken (Google accounts) is not supported",
+  "check": "tests/ext-apis-e2e.mjs: 9 identity.launchWebAuthFlow"
+ },
+ {
+  "id": "EXT-15",
+  "area": "Extensions",
+  "requirement": "Extensions open their side panel (chrome.sidePanel) docked at the right of the window: resizable, closable, per tab or per window, never a popup.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "setOptions/open/close, the header close button, window.close() and the resize handle, with runtime.getContexts reporting the panel",
+  "check": "tests/ext-apis-e2e.mjs: 2 side panel API"
+ },
+ {
+  "id": "EXT-16",
+  "area": "Extensions",
+  "requirement": "Extensions with the debugger permission can debug web tabs (chrome.debugger) after asking once, with an indicator and a stop button while attached.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "attach asks through the permission prompt, Page/Runtime/Input commands and a screenshot work, Browser.* and swyr:// pages are refused, closing the tab or the stop button detaches, the answer can be revoked in Extensions",
+  "check": "tests/ext-apis-e2e.mjs: 3 debugger API"
+ },
+ {
+  "id": "EXT-17",
+  "area": "Extensions",
+  "requirement": "Extensions can group tabs (chrome.tabGroups, tabs.group and tabs.ungroup) and the sidebar shows the group colour.",
+  "priority": "P2",
+  "status": "done",
+  "evidence": "groups live in memory per profile; the row shows a bar in the group colour",
+  "check": "tests/ext-apis-e2e.mjs: 4 tab groups"
+ },
+ {
+  "id": "EXT-18",
+  "area": "Extensions",
+  "requirement": "Standard MV3 APIs work from service workers: scripting in both worlds, offscreen documents, alarms, storage, notifications, captureVisibleTab, externally_connectable.",
+  "priority": "P1",
+  "status": "done",
+  "evidence": "each family is exercised by the API test extension (tests/fixtures/ext-apis); storage.sync is kept locally and storage.managed is empty",
+  "check": "tests/ext-apis-e2e.mjs: EXT APIS E2E OK"
  },
  {
   "id": "SEC-01",

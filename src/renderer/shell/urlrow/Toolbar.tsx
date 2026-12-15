@@ -1,7 +1,7 @@
 // The toolbar above the page: back, forward and reload, the URL field, site controls and extension buttons. With the
 // sidebar hidden it also carries the sidebar toggle, so it never disappears with the sidebar.
 import type { ReactNode } from 'react'
-import { AppWindow, ArrowLeft, ArrowRight, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowRight, Bug, Paintbrush, PanelLeft, RotateCw, SlidersHorizontal, X } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
 import { Favicon } from '../../common/Favicon'
 import { AddressText } from '../../common/AddressText'
@@ -62,6 +62,7 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
       </div>
       <UrlField item={active} loading={Boolean(rt?.loading)} />
       <div className="flex shrink-0 items-center gap-0.5" data-testid="site-controls">
+        <Debugging names={rt?.debuggedBy} itemId={active?.id} />
         <BlockedPopups count={rt?.blockedPopups?.length ?? 0} />
         {/* round 3a: Styles and Site Settings for the active site */}
         {web && (
@@ -77,6 +78,28 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
         <ExtensionActions vs={vs} divider={web} />
       </div>
     </div>
+  )
+}
+
+/**
+ * an extension has the debugger attached to the tab in front: it can see and change everything in it. The chip names
+ * the extension; its button stops the debugging (the extension is told it was cancelled).
+ */
+function Debugging({ names, itemId }: { names: string[] | undefined; itemId: string | undefined }): ReactNode {
+  if (!names?.length || !itemId) return null
+  const who = names.join(', ')
+  return (
+    <span
+      data-testid="debugger-indicator"
+      className="no-drag mr-0.5 flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[var(--field)] pl-2 pr-0.5 text-[12.5px] font-semibold"
+      title={`${who} is debugging this tab: it can see and change everything in it`}
+    >
+      <Bug size={14} strokeWidth={1.9} />
+      <span className="max-w-[180px] truncate">{who} is debugging this tab</span>
+      <button className="icon-btn h-6 w-6" title="Stop debugging" data-testid="debugger-stop" onClick={() => invoke('extensions.debuggerDetach', { itemId })}>
+        <X size={13} strokeWidth={2} />
+      </button>
+    </span>
   )
 }
 

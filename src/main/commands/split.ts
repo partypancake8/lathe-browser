@@ -391,8 +391,8 @@ export function registerSplitCommands(c: Commands): void {
       const pos = num(p.pos)
       if (divider === undefined || pos === undefined) return false
       const [width, height] = w.win.getContentSize()
-      const L = computeLayout({ width, height, sidebarVisible: w.sidebarVisible(), sidebarWidth: core.store.state.settings.sidebarWidth, panes: n, overlay: 'none' })
-      ratios = ratiosForDrag(L.content, n, { layout: split.panes.layout, ratios: split.panes.ratios }, divider, pos)
+      const L = computeLayout({ width, height, sidebarVisible: w.sidebarVisible(), sidebarWidth: core.store.state.settings.sidebarWidth, panes: n, overlay: 'none', sidePanel: w.sidePanelWidth() })
+      ratios = ratiosForDrag(L.paneArea, n, { layout: split.panes.layout, ratios: split.panes.ratios }, divider, pos)
     }
     core.store.update(() => (split.panes.ratios = ratios!))
     w.layout()

@@ -82,6 +82,15 @@ function ExtensionsPage(): ReactNode {
                   {ext.source === 'store' ? 'Chrome Web Store' : 'Unpacked'}
                   {profiles.length > 1 ? ` · ${profileName(ext.profileId)}` : ''} · {ext.id}
                 </div>
+                {ext.debugger && (
+                  // the remembered answer to the extension's debugger request; forgetting it asks again next time
+                  <div className="mt-1 flex items-center gap-2 text-[12px] font-semibold" data-testid="extension-debugger">
+                    <span>{ext.debugger === 'allow' ? 'Allowed to debug tabs' : 'Not allowed to debug tabs'}</span>
+                    <button className="underline" data-testid="extension-debugger-revoke" onClick={() => run('extensions.revokeDebugger', { id: ext.id, profileId: ext.profileId })}>
+                      {ext.debugger === 'allow' ? 'Revoke' : 'Reset'}
+                    </button>
+                  </div>
+                )}
               </div>
               {confirm === `${ext.profileId}:${ext.id}` ? (
                 <>

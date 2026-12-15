@@ -33,6 +33,30 @@ export interface LayoutInput {
   overlay: OverlayLayout
   /** overlay 'swipe': the pane the arrow sits on and the edge it comes in from */
   swipe?: { pane: number; dir: 'back' | 'forward' }
+  /** an extension side panel docked at the right of the content area, this wide (0 or unset: none) */
+  sidePanel?: number
+}
+
+/** height of the side panel's header (extension name and close button), drawn by the shell above the panel page */
+export const SIDE_PANEL_HEADER = 36
+
+/** the side panel's width: at least 260, leaving the page at least 320 of the content width */
+export const SIDE_PANEL_MIN = 260
+export const SIDE_PANEL_DEFAULT = 380
+export const PAGE_MIN_BESIDE_PANEL = 320
+export function clampSidePanel(width: number, contentWidth: number): number {
+  const max = Math.max(SIDE_PANEL_MIN, contentWidth - PAGE_MIN_BESIDE_PANEL - PANE_GAP)
+  const w = Number.isFinite(width) && width > 0 ? width : SIDE_PANEL_DEFAULT
+  return Math.round(Math.min(max, Math.max(SIDE_PANEL_MIN, w)))
+}
+
+export interface SidePanelRects {
+  /** the whole panel card, header included */
+  frame: Rect
+  /** where the extension's page sits (under the header) */
+  view: Rect
+  /** the gap between the page and the panel, where the shell draws the drag handle */
+  divider: Rect
 }
 
 export interface DividerRect {
@@ -48,6 +72,9 @@ export interface LayoutOutput {
   /** the gaps between panes, where the shell draws the draggable dividers */
   dividers: DividerRect[]
   overlay: Rect | null
+  sidePanel: SidePanelRects | null
+  /** the part of the content area the panes share (all of it unless a side panel is open) */
+  paneArea: Rect
 }
 
 export const clampSidebar = (w: number): number => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
@@ -146,7 +173,18 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
     width: Math.max(0, width - left - INSET),
     height: Math.max(0, height - TOOLBAR - INSET)
   }
-  const panes = input.panes > 0 ? splitRect(content, input.panes, input.split) : []
+  // a side panel takes the right of the content area; the panes share what is left
+  let sidePanel: SidePanelRects | null = null
+  let paneArea = content
+  const pw = input.sidePanel ? clampSidePanel(input.sidePanel, content.width) : 0
+  if (pw > 0 && content.width > pw + PANE_GAP) {
+    const frame = { x: content.x + content.width - pw, y: content.y, width: pw, height: content.height }
+    const view = { x: frame.x, y: frame.y + SIDE_PANEL_HEADER, width: frame.width, height: Math.max(0, frame.height - SIDE_PANEL_HEADER) }
+    const divider = { x: frame.x - PANE_GAP, y: content.y, width: PANE_GAP, height: content.height }
+    sidePanel = { frame, view, divider }
+    paneArea = { ...content, width: content.width - pw - PANE_GAP }
+  }
+  const panes = input.panes > 0 ? splitRect(paneArea, input.panes, input.split) : []
   const dividers = panes.length > 1 ? dividerRects(panes, input.split?.layout ?? 'horizontal') : []
   let overlay: Rect | null
   switch (input.overlay) {
@@ -178,5 +216,5 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
     default:
       overlay = null
   }
-  return { shell, content, panes, dividers, overlay }
+  return { shell, content, panes, dividers, overlay, sidePanel, paneArea }
 }

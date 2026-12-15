@@ -214,18 +214,20 @@ export class Adblock {
   private ensureIpc(): void {
     if (this.ipcReady) return
     this.ipcReady = true
-    // web pages in tabs, in every frame (the cosmetic preload runs in sub-frames too)
-    const roles = ['webPage'] as const
+    // web pages in tabs, in every frame (the cosmetic preload runs in sub-frames too). The preload also runs in
+    // extension pages (side panels, offscreen documents): they get an empty answer instead of an error in their console
+    const roles = ['webPage', 'extensionPage'] as const
     handleEvent(
       COSMETIC_CHANNELS[0],
       roles,
-      async (event, _sender, url, msg) => {
+      async (event, sender, url, msg) => {
+        if (sender.role !== 'webPage') return undefined
         if (typeof url !== 'string' || url.length > 8192 || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
         return this.engine.onInjectCosmeticFilters(event, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
       },
       { subframes: true }
     )
-    handleEvent(COSMETIC_CHANNELS[1], roles, async (event) => this.engine.onIsMutationObserverEnabled(event), { subframes: true })
+    handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => (sender.role === 'webPage' ? this.engine.onIsMutationObserverEnabled(event) : false), { subframes: true })
   }
 
   forgetTab(itemId: string): void {

@@ -36,6 +36,7 @@ import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
+import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -48,6 +49,7 @@ export const PLATFORM_PAGE_COMMANDS = [
   'extensions.loadUnpacked',
   'extensions.remove',
   'extensions.toggle',
+  'extensions.revokeDebugger',
   'downloads.setDirectory',
   'downloads.openFile',
   'downloads.reveal',
@@ -214,7 +216,9 @@ export function initPlatform(core: Core): void {
   }
 
   const userData = app.getPath('userData')
+  let extensionsRef: Extensions | null = null
   const extensions = new Extensions({
+    api: makeApiHost(core, () => extensionsRef, () => notifyPlatform()),
     test: core.test,
     extensionsDir: (profileId) => path.join(userData, 'extensions', profileId),
     settings: () => core.store.state.settings.extensions ?? [],
@@ -254,6 +258,7 @@ export function initPlatform(core: Core): void {
     },
     changed: notifyPlatform
   })
+  extensionsRef = extensions
   setExtensions(extensions)
   const adblock = new Adblock(
     {
@@ -528,6 +533,13 @@ export function registerPlatformCommands(c: Commands): void {
     const enabled = typeof p.enabled === 'boolean' ? p.enabled : !current?.enabled
     return P.extensions.setEnabled(sessionFor(core, profileId, w).ses, profileId, id, enabled)
   })
+  c.register('extensions.revokeDebugger', async ({ core, w }, p) => {
+    const id = str(p.id)
+    if (!P || !id) return false
+    const profileId = extProfile(core, id, str(p.profileId), w)
+    return P.extensions.revokeDebugger(sessionFor(core, profileId, w).ses, profileId, id)
+  })
+  registerExtensionApiCommands(c)
   c.register('extensions.openPopup', ({ w }, p) => {
     const id = str(p.id) ?? str(p.extensionId)
     const tab = w?.activeContents()

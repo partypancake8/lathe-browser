@@ -6,6 +6,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { webContentMayOpen, webImageKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
+import { extensionsService } from '../extensions/Extensions'
 
 export class ContextMenus {
   /** test mode only: the last menu that would have been shown (menus never pop up headless) */
@@ -109,6 +110,9 @@ export class ContextMenus {
         sep
       )
     }
+    // items extensions added (chrome.contextMenus)
+    const fromExtensions = extensionsService()?.contextMenuItems(wc, params) ?? []
+    if (fromExtensions.length) t.push(...fromExtensions, sep)
     t.push(
       { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => startNavigation(wc, () => wc.navigationHistory.goBack()) },
       { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => startNavigation(wc, () => wc.navigationHistory.goForward()) },

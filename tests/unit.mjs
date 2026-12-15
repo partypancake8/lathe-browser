@@ -1,6 +1,7 @@
 // Pure-function checks (Node strips TypeScript types natively).
 import assert from 'node:assert/strict'
-import { computeLayout, normalizeRatios, splitRect, clampSidebar, TOOLBAR } from '../src/main/layout/Layout.ts'
+import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
+import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
@@ -294,6 +295,65 @@ test('sidebar host line: a shortened name always has its host, and the host keep
   assert.deepEqual(siteEnds('localhost:3000'), { head: '', tail: 'localhost:3000' })
   assert.deepEqual(siteEnds('example.com:8443'), { head: 'exam', tail: 'ple.com:8443' })
   assert.deepEqual(siteEnds('abc.com'), { head: '', tail: 'abc.com' })
+})
+
+test('extension side panel: carved from the right of the content, page beside it, clamped', () => {
+  const base = { width: 1280, height: 800, sidebarVisible: true, sidebarWidth: 260, panes: 1, overlay: 'none' }
+  const plain = computeLayout(base)
+  assert.equal(plain.sidePanel, null)
+  const L = computeLayout({ ...base, sidePanel: 380 })
+  const { frame, view, divider } = L.sidePanel
+  assert.equal(frame.width, 380)
+  assert.equal(frame.x + frame.width, plain.panes[0].x + plain.panes[0].width, 'flush with the content edge')
+  assert.equal(view.y, frame.y + SIDE_PANEL_HEADER)
+  assert.equal(view.height, frame.height - SIDE_PANEL_HEADER)
+  assert.equal(divider.x + divider.width, frame.x)
+  assert.ok(L.panes[0].x + L.panes[0].width <= divider.x, 'the page ends before the handle')
+  // two panes share what is left
+  const S = computeLayout({ ...base, panes: 2, sidePanel: 380 })
+  assert.ok(S.panes[1].x + S.panes[1].width <= S.sidePanel.divider.x)
+  assert.equal(clampSidePanel(10, 1000), SIDE_PANEL_MIN)
+  assert.ok(clampSidePanel(5000, 1000) <= 1000 - 320)
+  assert.equal(clampSidePanel(400, 1000), 400)
+})
+
+test('extension match patterns: Chrome semantics', () => {
+  assert.ok(matchesPattern('<all_urls>', 'https://a.example/x'))
+  assert.ok(matchesPattern('http://127.0.0.1/*', 'http://127.0.0.1:5173/page'), 'no port in the pattern: any port')
+  assert.ok(!matchesPattern('http://127.0.0.1:80/*', 'http://127.0.0.1:5173/page'))
+  assert.ok(matchesPattern('*://*.example.com/*', 'https://www.example.com/a'))
+  assert.ok(matchesPattern('*://*.example.com/*', 'http://example.com/'))
+  assert.ok(!matchesPattern('*://*.example.com/*', 'https://badexample.com/'))
+  assert.ok(!matchesPattern('*://*/*', 'file:///etc/hosts'), '* scheme is http or https only')
+  assert.ok(matchesPattern('https://a.example/path/*', 'https://a.example/path/x?q=1'))
+  assert.ok(!matchesPattern('https://a.example/path/*', 'https://a.example/other'))
+  assert.ok(globMatch('Re*ch', 'Research'))
+  assert.ok(!globMatch('Re*ch', 'Researcher'))
+})
+
+test('debugger API policy: web tabs only, dangerous commands refused', () => {
+  const id = 'a'.repeat(32)
+  for (const u of ['https://example.com/', 'http://127.0.0.1:3000/', 'about:blank', 'data:text/html,x']) assert.ok(mayDebugUrl(u, id), u)
+  for (const u of ['swyr://settings/', 'chrome://gpu', 'devtools://devtools/x', 'file:///etc/hosts', `chrome-extension://${'b'.repeat(32)}/p.html`, 'view-source:https://example.com/'])
+    assert.ok(!mayDebugUrl(u, id), u)
+  for (const m of ['Runtime.evaluate', 'Page.captureScreenshot', 'Input.dispatchMouseEvent', 'Input.insertText', 'Emulation.setFocusEmulationEnabled', 'Network.enable'])
+    assert.equal(debuggerCommandRefusal(m, {}, id), null, m)
+  for (const m of ['Browser.close', 'Target.createTarget', 'Target.attachToTarget', 'Storage.getCookies', 'Network.getAllCookies', 'DOM.setFileInputFiles', 'Page.setDownloadBehavior', 'SystemInfo.getInfo', 'nonsense'])
+    assert.ok(debuggerCommandRefusal(m, {}, id), m)
+  assert.ok(debuggerCommandRefusal('Page.navigate', { url: 'swyr://settings' }, id))
+  assert.ok(debuggerCommandRefusal('Page.navigate', { url: 'file:///etc/hosts' }, id))
+  assert.equal(debuggerCommandRefusal('Page.navigate', { url: 'https://example.com/' }, id), null)
+})
+
+test('side panel paths stay inside the extension; group colours', () => {
+  const id = 'a'.repeat(32)
+  assert.equal(sidePanelUrl(id, 'panel.html?tabId=3'), `chrome-extension://${id}/panel.html?tabId=3`)
+  assert.equal(sidePanelUrl(id, '/panel.html'), `chrome-extension://${id}/panel.html`)
+  assert.equal(sidePanelUrl(id, 'https://evil.example/'), null)
+  assert.equal(sidePanelUrl(id, '//evil.example/x'), null)
+  assert.equal(sidePanelUrl(id, `chrome-extension://${'b'.repeat(32)}/x.html`), null)
+  assert.equal(sidePanelUrl(id, ''), null)
+  assert.ok(isGroupColor('blue') && !isGroupColor('black'))
 })
 
 console.log(`unit: ${n} passed`)

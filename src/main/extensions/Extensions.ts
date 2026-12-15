@@ -8,6 +8,8 @@ import { installChromeWebStore, uninstallExtension } from 'electron-chrome-web-s
 import type { ExtensionRuntime, ExtensionSetting, Profile } from '@shared/types'
 import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
+import { ExtensionApis, setExtensionApis } from './api'
+import type { ExtensionApiHost } from './api/host'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 
@@ -22,6 +24,8 @@ export interface ExtensionsHost {
   closeTab(wc: WebContents): void
   createWindow(url: string | undefined): Promise<BaseWindow>
   changed(): void
+  /** windows and tabs for the extension API layer (side panel, debugger, tab groups...) */
+  api: ExtensionApiHost
 }
 
 interface Anchor {
@@ -47,6 +51,12 @@ const POPUP_MAX = { width: 800, height: 600 }
 
 /** the swyr preload for extension service workers and pages (built next to the other preloads) */
 const EXTENSION_PRELOAD = path.join(__dirname, '../preload/extension.js')
+/**
+ * the preload that defines the chrome.* namespaces the library lacks (sidePanel, debugger, tabGroups...): registered
+ * once before the library is created (its preload freezes the chrome object) and once after it, to fix library
+ * functions
+ */
+const EXTENSION_APIS_PRELOAD = path.join(__dirname, '../preload/extensionApis.js')
 
 interface BrowserActionInternals {
   activateClick(details: { eventType: string; extensionId: string; tabId: number; anchorRect: Anchor; alignment?: string }): void
@@ -121,12 +131,23 @@ export class Extensions {
   /** tabs swyr is letting go of itself (tabRemoved): not a chrome.tabs.remove request */
   private readonly releasing = new WeakSet<WebContents>()
 
-  constructor(private readonly host: ExtensionsHost) {}
+  readonly apis: ExtensionApis
+
+  constructor(private readonly host: ExtensionsHost) {
+    this.apis = new ExtensionApis(host.api)
+    setExtensionApis(this.apis)
+  }
 
   /** session hook: called once for every profile session */
   attach(ses: Session, profile: Profile): void {
     if (this.bySession.has(ses)) return
     const host = this.host
+    try {
+      ses.registerPreloadScript({ id: 'swyr-extension-apis-worker', type: 'service-worker', filePath: EXTENSION_APIS_PRELOAD })
+      ses.registerPreloadScript({ id: 'swyr-extension-apis-page', type: 'frame', filePath: EXTENSION_APIS_PRELOAD })
+    } catch (err) {
+      console.warn('[swyr] extension API preload failed', (err as Error).message)
+    }
     const ece = new ElectronChromeExtensions({
       session: ses,
       createTab: async (details) => host.createTab(details.url, details.active !== false),
@@ -139,14 +160,19 @@ export class Extensions {
       removeTab: (wc) => {
         if (!this.releasing.has(wc)) host.closeTab(wc)
       },
-      createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url)
+      createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url),
+      assignTabDetails: (details, tab) => this.apis.assignTabDetails(details as unknown as Record<string, unknown>, tab)
     })
+    this.apis.install(ece)
     ece.on('browser-action-popup-created', (popup: PopupLike) => this.popupCreated(popup))
     const ctx = (ece as unknown as { ctx: { router: Parameters<typeof installNativeMessaging>[0] } }).ctx
     installNativeMessaging(ctx.router)
     try {
       ses.registerPreloadScript({ id: 'swyr-extension-preload', type: 'service-worker', filePath: EXTENSION_PRELOAD })
       ses.registerPreloadScript({ id: 'swyr-extension-page-preload', type: 'frame', filePath: EXTENSION_PRELOAD })
+      // the second run of the API preload, after the library's (see src/preload/extensionApis.ts)
+      ses.registerPreloadScript({ id: 'swyr-extension-apis-worker-late', type: 'service-worker', filePath: EXTENSION_APIS_PRELOAD })
+      ses.registerPreloadScript({ id: 'swyr-extension-apis-page-late', type: 'frame', filePath: EXTENSION_APIS_PRELOAD })
     } catch (err) {
       console.warn('[swyr] extension preload failed', (err as Error).message)
     }
@@ -278,6 +304,29 @@ export class Extensions {
     return true
   }
 
+  /** forget the remembered debugger API answer of an extension; its debugging sessions end */
+  async revokeDebugger(ses: Session, profileId: string, id: string): Promise<boolean> {
+    await this.whenReady(ses)
+    const list = this.host.settings()
+    const s = list.find((x) => x.id === id && x.profileId === profileId)
+    if (!s) return false
+    const rest: ExtensionSetting = { ...s }
+    delete rest.debugger
+    this.host.saveSettings(list.map((x) => (x === s ? rest : x)))
+    this.apis.debugger.revoke(ses, id)
+    this.host.changed()
+    return true
+  }
+
+  /** the display name and toolbar icon of a loaded extension */
+  label(ses: Session, id: string): { name: string; iconDataUrl?: string } {
+    const ext = ses.extensions.getExtension(id)
+    if (!ext) return { name: id }
+    const manifest = (ext.manifest ?? {}) as Manifest
+    if (!this.iconCache.has(ext.id)) this.iconCache.set(ext.id, iconDataUrl(ext.path, manifest))
+    return { name: localize(ext, manifest, ext.name) ?? ext.id, iconDataUrl: this.iconCache.get(ext.id) }
+  }
+
   /** test support: writes values into an extension's chrome.storage.local through a hidden page of that extension */
   async setStorageLocal(ses: Session, id: string, values: Record<string, unknown>): Promise<boolean> {
     await this.whenReady(ses)
@@ -300,6 +349,11 @@ export class Extensions {
   openPopup(tab: WebContents, id: string, anchor: Anchor): boolean {
     const e = this.entry(tab.session)
     if (!e || !tab.session.extensions.getExtension(id)) return false
+    // an extension that set openPanelOnActionClick: its button opens and closes its side panel
+    if (this.apis.sidePanels.opensOnAction(tab.session, id)) {
+      const w = this.host.api.windowOfTab(tab)
+      return w ? this.apis.sidePanels.toggleForAction(w, tab, id) : false
+    }
     const api = (e.ece as unknown as { api: { browserAction: BrowserActionInternals } }).api.browserAction
     try {
       api.activateClick({ eventType: 'click', extensionId: id, tabId: tab.id, anchorRect: anchor, alignment: 'bottom left' })
@@ -307,6 +361,17 @@ export class Extensions {
     } catch (err) {
       console.warn('[swyr] extension popup failed', (err as Error).message)
       return false
+    }
+  }
+
+  /** the items extensions added with chrome.contextMenus for a right-click in a page (clicking one tells the extension) */
+  contextMenuItems(wc: WebContents, params: Electron.ContextMenuParams): Electron.MenuItemConstructorOptions[] {
+    const e = this.entry(wc.session)
+    if (!e) return []
+    try {
+      return e.ece.getContextMenuItems(wc, params) as unknown as Electron.MenuItemConstructorOptions[]
+    } catch {
+      return []
     }
   }
 
@@ -339,7 +404,8 @@ export class Extensions {
           actionTitle: action ? (titles.get(ext.id)?.title ?? localize(ext, manifest, action.default_title) ?? ext.name) : undefined,
           iconDataUrl: this.iconCache.get(ext.id),
           description: localize(ext, manifest, manifest.description),
-          source: setting?.source ?? 'unpacked'
+          source: setting?.source ?? 'unpacked',
+          ...(setting?.debugger ? { debugger: setting.debugger } : {})
         })
         seen.add(`${profileId}:${ext.id}`)
       }
