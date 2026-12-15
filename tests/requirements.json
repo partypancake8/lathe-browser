@@ -1903,7 +1903,7 @@
   "requirement": "The bundled Chromium carries Chrome's security fixes within about two weeks, and a check fails when it falls behind.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): Electron 45.2.3 with Chromium 156.0.8078.80; Electron 45.5.0 exists (castlabs mirror tag of 2026-12-03), so the bundled engine is three patch releases behind; nothing checks the age",
+  "evidence": "package.json pins Electron 45.7.0 (Chromium 156.0.8078.129, released 2026-12-09), the newest stable Electron on npm on 2026-12-15 (46 is still beta); npm test, behaviour and reliability pass on it with the same two behaviour failures main had on 45.2.3. A local job (swyr-engine-update in ~/bin, daily and at login) compares the pin with npm and gates and bumps a newer one, but nothing in the repo fails when the pin falls behind",
   "route": "a scheduled CI job that compares package.json's electron with the newest patch of its major on npm and fails past 14 days; bump, test and release"
  },
  {
@@ -1920,9 +1920,9 @@
   "area": "Security and privacy",
   "requirement": "A copy installed from a local build also gets engine updates, or says plainly that it never will.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "builds made with electron-builder --dir have no app-update.yml and stay quiet (BUGS.md 3), so a hand-built /Applications/swyr.app never updates",
-  "route": "install once from a released DMG (same certificate), or a rebuild step on every Electron bump, plus a visible \"updates off\" note in Settings"
+  "status": "partial",
+  "evidence": "builds made with electron-builder --dir have no app-update.yml and do not update themselves (BUGS.md 3, UPD-03 says so plainly); swyr-engine-update (~/bin, not in the repo) is the rebuild step: when npm has a newer stable Electron it pins it in a temporary worktree, runs npm ci, build, npm test, behaviour and reliability (failures main already has do not count), commits, fast-forwards main and reinstalls with swyr-install only while swyr is closed or the Mac has been idle 5 minutes; its decisions are covered by swyr-engine-update --selftest, but its launchd job is not loaded yet and no end-to-end run is recorded",
+  "route": "load the launchd job (com.swyr.engine-update) and record one automatic bump from an older pin through to the installed app"
  },
  {
   "id": "SEC-04",
