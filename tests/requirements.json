@@ -763,9 +763,10 @@
   "area": "Sign-in and identity",
   "requirement": "A site's passkey sign-in and passkey creation (WebAuthn with a platform authenticator) work with Touch ID or iCloud Keychain passkeys.",
   "priority": "P0",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() is false; src never calls app.configureWebAuthn; resources/entitlements.mac.plist has no keychain-access-groups or associated-domains entitlement",
-  "route": "app.configureWebAuthn (Electron 45, macOS): touchID mode needs a keychain-access-groups entitlement and keeps device-bound keys (no iCloud sync); platformPasskeys mode uses ASAuthorization and needs associated domains per site, so passkeys on any site need Apple's managed web-browser public-key-credential entitlement plus a provisioning profile and a Developer ID or App Store signature"
+  "status": "partial",
+  "evidence": "passkeys work through a password manager extension: tests/passkeys-e2e.mjs loads a test provider with the same takeover 1Password uses (an isolated content script plus a document_start main-world script, runtime messaging, a web-accessible confirmation frame) and a local site creates and signs in with a user-verified passkey, its signature checked; not proven: the real 1Password vault and its passkey sheet (needs the owner's vault), and the platform authenticators of macOS, which stay unavailable: isUserVerifyingPlatformAuthenticatorAvailable() is false (also with app.configureWebAuthn touchID set, since the app has no keychain-access-groups entitlement)",
+  "route": "Touch ID (app.configureWebAuthn touchID) needs keychain-access-groups, a restricted entitlement macOS only accepts with an embedded macOS provisioning profile for com.swyr.browser (none exists; an ad-hoc binary claiming it is killed at launch), and gives device-bound keys, not iCloud Keychain; iCloud Keychain passkeys on any site need Apple's com.apple.developer.web-browser.public-key-credential managed entitlement (Account Holder request, Apple review), which Electron 45 does not use: its platformPasskeys mode needs an associated domain per site",
+  "check": "tests/passkeys-e2e.mjs: PASSKEYS extension route ok"
  },
  {
   "id": "SIGN-02",
@@ -773,8 +774,9 @@
   "requirement": "A USB or NFC security key (FIDO2 or U2F) can be used for sign-in and two-step verification.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "not proven: no key on the test machine and no headless way to press one; WebAuthn is present (typeof PublicKeyCredential is function) and Chromium's FIDO HID path is separate from the WebHID chooser swyr refuses",
-  "route": "check by hand once with a key; if it fails, app.configureWebAuthn or the Chromium FIDO switches"
+  "evidence": "Chromium's own WebAuthn serves security keys: tests/passkeys-e2e.mjs creates and signs in with a virtual CTAP2 USB key (CDP, test only), signature checked; a passkey kept on the key (sign-in without a username) needed an account choice Electron cancels by default, so src/main/security/WebAuthn.ts uses a single passkey at once and offers several on a sheet; not proven: a real key touch (needs a key and a finger), and there is no \"touch your key\" cue on screen; keys that need their PIN fail, since Electron has no PIN entry (electron issue 24573)",
+  "route": "check once by hand with a real key; PIN entry needs Electron support (electron issue 24573)",
+  "check": "tests/passkeys-e2e.mjs: PASSKEYS security key ok"
  },
  {
   "id": "SIGN-03",
@@ -845,7 +847,7 @@
   "requirement": "A password manager extension (1Password, Bitwarden) installs, reaches its desktop app and fills logins on pages.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "native messaging to a desktop host is proven in the signed app by tests/packaged-platform.mjs; filling a real vault on a real site is not proven headless",
+  "evidence": "native messaging to a desktop host is proven in the signed app by tests/packaged-platform.mjs; the passkey takeover password managers use (main-world content script at document_start, isolated relay, runtime messaging, web-accessible frame in the site) is proven by tests/passkeys-e2e.mjs with a test extension; filling a real vault on a real site is not proven headless",
   "check": "tests/packaged-platform.mjs: PACKAGED PLATFORM native messaging ok"
  },
  {

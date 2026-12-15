@@ -1,0 +1,115 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Passkey RP</title>
+<h1>passkey relying party</h1>
+<script>
+  // A local relying party: registers a passkey, signs in with it, and checks both answers the way a site's server
+  // would (challenge, origin, rp id hash, user presence and verification flags, the assertion signature).
+  const enc = new TextEncoder()
+  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const sha256 = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b))
+  const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
+  let registered = null
+  /** every passkey this page registered, by credential id (the site's server-side store) */
+  const store = new Map()
+
+  /** DER ECDSA signature to the r||s form WebCrypto verifies */
+  function raw(sig) {
+    const out = new Uint8Array(64)
+    let o = 2
+    for (let k = 0; k < 2; k++) {
+      const len = sig[o + 1]
+      let v = sig.slice(o + 2, o + 2 + len)
+      while (v.length > 32 && v[0] === 0) v = v.slice(1)
+      out.set(v, k * 32 + (32 - v.length))
+      o += 2 + len
+    }
+    return out
+  }
+
+  async function checkClientData(buf, type, challenge) {
+    const c = JSON.parse(new TextDecoder().decode(buf))
+    return c.type === type && c.challenge === b64(challenge) && c.origin === location.origin
+  }
+
+  window.passkeyProbe = async () => {
+    const out = { secure: window.isSecureContext, webauthn: typeof PublicKeyCredential }
+    try {
+      out.uvpa = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+    } catch (e) {
+      out.uvpa = 'error ' + e.name
+    }
+    try {
+      out.conditional = typeof PublicKeyCredential.isConditionalMediationAvailable === 'function' ? await PublicKeyCredential.isConditionalMediationAvailable() : 'absent'
+    } catch (e) {
+      out.conditional = 'error ' + e.name
+    }
+    try {
+      out.capabilities = typeof PublicKeyCredential.getClientCapabilities === 'function' ? await PublicKeyCredential.getClientCapabilities() : 'absent'
+    } catch (e) {
+      out.capabilities = 'error ' + e.name
+    }
+    return out
+  }
+
+  window.passkeyRegister = async ({ attachment = 'platform', name = 'alex@example.test', timeoutMs = 4000 } = {}) => {
+    const challenge = crypto.getRandomValues(new Uint8Array(32))
+    const t0 = performance.now()
+    try {
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          rp: { id: location.hostname, name: 'Passkey RP' },
+          user: { id: enc.encode(name), name, displayName: name },
+          challenge,
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          authenticatorSelection: { authenticatorAttachment: attachment, residentKey: 'required', userVerification: 'required' },
+          timeout: timeoutMs,
+          attestation: 'none'
+        },
+        signal: AbortSignal.timeout(timeoutMs + 2000)
+      })
+      const authData = new Uint8Array(cred.response.getAuthenticatorData())
+      const flags = authData[32]
+      const okClient = await checkClientData(cred.response.clientDataJSON, 'webauthn.create', challenge)
+      const okRp = eq(authData.slice(0, 32), await sha256(enc.encode(location.hostname)))
+      registered = { id: cred.id, rawId: new Uint8Array(cred.rawId), spki: cred.response.getPublicKey() }
+      store.set(cred.id, registered)
+      return { ok: okClient && okRp && (flags & 1) === 1 && (flags & 4) === 4, type: cred.type, isPkc: cred instanceof PublicKeyCredential, okClient, okRp, up: Boolean(flags & 1), uv: Boolean(flags & 4), id: cred.id, alg: cred.response.getPublicKeyAlgorithm(), ms: Math.round(performance.now() - t0) }
+    } catch (e) {
+      return { ok: false, error: e.name, message: String(e.message).slice(0, 200), ms: Math.round(performance.now() - t0) }
+    }
+  }
+
+  window.passkeySignIn = async ({ discoverable = true, timeoutMs = 4000, mediation } = {}) => {
+    const challenge = crypto.getRandomValues(new Uint8Array(32))
+    const t0 = performance.now()
+    try {
+      const cred = await navigator.credentials.get({
+        publicKey: {
+          rpId: location.hostname,
+          challenge,
+          userVerification: 'required',
+          timeout: timeoutMs,
+          allowCredentials: discoverable || !registered ? [] : [{ type: 'public-key', id: registered.rawId }]
+        },
+        mediation,
+        signal: AbortSignal.timeout(timeoutMs + 2000)
+      })
+      const authData = new Uint8Array(cred.response.authenticatorData)
+      const flags = authData[32]
+      const okClient = await checkClientData(cred.response.clientDataJSON, 'webauthn.get', challenge)
+      const okRp = eq(authData.slice(0, 32), await sha256(enc.encode(location.hostname)))
+      let okSig = false
+      const known = store.get(cred.id)
+      if (known) {
+        const key = await crypto.subtle.importKey('spki', known.spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+        const signed = new Uint8Array([...authData, ...(await sha256(cred.response.clientDataJSON))])
+        okSig = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(new Uint8Array(cred.response.signature)), signed)
+      }
+      const user = cred.response.userHandle ? new TextDecoder().decode(cred.response.userHandle) : null
+      return { ok: okClient && okRp && okSig && (flags & 1) === 1 && (flags & 4) === 4, okClient, okRp, okSig, up: Boolean(flags & 1), uv: Boolean(flags & 4), id: cred.id, user, ms: Math.round(performance.now() - t0) }
+    } catch (e) {
+      return { ok: false, error: e.name, message: String(e.message).slice(0, 200), ms: Math.round(performance.now() - t0) }
+    }
+  }
+</script>

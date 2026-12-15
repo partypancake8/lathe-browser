@@ -10,6 +10,7 @@ import { activePartition, platformRuntime, testAppLinks } from '../commands/plat
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
+import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 
 export interface SwyrTestHook {
@@ -52,6 +53,11 @@ export interface SwyrTestHook {
   leaveAnswers?(answers: Array<'leave' | 'stay'>): void
   /** every objection of a page to an unload so far: whether the person was asked, and whether it was let through */
   leaveLog?(): Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
+  // passkey account choice
+  /** answers for the next "Choose a passkey" sheets, in order (an account index, or null for Cancel); none left: Cancel */
+  webauthnAnswers?(answers: Array<number | null>): void
+  /** every account choice so far: how it was decided and whether an account was used */
+  webauthnLog?(): WebAuthnAccountChoice[]
   // trackpad swipe
   /** hand swipe messages to the main-process handler as the page at urlPrefix (gestures/SwipeNav.ts); what each did */
   swipeFeed?(urlPrefix: string, messages: unknown[]): string[]
@@ -220,6 +226,10 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay'))
   }
   hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
+  hook.webauthnAnswers = (answers) => {
+    webauthnTest.answers.splice(0, webauthnTest.answers.length, ...answers.filter((a) => a === null || (typeof a === 'number' && Number.isInteger(a))))
+  }
+  hook.webauthnLog = () => webauthnTest.log.map((x) => ({ ...x }))
   hook.swipeFeed = (urlPrefix, messages) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(urlPrefix))
     return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']
