@@ -35,6 +35,7 @@ import { updateRuntime } from '../updates/Updater' // round 7
 import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, startNetwork } from '../network/Network'
+import { attachWebAuthn } from '../security/WebAuthn'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -270,6 +271,7 @@ export function initPlatform(core: Core): void {
     adblock.attach(ses)
     downloads.attach(ses, { profileId: profile.id, incognito: Boolean(profile.incognito) })
     extensions.attach(ses, profile)
+    attachWebAuthn(ses)
   })
   void adblock.loadFullLists()
   core.store.onChange(() => notifyPlatform())
