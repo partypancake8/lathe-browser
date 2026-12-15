@@ -1,7 +1,7 @@
 // Pure-function checks (Node strips TypeScript types natively).
 import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
-import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor } from '../src/main/extensions/api/patterns.ts'
+import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
@@ -331,18 +331,69 @@ test('extension match patterns: Chrome semantics', () => {
   assert.ok(!globMatch('Re*ch', 'Researcher'))
 })
 
-test('debugger API policy: web tabs only, dangerous commands refused', () => {
+test('debugger API policy: web tabs only, an allow-list of per-tab commands', () => {
   const id = 'a'.repeat(32)
   for (const u of ['https://example.com/', 'http://127.0.0.1:3000/', 'about:blank', 'data:text/html,x']) assert.ok(mayDebugUrl(u, id), u)
   for (const u of ['swyr://settings/', 'chrome://gpu', 'devtools://devtools/x', 'file:///etc/hosts', `chrome-extension://${'b'.repeat(32)}/p.html`, 'view-source:https://example.com/'])
     assert.ok(!mayDebugUrl(u, id), u)
-  for (const m of ['Runtime.evaluate', 'Page.captureScreenshot', 'Input.dispatchMouseEvent', 'Input.insertText', 'Emulation.setFocusEmulationEnabled', 'Network.enable'])
-    assert.equal(debuggerCommandRefusal(m, {}, id), null, m)
-  for (const m of ['Browser.close', 'Target.createTarget', 'Target.attachToTarget', 'Storage.getCookies', 'Network.getAllCookies', 'DOM.setFileInputFiles', 'Page.setDownloadBehavior', 'SystemInfo.getInfo', 'nonsense'])
-    assert.ok(debuggerCommandRefusal(m, {}, id), m)
+  // what a full-featured side panel extension sends, plus ordinary per-tab commands
+  const allowed = [
+    'Page.captureScreenshot', 'Page.enable', 'Page.stopScreencast', 'Page.startScreencast', 'Page.getFrameTree', 'Page.handleJavaScriptDialog', 'Page.bringToFront',
+    'Page.getNavigationHistory', 'Network.setBypassServiceWorker', 'Network.enable', 'Network.disable', 'Runtime.enable', 'Runtime.evaluate',
+    'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Input.cancelDragging', 'Emulation.setFocusEmulationEnabled',
+    'DOM.getDocument', 'DOMSnapshot.captureSnapshot', 'CSS.enable', 'Accessibility.getFullAXTree', 'Log.enable', 'Console.enable', 'Overlay.highlightNode',
+    'Performance.getMetrics', 'Fetch.enable', 'Network.getResponseBody', 'Target.setAutoAttach', 'Target.getTargetInfo'
+  ]
+  for (const m of allowed) assert.equal(debuggerCommandRefusal(m, {}, id), null, m)
+  assert.equal(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'dragEnter', x: 1, y: 1, data: { items: [{ mimeType: 'text/plain', data: 'x' }], dragOperationsMask: 1 } }, id), null)
+  assert.equal(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], files: [], dragOperationsMask: 1 } }, id), null)
+  const refused = [
+    // cookies through the debugger, in every form
+    'Network.getCookies', 'Network.getAllCookies', 'Network.setCookie', 'Network.setCookies', 'Network.deleteCookies', 'Network.clearBrowserCookies',
+    'Network.clearBrowserCache', 'Network.loadNetworkResource', 'Network.setCookieControls', 'Network.takeResponseBodyForInterceptionAsStream',
+    // Storage: other origins' data
+    'Storage.getCookies', 'Storage.setCookies', 'Storage.clearCookies', 'Storage.clearDataForOrigin', 'Storage.clearDataForStorageKey', 'Storage.getUsageAndQuota',
+    'Storage.overrideQuotaForOrigin', 'Storage.trackCacheStorageForOrigin', 'Storage.trackIndexedDBForOrigin', 'Storage.untrackCacheStorageForOrigin',
+    'Storage.untrackIndexedDBForOrigin', 'Storage.getTrustTokens', 'Storage.clearTrustTokens', 'Storage.getInterestGroupDetails', 'Storage.setInterestGroupTracking',
+    'Storage.getSharedStorageMetadata', 'Storage.getSharedStorageEntries', 'Storage.setSharedStorageEntry', 'Storage.deleteSharedStorageEntry',
+    'Storage.clearSharedStorageEntries', 'Storage.resetSharedStorageBudget', 'Storage.setSharedStorageTracking', 'Storage.setStorageBucketTracking',
+    'Storage.deleteStorageBucket', 'Storage.runBounceTrackingMitigations', 'Storage.getStorageKeyForFrame', 'Storage.getRelatedWebsiteSets',
+    // the browser
+    'Browser.close', 'Browser.crash', 'Browser.crashGpuProcess', 'Browser.getVersion', 'Browser.getBrowserCommandLine', 'Browser.getHistograms', 'Browser.getHistogram',
+    'Browser.getWindowBounds', 'Browser.getWindowForTarget', 'Browser.setWindowBounds', 'Browser.setDockTile', 'Browser.executeBrowserCommand',
+    'Browser.grantPermissions', 'Browser.resetPermissions', 'Browser.setPermission', 'Browser.setDownloadBehavior', 'Browser.cancelDownload',
+    // other targets
+    'Target.activateTarget', 'Target.attachToBrowserTarget', 'Target.attachToTarget', 'Target.autoAttachRelated', 'Target.closeTarget', 'Target.createBrowserContext',
+    'Target.createTarget', 'Target.detachFromTarget', 'Target.disposeBrowserContext', 'Target.exposeDevToolsProtocol', 'Target.getBrowserContexts', 'Target.getTargets',
+    'Target.sendMessageToTarget', 'Target.setDiscoverTargets', 'Target.setRemoteLocations',
+    // streams and files
+    'IO.read', 'IO.close', 'IO.resolveBlob', 'DOM.setFileInputFiles', 'DOM.getFileInfo', 'Fetch.takeResponseBodyAsStream', 'Page.setDownloadBehavior', 'Page.close', 'Page.crash',
+    // domains not on the list
+    'SystemInfo.getInfo', 'Tracing.start', 'Tethering.bind', 'ServiceWorker.enable', 'Debugger.enable', 'HeapProfiler.takeHeapSnapshot', 'Security.setIgnoreCertificateErrors',
+    'IndexedDB.requestData', 'CacheStorage.requestEntries', 'DOMStorage.getDOMStorageItems', 'WebAuthn.enable', 'Extensions.loadUnpacked', 'Memory.getDOMCounters', 'nonsense'
+  ]
+  for (const m of refused) assert.ok(debuggerCommandRefusal(m, {}, id), m)
+  assert.match(debuggerCommandRefusal('Network.getAllCookies', {}, id), /not allowed/)
+  assert.ok(debuggerCommandRefusal('Target.getTargetInfo', { targetId: 'other' }, id), 'another target\'s info')
+  assert.ok(debuggerCommandRefusal('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false }, id), 'non-flat sessions')
+  assert.match(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], files: ['/etc/hosts'], dragOperationsMask: 1 } }, id), /files/)
+  assert.ok(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], files: '/etc/hosts', dragOperationsMask: 1 } }, id))
+  assert.ok(debuggerCommandRefusal('Page.printToPDF', { transferMode: 'ReturnAsStream' }, id))
   assert.ok(debuggerCommandRefusal('Page.navigate', { url: 'swyr://settings' }, id))
   assert.ok(debuggerCommandRefusal('Page.navigate', { url: 'file:///etc/hosts' }, id))
   assert.equal(debuggerCommandRefusal('Page.navigate', { url: 'https://example.com/' }, id), null)
+  assert.ok(!DEBUGGER_ALLOW_LIST.network.some((m) => /cookie/i.test(m)), 'no cookie method on the list')
+})
+
+test('extension downloads drop forbidden and credential headers', () => {
+  const h = (pairs) => pairs.map(([name, value]) => ({ name, value }))
+  assert.deepEqual(
+    safeDownloadHeaders(h([['Cookie', 'a=1'], ['Authorization', 'Bearer x'], ['Host', 'evil'], ['Origin', 'https://x'], ['Referer', 'https://x'], ['Proxy-Authorization', 'x'], ['Sec-Fetch-Site', 'none'], ['X-Ok', '1'], ['Accept', 'text/plain']])),
+    { 'X-Ok': '1', Accept: 'text/plain' }
+  )
+  assert.equal(safeDownloadHeaders(h([['cookie', 'a']])), undefined)
+  assert.equal(safeDownloadHeaders(h([['X-Bad', 'a\r\nCookie: b']])), undefined)
+  assert.equal(safeDownloadHeaders(undefined), undefined)
 })
 
 test('side panel paths stay inside the extension; group colours', () => {

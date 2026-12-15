@@ -71,49 +71,76 @@ export function mayDebugUrl(url: string, extensionId: string): boolean {
   return scheme === 'http' || scheme === 'https' || scheme === 'data' || scheme === 'blob' || scheme === 'about'
 }
 
-/** debugger commands an extension may never send: they reach past the tab (other targets, the browser, local files) */
-const BLOCKED_COMMANDS = new Set([
-  'Browser.close',
-  'Browser.crash',
-  'Browser.crashGpuProcess',
-  'Browser.setDownloadBehavior',
-  'Browser.grantPermissions',
-  'Browser.resetPermissions',
-  'Browser.setPermission',
-  'Browser.executeBrowserCommand',
-  'Browser.getBrowserCommandLine',
-  'Browser.setWindowBounds',
-  'Browser.getWindowForTarget',
+/**
+ * The debugger API's command allow-list. An extension's debugger session reaches one tab, so only commands that act on
+ * that tab pass: the per-tab domains below, Network without any cookie or browser-wide method, and the one Target
+ * method that reaches the tab's own frames and workers (auto-attach). Everything else (Browser, Storage, IO, Target
+ * discovery and creation, SystemInfo, ...) is refused, as is anything that reads or writes local files.
+ */
+const ALLOWED_DOMAINS = new Set(['Page', 'Runtime', 'DOM', 'DOMSnapshot', 'CSS', 'Accessibility', 'Input', 'Emulation', 'Log', 'Console', 'Overlay', 'Performance', 'Fetch'])
+/** methods of the allowed domains that still reach past the tab or into local files */
+const REFUSED_IN_ALLOWED = new Set([
   'Page.setDownloadBehavior',
-  'Page.crash',
   'Page.close',
+  'Page.crash',
+  'Page.setSPCTransactionMode',
+  'Page.setRPHRegistrationMode',
   'DOM.setFileInputFiles',
-  'Network.getAllCookies',
-  'Storage.getCookies',
-  'Storage.setCookies',
-  'Storage.clearCookies',
-  'Target.attachToBrowserTarget',
-  'Target.createTarget',
-  'Target.closeTarget',
-  'Target.createBrowserContext',
-  'Target.disposeBrowserContext',
-  'Target.exposeDevToolsProtocol',
-  'Target.getTargets',
-  'Target.setDiscoverTargets',
-  'Target.setRemoteLocations',
-  'Target.attachToTarget',
-  'Target.activateTarget'
+  'DOM.getFileInfo',
+  'Fetch.takeResponseBodyAsStream'
 ])
-const BLOCKED_DOMAINS = new Set(['SystemInfo', 'Tethering', 'Tracing', 'Cast', 'DeviceAccess', 'Extensions', 'PWA', 'BluetoothEmulation'])
+/** Network: an explicit list, so no cookie method (getCookies, setCookie, ...) and nothing browser-wide gets through */
+const NETWORK_ALLOWED = new Set([
+  'Network.enable',
+  'Network.disable',
+  'Network.setBypassServiceWorker',
+  'Network.setCacheDisabled',
+  'Network.setExtraHTTPHeaders',
+  'Network.setUserAgentOverride',
+  'Network.emulateNetworkConditions',
+  'Network.overrideNetworkState',
+  'Network.setBlockedURLs',
+  'Network.getResponseBody',
+  'Network.getRequestPostData',
+  'Network.searchInResponseBody',
+  'Network.replayXHR',
+  'Network.setAttachDebugStack',
+  'Network.getSecurityIsolationStatus',
+  'Network.enableReportingApi',
+  'Network.setAcceptedEncodings',
+  'Network.clearAcceptedEncodingsOverride'
+])
+/** Target: auto-attach reaches only the attached tab's own child frames and workers */
+const TARGET_ALLOWED = new Set(['Target.setAutoAttach', 'Target.getTargetInfo'])
+
+/** the allow-list, for the record and the tests: allowed domains, Network methods and Target methods */
+export const DEBUGGER_ALLOW_LIST = { domains: [...ALLOWED_DOMAINS], network: [...NETWORK_ALLOWED], target: [...TARGET_ALLOWED], refusedInDomains: [...REFUSED_IN_ALLOWED] }
 
 /** null when the command may be sent, else the error the extension gets */
 export function debuggerCommandRefusal(method: unknown, params: unknown, extensionId: string): string | null {
   if (typeof method !== 'string' || !/^[A-Za-z]+\.[A-Za-z]+$/.test(method)) return 'Invalid method.'
+  const p = params && typeof params === 'object' ? (params as Record<string, unknown>) : {}
+  const refused = `'${method}' is not allowed for extensions in swyr.`
   const domain = method.split('.')[0]
-  if (BLOCKED_COMMANDS.has(method) || BLOCKED_DOMAINS.has(domain)) return `'${method}' is not allowed.`
-  if (method === 'Page.navigate' || method === 'Page.navigateToHistoryEntry') {
-    const url = params && typeof params === 'object' ? (params as { url?: unknown }).url : undefined
-    if (method === 'Page.navigate' && (typeof url !== 'string' || !mayDebugUrl(url, extensionId))) return 'Navigating to that URL is not allowed.'
+  if (domain === 'Network') return NETWORK_ALLOWED.has(method) ? null : refused
+  if (domain === 'Target') {
+    if (!TARGET_ALLOWED.has(method)) return refused
+    // only the tab's own subtargets: flat sessions, and no other target's info
+    if (method === 'Target.setAutoAttach' && p.flatten === false) return 'Target.setAutoAttach needs flatten: true.'
+    if (method === 'Target.getTargetInfo' && p.targetId !== undefined) return refused
+    return null
+  }
+  if (!ALLOWED_DOMAINS.has(domain) || REFUSED_IN_ALLOWED.has(method)) return refused
+  if (method === 'Page.navigate') {
+    const url = p.url
+    if (typeof url !== 'string' || !mayDebugUrl(url, extensionId)) return 'Navigating to that URL is not allowed.'
+  }
+  // results handed back as a stream need IO, which is refused
+  if (method === 'Page.printToPDF' && p.transferMode === 'ReturnAsStream') return 'Streams are not allowed for extensions in swyr.'
+  // a drag that carries local files would hand them to the page
+  if (method === 'Input.dispatchDragEvent') {
+    const data = p.data && typeof p.data === 'object' ? (p.data as Record<string, unknown>) : null
+    if (data && data.files !== undefined && !(Array.isArray(data.files) && data.files.length === 0)) return 'Dragging files is not allowed for extensions in swyr.'
   }
   return null
 }
@@ -139,3 +166,26 @@ export function sidePanelUrl(extensionId: string, path: unknown): string | null 
 export const GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'] as const
 export type GroupColor = (typeof GROUP_COLORS)[number]
 export const isGroupColor = (c: unknown): c is GroupColor => typeof c === 'string' && (GROUP_COLORS as readonly string[]).includes(c)
+
+/** request headers an extension's download may not set: the fetch spec's forbidden headers, plus credentials */
+const FORBIDDEN_HEADERS = new Set([
+  'accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'authorization', 'connection',
+  'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',
+  'transfer-encoding', 'upgrade', 'via'
+])
+
+/** downloads.download headers without forbidden or credential headers (Cookie, Authorization, Host, Origin, Referer...) */
+export function safeDownloadHeaders(headers: unknown): Record<string, string> | undefined {
+  if (!Array.isArray(headers)) return undefined
+  const out: Record<string, string> = {}
+  for (const h of headers) {
+    if (!h || typeof h !== 'object') continue
+    const name = String((h as { name?: unknown }).name ?? '').trim()
+    const value = String((h as { value?: unknown }).value ?? '')
+    const lower = name.toLowerCase()
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || /[\r\n]/.test(value)) continue
+    if (FORBIDDEN_HEADERS.has(lower) || lower.startsWith('proxy-') || lower.startsWith('sec-')) continue
+    out[name] = value
+  }
+  return Object.keys(out).length ? out : undefined
+}

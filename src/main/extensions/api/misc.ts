@@ -6,9 +6,10 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { securePrefs } from '../../security/Hardening'
-import { apiError, apiHandler, hasPermission, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
+import type { ActiveTabGrants } from './activeTab'
+import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
-import { matchesPattern, mayDebugUrl, titleMatches } from './patterns'
+import { matchesPattern, mayDebugUrl, safeDownloadHeaders, titleMatches } from './patterns'
 
 const WINDOW_ID_CURRENT = -2
 
@@ -43,7 +44,8 @@ export class MiscApis {
     private readonly host: ExtensionApiHost,
     private readonly tabsOf: (ses: Session) => TabsInternals | undefined,
     private readonly groupIdOf: (ses: Session, tabId: number) => number,
-    private readonly menusOf: (ses: Session) => Map<string, Map<string | number, Record<string, unknown>>> | undefined
+    private readonly menusOf: (ses: Session) => Map<string, Map<string | number, Record<string, unknown>>> | undefined,
+    private readonly activeTab: ActiveTabGrants
   ) {}
 
   install(ctx: LibraryContext): void {
@@ -154,7 +156,8 @@ export class MiscApis {
     if (!wc || wc.session !== ctx.session) throw new Error('No active tab in that window.')
     const url = wc.getURL()
     const hosts = hostPermissions(e.extension)
-    const allowed = hasPermission(e.extension, 'activeTab') || hosts.some((p) => matchesPattern(p, url))
+    // a host permission for the page, or activeTab granted by a gesture on this extension for this tab
+    const allowed = hosts.some((p) => matchesPattern(p, url)) || this.activeTab.has(wc, e.extension.id)
     if (!allowed || !mayDebugUrl(url, e.extension.id)) throw new Error(`Cannot access contents of url "${url}". Extension manifest must request permission to access this host.`)
     const img = await wc.capturePage(undefined, { stayHidden: true })
     if (options.format === 'png') return img.toDataURL()
@@ -333,9 +336,8 @@ export class MiscApis {
         reject(new Error('The download did not start.'))
       }, 15000)
       waiting.push(entry)
-      const headers = Array.isArray(opts.headers)
-        ? Object.fromEntries((opts.headers as unknown[]).filter(isRecord).map((h) => [String(h.name), String(h.value)]))
-        : undefined
+      // forbidden and credential headers (Cookie, Authorization, Host, Origin, Referer...) are dropped
+      const headers = safeDownloadHeaders(opts.headers)
       ses.downloadURL(url, headers ? { headers } : undefined)
     })
   }

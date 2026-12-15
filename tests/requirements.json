@@ -1846,7 +1846,7 @@
   "requirement": "Items an extension adds with chrome.contextMenus appear in the page's right-click menu.",
   "priority": "P1",
   "status": "done",
-  "evidence": "extension items (chrome.contextMenus, with update) are added to the page menu and a click reaches contextMenus.onClicked",
+  "evidence": "extension items (chrome.contextMenus, with update) go in a submenu named after the extension in the page menu; a click grants activeTab and reaches contextMenus.onClicked",
   "check": "tests/ext-apis-e2e.mjs: contextMenus.onClicked"
  },
  {
@@ -1916,7 +1916,7 @@
   "requirement": "Extensions with the debugger permission can debug web tabs (chrome.debugger) after asking once, with an indicator and a stop button while attached.",
   "priority": "P1",
   "status": "done",
-  "evidence": "attach asks through the permission prompt, Page/Runtime/Input commands and a screenshot work, Browser.* and swyr:// pages are refused, closing the tab or the stop button detaches, the answer can be revoked in Extensions",
+  "evidence": "attach asks through the permission prompt and getTargets is empty until then; commands pass an allow-list of per-tab domains (no cookie, Storage, Browser, IO or other-target method, no file drags); a screenshot and Input work; closing the tab or the stop button detaches; the answer can be revoked in Extensions",
   "check": "tests/ext-apis-e2e.mjs: 3 debugger API"
  },
  {
@@ -1934,7 +1934,7 @@
   "requirement": "Standard MV3 APIs work from service workers: scripting in both worlds, offscreen documents, alarms, storage, notifications, captureVisibleTab, externally_connectable.",
   "priority": "P1",
   "status": "done",
-  "evidence": "each family is exercised by the API test extension (tests/fixtures/ext-apis); storage.sync is kept locally and storage.managed is empty",
+  "evidence": "each family is exercised by the API test extension (tests/fixtures/ext-apis); storage.sync is kept locally and storage.managed is empty; captureVisibleTab needs a host permission or an activeTab grant from a gesture (tests/fixtures/ext-activetab)",
   "check": "tests/ext-apis-e2e.mjs: EXT APIS E2E OK"
  },
  {

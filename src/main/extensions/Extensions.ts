@@ -349,6 +349,8 @@ export class Extensions {
   openPopup(tab: WebContents, id: string, anchor: Anchor): boolean {
     const e = this.entry(tab.session)
     if (!e || !tab.session.extensions.getExtension(id)) return false
+    // a click on the extension's button grants it activeTab on this tab
+    this.apis.activeTab.grant(tab, id)
     // an extension that set openPanelOnActionClick: its button opens and closes its side panel
     if (this.apis.sidePanels.opensOnAction(tab.session, id)) {
       const w = this.host.api.windowOfTab(tab)
@@ -364,15 +366,10 @@ export class Extensions {
     }
   }
 
-  /** the items extensions added with chrome.contextMenus for a right-click in a page (clicking one tells the extension) */
+  /** the items extensions added with chrome.contextMenus for a right-click in a page, one submenu per extension */
   contextMenuItems(wc: WebContents, params: Electron.ContextMenuParams): Electron.MenuItemConstructorOptions[] {
-    const e = this.entry(wc.session)
-    if (!e) return []
-    try {
-      return e.ece.getContextMenuItems(wc, params) as unknown as Electron.MenuItemConstructorOptions[]
-    } catch {
-      return []
-    }
+    if (!this.entry(wc.session)) return []
+    return this.apis.contextMenuItems(wc, params)
   }
 
   /** runtime list: loaded extensions of every live profile session plus the disabled ones from settings */

@@ -15,6 +15,8 @@
 //      action, declarativeNetRequest, webNavigation
 //   9. identity.launchWebAuthFlow without interaction: the redirect to the extension's chromiumapp.org URL comes back
 //  10. externally_connectable: a matching web page messages the extension
+//  11. activeTab (tests/fixtures/ext-activetab, no host permissions): captureVisibleTab is refused until the toolbar
+//      button or the extension's menu item grants it for that tab; another origin or closing the tab ends it
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -176,6 +178,7 @@ try {
   await t.waitFor((x) => !win(x).sidePanel, 'closed by the API')
 
   step('3 debugger API')
+  assert.equal(ok(await run('targets'), 'getTargets before allowing').count, 0, 'no targets before the person allows debugging')
   const attachP = run('attach', { tabId })
   s = await t.waitFor((x) => win(x).overlay?.kind === 'permission', 'debugger prompt')
   assert.equal(win(s).overlay.permission, 'debugger')
@@ -183,6 +186,7 @@ try {
   assert.equal(win(s).overlay.host, 'swyr api test')
   assert.equal(await t.dispatch('permission.respond', { allow: true, promptId: win(s).overlay.promptId }), true)
   assert.deepEqual(ok(await attachP, 'attach'), { attached: true })
+  assert.equal(ok(await run('targets'), 'getTargets after Allow').count >= 1, true)
   s = await t.waitFor((x) => win(x).tabs[itemId]?.debuggedBy?.length, 'indicator')
   assert.deepEqual(win(s).tabs[itemId].debuggedBy, ['swyr api test'])
   const cdp = ok(await run('cdp', { tabId }), 'cdp')
@@ -191,7 +195,8 @@ try {
   assert.ok(cdp.screenshotPng && cdp.screenshotBytes > 1000, 'CDP screenshot: ' + cdp.screenshotBytes)
   assert.equal(cdp.frameUrl, url)
   assert.ok(cdp.events > 0, 'debugger.onEvent fired')
-  assert.match(cdp.refused, /not allowed|refused|cannot/i)
+  for (const [m, err] of Object.entries(cdp.refused)) assert.match(err, /not allowed/, `${m} refused: ${err}`)
+  assert.equal(Object.keys(cdp.refused).length, 9)
   const d1 = ok(await run('detach', { tabId }), 'detach')
   assert.match(d1.again, /not attached/)
   await t.waitFor((x) => !win(x).tabs[itemId]?.debuggedBy, 'indicator gone')
@@ -232,6 +237,7 @@ try {
   s = await t.waitFor((x) => win(x).overlay?.kind === 'permission', 'prompt after revoke')
   await t.dispatch('permission.respond', { allow: false, promptId: win(s).overlay.promptId })
   assert.match((await again).error ?? '', /not allowed/)
+  assert.equal(ok(await run('targets'), 'getTargets after Block').count, 0, 'no targets after Block')
 
   step('4 tab groups')
   const g = ok(await run('groups', { tabId }), 'groups')
@@ -292,8 +298,10 @@ try {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
     wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: '', srcURL: '', pageURL: u, frameURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {} })
   }, url)
-  assert.ok((await t.dispatch('contextMenu.last')).includes('Renamed'), 'extension item in the page menu')
-  assert.equal(await t.dispatch('contextMenu.click', { label: 'Renamed' }), true)
+  // in its own section under the extension's name, never among swyr's items
+  const menu = await t.dispatch('contextMenu.last')
+  assert.ok(menu.includes('swyr api test') && !menu.includes('Renamed'), 'extension section in the page menu: ' + JSON.stringify(menu))
+  assert.equal(await t.dispatch('contextMenu.click', { label: 'swyr api test > Renamed' }), true)
   let clicks = []
   for (let i = 0; i < 40 && !clicks.includes('m1'); i++) {
     clicks = (await run('menuClicks')).clicks
@@ -316,9 +324,66 @@ try {
     `new Promise((r) => { try { if (!globalThis.chrome?.runtime?.sendMessage) return r({ missing: typeof globalThis.chrome + ':' + typeof globalThis.chrome?.runtime }); chrome.runtime.sendMessage(${JSON.stringify(ext.id)}, { hi: 1 }, (x) => r(x ?? { err: chrome.runtime.lastError?.message })) } catch (e) { r({ threw: String(e) }) } })`
   )
   assert.deepEqual(extReply, { external: true, got: { hi: 1 }, origin: new URL(url).origin })
+  step('11 activeTab: granted by a gesture on the extension, for one tab, until it leaves the origin or closes')
+  const ext2 = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/ext-activetab') })
+  assert.match(ext2?.id ?? '', /^[a-p]{32}$/)
+  await t.app.evaluate(
+    async ({ session, BrowserWindow }, [part, id]) => {
+      const win = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
+      await win.loadURL(`chrome-extension://${id}/driver.html`)
+      globalThis.__extDriver2 = win
+    },
+    [partition, ext2.id]
+  )
+  const capture = () => t.app.evaluate(() => globalThis.__extDriver2.webContents.executeJavaScript(`chrome.runtime.sendMessage({ type: 'capture' })`, true))
+  const go = async (to) => {
+    await t.app.evaluate(({ webContents }, [u]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && /^http:\/\/(127\.0\.0\.1|localhost):/.test(w.getURL()) && w.getURL().includes('/page'))
+      return wc.loadURL(u)
+    }, [to])
+    await sleep(300)
+  }
+  const refusedCapture = /Cannot access contents/
+  await t.dispatch('tab.activate', { id: itemId })
+  await sleep(300)
+  assert.match((await capture()).error ?? '', refusedCapture, 'no capture before a gesture')
+  // the toolbar button
+  assert.equal(await t.dispatch('extensions.openPopup', { id: ext2.id }), true)
+  assert.deepEqual(await capture(), { ok: true }, 'capture after the toolbar button')
+  // same origin keeps it; another origin ends it, and coming back does not restore it
+  await go(at('/page?same'))
+  assert.deepEqual(await capture(), { ok: true }, 'same-origin navigation keeps the grant')
+  const other = at('/page?other').replace('127.0.0.1', 'localhost')
+  await go(other)
+  assert.match((await capture()).error ?? '', refusedCapture, 'another origin ends the grant')
+  await go(url)
+  assert.match((await capture()).error ?? '', refusedCapture, 'coming back does not restore it')
+  // its item in the page menu
+  await t.app.evaluate(({ webContents }, u) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+    wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: '', srcURL: '', pageURL: u, frameURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {} })
+  }, url)
+  const menu2 = await t.dispatch('contextMenu.last')
+  assert.equal(await t.dispatch('contextMenu.click', { label: 'swyr activeTab test > Grab' }), true, 'menu: ' + JSON.stringify(menu2))
+  assert.deepEqual(await capture(), { ok: true }, 'capture after its menu item')
+  // the grant belongs to that tab: a new tab on the same page has none, and closing the tab ends it
+  const item3 = await openPage(at('/page?third'))
+  assert.match((await capture()).error ?? '', refusedCapture, 'another tab has no grant')
+  assert.equal(await t.dispatch('extensions.openPopup', { id: ext2.id }), true)
+  assert.deepEqual(await capture(), { ok: true })
+  await t.dispatch('tab.close', { id: item3 })
+  await sleep(300)
+  await openPage(at('/page?third'))
+  assert.match((await capture()).error ?? '', refusedCapture, 'closing the tab ended the grant')
+  // the full-permission fixture still captures through its host permission
+  assert.equal(ok(await run('misc', { tabId: (await run('basics')).tab.id }), 'host permission capture').shotPng, true)
+
   console.log('EXT APIS E2E OK')
 } finally {
-  await t.app.evaluate(() => globalThis.__extDriver?.destroy()).catch(() => undefined)
+  await t.app.evaluate(() => {
+    globalThis.__extDriver?.destroy()
+    globalThis.__extDriver2?.destroy()
+  }).catch(() => undefined)
   await t.close()
   server.close()
 }

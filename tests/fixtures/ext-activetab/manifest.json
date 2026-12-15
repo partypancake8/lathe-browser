@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr activeTab test",
+  "version": "1.0",
+  "description": "Asks for activeTab only (no host permissions): tabs.captureVisibleTab must wait for a gesture on the extension.",
+  "permissions": ["activeTab", "contextMenus"],
+  "action": { "default_title": "swyr activeTab test" },
+  "background": { "service_worker": "sw.js" }
+}

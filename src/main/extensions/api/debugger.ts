@@ -41,7 +41,7 @@ export class DebuggerApi {
     apiHandler(r, 'debugger.attach', (e, target, version) => this.attach(e, ctx, target, version), P)
     apiHandler(r, 'debugger.detach', (e, target) => this.detachFromApi(e, ctx, target), P)
     apiHandler(r, 'debugger.sendCommand', (e, target, method, params) => this.sendCommand(e, ctx, target, method, params), P)
-    apiHandler(r, 'debugger.getTargets', () => this.getTargets(ctx), P)
+    apiHandler(r, 'debugger.getTargets', (e) => this.getTargets(e, ctx), P)
     ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
       for (const a of [...this.attached.values()]) if (a.ses === ctx.session && a.extensionId === ext.id) this.end(a, null)
     })
@@ -162,7 +162,9 @@ export class DebuggerApi {
     return result ?? {}
   }
 
-  private getTargets(ctx: LibraryContext): unknown[] {
+  /** the tabs an extension could debug: none until the person has allowed it (and none after a Block) */
+  private getTargets(e: ApiEvent, ctx: LibraryContext): unknown[] {
+    if (this.host.extensionPermission(ctx.session, e.extension.id, 'debugger') !== 'allow') return []
     return [...ctx.store.tabs]
       .filter((wc) => !wc.isDestroyed() && this.host.windowOfTab(wc))
       .map((wc) => ({

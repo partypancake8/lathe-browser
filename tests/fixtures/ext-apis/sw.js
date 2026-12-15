@@ -123,12 +123,29 @@ const steps = {
     })
     const shot = await chrome.debugger.sendCommand(t, 'Page.captureScreenshot', { format: 'png' })
     const tree = await chrome.debugger.sendCommand(t, 'Page.getFrameTree')
-    let refused = null
-    try {
-      await chrome.debugger.sendCommand(t, 'Browser.close')
-    } catch (err) {
-      refused = String(err.message || err)
+    // commands that reach past the tab are refused, each with its own error
+    const refused = {}
+    const tries = [
+      ['Browser.close', {}],
+      ['Network.getAllCookies', {}],
+      ['Network.getCookies', {}],
+      ['Network.setCookie', { name: 'a', value: 'b', url: 'http://127.0.0.1/' }],
+      ['Storage.getCookies', {}],
+      ['Target.getTargets', {}],
+      ['Target.createTarget', { url: 'about:blank' }],
+      ['IO.read', { handle: '1' }],
+      ['Input.dispatchDragEvent', { type: 'drop', x: 5, y: 5, data: { items: [], files: ['/etc/hosts'], dragOperationsMask: 1 } }]
+    ]
+    for (const [m, p] of tries) {
+      try {
+        await chrome.debugger.sendCommand(t, m, p)
+        refused[m] = 'sent'
+      } catch (err) {
+        refused[m] = String(err.message || err)
+      }
     }
+    // the tab's own frames and workers: auto-attach is allowed
+    await chrome.debugger.sendCommand(t, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
     return {
       sum: sum.result.value,
       page: JSON.parse(state.result.value),
@@ -158,6 +175,7 @@ const steps = {
     }
   },
   detachEvents: async () => ({ detach: seen.debuggerDetach }),
+  targets: async () => ({ count: (await chrome.debugger.getTargets()).length }),
   menuClicks: async () => ({ clicks: seen.menuClicks ?? [] }),
   async groups({ tabId }) {
     const groupId = await chrome.tabs.group({ tabIds: [tabId] })

@@ -28,7 +28,14 @@ export class ContextMenus {
   }
 
   clickLast(label: string): boolean {
-    const entry = (this.last ?? []).find((e) => e.label === label)
+    // a label inside a submenu is named "<submenu> > <item>"
+    const path = label.split(' > ')
+    let list: MenuItemConstructorOptions[] = this.last ?? []
+    let entry: MenuItemConstructorOptions | undefined
+    for (const [i, part] of path.entries()) {
+      entry = list.find((e) => e.label === part)
+      if (i < path.length - 1) list = Array.isArray(entry?.submenu) ? (entry.submenu as MenuItemConstructorOptions[]) : []
+    }
     if (!entry || typeof entry.click !== 'function') return false
     ;(entry.click as () => void)()
     return true
@@ -110,7 +117,7 @@ export class ContextMenus {
         sep
       )
     }
-    // items extensions added (chrome.contextMenus)
+    // items extensions added (chrome.contextMenus), one submenu per extension under its name
     const fromExtensions = extensionsService()?.contextMenuItems(wc, params) ?? []
     if (fromExtensions.length) t.push(...fromExtensions, sep)
     t.push(

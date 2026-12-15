@@ -173,7 +173,12 @@ try {
   await check('a link from another app opens a normal tab in the main window, and no second window exists', async () => {
     const before = await t.state()
     await ev(({ app }, url) => app.emit('open-url', { preventDefault() {} }, url), B('/from-another-app'))
-    const s = await t.waitFor((s) => s.items.some((i) => i.url === B('/from-another-app')), 'a tab for the link', 10000)
+    // the tab and its activation can land in different state snapshots: wait for both
+    const s = await t.waitFor(
+      (s) => s.items.some((i) => i.url === B('/from-another-app') && s.windows[0].activeItemId === i.id),
+      'a focused tab for the link',
+      10000
+    )
     const tab = s.items.find((i) => i.url === B('/from-another-app'))
     assert.equal(tab.kind, 'tab')
     assert.equal(tab.section, 'today')
