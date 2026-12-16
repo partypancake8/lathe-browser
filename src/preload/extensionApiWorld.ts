@@ -14,6 +14,8 @@ export interface ApiBridge {
   invoke(name: string, args: unknown[]): Promise<unknown>
   subscribe(name: string, dispatch: (...args: unknown[]) => void): void
   unsubscribe(name: string): void
+  /** whether a message sender's tab id is a real tab ('tab'), an extension view that is not one ('view'), or unknown */
+  senderKind(tabId: unknown): 'tab' | 'view' | null
 }
 
 /**
@@ -44,6 +46,16 @@ export function makeBridge(): ApiBridge {
       subs.delete(name)
       ipcRenderer.removeListener(`crx-${name}`, h)
       ipcRenderer.send('crx-remove-listener', bound, name)
+    },
+    senderKind(tabId) {
+      if (!bound || typeof tabId !== 'number') return null
+      try {
+        // synchronous, so the listener sees the fixed sender (src/main/extensions/api/senders.ts)
+        const r: unknown = ipcRenderer.sendSync('swyr:crx-sender-kind', tabId)
+        return r === 'tab' || r === 'view' ? r : null
+      } catch {
+        return null
+      }
     }
   }
 }
@@ -287,8 +299,57 @@ export function installExtensionApis(bridge: ApiBridge): void {
       }
     })
   }
-  // runtime.getContexts: Chromium's own list, with the side panels swyr hosts reported as SIDE_PANEL contexts
   const rt = chrome.runtime as Obj
+  // sender.tab: Electron gives every sender a tab, Chrome only real tabs. A message or port from a side panel, popup
+  // or other extension view (or a frame inside one) arrives without one, as in Chrome, so the extension's own checks
+  // on where a message came from hold. Tab ids found to be real tabs are remembered.
+  const realTabs = new Set<number>()
+  const fixSender = (sender: unknown): void => {
+    if (!sender || typeof sender !== 'object') return
+    const s = sender as { tab?: { id?: unknown } }
+    const tabId = s.tab?.id
+    if (typeof tabId !== 'number' || realTabs.has(tabId)) return
+    const kind = bridge.senderKind(tabId)
+    if (kind === 'tab') realTabs.add(tabId)
+    else if (kind === 'view') {
+      try {
+        delete s.tab
+      } catch {
+        /* a sender that cannot change keeps its tab */
+      }
+    }
+  }
+  const wrapEvent = (ev: unknown, senderOf: (args: unknown[]) => unknown): void => {
+    const e = ev as Obj | undefined
+    if (!e || typeof e.addListener !== 'function') return
+    const add = e.addListener as Fn
+    const remove = e.removeListener as Fn
+    const has = e.hasListener as Fn
+    const wrapped = new WeakMap<Fn, Fn>()
+    const wrap = (cb: unknown): unknown => {
+      if (typeof cb !== 'function') return cb
+      let w = wrapped.get(cb as Fn)
+      if (!w) {
+        w = function (this: unknown, ...a: unknown[]): unknown {
+          fixSender(senderOf(a))
+          return (cb as Fn).apply(this, a)
+        }
+        wrapped.set(cb as Fn, w)
+      }
+      return w
+    }
+    const known = (cb: unknown): unknown => (typeof cb === 'function' ? (wrapped.get(cb as Fn) ?? cb) : cb)
+    set(e, {
+      addListener: (cb: unknown, ...rest: unknown[]) => add.call(e, wrap(cb), ...rest),
+      removeListener: (cb: unknown) => remove.call(e, known(cb)),
+      hasListener: (cb: unknown) => has.call(e, known(cb))
+    })
+  }
+  wrapEvent(rt.onMessage, (a) => a[1])
+  wrapEvent(rt.onMessageExternal, (a) => a[1])
+  wrapEvent(rt.onConnect, (a) => (a[0] as Obj | undefined)?.sender)
+  wrapEvent(rt.onConnectExternal, (a) => (a[0] as Obj | undefined)?.sender)
+  // runtime.getContexts: Chromium's own list, with the side panels swyr hosts reported as SIDE_PANEL contexts
   const nativeGetContexts = rt.getContexts as Fn | undefined
   if (typeof nativeGetContexts === 'function') {
     set(rt, {

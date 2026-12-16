@@ -146,6 +146,46 @@ try {
   assert.equal(win(s).sidePanel.extensionId, ext.id)
   assert.equal(win(s).sidePanel.title, 'swyr api test')
   assert.equal(await panelEval('document.getElementById("title").textContent'), 'Panel ready')
+  // the side panel reaches its service worker as an extension view, not a tab: Chrome gives sender.tab only for
+  // tabs, and extensions refuse a side panel message or port that has one. The same for a web page framed in the
+  // panel (an external message), before and after the worker has been stopped; a tab's own messages keep their tab.
+  const whoPanel = `Promise.all([chrome.runtime.sendMessage({ type: 'whoami' }), new Promise((r) => { const p = chrome.runtime.connect({ name: 'whoami' }); p.onMessage.addListener((m) => { r(m); p.disconnect() }) })])`
+  const whoExternal = `new Promise((r) => chrome.runtime.sendMessage(${JSON.stringify(ext.id)}, { whoami: 1 }, (x) => r(x ?? { err: chrome.runtime.lastError?.message })))`
+  const framed = at('/page?framed')
+  await panelEval(`(() => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(framed)}; document.body.appendChild(f); return true })()`)
+  const inPanelFrame = (js) =>
+    t.app.evaluate(
+      async ({ webContents }, [u, f, j]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+        for (let i = 0; i < 100; i++) {
+          const fr = wc?.mainFrame.framesInSubtree.find((x) => x.url === f)
+          if (fr) return fr.executeJavaScript(j, true)
+          await new Promise((r) => setTimeout(r, 100))
+        }
+        return { error: 'no framed page' }
+      },
+      [panelUrl, framed, js]
+    )
+  const senders = async () => ({ panel: await panelEval(whoPanel), framed: await inPanelFrame(whoExternal), tab: await inPage(url, whoExternal) })
+  const expected = { panel: [{ tabId: null, url: panelUrl }, { tabId: null, url: panelUrl }], framed: { tabId: null, url: framed }, tab: { tabId, url } }
+  assert.deepEqual(await senders(), expected, 'senders as the service worker sees them')
+  const workerRunning = () =>
+    t.app.evaluate(({ session }, [part, id]) => Object.values(session.fromPartition(part).serviceWorkers.getAllRunning()).some((w) => String(w.scope).startsWith(`chrome-extension://${id}/`)), [partition, ext.id])
+  // stop the service worker (as Chrome does after it idles); the next message from the panel starts it again
+  await t.app.evaluate(async () => {
+    const d = globalThis.__extDriver.webContents.debugger
+    d.attach('1.3')
+    try {
+      await d.sendCommand('ServiceWorker.enable')
+      await d.sendCommand('ServiceWorker.stopAllWorkers')
+    } finally {
+      d.detach()
+    }
+  })
+  for (let i = 0; i < 50 && (await workerRunning()); i++) await sleep(100)
+  assert.equal(await workerRunning(), false, 'service worker stopped')
+  assert.deepEqual(await senders(), expected, 'senders after the worker restarted')
+  assert.equal(await workerRunning(), true, 'the panel woke the worker')
   // docked: a view in the main window beside the page, not a window of its own
   const views = await t.app.evaluate(({ BrowserWindow, webContents }, u) => {
     const panel = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)

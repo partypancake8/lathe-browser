@@ -9,6 +9,7 @@ import { DebuggerApi } from './debugger'
 import type { ExtensionApiHost } from './host'
 import { MiscApis } from './misc'
 import { matchesPattern } from './patterns'
+import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
 
@@ -48,6 +49,7 @@ export class ExtensionApis {
     this.debugger.install(lib.ctx)
     this.tabGroups.install(lib.ctx)
     this.misc.install(lib.ctx)
+    installSenderKinds(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => this.activeTab.forgetExtension(ext.id))
   }
 

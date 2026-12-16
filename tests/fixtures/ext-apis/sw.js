@@ -53,8 +53,15 @@ chrome.contextMenus.onClicked.addListener((info) => {
   seen.menuClicks = [...(seen.menuClicks ?? []), info.menuItemId]
   note()
 })
+// where a message or port came from, as the extension sees it: Chrome gives sender.tab only for tabs, never for the
+// side panel or a frame inside it
+const whoami = (sender) => ({ tabId: sender?.tab?.id ?? null, url: sender?.url ?? null })
 chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
+  if (msg && msg.whoami) return reply(whoami(sender))
   reply({ external: true, got: msg, origin: sender.origin ?? new URL(sender.url).origin })
+})
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'whoami') port.postMessage(whoami(port.sender))
 })
 
 const steps = {
@@ -291,7 +298,8 @@ const steps = {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg && msg.type === 'whoami') return reply(whoami(sender))
   if (msg && msg.type === 'panel-ready') {
     seen.panelReady.push({ url: msg.url, hasTabs: msg.hasTabs })
     note()

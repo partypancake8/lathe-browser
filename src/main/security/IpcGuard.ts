@@ -115,6 +115,23 @@ export function on(channel: string, roles: readonly SenderRole[], fn: (sender: S
   })
 }
 
+/** ipcMain.on for ipcRenderer.sendSync with a sender check: a refused sender gets null back */
+export function onSync(channel: string, roles: readonly SenderRole[], fn: (sender: Sender, ...args: unknown[]) => unknown, opts: GuardOptions = {}): void {
+  ipcMain.on(channel, (event, ...args: unknown[]) => {
+    const s = senderOf(event, roles, opts)
+    if (!s) {
+      logRefusal(channel, event.sender)
+      event.returnValue = null
+      return
+    }
+    try {
+      event.returnValue = fn(s, ...args) ?? null
+    } catch {
+      event.returnValue = null
+    }
+  })
+}
+
 // ----- payload checks
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
