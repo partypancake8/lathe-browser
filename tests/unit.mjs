@@ -154,10 +154,10 @@ test('shortcuts: defaults, overrides, labels', () => {
 })
 
 test('shortcuts: resolveBindings applies an override by binding id', () => {
-  const resolved = resolveBindings({ 'commandbar.current': 'Cmd+K' })
+  const resolved = resolveBindings({ 'commandbar.current': 'Cmd+Shift+O' })
   assert.equal(resolved.length, DEFAULT_BINDINGS.length)
   const row = resolved.find((b) => b.id === 'commandbar.current')
-  assert.equal(row.accelerator, 'Cmd+K')
+  assert.equal(row.accelerator, 'Cmd+Shift+O')
   // the action and the rest of the table stay as they were
   assert.deepEqual(bindingAction(row), { command: 'commandbar.open', payload: { mode: 'current' } })
   assert.equal(resolved.find((b) => b.id === 'tab.new').accelerator, 'Cmd+T')
@@ -165,6 +165,16 @@ test('shortcuts: resolveBindings applies an override by binding id', () => {
   // empty and unknown overrides are ignored
   assert.deepEqual(resolveBindings({ 'commandbar.current': '', nope: 'Cmd+Q' }), DEFAULT_BINDINGS)
   assert.deepEqual(resolveBindings(undefined), DEFAULT_BINDINGS)
+})
+
+test('shortcuts: Cmd+K edits the current URL through the same action as Cmd+L', () => {
+  const k = DEFAULT_BINDINGS.find((b) => b.id === 'commandbar.editUrl')
+  const l = DEFAULT_BINDINGS.find((b) => b.id === 'commandbar.current')
+  assert.equal(k.accelerator, 'Cmd+K')
+  assert.equal(l.accelerator, 'Cmd+L')
+  assert.deepEqual(bindingAction(k), { command: 'commandbar.open', payload: { mode: 'current' } })
+  assert.deepEqual(bindingAction(k), bindingAction(l))
+  assert.equal(DEFAULT_BINDINGS.filter((b) => normalizeAccelerator(b.accelerator) === 'cmd+k').length, 1, 'nothing else on Cmd+K')
 })
 
 test('ops: sidebar order is favorites, pinned, today', () => {

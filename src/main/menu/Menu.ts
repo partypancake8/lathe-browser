@@ -21,8 +21,8 @@ export class AppMenu {
   }
 
   /** a menu item for a command; its accelerator comes from the binding of that command (and payload) */
-  private cmd(label: string, command: string, payload?: unknown): MenuItemConstructorOptions {
-    const b = this.core.shortcuts.accelerator(command, payload)
+  private cmd(label: string, command: string, payload?: unknown, bindingId?: string): MenuItemConstructorOptions {
+    const b = bindingId ? this.core.shortcuts.byId(bindingId) : this.core.shortcuts.accelerator(command, payload)
     const action = b ? bindingAction(b) : { command, payload }
     const enabled = this.core.commands.has(action.command)
     // before-input-event handles the key first in every swyr contents; the menu accelerator covers the rest
@@ -104,6 +104,7 @@ export class AppMenu {
           this.cmd('New Live Folder…', 'liveFolder.editor'), // round 3b
           sep,
           this.cmd('Open Location', 'commandbar.open', { mode: 'current' }),
+          this.cmd('Edit Current URL', 'commandbar.open', { mode: 'current' }, 'commandbar.editUrl'),
           sep,
           this.cmd('Close Tab', 'tab.close'),
           this.cmd('Close Window', 'window.close'),

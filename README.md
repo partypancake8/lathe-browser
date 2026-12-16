@@ -76,6 +76,7 @@ The table lists what swyr must do to be a complete everyday macOS browser with A
 | 23 | Arc design | Split focus / close | P2 | done | Ctrl+Shift+1, Ctrl+Shift+] and [ keys move pane focus; Ctrl+Shift+- closes the focused pane; split.remove dissolves |
 | 24 | Arc design | Command Bar | P0 | done | commandbar.open new; clicking the URL suggestion opens a new tab, commands are listed by title; capture r24-commandbar |
 | 25 | Arc design | Cmd+L vs Cmd+T | P0 | done | commandbar.open current is prefilled with the tab URL; choosing a URL navigates the same item in place with no new tab |
+| 25b | Arc design | Cmd+K edits the current URL | P1 | done | Cmd+K (File > Edit Current URL) runs the same commandbar.open current action as Cmd+L, from page content too: the in-shell bar opens on the tab URL fully selected, Enter loads in the same tab, Escape changes nothing; blank tabs and swyr:// pages open it empty; check: tests/cmd-k.mjs: typing over the selection and Enter loads it in the same tab |
 | 26 | Arc design | URL field in the toolbar | P0 | done | the toolbar above the page holds back, forward and reload at its left end, then the URL field, which shows the host and opens the Command Bar on the current tab |
 | 27 | Arc design | Copy URL | P1 | done | page.copyUrl returns the URL, clipboard holds it, toast shown |
 | 28 | Arc design | Copy URL as Markdown | P2 | done | page.copyUrlMarkdown writes [Title](url) to the clipboard |

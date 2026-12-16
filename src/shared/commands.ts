@@ -234,6 +234,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // tabs and the command bar
   { id: 'tab.new', command: 'tab.new', accelerator: 'Cmd+T', title: 'New Tab', run: { command: 'commandbar.open', payload: { mode: 'new' } } },
   { id: 'commandbar.current', command: 'commandbar.open', payload: { mode: 'current' }, accelerator: 'Cmd+L', title: 'Open Location' },
+  // Cmd+K: the same bar on the current tab's URL, fully selected; Enter loads in this tab. Pages that use Cmd+K lose it.
+  { id: 'commandbar.editUrl', command: 'commandbar.open', payload: { mode: 'current' }, accelerator: 'Cmd+K', title: 'Edit Current URL' },
   { id: 'tab.close', command: 'tab.close', accelerator: 'Cmd+W' },
   { id: 'tab.reopen', command: 'tab.reopen', accelerator: 'Cmd+Shift+T' },
   { id: 'tab.archiveAllToday', command: 'tab.archiveAllToday', accelerator: 'Cmd+Shift+K' },

@@ -119,10 +119,11 @@ try {
       return true
     }, { accel, urlPattern })
   const barOpen = (s) => /command/i.test(s.windows[0].overlay?.kind || '')
-  assert.equal((await t.dispatch('shortcuts.set', { id: 'commandbar.current', accelerator: 'Cmd+K' })).ok, true)
-  assert.equal((await t.dispatch('shortcuts.list')).find((b) => b.id === 'commandbar.current').accelerator, 'Cmd+K')
-  assert.ok(await press('Cmd+K', 'example\\.com'))
-  await t.waitFor((s) => barOpen(s) && s.windows[0].overlay.mode === 'current', 'command bar via rebound Cmd+K', 5000)
+  // Cmd+K is a default key of its own (Edit Current URL), so the rebind uses a free key
+  assert.equal((await t.dispatch('shortcuts.set', { id: 'commandbar.current', accelerator: 'Cmd+Shift+O' })).ok, true)
+  assert.equal((await t.dispatch('shortcuts.list')).find((b) => b.id === 'commandbar.current').accelerator, 'Cmd+Shift+O')
+  assert.ok(await press('Cmd+Shift+O', 'example\\.com'))
+  await t.waitFor((s) => barOpen(s) && s.windows[0].overlay.mode === 'current', 'command bar via rebound Cmd+Shift+O', 5000)
   await t.dispatch('commandbar.close')
   await t.waitFor((s) => !barOpen(s), 'bar closed', 5000)
   assert.ok(await press('Cmd+L', 'example\\.com'))

@@ -8,7 +8,7 @@ import { startFocusGuard } from '../qa/focus-guard.mjs'
 startFocusGuard('test')
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-for (const file of ['unit.mjs', 'swipe-unit.mjs', 'platform-unit.mjs', 'unit-3a.mjs', 'livefolders-unit.mjs', 'quit-unit.mjs', 'e2e.mjs', 'e2e-sidebar.mjs', 'views.mjs', 'platform-e2e.mjs', 'documents-e2e.mjs', 'round3c-e2e.mjs', 'updater.mjs', 'security.mjs', 'leave-hostile.mjs', 'popup-frames.mjs', 'tab-navigation.mjs', 'swipe-nav.mjs', 'passkeys-e2e.mjs', 'ext-apis-e2e.mjs', 'ext-probe-e2e.mjs', 'requirements-e2e.mjs', 'no-window-drag.mjs', 'page-parity.mjs', 'parity.mjs']) {
+for (const file of ['unit.mjs', 'swipe-unit.mjs', 'platform-unit.mjs', 'unit-3a.mjs', 'livefolders-unit.mjs', 'quit-unit.mjs', 'e2e.mjs', 'e2e-sidebar.mjs', 'views.mjs', 'platform-e2e.mjs', 'documents-e2e.mjs', 'round3c-e2e.mjs', 'cmd-k.mjs', 'updater.mjs', 'security.mjs', 'leave-hostile.mjs', 'popup-frames.mjs', 'tab-navigation.mjs', 'swipe-nav.mjs', 'passkeys-e2e.mjs', 'ext-apis-e2e.mjs', 'ext-probe-e2e.mjs', 'requirements-e2e.mjs', 'no-window-drag.mjs', 'page-parity.mjs', 'parity.mjs']) {
   const r = spawnSync(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', path.join(here, file)], { stdio: 'inherit' })
   if (r.status !== 0) {
     console.error(`FAILED: ${file}`)

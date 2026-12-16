@@ -400,7 +400,9 @@ export function registerBuiltins(c: Commands): void {
     if (!w) return false
     const mode = p.mode === 'current' ? 'current' : 'new'
     const current = w.activeItem()
-    const query = str(p.query) ?? (mode === 'current' && current && !current.url.startsWith('swyr://newtab') ? current.url : '')
+    // a blank tab or an internal swyr:// page opens the bar empty; a web page opens it on its URL
+    const prefill = current && !/^(swyr:|about:blank)/.test(current.url) ? current.url : ''
+    const query = str(p.query) ?? (mode === 'current' ? prefill : '')
     w.openOverlay({ kind: 'commandbar', mode: mode === 'current' && !current ? 'new' : mode, query })
     return true
   })

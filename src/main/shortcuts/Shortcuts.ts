@@ -99,6 +99,11 @@ export class Shortcuts {
     )
   }
 
+  /** a binding by its id (for a menu item of a second key that shares another binding's action) */
+  byId(id: string): Binding | undefined {
+    return this.bindings.find((b) => b.id === id)
+  }
+
   handleInput(event: Event, input: Input, w: SwyrWindow): void {
     if (input.type !== 'keyDown' || this.paused) return
     for (const m of this.raw) {
