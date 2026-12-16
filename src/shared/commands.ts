@@ -216,6 +216,12 @@ export interface Binding {
   accelerator: string
   /** handled by before-input-event instead of a menu accelerator */
   raw?: boolean
+  /**
+   * offered to the page first: in a tab, before-input-event lets the key through and the menu accelerator runs it
+   * only when the page leaves the key unhandled (no preventDefault in any frame), as Chrome does for Cmd+F in
+   * pages with their own find (Google Docs). Ignored on a raw binding, which has no menu accelerator.
+   */
+  pageFirst?: boolean
   // round 3c
   /** label for commands whose metadata lives in another module */
   title?: string
@@ -290,10 +296,11 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'canvas.new', command: 'canvas.new', accelerator: 'Ctrl+Shift+E', title: 'New Canvas' },
   { id: 'canvas.newAlt', command: 'canvas.new', accelerator: 'Ctrl+Shift+L', title: 'New Canvas', raw: true },
   // find and zoom
-  { id: 'find.open', command: 'find.open', accelerator: 'Cmd+F' },
-  { id: 'find.replace', command: 'find.open', payload: { replace: true }, accelerator: 'Cmd+Alt+F', title: 'Find and Replace' },
-  { id: 'find.next', command: 'find.next', accelerator: 'Cmd+G' },
-  { id: 'find.prev', command: 'find.prev', accelerator: 'Cmd+Shift+G' },
+  // the find keys go to the page first (pageFirst): a page with its own find (Google Docs) keeps them
+  { id: 'find.open', command: 'find.open', accelerator: 'Cmd+F', pageFirst: true },
+  { id: 'find.replace', command: 'find.open', payload: { replace: true }, accelerator: 'Cmd+Alt+F', title: 'Find and Replace', pageFirst: true },
+  { id: 'find.next', command: 'find.next', accelerator: 'Cmd+G', pageFirst: true },
+  { id: 'find.prev', command: 'find.prev', accelerator: 'Cmd+Shift+G', pageFirst: true },
   { id: 'page.jumpToSelection', command: 'page.jumpToSelection', accelerator: 'Cmd+J' },
   { id: 'zoom.in', command: 'zoom.in', accelerator: 'Cmd+Plus' },
   { id: 'zoom.inEquals', command: 'zoom.in', accelerator: 'Cmd+=', raw: true },

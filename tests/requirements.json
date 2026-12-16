@@ -738,7 +738,7 @@
   "requirement": "Find in page",
   "priority": "P0",
   "status": "done",
-  "evidence": "find.update counts matches, find.next / find.prev move; Find and Replace (Cmd+Opt+F, added this round) replaces one or all matches in editable fields; capture r83-find-replace",
+  "evidence": "find.update counts matches, find.next / find.prev move; Find and Replace (Cmd+Opt+F, added this round) replaces one or all matches in editable fields; capture r83-find-replace. The find keys go to the page first as in Chrome: a page with its own find (Google Docs, also with focus in its iframe) keeps Cmd+F and Cmd+G, any other page gets swyr's bar through the menu accelerator; tests/find-page-first.mjs",
   "check": "parity:83"
  },
  {

@@ -2,6 +2,9 @@
 // The menu bar shows the same accelerators; preventDefault in before-input-event keeps them from firing twice.
 // A key left to the menu alone never fired when the page consumed it first (many sites take Cmd+K), and a
 // rebound key then looked dead, so the menu is only the fallback for contents without a handler (DevTools).
+// The exception is a pageFirst binding (the find keys) pressed in a tab: it is let through to the page, and Chromium
+// offers the key to the menu bar only if no frame of the page called preventDefault, as Chrome does, so a page with
+// its own find (Google Docs) keeps Cmd+F and every other page gets swyr's find bar from the menu accelerator.
 // Round 3c: the full default table lives in src/shared/commands.ts; this module also lists, changes and
 // resets bindings (shortcuts.list / shortcuts.set / shortcuts.reset) with conflict checks.
 import type { Event, Input } from 'electron'
@@ -104,7 +107,11 @@ export class Shortcuts {
     return this.bindings.find((b) => b.id === id)
   }
 
-  handleInput(event: Event, input: Input, w: SwyrWindow): void {
+  /**
+   * `page` is true for a tab's contents: a pageFirst binding is then left to the page, and the menu accelerator
+   * runs it only if the page does not handle the key
+   */
+  handleInput(event: Event, input: Input, w: SwyrWindow, page = false): void {
     if (input.type !== 'keyDown' || this.paused) return
     for (const m of this.raw) {
       if (
@@ -117,6 +124,7 @@ export class Shortcuts {
         const action = bindingAction(m.binding)
         // a binding whose command is not available in this build leaves the key to the page
         if (!this.core.commands.has(action.command)) return
+        if (page && m.binding.pageFirst && !m.binding.raw) return
         event.preventDefault()
         void this.core.commands.run(action.command, action.payload, w).catch((err) => console.error('[swyr]', err))
         return

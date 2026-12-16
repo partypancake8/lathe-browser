@@ -25,7 +25,8 @@ export class AppMenu {
     const b = bindingId ? this.core.shortcuts.byId(bindingId) : this.core.shortcuts.accelerator(command, payload)
     const action = b ? bindingAction(b) : { command, payload }
     const enabled = this.core.commands.has(action.command)
-    // before-input-event handles the key first in every swyr contents; the menu accelerator covers the rest
+    // before-input-event handles the key first in every swyr contents; the menu accelerator covers the rest, and the
+    // find keys a page in a tab leaves unhandled (pageFirst bindings, see Shortcuts.handleInput)
     const register = Boolean(b && !b.raw && enabled)
     return {
       label,

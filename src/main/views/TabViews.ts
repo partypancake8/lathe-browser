@@ -493,7 +493,7 @@ export class TabViews {
     this.w.media.wire(id, wc)
     // clicking into a pane of the active split focuses that pane
     wc.on('focus', () => this.w.onTabFocus(id))
-    wc.on('before-input-event', (e, input) => core.shortcuts.handleInput(e, input, this.w))
+    wc.on('before-input-event', (e, input) => core.shortcuts.handleInput(e, input, this.w, true))
     wc.on('context-menu', (_e, params) => core.contextMenus.page(this.w, id, params))
     wc.on('found-in-page', (_e, result) => this.w.onFindResult(id, result.activeMatchOrdinal, result.matches))
     wc.on('zoom-changed', () => {
