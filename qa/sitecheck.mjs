@@ -3,7 +3,7 @@
 // samples it, writes the rows and quits (src/main/test/SiteCheck.ts). Nothing attaches to the app (no remote
 // debugging, no automation switches), so the sites see what a person's copy of swyr shows them.
 // Rows: YouTube plays 60 s with no player error, Google search shows results, Reddit loads, Google Docs reaches the
-// editor or the normal sign-in page. Each row is pass, fail or skipped-automation (only if a page still saw
+// editor or the normal sign-in page, the ChatGPT login page shows its form. Each row is pass, fail or skipped-automation (only if a page still saw
 // navigator.webdriver === true). Results: qa/out/sitecheck-results.json. Exits 0 when no row is fail.
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -51,7 +51,7 @@ try {
 } catch {
   rows = []
 }
-const expected = ['youtube video plays for 60 s', 'google search results load', 'reddit loads', 'google docs reaches the editor or the sign-in page']
+const expected = ['youtube video plays for 60 s', 'google search results load', 'reddit loads', 'google docs reaches the editor or the sign-in page', 'chatgpt login page loads']
 for (const name of expected) {
   if (!rows.some((r) => r.name === name)) rows.push({ name, status: 'fail', pass: false, driver: 'in-process', webdriver: null, detail: timedOut ? `runner timed out (${lastStep() || 'no step reported'})` : `no result (app exit ${code})` })
 }

@@ -9,6 +9,8 @@ import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
+import { scopedScriptlet } from '../src/main/adblock/scriptlets.ts'
+import vm from 'node:vm'
 
 let n = 0
 const test = (name, fn) => {
@@ -405,6 +407,26 @@ test('side panel paths stay inside the extension; group colours', () => {
   assert.equal(sidePanelUrl(id, `chrome-extension://${'b'.repeat(32)}/x.html`), null)
   assert.equal(sidePanelUrl(id, ''), null)
   assert.ok(isGroupColor('blue') && !isGroupColor('black'))
+})
+
+test('ad blocker: two scriptlets with the same helper do not clobber each other (chatgpt.com login spinner)', () => {
+  // the shape the blocker's scriptlets have: a top-level helper that keeps state on itself and wraps toString
+  const scriptlet = `if (typeof scriptletGlobals === 'undefined') { var scriptletGlobals = {}; };
+function proxyApplyFn() {
+  if (proxyApplyFn.nativeToString === undefined) {
+    proxyApplyFn.nativeToString = Function.prototype.toString
+    Function.prototype.toString = new Proxy(Function.prototype.toString, { apply(_t, self) { return proxyApplyFn.nativeToString.call(self) } })
+  }
+}
+proxyApplyFn()`
+  const run = (wrap) => {
+    const ctx = vm.createContext({})
+    for (let i = 0; i < 2; i++) vm.runInContext(wrap(scriptlet), ctx)
+    return () => vm.runInContext('Function.prototype.toString.call(function probe() {})', ctx)
+  }
+  assert.throws(run((c) => c), { name: 'RangeError', message: /call stack/ }) // run bare, the second copy overwrites the first one's state
+  assert.match(run(scopedScriptlet)(), /probe/)
+  assert.ok(scopedScriptlet('a()\n// trailing comment').endsWith('\n})();'))
 })
 
 console.log(`unit: ${n} passed`)

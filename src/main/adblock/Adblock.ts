@@ -10,6 +10,7 @@ import { createRequire } from 'node:module'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
+import { scopedScriptlet } from './scriptlets'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
 /** the cached lists are fetched again once they are a week old */
@@ -223,7 +224,14 @@ export class Adblock {
       async (event, sender, url, msg) => {
         if (sender.role !== 'webPage') return undefined
         if (typeof url !== 'string' || url.length > 8192 || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
-        return this.engine.onInjectCosmeticFilters(event, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
+        // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
+        const wc = event.sender
+        const scopedSender = {
+          insertCSS: (css: string, options?: Electron.InsertCSSOptions) => wc.insertCSS(css, options),
+          executeJavaScript: (code: string, userGesture?: boolean) => wc.executeJavaScript(scopedScriptlet(code), userGesture)
+        }
+        const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
+        return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
       },
       { subframes: true }
     )

@@ -176,11 +176,20 @@ const docs = pageRow(
   (r) => `host ${String(r?.host)}; sign-in page ${String(r?.signin)}; editor ${String(r?.editor)}; insecure-browser block ${String(r?.insecure)}`
 )
 
+// the login page stalled at a spinner when two ad-blocker scriptlets clobbered each other (BUGS.md 46)
+const chatgpt = pageRow(
+  'chatgpt login page loads',
+  'https://chatgpt.com/auth/login',
+  `(() => { const form = Boolean(document.querySelector('input[type=email], input[name=email]')) || /log in or sign up/i.test(document.body ? document.body.innerText : ''); return { ok: form, form, host: location.hostname, wd: navigator.webdriver } })()`,
+  (r) => `host ${String(r?.host)}; login form ${String(r?.form)}`
+)
+
 const SITES: Array<[string, (core: Core) => Promise<Row>, string]> = [
   ['youtube', youtube, 'youtube video plays for 60 s'],
   ['google', google, 'google search results load'],
   ['reddit', reddit, 'reddit loads'],
-  ['docs', docs, 'google docs reaches the editor or the sign-in page']
+  ['docs', docs, 'google docs reaches the editor or the sign-in page'],
+  ['chatgpt', chatgpt, 'chatgpt login page loads']
 ]
 
 export async function runSiteCheck(ready: Promise<Core>, out: string): Promise<void> {
