@@ -2,6 +2,7 @@
 import { WebContentsView } from 'electron'
 import { preloadPath, rendererUrl, reviveOnCrash } from './ShellView'
 import { securePrefs } from '../security/Hardening'
+import { allowWindowDrag } from '../security/NoWindowDrag'
 
 export function createOverlayView(): WebContentsView {
   const view = new WebContentsView({
@@ -13,6 +14,7 @@ export function createOverlayView(): WebContentsView {
     })
   })
   view.setBackgroundColor('#00000000')
+  allowWindowDrag(view.webContents)
   void view.webContents.loadURL(rendererUrl('overlay'))
   reviveOnCrash(view.webContents, rendererUrl('overlay'))
   return view

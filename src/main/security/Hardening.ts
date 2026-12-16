@@ -6,6 +6,7 @@ import { isInternal, schemeOf, webContentMayNavigate, webContentMayOpen } from '
 import { testPrefs } from '../test/NoFocus'
 import { watchGestures } from './UserGesture'
 import { watchSwipeInput } from '../gestures/SwipeNav'
+import { blockWindowDrag } from './NoWindowDrag'
 
 /** the web preferences every webContents in swyr runs with */
 export const SECURE_PREFS = {
@@ -43,6 +44,8 @@ function hardenContents(wc: WebContents): void {
   watchGestures(wc)
   // wheel input and the scrolls made from it, for the trackpad swipe between pages
   watchSwipeInput(wc)
+  // page CSS can never turn part of a tab, side panel or popup into a window drag area (NoWindowDrag.ts)
+  blockWindowDrag(wc)
   // no <webview>: swyr never uses one, so a page that manages to add one gets nothing
   wc.on('will-attach-webview', (e) => e.preventDefault())
   // renderer-started navigations (links, location changes, forms) never reach swyr:// pages or local files from

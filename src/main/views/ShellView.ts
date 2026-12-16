@@ -2,6 +2,7 @@
 import { WebContentsView, type WebContents } from 'electron'
 import path from 'node:path'
 import { securePrefs } from '../security/Hardening'
+import { allowWindowDrag } from '../security/NoWindowDrag'
 import { appQuitting } from '../util/QuitGuard'
 
 export function preloadPath(name: 'index' | 'page'): string {
@@ -32,6 +33,7 @@ export function createShellView(background: string): WebContentsView {
     })
   })
   view.setBackgroundColor(background)
+  allowWindowDrag(view.webContents)
   void view.webContents.loadURL(rendererUrl('shell'))
   reviveOnCrash(view.webContents, rendererUrl('shell'))
   return view
