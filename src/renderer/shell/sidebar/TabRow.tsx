@@ -242,7 +242,9 @@ export function TabRow({
   const away = awayFromPinned(item);
   const dnd = useItemDnd(item);
   const split = item.kind === "split";
-  const showClose = item.section === "today" || loaded || split;
+  // a Today or pinned row's close button archives it (a pinned tab leaves the pinned list); elsewhere it unloads
+  const closes = item.section === "today" || item.section === "pinned";
+  const showClose = closes || loaded || split;
   const title = split ? splitTitle(item, vs) : itemTitle(item);
   const label = split ? { name: title, sub: null } : rowLabel(item);
   // the active row is kept in view: a tab activated from elsewhere (command bar, a new tab, a shortcut) could sit
@@ -353,14 +355,14 @@ export function TabRow({
           className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)] group-hover:flex group-focus-within:flex"
           title={
             split
-              ? item.section === "today"
+              ? closes
                 ? "Close split (⌘W closes the focused pane)"
                 : "Unload split"
-              : item.section === "today"
+              : closes
                 ? "Archive tab (⌘W)"
                 : "Unload tab"
           }
-          aria-label={item.section === "today" ? "Archive tab" : "Unload tab"}
+          aria-label={closes ? "Archive tab" : "Unload tab"}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();

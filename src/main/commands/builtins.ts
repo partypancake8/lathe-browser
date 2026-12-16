@@ -234,8 +234,9 @@ export function registerBuiltins(c: Commands): void {
       return 'window'
     }
     if (!w || !item) return false
-    if (item.section !== 'today' && p.remove !== true) {
-      // pinned and favorite tabs stay in the sidebar; closing unloads them
+    if (item.section === 'favorites' && p.remove !== true) {
+      // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
+      // archive like a closed Today tab, so Reopen Closed Tab brings it back
       if (w.activeItemId === item.id) {
         const next = neighbor(core, w, item, new Set([item.id]))
         w.activeItemId = null

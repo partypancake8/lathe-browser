@@ -116,12 +116,36 @@ try {
   await t.dispatch('archive.restore', { id: s.archive.at(-1).id })
   s = await t.waitFor((s) => s.items.some((i) => i.url.includes('example.net')), 'restored')
 
-  step('close unloads pinned, archives today')
+  step('close removes a pinned tab from the pinned list, unloads a favorite')
   const pinned = s.items.find((i) => i.section === 'pinned')
+  const fav = s.items.find((i) => i.section === 'favorites')
+  // Cmd+W on the active pinned tab: tab.close with no id
+  await t.dispatch('tab.activate', { id: pinned.id })
+  await t.waitFor((s) => s.windows[0].activeItemId === pinned.id, 'pinned active')
+  const archived0 = (await t.state()).archive.length
+  await t.dispatch('tab.close')
+  s = await t.waitFor((s) => !s.items.some((i) => i.id === pinned.id), 'pinned tab left the sidebar')
+  assert.ok(!s.items.some((i) => i.section === 'pinned'), 'pinned list is empty')
+  assert.ok(!s.windows[0].loaded.includes(pinned.id), 'its page is closed')
+  assert.equal(s.archive.length, archived0 + 1, 'closed pinned tab is in the archive')
+  assert.equal(s.archive.at(-1).item.id, pinned.id)
+  assert.equal(s.archive.at(-1).reason, 'closed')
+  // reopen closed tab brings it back the way a closed Today tab comes back
+  await t.dispatch('tab.reopen')
+  s = await t.waitFor((s) => s.items.some((i) => i.id === pinned.id), 'reopened')
+  assert.equal(s.items.find((i) => i.id === pinned.id).section, 'today')
+  // pin it again and close it by id, as its row's close button does
+  await t.dispatch('tab.pin', { id: pinned.id })
+  await t.waitFor((s) => s.items.find((i) => i.id === pinned.id)?.section === 'pinned', 'pinned again')
   await t.dispatch('tab.close', { id: pinned.id })
-  s = await t.state()
-  assert.ok(s.items.some((i) => i.id === pinned.id), 'pinned tab stays in the sidebar')
-  assert.ok(!s.windows[0].loaded.includes(pinned.id), 'pinned tab unloaded')
+  s = await t.waitFor((s) => !s.items.some((i) => i.id === pinned.id), 'pinned tab closed by id')
+  // favorites keep their tile; closing one only unloads it
+  await t.dispatch('tab.activate', { id: fav.id })
+  await t.waitFor((s) => s.windows[0].loaded.includes(fav.id), 'favorite loaded')
+  await t.dispatch('tab.close', { id: fav.id })
+  s = await t.waitFor((s) => !s.windows[0].loaded.includes(fav.id), 'favorite unloaded')
+  assert.equal(s.items.find((i) => i.id === fav.id)?.section, 'favorites', 'favorite stays in the grid')
+  const closedPin = pinned.id
 
   step('spaces by index, next, prev, dark space')
   await t.dispatch('space.new', { name: 'Work', icon: 'briefcase' })
@@ -195,6 +219,18 @@ try {
   const persisted = JSON.parse(fs.readFileSync(path.join(t.userData, 'state.json'), 'utf8'))
   assert.equal(persisted.schemaVersion, 1)
   assert.equal(persisted.spaces.length, 2)
+  assert.ok(!persisted.items.some((i) => i.id === closedPin), 'the closed pin is gone from the saved state')
+
+  step('a closed pin stays gone after a restart')
+  await t.close()
+  const t2 = await launch({ userData: t.userData, log: process.env.SWYR_TEST_LOG === '1' })
+  try {
+    const s2 = await t2.waitFor((s) => s.windows?.length >= 1 && s.spaces.length === 2, 'relaunched')
+    assert.ok(!s2.items.some((i) => i.id === closedPin), 'closed pin not back after restart')
+    assert.ok(s2.archive.some((a) => a.item.id === closedPin), 'closed pin still in the archive after restart')
+  } finally {
+    await t2.close()
+  }
   console.log(`e2e: passed, frames in ${out}`)
 } finally {
   await t.close()

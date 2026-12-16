@@ -281,7 +281,7 @@ export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record
   }
   if (parentSplit(s, item)) return removePane(core, item, false)
   if (isSplit(item)) {
-    // closing the whole split row unloads (pinned) or archives (today) every pane with it
+    // closing the whole split row unloads (favorite) or archives (pinned, today) every pane with it
     for (const id of item.panes.itemIds) core.destroyItemViews(id)
   }
   return undefined
