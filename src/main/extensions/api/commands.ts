@@ -5,10 +5,13 @@
 //   _execute_side_panel: opens the extension's side panel
 //   any other name: chrome.commands.onCommand(name, tab)
 // Each counts as a user action on the extension (activeTab on the tab, one sidePanel.open). Two extensions that ask
-// for the same key: the one loaded first keeps it, as in Chrome.
+// for the same key: the one loaded first keeps it, as in Chrome. No extension gets a key of the app: a swyr binding,
+// an Edit-menu or system key, or any key of the app menu as built (appKeyFor). As in Chrome, a key must use Command
+// (Ctrl), Control (MacCtrl) or Option (Alt), with Shift if it likes, or be a media key; a bare or Shift-only key is
+// refused.
 import type { Input, Session, WebContents } from 'electron'
 import { acceleratorLabel } from '@shared/commands'
-import { parseAccelerator, inputMatches, swyrBindingFor } from '../../shortcuts/Shortcuts'
+import { parseAccelerator, inputMatches, appKeyFor } from '../../shortcuts/Shortcuts'
 import type { ApiWindow } from './host'
 
 export interface ExtensionCommand {
@@ -65,6 +68,8 @@ export function suggestedKeyAccelerator(key: unknown): string | null {
   const media = Object.values(MEDIA_KEYS).includes(main)
   if (media) return mods.size ? null : main
   if (!mods.has('Cmd') && !mods.has('Ctrl') && !mods.has('Alt')) return null
+  // Chrome refuses Ctrl+Alt (Command+Option here): it is AltGr on many keyboards
+  if (mods.has('Cmd') && mods.has('Alt')) return null
   return [...['Ctrl', 'Alt', 'Shift', 'Cmd'].filter((m) => mods.has(m)), main].join('+')
 }
 
@@ -87,7 +92,7 @@ export type CommandRunner = (ses: Session, extensionId: string, name: string, ta
 export class ExtensionCommands {
   constructor(private readonly run: CommandRunner) {}
 
-  /** the key each command of an extension actually has in swyr: none when a swyr binding or an earlier extension holds it */
+  /** the key each command of an extension actually has in swyr: none when the app or an earlier extension holds it */
   effective(ses: Session): Map<string, ExtensionCommand[]> {
     const taken = new Set<string>()
     const out = new Map<string, ExtensionCommand[]>()
@@ -95,7 +100,7 @@ export class ExtensionCommands {
       const list = manifestCommands(ext.manifest).map((c) => {
         if (!c.accelerator) return c
         const k = c.accelerator.toLowerCase()
-        if (taken.has(k) || swyrBindingFor(c.accelerator)) return { ...c, accelerator: '' }
+        if (taken.has(k) || appKeyFor(c.accelerator)) return { ...c, accelerator: '' }
         taken.add(k)
         return c
       })

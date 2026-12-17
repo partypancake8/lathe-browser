@@ -4,10 +4,12 @@
 // (extensionApiWorld.ts) turns its pages' requests for its _favicon URLs (fetch, <img> src) into a call to the
 // handler here, which checks that the caller is that extension and that it holds "favicon". Nothing is served to a
 // web page or to an extension without the permission.
-// The icon comes from what swyr already has: the favicon of an open tab showing the page (the same page, else the
-// same site), read from the HTTP cache where it can be. A page swyr has no icon for gets the default globe, as in
-// Chrome; swyr never goes to the network to find a favicon for an extension.
-import { nativeImage, type NativeImage, type Session, type WebContents } from 'electron'
+// The icon comes only from what swyr already holds: a data: favicon, or the image of a tab's favicon that swyr read
+// when the tab showed it (the tab's own icon, read once per icon URL, without cookies, and only in a profile where an
+// extension holds "favicon", much as a browser loads every tab's favicon). An extension's request reads that memory and
+// nothing else: the same page first, else a tab of the same site, else the default globe. It never starts a network
+// request, whatever pageUrl it names.
+import { app, nativeImage, type NativeImage, type Session, type WebContents } from 'electron'
 import { apiHandler, isRecord, type LibraryContext } from './common'
 
 const DEFAULT_SIZE = 16
@@ -64,15 +66,15 @@ function sameSite(a: string, b: string): boolean {
   }
 }
 
-async function iconImage(ses: Session, iconUrl: string): Promise<NativeImage | null> {
+/** a favicon image from its URL: a data: URL decoded, an http(s) URL read once without cookies */
+async function loadIcon(ses: Session, iconUrl: string): Promise<NativeImage | null> {
   try {
     if (/^data:image\//i.test(iconUrl)) {
       const img = nativeImage.createFromDataURL(iconUrl)
       return img.isEmpty() ? null : img
     }
     if (!/^https?:\/\//i.test(iconUrl)) return null
-    // the page loaded this icon already: the HTTP cache answers, without cookies
-    const res = await ses.fetch(iconUrl, { cache: 'force-cache', credentials: 'omit', redirect: 'follow' } as RequestInit)
+    const res = await ses.fetch(iconUrl, { credentials: 'omit', redirect: 'follow' } as RequestInit)
     if (!res.ok) return null
     const buf = Buffer.from(await res.arrayBuffer())
     if (!buf.length || buf.length > 2_000_000) return null
@@ -83,23 +85,57 @@ async function iconImage(ses: Session, iconUrl: string): Promise<NativeImage | n
   }
 }
 
+const MAX_ICONS = 200
+
 export class Favicons {
+  /** icon URL -> its image, for the icons tabs showed (null while being read or when it could not be read) */
+  private readonly icons = new Map<string, NativeImage | null>()
+
+  /** whether any extension of this profile holds "favicon" */
+  private wanted(ses: Session): boolean {
+    return ses.extensions.getAllExtensions().some((x) => {
+      const perms = (x.manifest as { permissions?: unknown }).permissions
+      return Array.isArray(perms) && perms.includes('favicon')
+    })
+  }
+
+  /** a tab showed its favicon: read it once, while an extension of its profile may ask for it */
+  private remember(ses: Session, iconUrl: string): void {
+    if (this.icons.has(iconUrl) || !this.wanted(ses)) return
+    this.icons.set(iconUrl, null)
+    while (this.icons.size > MAX_ICONS) this.icons.delete(this.icons.keys().next().value as string)
+    void loadIcon(ses, iconUrl).then((img) => {
+      if (this.icons.has(iconUrl)) this.icons.set(iconUrl, img)
+    })
+  }
+
   /** the favicon an open tab shows for a page: the same page first, else a page of the same site */
-  private iconFor(ctx: LibraryContext, pageUrl: string): string | undefined {
+  private iconFor(ctx: LibraryContext, pageUrl: string): NativeImage | null {
     const tabs = [...ctx.store.tabs].filter((wc) => !wc.isDestroyed()) as Array<WebContents & { favicon?: string }>
-    const exact = tabs.find((wc) => wc.favicon && wc.getURL() === pageUrl)
-    return (exact ?? tabs.find((wc) => wc.favicon && sameSite(wc.getURL(), pageUrl)))?.favicon
+    const held = (wc: WebContents & { favicon?: string }): NativeImage | null => (wc.favicon ? (this.icons.get(wc.favicon) ?? null) : null)
+    const exact = tabs.find((wc) => held(wc) && wc.getURL() === pageUrl)
+    const tab = exact ?? tabs.find((wc) => held(wc) && sameSite(wc.getURL(), pageUrl))
+    return tab ? held(tab) : null
   }
 
   install(ctx: LibraryContext): void {
+    const watch = (wc: WebContents): void => {
+      if (wc.session !== ctx.session) return
+      wc.on('page-favicon-updated', (_e, favicons) => {
+        // only tabs: swyr's own pages and extension pages are not read
+        if (!ctx.store.tabs.has(wc)) return
+        const icon = favicons.find((f) => /^(https?|data):/i.test(f))
+        if (icon) this.remember(ctx.session, icon)
+      })
+    }
+    app.on('web-contents-created', (_e, wc) => watch(wc))
     apiHandler(
       ctx.router,
       'swyr.favicon',
       async (e, url) => {
         const req = parseFaviconUrl(e.extension.id, isRecord(url) ? url.url : url)
         if (!req) throw new Error('Not a favicon URL of this extension.')
-        const icon = this.iconFor(ctx, req.pageUrl)
-        const img = (icon ? await iconImage(ctx.session, icon) : null) ?? defaultIcon(req.size)
+        const img = this.iconFor(ctx, req.pageUrl) ?? defaultIcon(req.size)
         const sized = img.getSize().width === req.size ? img : img.resize({ width: req.size, height: req.size, quality: 'best' })
         return sized.toDataURL()
       },

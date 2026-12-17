@@ -449,3 +449,50 @@ export function shortcutLabels(overrides: Record<string, string> | undefined): R
   }
   return out
 }
+
+/**
+ * the key each built-in menu role has on the Mac (Electron's defaults): a role item shows no accelerator of its own,
+ * so the keys the app menu holds are read from here
+ */
+export const MENU_ROLE_ACCELERATORS: Readonly<Record<string, string>> = {
+  undo: 'Cmd+Z',
+  redo: 'Shift+Cmd+Z',
+  cut: 'Cmd+X',
+  copy: 'Cmd+C',
+  paste: 'Cmd+V',
+  pasteandmatchstyle: 'Alt+Shift+Cmd+V',
+  selectall: 'Cmd+A',
+  minimize: 'Cmd+M',
+  close: 'Cmd+W',
+  quit: 'Cmd+Q',
+  hide: 'Cmd+H',
+  hideothers: 'Alt+Cmd+H',
+  reload: 'Cmd+R',
+  forcereload: 'Shift+Cmd+R',
+  toggledevtools: 'Alt+Cmd+I',
+  togglefullscreen: 'Ctrl+Cmd+F',
+  resetzoom: 'Cmd+0',
+  zoomin: 'Cmd+Plus',
+  zoomout: 'Cmd+-'
+}
+
+/**
+ * keys no extension command may take, whatever the app menu shows: the Edit menu (undo, redo, cut, copy, paste,
+ * paste and match style in both its forms, select all) and the system's own (quit, close, hide, hide others,
+ * minimize, app switcher, Spotlight, Settings)
+ */
+export const RESERVED_APP_KEYS: ReadonlySet<string> = new Set(
+  [
+    'Cmd+Z', 'Shift+Cmd+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Shift+Cmd+V', 'Alt+Shift+Cmd+V', 'Cmd+A',
+    'Cmd+Q', 'Cmd+W', 'Cmd+H', 'Alt+Cmd+H', 'Cmd+M', 'Cmd+Tab', 'Shift+Cmd+Tab', 'Cmd+Space', 'Cmd+,'
+  ].map((k) => normalizeAccelerator(k) as string)
+)
+
+/** whether an accelerator is a key the app keeps: a reserved key or one the app menu holds (menuKeys) */
+export function isReservedAccelerator(accelerator: string, menuKeys: Iterable<string> = []): boolean {
+  const norm = normalizeAccelerator(accelerator)
+  if (!norm) return false
+  if (RESERVED_APP_KEYS.has(norm)) return true
+  for (const k of menuKeys) if (normalizeAccelerator(k) === norm) return true
+  return false
+}

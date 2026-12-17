@@ -18,7 +18,7 @@
 //  11. activeTab (tests/fixtures/ext-activetab, no host permissions): captureVisibleTab is refused until the toolbar
 //      button or the extension's menu item grants it for that tab; another origin or closing the tab ends it
 //  12. keyboard commands (manifest "commands"): a declared key fires commands.onCommand with the tab, a key swyr uses
-//      stays swyr's, _execute_side_panel opens the panel, commands.getAll reports the keys swyr gives
+//      stays swyr's, an Edit-menu key (Copy) stays the app's, _execute_side_panel opens the panel, commands.getAll reports the keys swyr gives
 //  13. _favicon URLs: an extension with the "favicon" permission gets a page's favicon (fetch and <img>), one
 //      without it gets nothing
 // A second extension (tests/fixtures/ext-other: tabGroups only, no tabs or host permissions) checks that tabs calls
@@ -92,6 +92,7 @@ function png(w, h, rgb) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))])
 }
 const FAV = png(4, 4, [220, 30, 40])
+let favHits = 0
 let extId = ''
 let otherId = ''
 const server = http.createServer((req, res) => {
@@ -106,6 +107,7 @@ const server = http.createServer((req, res) => {
     return res.end()
   }
   if (req.url.startsWith('/fav.png')) {
+    favHits++
     res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=3600' })
     return res.end(FAV)
   }
@@ -578,10 +580,15 @@ try {
   await keys('J', ['meta'])
   await sleep(500)
   assert.deepEqual(ok(await run('commands'), 'commands').seen.map((c) => c.name), ['run-test'], 'a key swyr uses stays with swyr')
+  // Cmd+C is the Edit menu's Copy (a menu role, in no swyr binding): the extension asked for it, and does not get it
+  await keys('C', ['meta'])
+  await sleep(500)
+  assert.deepEqual(ok(await run('commands'), 'commands').seen.map((c) => c.name), ['run-test'], 'an Edit-menu key stays with the app')
   assert.deepEqual(
     cmds.all.map((c) => [c.name, c.shortcut]).sort(),
     [
       ['_execute_side_panel', '⌥⇧P'],
+      ['copy-key', ''],
       ['run-test', '⇧⌘Y'],
       ['swyr-taken', '']
     ],
@@ -620,6 +627,10 @@ try {
         })()`
       ]
     )
+  // the tab's own favicon is read when the tab shows it; after that, nothing an extension asks for reaches the network
+  for (let i = 0; i < 30 && favHits < 1; i++) await sleep(100)
+  await sleep(500)
+  const hitsBefore = favHits
   let fav = null
   for (let i = 0; i < 40; i++) {
     fav = await favicon('__extDriver', favUrl)
@@ -629,6 +640,11 @@ try {
   assert.equal(fav?.status, 200, 'favicon served: ' + JSON.stringify(fav))
   assert.deepEqual([fav.width, fav.height, fav.img], [32, 32, 32], 'at the size asked for, also as an <img>')
   assert.ok(fav.rgb[0] > 150 && fav.rgb[1] < 100 && fav.rgb[2] < 100, 'the page favicon (red): ' + JSON.stringify(fav.rgb))
+
+  // another page of the same site: the site's icon, from memory
+  const sameSite = await favicon('__extDriver', at('/never-opened?x'))
+  assert.ok(sameSite?.rgb?.[0] > 150 && sameSite.rgb[1] < 100, 'same site, same icon: ' + JSON.stringify(sameSite))
+  assert.equal(favHits, hitsBefore, 'no network request for any _favicon answer')
   // a page swyr has no icon for: the default icon
   const none = await favicon('__extDriver', 'https://unknown.invalid/')
   assert.equal(none?.status, 200, 'default icon: ' + JSON.stringify(none))

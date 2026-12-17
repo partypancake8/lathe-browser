@@ -11,9 +11,9 @@
 // swyr binding always wins a key both declare.
 // Round 3c: the full default table lives in src/shared/commands.ts; this module also lists, changes and
 // resets bindings (shortcuts.list / shortcuts.set / shortcuts.reset) with conflict checks.
-import type { Event, Input } from 'electron'
+import { Menu, type Event, type Input, type MenuItem } from 'electron'
 import type { ShortcutEntry } from '@shared/types'
-import { DEFAULT_BINDINGS, bindingAction, bindingTitle, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
+import { DEFAULT_BINDINGS, MENU_ROLE_ACCELERATORS, bindingAction, bindingTitle, isReservedAccelerator, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 
@@ -85,6 +85,29 @@ export function swyrBindingFor(accelerator: string): Binding | undefined {
   const norm = normalizeAccelerator(accelerator)
   if (!norm) return undefined
   return liveBindings.find((b) => b.accelerator && normalizeAccelerator(b.accelerator) === norm)
+}
+
+/** every key the app menu as built holds: the accelerators of its items, and the default keys of its role items */
+export function appMenuKeys(menu: Menu | null = Menu.getApplicationMenu()): string[] {
+  const out: string[] = []
+  const walk = (items: MenuItem[]): void => {
+    for (const it of items) {
+      if (typeof it.accelerator === 'string' && it.accelerator) out.push(it.accelerator)
+      const role = typeof it.role === 'string' ? MENU_ROLE_ACCELERATORS[it.role.toLowerCase()] : undefined
+      if (role) out.push(role)
+      if (it.submenu) walk(it.submenu.items)
+    }
+  }
+  if (menu) walk(menu.items)
+  return out
+}
+
+/**
+ * whether a key belongs to the app, so no extension command may take it: a swyr binding, an Edit-menu or system key
+ * (RESERVED_APP_KEYS), or any key of the app menu as built
+ */
+export function appKeyFor(accelerator: string): boolean {
+  return Boolean(swyrBindingFor(accelerator)) || isReservedAccelerator(accelerator, appMenuKeys())
 }
 
 /** the extension layer's keyboard commands (src/main/extensions/api/commands.ts) */

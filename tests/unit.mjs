@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
 import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
-import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor } from '../src/shared/commands.ts'
+import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
 
@@ -476,6 +476,30 @@ test('pageFirst follows the command, only while its key is one a page could own'
   assert.ok(!byId(other, 'page.jumpToSelection').pageFirst)
   assert.equal(pageFirstFor(byId(def, 'find.open'), 'Cmd+G'), true)
   assert.equal(pageFirstFor(byId(def, 'tab.close'), 'Cmd+F'), false)
+})
+
+test('glob match: a star matches exactly what the old .* matched, never past a line terminator', () => {
+  const old = (glob, text) => new RegExp('^' + glob.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(text)
+  assert.equal(globMatch('a*b', 'a\nb'), false)
+  assert.equal(globMatch('*', 'x\u2028'), false)
+  assert.equal(globMatch('a\n*', 'a\nbc'), true, 'a literal line break still matches itself')
+  // every small pattern against every small text, with line terminators in both
+  let seed = 7
+  const rnd = (k) => (seed = (seed * 1103515245 + 12345) % 2147483648) % k
+  const pick = (chars, len) => Array.from({ length: len }, () => chars[rnd(chars.length)]).join('')
+  for (let i = 0; i < 20000; i++) {
+    const glob = pick(['a', 'b', '*', '*', '\n', '.', '\r'], rnd(6))
+    const text = pick(['a', 'b', '\n', '.', '\r', '\u2029'], rnd(7))
+    assert.equal(globMatch(glob, text), old(glob, text), JSON.stringify([glob, text]))
+  }
+})
+
+test('extension keys: the Edit menu, system and app menu keys are the app\'s', () => {
+  for (const k of ['Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+Shift+V', 'Cmd+Alt+Shift+V', 'Cmd+A', 'Cmd+Q', 'Cmd+W', 'Cmd+H', 'Cmd+Alt+H', 'Cmd+M', 'Cmd+Tab', 'Cmd+Space', 'Cmd+,', 'Command+C', 'CmdOrCtrl+V']) {
+    assert.equal(isReservedAccelerator(k), true, k)
+  }
+  for (const k of ['Shift+Cmd+Y', 'Alt+Shift+P', 'Ctrl+Shift+K']) assert.equal(isReservedAccelerator(k), false, k)
+  assert.equal(isReservedAccelerator('Shift+Cmd+Y', ['Cmd+Shift+Y']), true, 'a key the built menu holds')
 })
 
 console.log(`unit: ${n} passed`)

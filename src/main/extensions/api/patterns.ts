@@ -42,11 +42,15 @@ export function matchesPattern(pattern: string, url: string): boolean {
   return globMatch(ppath, u.pathname + u.search)
 }
 
+/** what the `.` of a JavaScript regular expression does not match */
+const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
+
 /**
  * a glob where * matches any run of characters. Matched without a regular expression: a pattern with many stars
  * (an extension's tabs.query title, a match pattern path) turned into `.*` runs backtracks in polynomial time, so a
  * hostile pattern could stall the main process. This greedy two-pointer match takes at most
- * O(pattern length x text length) steps and returns the same answers.
+ * O(pattern length x text length) steps and returns the same answers: a star, like the `.` of the old regex, matches
+ * any character but a line terminator.
  */
 export function globMatch(glob: string, text: string): boolean {
   if (typeof glob !== 'string' || typeof text !== 'string') return false
@@ -61,7 +65,9 @@ export function globMatch(glob: string, text: string): boolean {
     } else if (g < glob.length && glob[g] === text[t]) {
       g++
       t++
-    } else if (star >= 0) {
+    } else if (star >= 0 && !LINE_TERMINATORS.has(text[mark])) {
+      // the star takes one more character; like the old regex's `.`, never a line terminator (no star can reach past
+      // one, so there is nothing left to try)
       g = star + 1
       t = ++mark
     } else return false
