@@ -9,7 +9,8 @@ import type { ExtensionRuntime, ExtensionSetting, Profile } from '@shared/types'
 import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
 import { ExtensionApis, setExtensionApis } from './api'
-import type { ExtensionApiHost } from './api/host'
+import type { ApiWindow, ExtensionApiHost } from './api/host'
+import { setExtensionKeys } from '../shortcuts/Shortcuts'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 
@@ -44,6 +45,9 @@ interface PopupLike {
   isDestroyed(): boolean
   hidden: boolean
 }
+
+/** where a popup opened by a keyboard command (_execute_action) hangs: the toolbar's first button slot */
+const COMMAND_ANCHOR: Anchor = { x: 12, y: 84, width: 28, height: 28 }
 
 /** Chrome's action popup limits */
 const POPUP_MIN = 25
@@ -136,6 +140,10 @@ export class Extensions {
   constructor(private readonly host: ExtensionsHost) {
     this.apis = new ExtensionApis(host.api)
     setExtensionApis(this.apis)
+    // _execute_action: the same as a click on the extension's toolbar button
+    this.apis.clickAction = (tab, id) => this.openPopup(tab, id, COMMAND_ANCHOR)
+    // keys no swyr binding uses go to the extension keyboard commands (manifest "commands")
+    setExtensionKeys((input, w) => this.apis.handleKey(input, w as unknown as ApiWindow))
   }
 
   /** session hook: called once for every profile session */
@@ -349,8 +357,9 @@ export class Extensions {
   openPopup(tab: WebContents, id: string, anchor: Anchor): boolean {
     const e = this.entry(tab.session)
     if (!e || !tab.session.extensions.getExtension(id)) return false
-    // a click on the extension's button grants it activeTab on this tab
+    // a click on the extension's button grants it activeTab on this tab, and one call that needs a user action
     this.apis.activeTab.grant(tab, id)
+    this.apis.userActions.grant(tab.session, id)
     // an extension that set openPanelOnActionClick: its button opens and closes its side panel
     if (this.apis.sidePanels.opensOnAction(tab.session, id)) {
       const w = this.host.api.windowOfTab(tab)

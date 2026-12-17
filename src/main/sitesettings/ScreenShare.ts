@@ -2,10 +2,13 @@
 //
 // Two steps, both per request. The 'display-capture' permission request (PermissionPrompts.ts, screenGate) lets a
 // request through only from a web page in a tab, on an http(s) site not set to Block in Site Settings, right after a
-// click or key press in that page; swyr's own pages and extensions never get it. Then a picker asks every time: the
+// click or key press in the frame that asks (or a frame that speaks for it, UserGesture.ts; a click elsewhere in the
+// tab does not count), and that click is used up: one click, one picker. swyr's own pages and extensions never get it. Then a picker asks every time: the
 // macOS picker where the system has one (macOS 15 and later), else swyr's picker in the window's overlay, which lists
 // the screens, the windows and the tabs of the same profile (never swyr:// pages). Sharing a tab can share its audio.
-// Nothing is ever granted without the picker, and cancelling it refuses the request.
+// Nothing is ever granted without the picker, and cancelling it refuses the request. The site is listed as allowed
+// in Site Settings (where Block stops it) only once swyr's picker has handed a stream over; a cancelled or failed
+// share records nothing, and neither does the macOS picker, which never says what happened.
 //
 // Test runs never touch the screen: no macOS picker, no desktopCapturer (its first use brings up the Screen
 // Recording question), so the picker lists tabs only and the test answers it with permission.respond.
@@ -14,8 +17,8 @@ import type { ScreenSource } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import { classify } from '../security/IpcGuard'
 import { schemeOf } from '../security/urlPolicy'
-import { askScreen, markSystemPicker, screenGate } from './PermissionPrompts'
-import { decisions, originOf } from './SiteSettings'
+import { askScreen, screenGate } from './PermissionPrompts'
+import { decisions, originOf, setDecision } from './SiteSettings'
 
 const THUMB_WIDTH = 240
 const THUMB_TIMEOUT_MS = 1500
@@ -79,7 +82,6 @@ export function useSystemPicker(core: Core): boolean {
 /** install the getDisplayMedia handler on a profile session (private windows included) */
 export function attachScreenShare(core: Core, ses: Session): void {
   const system = useSystemPicker(core)
-  if (system) markSystemPicker(ses)
   ses.setDisplayMediaRequestHandler(
     (request, callback) => {
       let answered = false
@@ -97,7 +99,12 @@ export function attachScreenShare(core: Core, ses: Session): void {
       if (!frame || !request.videoRequested) return deny()
       const wc = allWebContents.fromFrame(frame)
       const origin = originOf(frame.url) || request.securityOrigin
-      if (!wc || !request.userGesture || !screenGate(core, wc, ses, origin)) return deny()
+      if (!wc || !request.userGesture || !screenGate(core, wc, ses, origin, frame.url, true)) return deny()
+      // a stream handed over: the site is listed in Site Settings, where Block stops it
+      const shared = (streams: Parameters<typeof callback>[0]): void => {
+        answer(streams)
+        if (!decisions(core, origin, ses).screen) setDecision(core, origin, 'screen', 'allow', ses)
+      }
       void (async () => {
         const [tabs, desktop] = await Promise.all([tabSources(core, wc, ses), desktopSources(core)])
         const sources: ScreenSource[] = [
@@ -115,11 +122,11 @@ export function attachScreenShare(core: Core, ses: Session): void {
           if (choice.startsWith('tab:')) {
             const target = allWebContents.fromId(Number(choice.slice(4)))
             if (!target || !shareableTab(target, ses)) return deny()
-            return answer({ video: target.mainFrame, ...(request.audioRequested ? { audio: target.mainFrame } : {}) })
+            return shared({ video: target.mainFrame, ...(request.audioRequested ? { audio: target.mainFrame } : {}) })
           }
           const src = desktop.find((d) => d.id === choice)
           if (!src) return deny()
-          answer({ video: src })
+          shared({ video: src })
         })
       })().catch(deny)
     },

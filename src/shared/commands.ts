@@ -335,8 +335,32 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'app.quit', command: 'app.quit', accelerator: 'Cmd+Q' },
 ]
 
+/**
+ * the keys a page could plausibly own: the find keys of every Mac app and web page (Cmd+F, Cmd+Alt+F, Cmd+G,
+ * Cmd+Shift+G), which pages with their own find (Google Docs) take. Normalized (normalizeAccelerator).
+ */
+export const PAGE_OWNABLE_KEYS: ReadonlySet<string> = new Set(['cmd+f', 'alt+cmd+f', 'cmd+g', 'shift+cmd+g'])
+
+/**
+ * The rule for pageFirst: it follows the command, and holds only while the binding's key is one a page could
+ * plausibly own (PAGE_OWNABLE_KEYS). A find key the owner rebinds to another key (Cmd+Shift+P, F3) is browser-first
+ * like every other shortcut, so a page can never swallow a key the owner picked for swyr; moved back to a find key,
+ * it goes to the page first again. Another command bound to Cmd+F never becomes pageFirst.
+ */
+export function pageFirstFor(b: Binding, accelerator: string): boolean {
+  if (!b.pageFirst) return false
+  const norm = normalizeAccelerator(accelerator)
+  return norm !== null && PAGE_OWNABLE_KEYS.has(norm)
+}
+
 export function resolveBindings(overrides: Record<string, string> | undefined): Binding[] {
-  return DEFAULT_BINDINGS.map((b) => (overrides && overrides[b.id] ? { ...b, accelerator: overrides[b.id] } : b))
+  return DEFAULT_BINDINGS.map((b) => {
+    if (!overrides || !overrides[b.id]) return b
+    const accelerator = overrides[b.id]
+    const next: Binding = { ...b, accelerator }
+    if (b.pageFirst && !pageFirstFor(b, accelerator)) delete next.pageFirst
+    return next
+  })
 }
 
 /** the command and payload a key press runs */

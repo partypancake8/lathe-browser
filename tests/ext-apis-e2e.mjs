@@ -17,11 +17,20 @@
 //  10. externally_connectable: a matching web page messages the extension
 //  11. activeTab (tests/fixtures/ext-activetab, no host permissions): captureVisibleTab is refused until the toolbar
 //      button or the extension's menu item grants it for that tab; another origin or closing the tab ends it
+//  12. keyboard commands (manifest "commands"): a declared key fires commands.onCommand with the tab, a key swyr uses
+//      stays swyr's, _execute_side_panel opens the panel, commands.getAll reports the keys swyr gives
+//  13. _favicon URLs: an extension with the "favicon" permission gets a page's favicon (fetch and <img>), one
+//      without it gets nothing
+// A second extension (tests/fixtures/ext-other: tabGroups only, no tabs or host permissions) checks that tabs calls
+// and events leave out url and title, that it cannot see or change the first extension's tab groups, and serves the
+// web-accessible page a debugged tab is redirected to (the debugger must let go of it). sidePanel.open needs a user
+// action (step 2), and extension menu items never show or run on swyr:// pages (step 8).
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { launch, repo, sleep } from './harness.mjs'
 
 process.env.SWYR_WARM_TABS ??= '2'
@@ -55,12 +64,54 @@ process.stdin.on('end', () => process.exit(0))
 )
 
 const page = fs.readFileSync(path.join(repo, 'tests/fixtures/ext-apis-page.html'))
+// a 4 x 4 red PNG, the favicon of /favpage
+function png(w, h, rgb) {
+  const crc = (buf) => {
+    let c = ~0
+    for (const b of buf) {
+      c ^= b
+      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1
+    }
+    return ~c >>> 0
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const td = Buffer.concat([Buffer.from(type), data])
+    const c = Buffer.alloc(4)
+    c.writeUInt32BE(crc(td))
+    return Buffer.concat([len, td, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rows = []
+  for (let y = 0; y < h; y++) rows.push(Buffer.from([0, ...Array.from({ length: w }, () => rgb).flat()]))
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))])
+}
+const FAV = png(4, 4, [220, 30, 40])
 let extId = ''
+let otherId = ''
 const server = http.createServer((req, res) => {
   // a sign-in page that hands straight back to the extension's redirect URL
   if (req.url.startsWith('/auth')) {
     res.writeHead(302, { location: `https://${extId}.chromiumapp.org/cb?code=abc` })
     return res.end()
+  }
+  // a web page that redirects to the second extension's web-accessible page
+  if (req.url.startsWith('/to-war')) {
+    res.writeHead(302, { location: `chrome-extension://${otherId}/war.html` })
+    return res.end()
+  }
+  if (req.url.startsWith('/fav.png')) {
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=3600' })
+    return res.end(FAV)
+  }
+  if (req.url.startsWith('/favpage')) {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end('<!doctype html><title>favicon page</title><link rel="icon" href="/fav.png"><p>a page with a red favicon</p>')
   }
   res.writeHead(200, { 'content-type': 'text/html' })
   res.end(page)
@@ -118,6 +169,23 @@ try {
     },
     [partition, ext.id]
   )
+  // the second extension, and its driver page
+  const other = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/ext-other') })
+  assert.match(other?.id ?? '', /^[a-p]{32}$/, 'second extension loaded: ' + JSON.stringify(other))
+  otherId = other.id
+  await t.app.evaluate(
+    async ({ session, BrowserWindow }, [part, id]) => {
+      const win = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
+      await win.loadURL(`chrome-extension://${id}/driver.html`)
+      globalThis.__extDriver3 = win
+    },
+    [partition, other.id]
+  )
+  const runOther = (name, args) =>
+    t.app.evaluate(
+      (_e, [n, a]) => globalThis.__extDriver3.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true),
+      [name, args ?? {}]
+    )
   const url = at('/page')
   const itemId = await openPage(url)
 
@@ -134,8 +202,23 @@ try {
   assert.deepEqual(basics.byPattern, [basics.tab.id], 'a URL pattern without a port matches any port')
   const tabId = basics.tab.id
 
+  step('1b a second extension without tabs or host permissions sees tabs without url and title')
+  const seenByOther = ok(await runOther('tabs', { tabId }), 'second extension tabs')
+  assert.ok(seenByOther.count >= 1, 'it sees the tabs: ' + JSON.stringify(seenByOther))
+  assert.deepEqual(seenByOther.leaked, [], 'tabs.query leaves out url, title and favicon')
+  assert.equal(seenByOther.byUrl, 0, 'a url query matches no tab it may not read')
+  assert.equal(seenByOther.byTitle, 0, 'a title query matches no tab it may not read')
+  assert.deepEqual(seenByOther.get, [], 'tabs.get leaves them out too')
+  assert.equal(seenByOther.getId, tabId)
+
   step('2 side panel API')
   const panelUrl = `chrome-extension://${ext.id}/panel.html?tabId=${tabId}`
+  // sidePanel.open only answers a user action: a click on the extension's toolbar button here
+  const gesture = () => t.dispatch('extensions.openPopup', { id: ext.id })
+  const bare = await run('sidePanelBare', { tabId })
+  assert.match(bare.refused ?? '', /user gesture/, 'sidePanel.open without a user action is refused: ' + JSON.stringify(bare))
+  assert.ok(!win(await t.state()).sidePanel, 'no panel opened')
+  assert.equal(await gesture(), true)
   const sp = ok(await run('sidePanel', { tabId }), 'sidePanel.open')
   assert.equal(sp.ready.url, panelUrl)
   assert.equal(sp.ready.hasTabs, true)
@@ -207,11 +290,13 @@ try {
   assert.equal(c1.contexts, 0)
   await t.waitFor((x) => !win(x).sidePanel, 'panel gone')
   // the header's close button
+  await gesture()
   ok(await run('sidePanel', { tabId }), 'reopen')
   await t.waitFor((x) => win(x).sidePanel, 'panel back')
   assert.equal(await t.dispatch('sidePanel.close'), true)
   await t.waitFor((x) => !win(x).sidePanel, 'closed by the header button')
   // sidePanel.close()
+  await gesture()
   ok(await run('sidePanel', { tabId }), 'reopen 2')
   const c3 = ok(await run('closePanelApi', { tabId }), 'sidePanel.close')
   assert.equal(c3.closed.tabId, tabId)
@@ -256,20 +341,34 @@ try {
   assert.equal(swyrTab.url, 'swyr://settings/')
   assert.match((await run('attachTo', { tabId: swyrTab.id })).error ?? '', /Cannot access contents of url "swyr:/)
   await t.dispatch('tab.activate', { id: itemId })
-  // a closed tab detaches
   const url2 = at('/second')
   const item2 = await openPage(url2)
   const tab2 = (await run('basics')).tab.id
+  // a debugged page that redirects to a page the extension may not debug (here the second extension's
+  // web-accessible page) ends the session at the redirect, whether or not the load then commits; no command is sent
+  // after it (swyr:// and file: redirects never get that far: the tab refuses them first)
   assert.deepEqual(ok(await run('attachTo', { tabId: tab2 }), 'attach to the second tab'), { attached: true })
+  const red = await run('debugRedirect', { tabId: tab2, url: at('/to-war') })
+  assert.deepEqual(red.detach, [{ tabId: tab2, reason: 'target_closed' }], 'detached at the redirect: ' + JSON.stringify(red))
+  assert.match(red.reached, /^error: .*not attached/, 'no command reached the page: ' + JSON.stringify(red))
+  await t.waitFor((x) => !win(x).tabs[item2]?.debuggedBy, 'no indicator after the redirect')
   await t.dispatch('tab.close', { id: item2 })
+  await t.dispatch('tab.activate', { id: itemId })
+  await sleep(300)
+  // a closed tab detaches
+  const url2b = at('/second?again')
+  const item2b = await openPage(url2b)
+  const tab2b = (await run('basics')).tab.id
+  assert.deepEqual(ok(await run('attachTo', { tabId: tab2b }), 'attach to another tab'), { attached: true })
+  await t.dispatch('tab.close', { id: item2b })
   const t0 = Date.now()
   let ev
   while (Date.now() - t0 < 8000) {
     ev = (await run('detachEvents')).detach.at(-1)
-    if (ev?.tabId === tab2) break
+    if (ev?.tabId === tab2b) break
     await sleep(200)
   }
-  assert.deepEqual(ev, { tabId: tab2, reason: 'target_closed' })
+  assert.deepEqual(ev, { tabId: tab2b, reason: 'target_closed' })
   await t.dispatch('tab.activate', { id: itemId })
   // revoking asks again; Block refuses
   assert.equal(await t.dispatch('extensions.revokeDebugger', { id: ext.id }), true)
@@ -293,6 +392,16 @@ try {
   const kept = ok(await run('groupKeep', { tabId }), 'group kept')
   s = await t.waitFor((x) => win(x).tabs[itemId]?.group, 'group in the sidebar')
   assert.deepEqual(win(s).tabs[itemId].group, { id: kept.groupId, title: 'Kept', color: 'green' })
+  // another extension neither sees nor changes it, and its own group on the same tab leaves it alone
+  const og = ok(await runOther('groups', { tabId, groupId: kept.groupId }), 'second extension groups')
+  assert.equal(og.query, 0, 'no group of the other extension listed')
+  assert.equal(og.tabGroupId, -1, 'the tab is in no group it made')
+  for (const k of ['get', 'update', 'join']) assert.match(og[k], /No group with id/, `tabGroups ${k} of another extension's group: ${og[k]}`)
+  assert.ok(og.ownGroup > 0 && og.ownGroup !== kept.groupId, 'it has groups of its own')
+  s = await t.waitFor((x) => win(x).tabs[itemId]?.group?.title === 'Kept', 'the first extension group is back in the sidebar')
+  assert.deepEqual(win(s).tabs[itemId].group, { id: kept.groupId, title: 'Kept', color: 'green' })
+  const mine = ok(await run('basics'), 'basics after the other extension')
+  assert.equal(mine.tab.groupId, kept.groupId, 'the first extension still sees its group')
   assert.equal(ok(await run('ungroup', { tabId }), 'ungroup').groupId, -1)
   await t.waitFor((x) => !win(x).tabs[itemId]?.group, 'group gone from the sidebar')
 
@@ -348,6 +457,32 @@ try {
     await sleep(100)
   }
   assert.deepEqual(clicks, ['m1'], 'contextMenus.onClicked')
+  // never on swyr's own pages: no extension section in the menu of a swyr:// page
+  await t.dispatch('tab.new', { url: 'swyr://settings' })
+  await sleep(600)
+  await t.app.evaluate(({ webContents }) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://settings'))
+    wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: '', srcURL: '', pageURL: wc.getURL(), frameURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {} })
+  })
+  const swyrMenu = await t.dispatch('contextMenu.last')
+  assert.ok(!swyrMenu.some((l) => /swyr api test|Renamed/.test(l)), 'no extension items on a swyr:// page: ' + JSON.stringify(swyrMenu))
+  assert.equal(await t.dispatch('contextMenu.click', { label: 'swyr api test > Renamed' }), false)
+  // a menu shown on a web page whose tab then went to a swyr:// page: the click does not reach the extension
+  await t.dispatch('tab.activate', { id: itemId })
+  await sleep(300)
+  await t.app.evaluate(({ webContents }, u) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+    wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: '', srcURL: '', pageURL: u, frameURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {} })
+    return wc.loadURL('swyr://settings')
+  }, url)
+  await sleep(400)
+  assert.equal(await t.dispatch('contextMenu.click', { label: 'swyr api test > Renamed' }), true, 'the item was in the menu')
+  await sleep(400)
+  assert.deepEqual((await run('menuClicks')).clicks, ['m1'], 'the click after the tab went to swyr:// did not reach the extension')
+  await t.app.evaluate(({ webContents }, [id, u]) => webContents.fromId(id).loadURL(u), [tabId, url])
+  for (let i = 0; i < 75 && (await inPage(url, 'document.readyState === "complete" && document.documentElement.dataset.swyrContentScript === "1"').catch(() => false)) !== true; i++) await sleep(200)
+  await t.dispatch('tab.activate', { id: itemId })
+  await sleep(300)
   const notes = await t.app.evaluate(() => globalThis.__swyr.extensionNotifications())
   assert.deepEqual(
     notes.map((n) => [n.extensionId, n.id, n.title]),
@@ -393,8 +528,8 @@ try {
   // same origin keeps it; another origin ends it, and coming back does not restore it
   await go(at('/page?same'))
   assert.deepEqual(await capture(), { ok: true }, 'same-origin navigation keeps the grant')
-  const other = at('/page?other').replace('127.0.0.1', 'localhost')
-  await go(other)
+  const otherOrigin = at('/page?other').replace('127.0.0.1', 'localhost')
+  await go(otherOrigin)
   assert.match((await capture()).error ?? '', refusedCapture, 'another origin ends the grant')
   await go(url)
   assert.match((await capture()).error ?? '', refusedCapture, 'coming back does not restore it')
@@ -418,11 +553,102 @@ try {
   // the full-permission fixture still captures through its host permission
   assert.equal(ok(await run('misc', { tabId: (await run('basics')).tab.id }), 'host permission capture').shotPng, true)
 
+  step('12 keyboard commands')
+  await t.dispatch('tab.activate', { id: itemId })
+  for (let i = 0; i < 75 && (await inPage(url, 'document.readyState === "complete"').catch(() => false)) !== true; i++) await sleep(200)
+  const mainTab = (await run('basics')).tab
+  assert.equal(mainTab.url, url)
+  const keys = (keyCode, modifiers) =>
+    t.app.evaluate(async ({ webContents }, [id, k, m]) => {
+      const wc = webContents.fromId(id)
+      for (const type of ['keyDown', 'keyUp']) {
+        wc.sendInputEvent({ type, keyCode: k, modifiers: m })
+        await new Promise((r) => setTimeout(r, 40))
+      }
+    }, [mainTab.id, keyCode, modifiers])
+  // Cmd+Shift+Y: no swyr binding uses it, so the extension's "run-test" command gets it, with the tab
+  await keys('Y', ['meta', 'shift'])
+  let cmds = { seen: [] }
+  for (let i = 0; i < 40 && !cmds.seen.length; i++) {
+    cmds = ok(await run('commands'), 'commands')
+    if (!cmds.seen.length) await sleep(100)
+  }
+  assert.deepEqual(cmds.seen, [{ name: 'run-test', tabId: mainTab.id, url: mainTab.url }], 'commands.onCommand')
+  // Cmd+J is swyr's (Jump to Selection): the extension asked for it too, and does not get it
+  await keys('J', ['meta'])
+  await sleep(500)
+  assert.deepEqual(ok(await run('commands'), 'commands').seen.map((c) => c.name), ['run-test'], 'a key swyr uses stays with swyr')
+  assert.deepEqual(
+    cmds.all.map((c) => [c.name, c.shortcut]).sort(),
+    [
+      ['_execute_side_panel', '⌥⇧P'],
+      ['run-test', '⇧⌘Y'],
+      ['swyr-taken', '']
+    ],
+    'commands.getAll reports the keys swyr gives'
+  )
+  // Opt+Shift+P: _execute_side_panel opens the extension's panel for the tab
+  assert.ok(!win(await t.state()).sidePanel)
+  ok(await run('panelOptions', { tabId: mainTab.id }), 'panel options')
+  await keys('P', ['alt', 'shift'])
+  s = await t.waitFor((x) => win(x).sidePanel?.extensionId === ext.id, 'side panel from its keyboard command', 8000)
+  assert.equal(await t.dispatch('sidePanel.close'), true)
+  await t.waitFor((x) => !win(x).sidePanel, 'panel closed')
+
+  step('13 _favicon URLs')
+  const favUrl = at('/favpage')
+  const favItem = await t.dispatch('tab.new', { url: favUrl })
+  const favicon = (driver, pageUrl) =>
+    t.app.evaluate(
+      (_e, [d, js]) => globalThis[d].webContents.executeJavaScript(js, true),
+      [
+        driver,
+        `(async () => {
+          const u = chrome.runtime.getURL('_favicon/?pageUrl=' + encodeURIComponent(${JSON.stringify(pageUrl)}) + '&size=32')
+          let r
+          // a load Chromium never answers counts as refused
+          try { r = await Promise.race([fetch(u), new Promise((res) => setTimeout(() => res({ ok: false, status: 'no answer' }), 4000))]) } catch (e) { return { error: String(e.message || e) } }
+          if (!r.ok) return { status: r.status }
+          const bm = await createImageBitmap(await r.blob())
+          const c = new OffscreenCanvas(bm.width, bm.height)
+          const x = c.getContext('2d')
+          x.drawImage(bm, 0, 0)
+          const d = x.getImageData(16, 16, 1, 1).data
+          const img = new Image()
+          const loaded = await new Promise((res) => { img.onload = () => res(img.naturalWidth); img.onerror = () => res(-1); img.src = u })
+          return { status: r.status, width: bm.width, height: bm.height, rgb: [d[0], d[1], d[2]], img: loaded }
+        })()`
+      ]
+    )
+  let fav = null
+  for (let i = 0; i < 40; i++) {
+    fav = await favicon('__extDriver', favUrl)
+    if (fav?.rgb && fav.rgb[0] > 150 && fav.rgb[1] < 100) break
+    await sleep(200)
+  }
+  assert.equal(fav?.status, 200, 'favicon served: ' + JSON.stringify(fav))
+  assert.deepEqual([fav.width, fav.height, fav.img], [32, 32, 32], 'at the size asked for, also as an <img>')
+  assert.ok(fav.rgb[0] > 150 && fav.rgb[1] < 100 && fav.rgb[2] < 100, 'the page favicon (red): ' + JSON.stringify(fav.rgb))
+  // a page swyr has no icon for: the default icon
+  const none = await favicon('__extDriver', 'https://unknown.invalid/')
+  assert.equal(none?.status, 200, 'default icon: ' + JSON.stringify(none))
+  assert.equal(none.width, 32)
+  // an extension without the permission gets nothing
+  const refused = await favicon('__extDriver3', favUrl)
+  assert.notEqual(refused?.status, 200, 'no favicon without the permission: ' + JSON.stringify(refused))
+  await t.dispatch('tab.close', { id: favItem })
+
+  step('14 the second extension heard tab updates without url or title')
+  const upd = ok(await runOther('updates'), 'updates').updated
+  assert.ok(upd.length > 0, 'it heard tabs.onUpdated')
+  assert.ok(upd.every((u) => !u.change.some((k) => ['url', 'title', 'favIconUrl'].includes(k)) && !u.tab.length), 'no url or title in its events: ' + JSON.stringify(upd.slice(0, 5)))
+
   console.log('EXT APIS E2E OK')
 } finally {
   await t.app.evaluate(() => {
     globalThis.__extDriver?.destroy()
     globalThis.__extDriver2?.destroy()
+    globalThis.__extDriver3?.destroy()
   }).catch(() => undefined)
   await t.close()
   server.close()

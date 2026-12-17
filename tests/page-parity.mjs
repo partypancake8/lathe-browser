@@ -220,6 +220,8 @@ try {
   await clickIn(W)
   s = await t.waitFor((s) => win(s).overlay?.kind === 'permission' && Array.isArray(win(s).overlay.sources), 'screen picker again', 8000)
   picker = win(s).overlay
+  // Share counts only once the picker has been on screen for a moment (PICKER_ARM_MS)
+  await sleep(600)
   assert.equal(await t.dispatch('permission.respond', { allow: true, promptId: picker.promptId, sourceId: picker.sources.find((x) => x.name === 'Other tab').id }), true)
   r = await shareResult(() => tabEval('window.__share'))
   assert.equal(r.ok, true, 'shared: ' + JSON.stringify(r))
@@ -259,6 +261,7 @@ try {
   picker = win(s, P).overlay
   assert.equal(picker.incognito, true)
   assert.ok(!picker.sources.some((x) => x.name === 'Other tab'), 'tabs of the regular profile are not on offer')
+  await sleep(600)
   assert.equal(await dispatchIn(P, 'permission.respond', { allow: true, promptId: picker.promptId, sourceId: picker.sources[0].id }), true)
   r = await shareResult(() => dispatchIn(P, 'page.runJs', { js: 'window.__share' }))
   assert.equal(r.ok, true, 'private share: ' + JSON.stringify(r))

@@ -5,6 +5,10 @@
 // The exception is a pageFirst binding (the find keys) pressed in a tab: it is let through to the page, and Chromium
 // offers the key to the menu bar only if no frame of the page called preventDefault, as Chrome does, so a page with
 // its own find (Google Docs) keeps Cmd+F and every other page gets swyr's find bar from the menu accelerator.
+// pageFirst follows the command, and only while its key is one a page could plausibly own (the find keys, see
+// pageFirstFor in src/shared/commands.ts): a find key the owner rebinds to another key is browser-first.
+// Keys no swyr binding uses go on to the extension keyboard commands (manifest "commands", setExtensionKeys): a
+// swyr binding always wins a key both declare.
 // Round 3c: the full default table lives in src/shared/commands.ts; this module also lists, changes and
 // resets bindings (shortcuts.list / shortcuts.set / shortcuts.reset) with conflict checks.
 import type { Event, Input } from 'electron'
@@ -69,6 +73,30 @@ export function parseAccelerator(accel: string, binding: Binding): Matcher {
   return m
 }
 
+/** a key press no swyr binding uses, offered to the extension keyboard commands; true when one ran */
+export type ExtensionKeyHandler = (input: Input, w: SwyrWindow) => boolean
+
+let extensionKeys: ExtensionKeyHandler | null = null
+/** the live shortcut table, for swyrBindingFor */
+let liveBindings: Binding[] = []
+
+/** the swyr binding that uses an accelerator, if any: it wins over an extension command asking for the same key */
+export function swyrBindingFor(accelerator: string): Binding | undefined {
+  const norm = normalizeAccelerator(accelerator)
+  if (!norm) return undefined
+  return liveBindings.find((b) => b.accelerator && normalizeAccelerator(b.accelerator) === norm)
+}
+
+/** the extension layer's keyboard commands (src/main/extensions/api/commands.ts) */
+export function setExtensionKeys(handler: ExtensionKeyHandler | null): void {
+  extensionKeys = handler
+}
+
+/** whether a key press is the accelerator (Electron syntax, normalized by parseAccelerator) */
+export function inputMatches(m: Pick<Matcher, 'meta' | 'ctrl' | 'alt' | 'shift' | 'code'>, input: Input): boolean {
+  return m.code === input.code && m.meta === input.meta && m.ctrl === input.control && m.alt === input.alt && m.shift === input.shift
+}
+
 export type SetResult = { ok: true; accelerator: string } | { ok: false; error: string; conflict?: { id: string; title: string } }
 
 export class Shortcuts {
@@ -83,6 +111,7 @@ export class Shortcuts {
 
   reloadBindings(): void {
     this.bindings = resolveBindings(this.core.store.state.settings.shortcuts)
+    liveBindings = this.bindings
     this.raw = this.bindings
       .filter((b) => b.accelerator)
       .map((b) => parseAccelerator(b.accelerator, b))
@@ -114,13 +143,7 @@ export class Shortcuts {
   handleInput(event: Event, input: Input, w: SwyrWindow, page = false): void {
     if (input.type !== 'keyDown' || this.paused) return
     for (const m of this.raw) {
-      if (
-        m.code === input.code &&
-        m.meta === input.meta &&
-        m.ctrl === input.control &&
-        m.alt === input.alt &&
-        m.shift === input.shift
-      ) {
+      if (inputMatches(m, input)) {
         const action = bindingAction(m.binding)
         // a binding whose command is not available in this build leaves the key to the page
         if (!this.core.commands.has(action.command)) return
@@ -129,6 +152,16 @@ export class Shortcuts {
         void this.core.commands.run(action.command, action.payload, w).catch((err) => console.error('[swyr]', err))
         return
       }
+    }
+    // no swyr binding uses the key: an extension's keyboard command may
+    if (!input.isAutoRepeat && extensionKeys) {
+      let ran = false
+      try {
+        ran = extensionKeys(input, w)
+      } catch (err) {
+        console.error('[swyr]', err)
+      }
+      if (ran) event.preventDefault()
     }
   }
 

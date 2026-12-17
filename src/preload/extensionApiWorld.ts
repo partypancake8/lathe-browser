@@ -299,6 +299,98 @@ export function installExtensionApis(bridge: ApiBridge): void {
       }
     })
   }
+  // chrome-extension://<id>/_favicon/?pageUrl=...&size=...: Electron's extension protocol has no such path, so for an
+  // extension with the "favicon" permission its own requests for its _favicon URLs (fetch, an <img> src set by
+  // script, setAttribute or markup) are answered by swyr (src/main/extensions/api/favicon.ts, which checks the caller
+  // and the permission again). Extensions without the permission get Chromium's answer (not found), as before.
+  if (perms.has('favicon')) {
+    const G = globalThis as unknown as Obj
+    const prefix = `chrome-extension://${id}/_favicon`
+    const base = (): string => String((G.location as { href?: unknown } | undefined)?.href ?? `chrome-extension://${id}/`)
+    const favUrl = (u: unknown): string | null => {
+      if (typeof u !== 'string' && !(u instanceof URL)) return null
+      try {
+        const href = new URL(String(u), base()).href
+        return href.startsWith(prefix + '/') || href.startsWith(prefix + '?') ? href : null
+      } catch {
+        return null
+      }
+    }
+    const icon = (href: string): Promise<string> => call('swyr.favicon', [href]) as Promise<string>
+    const nativeFetch = G.fetch as Fn | undefined
+    if (typeof nativeFetch === 'function') {
+      set(G, {
+        fetch(input: unknown, init?: unknown) {
+          const raw = typeof input === 'string' || input instanceof URL ? String(input) : input && typeof input === 'object' && typeof (input as { url?: unknown }).url === 'string' ? (input as { url: string }).url : null
+          const href = raw === null ? null : favUrl(raw)
+          if (!href) return nativeFetch.call(G, input, init)
+          return icon(href).then((dataUrl) => {
+            const bin = atob(String(dataUrl).slice(String(dataUrl).indexOf(',') + 1))
+            const bytes = new Uint8Array(bin.length)
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+            return new Response(bytes, { status: 200, headers: { 'content-type': 'image/png' } })
+          })
+        }
+      })
+    }
+    type El = { getAttribute(n: string): string | null; querySelectorAll?(q: string): ArrayLike<El>; tagName?: string }
+    const Img = G.HTMLImageElement as { prototype: object } | undefined
+    const ElementCtor = G.Element as { prototype: { setAttribute: Fn } } | undefined
+    const doc = G.document as (El & { documentElement?: unknown }) | undefined
+    const desc = Img ? Object.getOwnPropertyDescriptor(Img.prototype, 'src') : undefined
+    if (Img && ElementCtor && doc && desc?.set) {
+      const srcSet = desc.set
+      const nativeSetAttribute = ElementCtor.prototype.setAttribute
+      const isImg = (x: unknown): boolean => x instanceof (Img as unknown as new () => object)
+      const apply = (img: object, href: string): void => {
+        void icon(href).then(
+          (dataUrl) => srcSet.call(img, dataUrl),
+          () => srcSet.call(img, href)
+        )
+      }
+      try {
+        Object.defineProperty(Img.prototype, 'src', {
+          ...desc,
+          set(this: object, v: unknown) {
+            const href = favUrl(v)
+            if (href) apply(this, href)
+            else srcSet.call(this, v)
+          }
+        })
+        Object.defineProperty(ElementCtor.prototype, 'setAttribute', {
+          value: function (this: object, name: unknown, value: unknown) {
+            const href = isImg(this) && String(name).toLowerCase() === 'src' ? favUrl(String(value)) : null
+            if (href) return apply(this, href)
+            return nativeSetAttribute.call(this, name, value)
+          },
+          configurable: true,
+          writable: true,
+          enumerable: false
+        })
+      } catch {
+        /* a page that froze the prototypes keeps the default behaviour */
+      }
+      // images from markup
+      const take = (node: unknown): void => {
+        const el = node as El
+        if (isImg(el)) {
+          const href = favUrl(el.getAttribute('src') ?? '')
+          if (href) apply(el, href)
+        }
+        if (typeof el.querySelectorAll === 'function') {
+          const list = el.querySelectorAll('img[src*="_favicon"]')
+          for (let i = 0; i < list.length; i++) take(list[i])
+        }
+      }
+      const MO = G.MutationObserver as (new (cb: (records: Array<{ addedNodes: ArrayLike<unknown> }>) => void) => { observe(t: unknown, o: unknown): void }) | undefined
+      if (MO) {
+        new MO((records) => {
+          for (const r of records) for (let i = 0; i < r.addedNodes.length; i++) take(r.addedNodes[i])
+        }).observe(doc, { childList: true, subtree: true })
+      }
+    }
+  }
+
   const rt = chrome.runtime as Obj
   // sender.tab: Electron gives every sender a tab, Chrome only real tabs. A message or port from a side panel, popup
   // or other extension view (or a frame inside one) arrives without one, as in Chrome, so the extension's own checks

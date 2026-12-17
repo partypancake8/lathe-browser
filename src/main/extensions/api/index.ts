@@ -2,16 +2,41 @@
 // and the gaps of the library (see misc.ts), installed on the router of every profile session. The matching
 // chrome.* functions are defined in extension contexts by src/preload/extensionApis.ts and extensionApiWorld.ts
 // (namespaces the library does not have, and fixes to the library's own).
-import type { ContextMenuParams, MenuItemConstructorOptions, Session, WebContents } from 'electron'
+// What an extension sees of a tab (TabAccess): url, pendingUrl, title and favIconUrl only with the "tabs" permission,
+// a host permission for the page, or an activeTab grant on it, and a groupId only for its own groups. That holds for
+// every tabs and windows call and for the tabs, windows, action, context menu and command events, library ones
+// included (their results and events are filtered here, per extension).
+import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { ActiveTabGrants } from './activeTab'
-import type { LibraryContext, TabsInternals } from './common'
+import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
+import { ExtensionCommands } from './commands'
 import { DebuggerApi } from './debugger'
-import type { ExtensionApiHost } from './host'
-import { MiscApis } from './misc'
-import { matchesPattern } from './patterns'
+import { Favicons } from './favicon'
+import type { ApiWindow, ExtensionApiHost } from './host'
+import { MiscApis, type TabAccess } from './misc'
+import { extensionMayReachPage, matchesPattern } from './patterns'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
+import { UserActions } from './userActions'
+
+/** the tab fields an extension reads only with "tabs", a host permission for the page, or activeTab */
+const PRIVATE_TAB_FIELDS = ['url', 'pendingUrl', 'title', 'favIconUrl'] as const
+
+/** events whose arguments carry tab details (the index of the tab, or of a window with tabs) */
+const TAB_EVENTS: Record<string, { tab?: number; window?: number; changeInfo?: number }> = {
+  'tabs.onCreated': { tab: 0 },
+  'tabs.onUpdated': { changeInfo: 1, tab: 2 },
+  'windows.onCreated': { window: 0 },
+  'windows.onBoundsChanged': { window: 0 },
+  'browserAction.onClicked': { tab: 0 },
+  'action.onClicked': { tab: 0 },
+  'contextMenus.onClicked': { tab: 1 },
+  'commands.onCommand': { tab: 1 }
+}
+
+/** library handlers whose results carry tab details */
+const TAB_RESULTS = ['tabs.get', 'tabs.getCurrent', 'tabs.getAllInWindow', 'tabs.create', 'tabs.update', 'windows.get', 'windows.getCurrent', 'windows.getLastFocused', 'windows.getAll', 'windows.create', 'windows.update']
 
 interface LibraryInternals {
   ctx: LibraryContext
@@ -29,16 +54,125 @@ export class ExtensionApis {
   readonly debugger: DebuggerApi
   readonly tabGroups: TabGroups
   readonly misc: MiscApis
-  /** activeTab grants made by gestures on an extension (toolbar button, its menu items) */
+  /** activeTab grants made by gestures on an extension (toolbar button, its menu items, its keyboard commands) */
   readonly activeTab = new ActiveTabGrants()
+  /** user actions on an extension, for sidePanel.open */
+  readonly userActions = new UserActions()
+  readonly commands: ExtensionCommands
+  readonly favicons = new Favicons()
+  /** what an extension may see of a tab */
+  readonly access: TabAccess
+  /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
+  clickAction: ((tab: WebContents, extensionId: string) => boolean) | null = null
   private readonly internals = new Map<Session, LibraryInternals>()
 
   constructor(readonly host: ExtensionApiHost) {
     const tabsOf = (ses: Session): TabsInternals | undefined => this.internals.get(ses)?.api.tabs
-    this.sidePanels = new SidePanels(host)
+    this.sidePanels = new SidePanels(host, this.userActions)
     this.debugger = new DebuggerApi(host)
     this.tabGroups = new TabGroups(host, tabsOf)
-    this.misc = new MiscApis(host, tabsOf, (ses, id) => this.tabGroups.groupIdOf(ses, id), (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab)
+    this.access = {
+      mayRead: (ext, wc) => this.mayReadTab(ext, wc),
+      view: (ses, ext, details) => this.tabFor(ses, ext, details)
+    }
+    this.misc = new MiscApis(host, tabsOf, this.access, (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab)
+    this.commands = new ExtensionCommands((ses, extensionId, name, tab, w) => this.runCommand(ses, extensionId, name, tab, w))
+  }
+
+  /** whether an extension may read a tab's url, title and favicon (Chrome's rule) */
+  mayReadTab(ext: Electron.Extension, wc: WebContents | undefined): boolean {
+    if (hasPermission(ext, 'tabs')) return true
+    if (!wc || wc.isDestroyed()) return false
+    const url = wc.getURL()
+    return hostPermissions(ext).some((p) => matchesPattern(p, url)) || this.activeTab.has(wc, ext.id)
+  }
+
+  /** a tab's details as extension `ext` may see them (a copy; the library's cached details are shared) */
+  tabFor(ses: Session, ext: Electron.Extension, details: Record<string, unknown>): Record<string, unknown> {
+    const out = { ...details }
+    const id = typeof out.id === 'number' ? out.id : -1
+    const wc = id >= 0 ? this.internals.get(ses)?.ctx.store.getTabById(id) : undefined
+    if (!this.mayReadTab(ext, wc)) for (const k of PRIVATE_TAB_FIELDS) delete out[k]
+    if ('groupId' in out || wc) out.groupId = this.tabGroups.groupIdFor(ses, id, ext.id)
+    return out
+  }
+
+  /** a window's details (with its tabs) as extension `ext` may see them */
+  private windowFor(ses: Session, ext: Electron.Extension, details: Record<string, unknown>): Record<string, unknown> {
+    if (!Array.isArray(details.tabs)) return details
+    return { ...details, tabs: details.tabs.map((t) => (isRecord(t) ? this.tabFor(ses, ext, t) : t)) }
+  }
+
+  /** a result of a tabs or windows call, filtered for the extension that made it */
+  private resultFor(ses: Session, ext: Electron.Extension | undefined, name: string, r: unknown): unknown {
+    if (!ext) return r
+    const one = (x: unknown): unknown => (isRecord(x) ? (name.startsWith('windows.') ? this.windowFor(ses, ext, x) : this.tabFor(ses, ext, x)) : x)
+    return Array.isArray(r) ? r.map(one) : one(r)
+  }
+
+  /**
+   * the library's tabs and windows calls and every event with tab details go through TabAccess: results are
+   * filtered for the caller, and an event is sent to each listening extension with the details it may see (a
+   * tabs.onUpdated whose only changes it may not see is not sent to it)
+   */
+  private guardTabs(ctx: LibraryContext): void {
+    const ses = ctx.session
+    const router = ctx.router as Router & { handlers?: Map<string, { callback: (e: { extension?: Electron.Extension }, ...a: unknown[]) => unknown }>; listeners?: Map<string, Array<{ extensionId: string }>> }
+    for (const name of TAB_RESULTS) {
+      const h = router.handlers?.get(name)
+      if (!h) continue
+      const orig = h.callback
+      h.callback = async (event, ...args) => this.resultFor(ses, event.extension, name, await orig(event, ...args))
+    }
+    const send = router.sendEvent.bind(router)
+    router.sendEvent = (target: string | undefined, eventName: string, ...args: unknown[]): void => {
+      const shape = TAB_EVENTS[eventName]
+      if (!shape) return send(target, eventName, ...args)
+      const ids = target ? [target] : [...new Set((router.listeners?.get(eventName) ?? []).map((l) => l.extensionId))]
+      for (const id of ids) {
+        const ext = ses.extensions.getExtension(id)
+        if (!ext) continue
+        const a = [...args]
+        if (shape.tab !== undefined && isRecord(a[shape.tab])) a[shape.tab] = this.tabFor(ses, ext, a[shape.tab] as Record<string, unknown>)
+        if (shape.window !== undefined && isRecord(a[shape.window])) a[shape.window] = this.windowFor(ses, ext, a[shape.window] as Record<string, unknown>)
+        if (shape.changeInfo !== undefined && isRecord(a[shape.changeInfo])) {
+          const change = { ...(a[shape.changeInfo] as Record<string, unknown>) }
+          const tab = isRecord(a[shape.tab ?? -1]) ? (a[shape.tab!] as Record<string, unknown>) : {}
+          for (const k of PRIVATE_TAB_FIELDS) if (k in change && !(k in tab)) delete change[k]
+          if ('groupId' in change) change.groupId = tab.groupId ?? -1
+          if (!Object.keys(change).length) continue
+          a[shape.changeInfo] = change
+        }
+        send(id, eventName, ...a)
+      }
+    }
+    // commands.getAll: each command with the key it really has in swyr (none when swyr or another extension holds it)
+    apiHandler(ctx.router, 'commands.getAll', (e) => this.commands.getAll(ses, e.extension.id))
+  }
+
+  /** a key press no swyr binding uses: an extension keyboard command, if one asked for that key */
+  handleKey(input: Input, w: ApiWindow): boolean {
+    return this.commands.handleKey(input, w)
+  }
+
+  /** run an extension keyboard command for the tab in front: a user action on the extension, like its button */
+  private runCommand(ses: Session, extensionId: string, name: string, tab: WebContents, w: ApiWindow): void {
+    if (!ses.extensions.getExtension(extensionId)) return
+    this.activeTab.grant(tab, extensionId)
+    this.userActions.grant(ses, extensionId)
+    if (name === '_execute_action' || name === '_execute_browser_action' || name === '_execute_page_action') {
+      this.clickAction?.(tab, extensionId)
+      return
+    }
+    if (name === '_execute_side_panel') {
+      // the key itself is the user action this opening uses
+      this.userActions.take(ses, extensionId)
+      this.sidePanels.open(w, ses, extensionId, tab.id)
+      return
+    }
+    const lib = this.internals.get(ses)
+    const details = lib?.api.tabs.getTabDetails(tab)
+    lib?.ctx.router.sendEvent(extensionId, 'commands.onCommand', name, details ? { ...details } : undefined)
   }
 
   /** install the handlers on one profile session's extensions library instance */
@@ -49,18 +183,27 @@ export class ExtensionApis {
     this.debugger.install(lib.ctx)
     this.tabGroups.install(lib.ctx)
     this.misc.install(lib.ctx)
+    this.favicons.install(lib.ctx)
     installSenderKinds(lib.ctx)
-    lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => this.activeTab.forgetExtension(ext.id))
+    this.guardTabs(lib.ctx)
+    lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
+      this.activeTab.forgetExtension(ext.id)
+      this.userActions.forgetExtension(lib.ctx.session, ext.id)
+    })
   }
 
   /**
    * the chrome.contextMenus items for a right-click in a page: one submenu per extension, named after it, so an
    * extension's items can never pass for swyr's own. Choosing one grants the extension activeTab on the tab and
-   * reaches its contextMenus.onClicked.
+   * reaches its contextMenus.onClicked. None on swyr's own pages or other browser pages (swyr://, chrome://...),
+   * where no extension reaches, and only an extension's own items on its own pages; the click checks again what the
+   * tab shows then.
    */
   contextMenuItems(wc: WebContents, params: ContextMenuParams): MenuItemConstructorOptions[] {
     const lib = this.internals.get(wc.session)
-    if (!lib) return []
+    if (!lib || wc.isDestroyed()) return []
+    const pages = [wc.getURL(), params.pageURL, params.frameURL].filter((u): u is string => typeof u === 'string' && u.length > 0)
+    const reaches = (extensionId: string): boolean => !wc.isDestroyed() && pages.concat(wc.getURL()).every((u) => extensionMayReachPage(u, extensionId))
     const contexts = new Set(['all'])
     if (params.mediaType === 'image' || params.mediaType === 'video' || params.mediaType === 'audio') contexts.add(params.mediaType)
     if (params.linkURL) contexts.add('link')
@@ -83,7 +226,7 @@ export class ExtensionApis {
     const out: MenuItemConstructorOptions[] = []
     for (const [extensionId, items] of lib.api.contextMenus.menus) {
       const ext = wc.session.extensions.getExtension(extensionId)
-      if (!ext) continue
+      if (!ext || !reaches(extensionId)) continue
       const all = [...items.values()]
       const build = (parent: unknown): MenuItemConstructorOptions[] =>
         all
@@ -100,8 +243,9 @@ export class ExtensionApis {
               enabled: p.enabled !== false,
               ...(p.type === 'checkbox' || p.type === 'radio' ? { type: p.type, checked: p.checked === true } : {}),
               click: () => {
-                if (wc.isDestroyed()) return
+                if (wc.isDestroyed() || !reaches(extensionId)) return
                 this.activeTab.grant(wc, extensionId)
+                this.userActions.grant(wc.session, extensionId)
                 lib.api.contextMenus.onClicked(extensionId, id, wc, params)
               }
             }
@@ -117,7 +261,8 @@ export class ExtensionApis {
     if (tab.isDestroyed()) return
     details.index = this.host.tabIndex(tab)
     details.pinned = this.host.tabPinned(tab)
-    details.groupId = this.tabGroups.groupIdOf(tab.session, tab.id)
+    // shared by every extension: each sees only its own groups (tabFor)
+    details.groupId = -1
     details.highlighted = details.active === true
   }
 }

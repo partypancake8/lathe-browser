@@ -3,10 +3,15 @@
   "name": "swyr api test",
   "version": "1.0",
   "description": "Exercises the extension APIs swyr provides (side panel, debugger, tab groups and more).",
-  "permissions": ["sidePanel", "storage", "activeTab", "scripting", "debugger", "tabGroups", "tabs", "alarms", "contextMenus", "notifications", "webNavigation", "declarativeNetRequestWithHostAccess", "offscreen", "nativeMessaging", "unlimitedStorage", "downloads", "identity", "idle"],
+  "permissions": ["sidePanel", "storage", "activeTab", "scripting", "debugger", "tabGroups", "tabs", "alarms", "contextMenus", "notifications", "webNavigation", "declarativeNetRequestWithHostAccess", "offscreen", "nativeMessaging", "unlimitedStorage", "downloads", "identity", "idle", "favicon"],
   "host_permissions": ["<all_urls>"],
   "action": { "default_title": "swyr api test" },
   "background": { "service_worker": "sw.js", "type": "module" },
   "externally_connectable": { "matches": ["http://127.0.0.1/*"] },
+  "commands": {
+    "run-test": { "suggested_key": { "default": "Ctrl+Shift+Y" }, "description": "A test command" },
+    "swyr-taken": { "suggested_key": { "default": "Ctrl+J" }, "description": "Asks for a key swyr uses" },
+    "_execute_side_panel": { "suggested_key": { "default": "Alt+Shift+P" }, "description": "Open the side panel" }
+  },
   "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_idle" }]
 }

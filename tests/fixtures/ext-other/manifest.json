@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr second test",
+  "version": "1.0",
+  "description": "A second extension with no tabs or host permissions: it must not read other tabs' addresses or another extension's tab groups.",
+  "permissions": ["tabGroups"],
+  "background": { "service_worker": "sw.js" },
+  "web_accessible_resources": [{ "resources": ["war.html"], "matches": ["<all_urls>"] }]
+}

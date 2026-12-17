@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
 import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
-import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator } from '../src/shared/commands.ts'
+import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
 
@@ -437,6 +437,45 @@ proxyApplyFn()`
   assert.throws(run((c) => c), { name: 'RangeError', message: /call stack/ }) // run bare, the second copy overwrites the first one's state
   assert.match(run(scopedScriptlet)(), /probe/)
   assert.ok(scopedScriptlet('a()\n// trailing comment').endsWith('\n})();'))
+})
+
+test('glob match: same answers as before, and linear on a hostile pattern', () => {
+  assert.ok(globMatch('a*c', 'abbbc'))
+  assert.ok(globMatch('*', ''))
+  assert.ok(globMatch('**', 'x'))
+  assert.ok(!globMatch('a*c', 'abbb'))
+  assert.ok(globMatch('/path/*', '/path/x?q=1'))
+  assert.ok(!globMatch('/path/*', '/other'))
+  assert.ok(globMatch('a.b?c', 'a.b?c'), 'regex characters are literal')
+  assert.ok(!globMatch('a.b', 'axb'))
+  assert.ok(globMatch('*a*b*a*', 'xxaxxbxxa'))
+  assert.ok(!globMatch('*a*b*a*', 'xxaxxbxx'))
+  // many stars against a long text with no match: a regex of .* runs takes exponential-looking time here
+  const hostile = '*a'.repeat(24) + '*b'
+  const text = 'a'.repeat(5000)
+  const t0 = performance.now()
+  assert.equal(globMatch(hostile, text), false)
+  assert.equal(matchesPattern(`https://x.test/${hostile}`, `https://x.test/${text}`), false)
+  const ms = performance.now() - t0
+  assert.ok(ms < 500, `hostile pattern took ${Math.round(ms)} ms`)
+})
+
+test('pageFirst follows the command, only while its key is one a page could own', () => {
+  const byId = (bs, id) => bs.find((b) => b.id === id)
+  const def = resolveBindings({})
+  for (const id of ['find.open', 'find.replace', 'find.next', 'find.prev']) assert.equal(byId(def, id).pageFirst, true, id)
+  // a find key moved to a key no page owns is browser-first
+  const moved = resolveBindings({ 'find.open': 'Cmd+Shift+P', 'find.next': 'F3' })
+  assert.ok(!byId(moved, 'find.open').pageFirst, 'find moved to Cmd+Shift+P')
+  assert.ok(!byId(moved, 'find.next').pageFirst, 'find next moved to F3')
+  assert.equal(byId(moved, 'find.prev').pageFirst, true, 'the others keep it')
+  // moved to another find key (written another way): still pageFirst
+  assert.equal(byId(resolveBindings({ 'find.open': 'Command+Option+F' }), 'find.open').pageFirst, true)
+  // another command on Cmd+F never becomes pageFirst
+  const other = resolveBindings({ 'find.open': 'Cmd+Shift+P', 'page.jumpToSelection': 'Cmd+F' })
+  assert.ok(!byId(other, 'page.jumpToSelection').pageFirst)
+  assert.equal(pageFirstFor(byId(def, 'find.open'), 'Cmd+G'), true)
+  assert.equal(pageFirstFor(byId(def, 'tab.close'), 'Cmd+F'), false)
 })
 
 console.log(`unit: ${n} passed`)

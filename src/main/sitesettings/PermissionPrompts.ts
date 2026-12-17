@@ -2,6 +2,10 @@
 // reading, pointer lock and the like gets a prompt in its window's overlay (OverlayState kind 'permission') with
 // Allow and Block. The answer is remembered per site (settings.sitePermissions, or in memory for private windows),
 // a prompt nobody answers in 60 seconds is denied, and closing the prompt without answering denies once.
+// A prompt that ran out its time keeps the site quiet: the same site asking for the same thing in the same profile
+// is denied without a prompt for QUIET_AFTER_TIMEOUT_MS, so a page cannot put the question straight back up.
+// A screen sharing picker takes a Share only for itself (its promptId) and only once it has been on screen for
+// PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
 import type { Session, WebContents } from 'electron'
 import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
@@ -9,10 +13,43 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { externalOpenKind } from '../security/urlPolicy'
-import { gestureAt, takeGesture } from '../security/UserGesture'
+import { hasGesture, takeGesture } from '../security/UserGesture'
 import { checkPolicy, decisions, isPrivateSession, markPrivateSession, originOf, permissionsFor, remembered, requestPolicy, setDecision } from './SiteSettings'
 
 export const PROMPT_TIMEOUT_MS = 60_000
+/** after a prompt timed out: how long the same site, asking for the same thing, is denied without a prompt */
+export const QUIET_AFTER_TIMEOUT_MS = 10 * 60_000
+/** how long a screen sharing picker is on screen before Share can answer it */
+export const PICKER_ARM_MS = 500
+
+/** the prompt time limit; test runs may shorten it (SWYR_PROMPT_TIMEOUT_MS) */
+function promptTimeoutMs(): number {
+  const v = Number(process.env.SWYR_PROMPT_TIMEOUT_MS)
+  return process.env.SWYR_TEST === '1' && Number.isFinite(v) && v > 0 ? v : PROMPT_TIMEOUT_MS
+}
+
+/** per profile session: `${origin} ${perms}` to when its prompt timed out */
+const quiet = new WeakMap<Session, Map<string, number>>()
+const quietKey = (origin: string, perms: readonly string[]): string => `${origin} ${[...perms].sort().join(',')}`
+
+function quieted(ses: Session, origin: string, perms: readonly string[]): boolean {
+  const m = quiet.get(ses)
+  const at = m?.get(quietKey(origin, perms))
+  if (at === undefined) return false
+  if (Date.now() - at < QUIET_AFTER_TIMEOUT_MS) return true
+  m!.delete(quietKey(origin, perms))
+  return false
+}
+
+/** a prompt ran out its time: settle it as a denial and keep its site quiet for a while */
+function timedOut(w: SwyrWindow, prompt: Prompt): void {
+  const q = queues.get(w)
+  if (!q?.includes(prompt)) return
+  let m = quiet.get(prompt.ses)
+  if (!m) quiet.set(prompt.ses, (m = new Map()))
+  m.set(quietKey(prompt.origin, prompt.perms), Date.now())
+  settle(w, prompt, false, false)
+}
 
 const LABELS: Record<SitePermission, string> = {
   camera: 'use your camera',
@@ -51,6 +88,8 @@ interface Prompt {
   /** an extension asks: its answer is kept by remember (with the extension's settings), not per site */
   extension?: { id: string; name: string; iconDataUrl?: string }
   remember?: (allow: boolean) => void
+  /** when the prompt last appeared on screen (0: not yet) */
+  shownAt: number
 }
 
 const queues = new Map<SwyrWindow, Prompt[]>()
@@ -82,6 +121,7 @@ function show(w: SwyrWindow): void {
   const head = queues.get(w)?.[0]
   if (!head || w.closed) return
   if (w.overlayState?.kind === 'permission' && w.overlayState.promptId === head.id) return
+  head.shownAt = Date.now()
   w.openOverlay(overlayFor(head))
 }
 
@@ -95,7 +135,8 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   if (i < 0) return
   if (prompt.sources) {
     if (allow && !prompt.sources.some((src) => src.id === choice)) return
-    if (!allow) remember = false
+    // nothing is remembered from the picker itself: ScreenShare.ts lists the site once a stream was handed over
+    remember = false
   }
   q.splice(i, 1)
   if (!q.length) queues.delete(w)
@@ -124,7 +165,12 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
   const q = queues.get(w)
   const prompt = promptId ? q?.find((p) => p.id === promptId) : q?.[0]
   if (!prompt) return false
-  if (allow && prompt.sources && !prompt.sources.some((src) => src.id === choice)) return false
+  if (allow && prompt.sources) {
+    if (!prompt.sources.some((src) => src.id === choice)) return false
+    // Share answers only the picker it names, while that picker is the one on screen and has been for a moment
+    const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
+    if (!promptId || !showing || !prompt.shownAt || Date.now() - prompt.shownAt < PICKER_ARM_MS) return false
+  }
   settle(w, prompt, allow, remember, choice)
   return true
 }
@@ -163,6 +209,8 @@ function ask(
   const w = sender?.w
   // only pages in tabs ask; anything else (extension popups, hidden pages) is denied
   if (!w || sender.role !== 'webPage') return callback(false)
+  // a prompt for the same thing ran out its time a moment ago
+  if (quieted(ses, origin, perms)) return callback(false)
   const q = queues.get(w) ?? []
   const same = picker ? undefined : q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perms.join())
   if (same) {
@@ -176,7 +224,8 @@ function ask(
     origin,
     perms,
     callbacks: [callback],
-    timer: setTimeout(() => settle(w, prompt, false, false), PROMPT_TIMEOUT_MS),
+    timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
+    shownAt: 0,
     ...(picker ? { sources: picker.sources, audio: picker.audio } : {})
   }
   prompt.timer.unref?.()
@@ -209,6 +258,7 @@ export function askExtension(
 ): void {
   if (w.closed || wc.isDestroyed()) return callback(false)
   const origin = `chrome-extension://${extension.id}`
+  if (quieted(wc.session, origin, [perm])) return callback(false)
   const q = queues.get(w) ?? []
   const same = q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perm)
   if (same) {
@@ -222,7 +272,8 @@ export function askExtension(
     origin,
     perms: [perm],
     callbacks: [callback],
-    timer: setTimeout(() => settle(w, prompt, false, false), PROMPT_TIMEOUT_MS),
+    timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
+    shownAt: 0,
     extension,
     remember
   }
@@ -278,10 +329,10 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // screen sharing: only a web page in a tab, right after a click or key press in it, on a site not set to Block.
     // Nothing is granted here: the picker that follows (swyr's, or the macOS one) asks every time
     if (permission === 'display-capture') {
-      const ok = screenGate(core, wc, ses, origin)
-      // the macOS picker never tells swyr what was shared: the site is listed in Site Settings now, where Block stops it
-      if (ok && systemPicker.has(ses) && !decisions(core, origin, ses).screen) setDecision(core, origin, 'screen', 'allow', ses)
-      return callback(ok)
+      // the user action is only looked at here; the display media handler uses it up (ScreenShare.ts). Nothing is
+      // recorded either: the macOS picker never tells swyr whether anything was shared, and a cancelled picker must
+      // not leave the site listed as allowed
+      return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
     const known = remembered(decisions(core, origin, ses), perms)
@@ -295,20 +346,18 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
   })
 }
 
-const systemPicker = new WeakSet<Session>()
-
-/** this session shares the screen through the macOS picker (ScreenShare.ts) */
-export function markSystemPicker(ses: Session): void {
-  systemPicker.add(ses)
-}
-
-/** whether a page may go on to the screen sharing picker (the picker itself is the question) */
-export function screenGate(core: Core, wc: WebContents | null | undefined, ses: Session, origin: string): boolean {
+/**
+ * whether a page may go on to the screen sharing picker (the picker itself is the question). The click or key press
+ * must have been in the frame that asks (requesterUrl: its URL) or one that speaks for it (UserGesture.ts), not
+ * anywhere in the tab; take: use the action up, so one click opens one picker.
+ */
+export function screenGate(core: Core, wc: WebContents | null | undefined, ses: Session, origin: string, requesterUrl: string | undefined, take: boolean): boolean {
   if (!wc || wc.isDestroyed() || !/^https?:\/\//.test(origin)) return false
   const sender = classify(wc)
   if (!sender?.w || sender.role !== 'webPage') return false
   if (decisions(core, origin, ses).screen === 'deny') return false
-  return gestureAt(wc) > 0
+  if (quieted(ses, origin, ['screen'])) return false
+  return take ? takeGesture(wc, requesterUrl) : hasGesture(wc, requesterUrl)
 }
 
 /** swyr's own UI session (shell, overlay): clipboard writes and fullscreen only */

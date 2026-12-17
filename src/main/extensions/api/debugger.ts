@@ -3,6 +3,9 @@
 // extension's first attach asks the person once in the tab's window (the answer stays with the extension and can be
 // revoked in Extensions). While attached, the tab shows which extension is debugging it, with a button that detaches
 // it. The debugger detaches when the tab closes or leaves the web, and when the extension is turned off or removed.
+// Leaving the web is checked where the navigation starts, at every redirect (a web page that redirects to a page the
+// extension may not debug: swyr://, a local file, another extension's page) and when a page commits, and no command
+// is sent to a tab that shows such a page.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
@@ -86,12 +89,15 @@ export class DebuggerApi {
       const a = this.attached.get(wc)
       if (a) this.end(a, 'target_closed', false)
     }
-    // leaving the web (a swyr:// page, a local file) ends the session before the new page exists
+    // leaving the web (a swyr:// page, a local file, another extension's page) ends the session before the new page
+    // exists: at the start of the navigation and at each redirect it follows
     const onNavigate = (details: { url: string; isMainFrame: boolean }): void => {
       if (!details.isMainFrame || mayDebugUrl(details.url, extensionId)) return
       const a = this.attached.get(wc)
       if (a) this.end(a, 'target_closed')
     }
+    // and when a page commits (an error page, anything that got past the two checks above)
+    const onCommit = (_e: unknown, url: string): void => onNavigate({ url, isMainFrame: true })
     const onGone = (): void => {
       const a = this.attached.get(wc)
       if (a) this.end(a, 'target_closed', false)
@@ -99,6 +105,8 @@ export class DebuggerApi {
     wc.debugger.on('message', onMessage)
     wc.debugger.on('detach', onDetach)
     wc.on('did-start-navigation', onNavigate)
+    wc.on('did-redirect-navigation', onNavigate)
+    wc.on('did-navigate', onCommit)
     wc.once('destroyed', onGone)
     const a: Attachment = {
       extensionId,
@@ -109,7 +117,11 @@ export class DebuggerApi {
       dispose: () => {
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
-        if (!wc.isDestroyed()) wc.off('did-start-navigation', onNavigate)
+        if (!wc.isDestroyed()) {
+          wc.off('did-start-navigation', onNavigate)
+          wc.off('did-redirect-navigation', onNavigate)
+          wc.off('did-navigate', onCommit)
+        }
         wc.off('destroyed', onGone)
       }
     }
@@ -155,6 +167,12 @@ export class DebuggerApi {
 
   private async sendCommand(e: ApiEvent, ctx: LibraryContext, target: unknown, method: unknown, params: unknown): Promise<unknown> {
     const a = this.own(e, ctx, target)
+    // the tab shows a page the extension may not debug (it got there without a navigation event swyr saw)
+    if (a.wc.isDestroyed() || !mayDebugUrl(a.wc.getURL(), e.extension.id)) {
+      const tabId = a.wc.isDestroyed() ? -1 : a.wc.id
+      this.end(a, 'target_closed')
+      throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`)
+    }
     const refusal = debuggerCommandRefusal(method, params, e.extension.id)
     if (refusal) throw new Error(refusal)
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined

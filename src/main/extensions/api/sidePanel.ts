@@ -2,6 +2,8 @@
 // WebContentsView in the extension's own profile session. One panel shows per window: the extension panel open for
 // the tab in front (a tab-specific panel), else the window's global panel. Panels keep their page while hidden behind
 // another tab, close with their tab, their window, their extension, the header's close button or window.close().
+// sidePanel.open works only in response to a user action, as in Chrome (userActions.ts): a click on the extension's
+// toolbar button or menu item, its keyboard command, or a click in one of its own pages.
 import { WebContentsView, type Session, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { SidePanelRects } from '../../layout/Layout'
@@ -9,6 +11,9 @@ import { securePrefs } from '../../security/Hardening'
 import { apiError, apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ApiWindow, ExtensionApiHost } from './host'
 import { sidePanelUrl } from './patterns'
+import type { UserActions } from './userActions'
+
+export const SIDE_PANEL_GESTURE_ERROR = '`sidePanel.open()` may only be called in response to a user gesture.'
 
 interface PanelOptions {
   /** the path as the extension gave it, and the URL it names */
@@ -63,7 +68,10 @@ export class SidePanels {
   private readonly contexts = new Map<Session, LibraryContext>()
   private readonly watchedTabs = new WeakSet<WebContents>()
 
-  constructor(private readonly host: ExtensionApiHost) {}
+  constructor(
+    private readonly host: ExtensionApiHost,
+    private readonly userActions: UserActions
+  ) {}
 
   install(ctx: LibraryContext): void {
     this.contexts.set(ctx.session, ctx)
@@ -180,11 +188,13 @@ export class SidePanels {
       const wc = this.tab(ses, opts.tabId)
       const w = wc ? this.host.windowOfTab(wc) : undefined
       if (!wc || !w) throw new Error(`No tab with tabId: ${opts.tabId}.`)
+      if (!this.userActions.takeFor(e, ses)) throw new Error(SIDE_PANEL_GESTURE_ERROR)
       if (!this.open(w, ses, e.extension.id, opts.tabId)) return apiError(`No active side panel for tabId: ${opts.tabId}`)
       return undefined
     }
     const w = typeof opts.windowId === 'number' ? this.host.windowById(opts.windowId) : undefined
     if (!w) throw new Error(`No window with id: ${String(opts.windowId)}.`)
+    if (!this.userActions.takeFor(e, ses)) throw new Error(SIDE_PANEL_GESTURE_ERROR)
     if (!this.open(w, ses, e.extension.id, undefined)) return apiError(`No active side panel for windowId: ${w.id}`)
     return undefined
   }

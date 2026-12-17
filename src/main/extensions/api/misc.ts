@@ -1,6 +1,9 @@
 // The rest of the extension API gaps: tabs.query with Chrome's match patterns and window filters, tabs fields swyr
 // knows (index, pinned, groupId), tabs.captureVisibleTab and tabs.discard, contextMenus.update, notifications that
 // never show in test runs, downloads on top of swyr's downloads, and identity.launchWebAuthFlow in a swyr tab.
+// A tab's url, pendingUrl, title and favIconUrl reach an extension only with the "tabs" permission, a host
+// permission for the page or an activeTab grant on it, as in Chrome (TabAccess in index.ts); tabs.query by url or
+// title matches only tabs the extension may read, so it cannot probe for the others either.
 import { Notification, WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -27,6 +30,14 @@ interface DownloadRecord {
   last: Record<string, unknown>
 }
 
+/** what an extension may see of a tab (index.ts) */
+export interface TabAccess {
+  /** whether the extension may read the tab's url, title and favicon */
+  mayRead(ext: Electron.Extension, wc: WebContents): boolean
+  /** the tab's details as the extension may see them */
+  view(ses: Session, ext: Electron.Extension, details: Record<string, unknown>): Record<string, unknown>
+}
+
 export interface MiscState {
   /** test runs: notifications extensions created (none is shown) */
   notifications: Array<{ extensionId: string; id: string; title: string; message: string }>
@@ -43,7 +54,7 @@ export class MiscApis {
   constructor(
     private readonly host: ExtensionApiHost,
     private readonly tabsOf: (ses: Session) => TabsInternals | undefined,
-    private readonly groupIdOf: (ses: Session, tabId: number) => number,
+    private readonly access: TabAccess,
     private readonly menusOf: (ses: Session) => Map<string, Map<string | number, Record<string, unknown>>> | undefined,
     private readonly activeTab: ActiveTabGrants
   ) {}
@@ -52,7 +63,7 @@ export class MiscApis {
     const r = ctx.router
     apiHandler(r, 'tabs.query', (e, info) => this.query(e, ctx, info))
     apiHandler(r, 'tabs.captureVisibleTab', (e, windowId, options) => this.capture(e, ctx, windowId, options))
-    apiHandler(r, 'tabs.discard', (_e, tabId) => this.discard(ctx, tabId))
+    apiHandler(r, 'tabs.discard', (e, tabId) => this.discard(e, ctx, tabId))
     apiHandler(r, 'contextMenus.update', (e, id, props) => this.menuUpdate(e, ctx, id, props), 'contextMenus')
     apiHandler(r, 'notifications.create', (e, a, b) => this.notify(e, ctx, a, b), 'notifications')
     apiHandler(r, 'notifications.update', (e, id, opts) => this.notifyUpdate(e, id, opts), 'notifications')
@@ -90,7 +101,7 @@ export class MiscApis {
     return this.host.focusedWindow()?.id
   }
 
-  /** a tab's details as Chrome reports them, with what swyr knows filled in fresh */
+  /** a tab's details as Chrome reports them, with what swyr knows filled in fresh (for every extension: see view) */
   details(ctx: LibraryContext, wc: WebContents): Record<string, unknown> {
     const tabs = this.tabsOf(ctx.session)
     const base: Record<string, unknown> = tabs ? { ...tabs.getTabDetails(wc) } : { id: wc.id }
@@ -101,7 +112,7 @@ export class MiscApis {
       index: this.host.tabIndex(wc),
       windowId: win && !win.isDestroyed() ? win.id : -1,
       pinned: this.host.tabPinned(wc),
-      groupId: this.groupIdOf(ctx.session, wc.id),
+      groupId: -1,
       highlighted: active,
       selected: active,
       title: wc.getTitle(),
@@ -120,9 +131,12 @@ export class MiscApis {
     const current = this.currentWindowId(e)
     const focused = this.host.focusedWindow()?.id
     const set = (k: string): boolean => info[k] !== undefined && info[k] !== null
+    const ext = e.extension
+    // a url or title filter looks only at tabs the extension may read
+    const readable = (wc: WebContents): boolean => (typeof info.title !== 'string' && !set('url')) || this.access.mayRead(ext, wc)
     return [...ctx.store.tabs]
-      .filter((wc) => !wc.isDestroyed() && this.host.windowOfTab(wc))
-      .map((wc) => this.details(ctx, wc))
+      .filter((wc) => !wc.isDestroyed() && this.host.windowOfTab(wc) && readable(wc))
+      .map((wc) => this.access.view(ctx.session, ext, this.details(ctx, wc)))
       .filter((t) => {
         for (const k of ['active', 'pinned', 'audible', 'highlighted', 'discarded', 'autoDiscardable', 'frozen', 'groupId', 'status', 'index']) {
           if (set(k) && info[k] !== t[k]) return false
@@ -165,10 +179,10 @@ export class MiscApis {
     return 'data:image/jpeg;base64,' + img.toJPEG(q).toString('base64')
   }
 
-  private async discard(ctx: LibraryContext, tabId: unknown): Promise<unknown> {
+  private async discard(e: ApiEvent, ctx: LibraryContext, tabId: unknown): Promise<unknown> {
     const wc = typeof tabId === 'number' ? ctx.store.getTabById(tabId) : undefined
     if (!wc || wc.isDestroyed()) throw new Error(`No tab with id: ${String(tabId)}.`)
-    const before = this.details(ctx, wc)
+    const before = this.access.view(ctx.session, e.extension, this.details(ctx, wc))
     if (!(await this.host.discardTab(wc))) throw new Error(`Cannot discard tab with id: ${String(tabId)}.`)
     return { ...before, discarded: true, active: false }
   }

@@ -42,10 +42,32 @@ export function matchesPattern(pattern: string, url: string): boolean {
   return globMatch(ppath, u.pathname + u.search)
 }
 
-/** a glob where * matches any run of characters */
+/**
+ * a glob where * matches any run of characters. Matched without a regular expression: a pattern with many stars
+ * (an extension's tabs.query title, a match pattern path) turned into `.*` runs backtracks in polynomial time, so a
+ * hostile pattern could stall the main process. This greedy two-pointer match takes at most
+ * O(pattern length x text length) steps and returns the same answers.
+ */
 export function globMatch(glob: string, text: string): boolean {
-  const re = new RegExp('^' + glob.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
-  return re.test(text)
+  if (typeof glob !== 'string' || typeof text !== 'string') return false
+  let g = 0
+  let t = 0
+  let star = -1
+  let mark = 0
+  while (t < text.length) {
+    if (g < glob.length && glob[g] === '*') {
+      star = g++
+      mark = t
+    } else if (g < glob.length && glob[g] === text[t]) {
+      g++
+      t++
+    } else if (star >= 0) {
+      g = star + 1
+      t = ++mark
+    } else return false
+  }
+  while (g < glob.length && glob[g] === '*') g++
+  return g === glob.length
 }
 
 /** the page title test of tabs.query: a glob, case-sensitive like Chrome */
@@ -57,6 +79,17 @@ const INTERNAL_SCHEMES = new Set(['swyr', 'chrome', 'devtools', 'chrome-untruste
 const schemeOf = (url: string): string => {
   const m = /^([a-z][a-z0-9+.-]*):/i.exec(url.trim())
   return m ? m[1].toLowerCase() : ''
+}
+
+/**
+ * whether an extension may act on a page at `url` through the browser (its items in the page's right-click menu):
+ * never swyr's own pages or other browser pages, and on extension pages only on its own
+ */
+export function extensionMayReachPage(url: string, extensionId: string): boolean {
+  const scheme = schemeOf(url)
+  if (INTERNAL_SCHEMES.has(scheme)) return false
+  if (scheme === 'chrome-extension') return url.toLowerCase().startsWith(`chrome-extension://${extensionId}/`)
+  return true
 }
 
 /**

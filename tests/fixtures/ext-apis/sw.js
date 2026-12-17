@@ -49,6 +49,10 @@ chrome.tabGroups.onRemoved.addListener(() => {
   seen.groupsRemoved++
   note()
 })
+chrome.commands.onCommand.addListener((name, tab) => {
+  seen.commands = [...(seen.commands ?? []), { name, tabId: tab?.id ?? null, url: tab?.url ?? null }]
+  note()
+})
 chrome.contextMenus.onClicked.addListener((info) => {
   seen.menuClicks = [...(seen.menuClicks ?? []), info.menuItemId]
   note()
@@ -89,6 +93,35 @@ const steps = {
     await until(() => seen.panelReady.length > before)
     const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })
     return { options, ready: seen.panelReady.at(-1), opened: seen.panelOpened.at(-1), contexts: contexts.map((c) => ({ type: c.contextType, url: c.documentUrl, windowId: c.windowId })) }
+  },
+  // sidePanel.open with no user action behind it
+  async sidePanelBare({ tabId }) {
+    try {
+      await chrome.sidePanel.open({ tabId })
+      return { opened: true }
+    } catch (err) {
+      return { refused: String(err.message || err) }
+    }
+  },
+  panelOptions: async ({ tabId }) => {
+    await chrome.sidePanel.setOptions({ tabId, path: `panel.html?tabId=${tabId}`, enabled: true })
+    return { set: true }
+  },
+  commands: async () => ({ seen: seen.commands ?? [], all: await chrome.commands.getAll() }),
+  // the debugged tab goes to a URL that redirects; afterwards the session must be gone if the page is not debuggable
+  async debugRedirect({ tabId, url }) {
+    const before = seen.debuggerDetach.length
+    // the session may end while the command is still out
+    await chrome.debugger.sendCommand({ tabId }, 'Page.navigate', { url }).catch(() => undefined)
+    await until(() => seen.debuggerDetach.length > before, 4000).catch(() => undefined)
+    let reached
+    try {
+      const r = await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: 'location.href', returnByValue: true })
+      reached = r.result.value
+    } catch (err) {
+      reached = 'error: ' + String(err.message || err)
+    }
+    return { detach: seen.debuggerDetach.slice(before), reached }
   },
   async closePanel({ url }) {
     const before = seen.panelClosed.length

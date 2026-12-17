@@ -166,11 +166,16 @@ export function inputAt(wc: WebContents): number {
  * there is no action or it was not in a frame that speaks for the one asking.
  */
 export function takeGesture(wc: WebContents, requesterUrl: string | undefined | null): boolean {
+  if (!hasGesture(wc, requesterUrl)) return false
+  last.delete(wc)
+  return true
+}
+
+/** whether takeGesture would succeed for the frame at requesterUrl, without using the action up */
+export function hasGesture(wc: WebContents, requesterUrl: string | undefined | null): boolean {
   const a = live(wc)
   if (!a) return false
   readFocus(wc, a)
   const who = originOfUrl(requesterUrl)
-  if (who ? !a.origins?.has(who) : !a.top) return false
-  last.delete(wc)
-  return true
+  return who ? Boolean(a.origins?.has(who)) : a.top
 }
