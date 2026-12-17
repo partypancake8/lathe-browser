@@ -6,6 +6,8 @@ import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Core } from '../windows/WindowManager'
+import type { SwyrWindow } from '../windows/SwyrWindow'
+import { platformRuntime } from '../commands/platform'
 
 type Status = 'pass' | 'fail' | 'skipped-automation'
 interface Row {
@@ -192,7 +194,282 @@ const SITES: Array<[string, (core: Core) => Promise<Row>, string]> = [
   ['chatgpt', chatgpt, 'chatgpt login page loads']
 ]
 
+// ----- the site sweep (SWYR_SITESWEEP=<sites json> as well as SWYR_SITECHECK=<output file>): many public pages,
+// signed out, each opened in a tab, left to settle and measured; nothing is clicked or typed. qa/sitecheck.mjs
+// --sweep runs it twice, ad blocker on and off, and compares the two.
+
+export interface SweepSite {
+  key: string
+  url: string
+  kind: string
+}
+
+export interface SweepRow {
+  key: string
+  kind: string
+  url: string
+  adblock: boolean
+  /** main frame: 'ok', 'http <code>' or 'fail <code> <description>' */
+  load: string
+  httpStatus: number
+  finalUrl: string
+  title: string
+  /** the start of the page's text, to tell a sign-in form from an error or a challenge page */
+  snippet: string
+  textLength: number
+  elements: number
+  /** big visible media or canvas, so a page with little text still counts as drawn */
+  media: number
+  blank: boolean
+  spinner: boolean
+  consoleErrors: number
+  firstError: string
+  firstErrorSource: string
+  uncaught: number
+  firstUncaught: string
+  crashed: string
+  /** elements whose computed -webkit-app-region is drag, and style rules that ask for it */
+  dragElements: number
+  dragRules: number
+  blocked: number
+  webdriver: unknown
+  ms: number
+  note: string
+}
+
+/** what the sweep samples in each page after it settles; kept as one expression for executeJavaScript */
+export const SWEEP_SAMPLE = `(() => {
+  const body = document.body
+  const text = body ? (body.innerText || '').trim() : ''
+  const all = document.querySelectorAll('*')
+  let media = 0
+  for (const el of document.querySelectorAll('img, video, canvas, svg, iframe')) {
+    const r = el.getBoundingClientRect()
+    if (r.width >= 100 && r.height >= 60) media++
+  }
+  let drag = 0
+  for (const el of all) {
+    const cs = getComputedStyle(el)
+    const v = cs.getPropertyValue('-webkit-app-region') || cs.getPropertyValue('app-region')
+    if (v === 'drag') drag++
+  }
+  let dragRules = 0
+  const walk = (rules) => {
+    for (const r of rules) {
+      if (r.cssRules) walk(r.cssRules)
+      if (r.style && /app-region:\\s*drag/i.test(r.style.cssText)) dragRules++
+    }
+  }
+  for (const sh of document.styleSheets) {
+    try { walk(sh.cssRules) } catch (e) { /* cross-origin sheet */ }
+  }
+  const busy = Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], [class*="loading" i], [class*="loader" i]'))
+  return { text: text.length, snippet: text.slice(0, 160).replace(/\\s+/g, ' '), elements: all.length, media, drag, dragRules, busy, title: document.title.slice(0, 80), url: location.href.slice(0, 160), wd: navigator.webdriver, ready: document.readyState }
+})()`
+
+/** web platform features a site may test for before it shows its page; Chrome has every one of them */
+export const SWEEP_APIS = `(async () => {
+  const has = (v) => typeof v !== 'undefined' && v !== null
+  const perm = async (name) => { try { return (await navigator.permissions.query({ name })).state } catch (e) { return 'error: ' + String(e).slice(0, 60) } }
+  // the client hints object (the Navigator property ending in Data that carries brands)
+  const uad = Object.getOwnPropertyNames(Navigator.prototype).filter((k) => /Data$/.test(k)).map((k) => navigator[k]).find((v) => v && Array.isArray(v.brands))
+  return {
+    // protected video and music (Netflix, Spotify, Disney+, news players) need a Widevine key system
+    widevine: await (async () => { try { await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }]); return 'available' } catch (e) { return 'missing: ' + String(e).slice(0, 80) } })(),
+    clearKey: await (async () => { try { await navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }]); return 'available' } catch (e) { return 'missing' } })(),
+    brands: uad ? uad.brands.map((b) => b.brand).join(', ') : 'missing',
+    windowChrome: has(window.chrome) ? Object.keys(window.chrome).join(',') : 'missing',
+    webdriver: navigator.webdriver,
+    notification: has(window.Notification) ? Notification.permission : 'missing',
+    permNotifications: await perm('notifications'),
+    permGeolocation: await perm('geolocation'),
+    permCamera: await perm('camera'),
+    permClipboardRead: await perm('clipboard-read'),
+    serviceWorker: has(navigator.serviceWorker),
+    credentials: has(navigator.credentials),
+    publicKeyCredential: has(window.PublicKeyCredential),
+    paymentRequest: has(window.PaymentRequest),
+    share: has(navigator.share),
+    clipboard: has(navigator.clipboard),
+    storagePersist: has(navigator.storage && navigator.storage.persist),
+    storageAccess: has(document.requestStorageAccess),
+    pictureInPicture: has(document.pictureInPictureEnabled) ? document.pictureInPictureEnabled : 'missing',
+    documentPictureInPicture: has(window.documentPictureInPicture),
+    mediaDevices: has(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+    speechRecognition: has(window.webkitSpeechRecognition) || has(window.SpeechRecognition),
+    speechVoices: has(window.speechSynthesis) ? speechSynthesis.getVoices().length : 'missing',
+    webgl: (() => { try { return Boolean(document.createElement('canvas').getContext('webgl2')) } catch (e) { return false } })(),
+    webgpu: has(navigator.gpu),
+    usb: has(navigator.usb),
+    hid: has(navigator.hid),
+    serial: has(navigator.serial),
+    bluetooth: has(navigator.bluetooth),
+    filePicker: has(window.showOpenFilePicker),
+    eyeDropper: has(window.EyeDropper),
+    barcodeDetector: has(window.BarcodeDetector),
+    keyboardLayout: has(navigator.keyboard && navigator.keyboard.getLayoutMap),
+    idleDetector: has(window.IdleDetector),
+    pdfViewerEnabled: navigator.pdfViewerEnabled,
+    plugins: navigator.plugins.length,
+    languages: navigator.languages.join(','),
+    cookieEnabled: navigator.cookieEnabled,
+    thirdPartyCookies: has(document.hasStorageAccess)
+  }
+})()`
+
+/** blank: almost no text and nothing drawn; spinner: a busy indicator and still little text */
+export function judgeSample(s: { text: number; media: number; busy: boolean; elements: number }): { blank: boolean; spinner: boolean } {
+  const blank = s.text < 30 && s.media === 0
+  const spinner = s.busy && s.text < 200 && s.media === 0
+  return { blank, spinner }
+}
+
+const SWEEP_LOAD_MS = 25_000
+const SWEEP_SETTLE_MS = 7_000
+
+async function sweepOne(core: Core, w: SwyrWindow, site: SweepSite, adblock: boolean): Promise<SweepRow> {
+  const t0 = Date.now()
+  const row: SweepRow = {
+    key: site.key, kind: site.kind, url: site.url, adblock, load: 'pending', httpStatus: 0, finalUrl: '', title: '', snippet: '', textLength: 0, elements: 0, media: 0,
+    blank: false, spinner: false, consoleErrors: 0, firstError: '', firstErrorSource: '', uncaught: 0, firstUncaught: '', crashed: '', dragElements: 0,
+    dragRules: 0, blocked: 0, webdriver: null, ms: 0, note: ''
+  }
+  const id = (await limit(Promise.resolve(core.commands.run('tab.new', { url: site.url }, w)), 15_000, 'open tab')) as string | undefined
+  await sleep(300)
+  const wc = w.activeContents()
+  if (!wc) {
+    row.load = 'fail no tab contents'
+    return row
+  }
+  let finished = false
+  let failed = ''
+  wc.on('did-navigate', (_e, _url, code) => (row.httpStatus = code))
+  wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
+    // -3 is a navigation replaced by another (redirects, client-side routing), not a failure
+    if (isMain && code !== -3) failed = `fail ${code} ${desc}`
+  })
+  wc.on('did-finish-load', () => (finished = true))
+  wc.on('render-process-gone', (_e, d) => (row.crashed = d.reason))
+  wc.on('console-message', (e) => {
+    const ev = e as unknown as { level?: unknown; message?: unknown; sourceId?: unknown; lineNumber?: unknown }
+    if (String(ev.level ?? '') !== 'error') return
+    const msg = String(ev.message ?? '').split('\n')[0].slice(0, 220)
+    row.consoleErrors++
+    if (!row.firstError) {
+      row.firstError = msg
+      row.firstErrorSource = `${String(ev.sourceId ?? '').slice(0, 120)}:${String(ev.lineNumber ?? '')}`
+    }
+    if (/^Uncaught\b/.test(msg)) {
+      row.uncaught++
+      if (!row.firstUncaught) row.firstUncaught = `${msg} @ ${String(ev.sourceId ?? '').slice(0, 120)}:${String(ev.lineNumber ?? '')}`
+    }
+  })
+  const until0 = Date.now()
+  while (!finished && !failed && !row.crashed && Date.now() - until0 < SWEEP_LOAD_MS) await sleep(250)
+  row.load = row.crashed ? 'crashed' : failed || (finished ? (row.httpStatus >= 400 ? `http ${row.httpStatus}` : 'ok') : 'still loading after 25 s')
+  await sleep(SWEEP_SETTLE_MS)
+  type Sample = { text: number; snippet: string; elements: number; media: number; drag: number; dragRules: number; busy: boolean; title: string; url: string; wd: unknown }
+  let s = (await js(wc, SWEEP_SAMPLE)) as Sample | null
+  // a page that still looks empty gets a little longer before it is called blank
+  if (s && judgeSample(s).blank) {
+    await sleep(5000)
+    s = ((await js(wc, SWEEP_SAMPLE)) as Sample | null) ?? s
+  }
+  if (s) {
+    const j = judgeSample(s)
+    Object.assign(row, { snippet: s.snippet, textLength: s.text, elements: s.elements, media: s.media, dragElements: s.drag, dragRules: s.dragRules, title: s.title, finalUrl: s.url, webdriver: s.wd, blank: j.blank, spinner: j.spinner })
+  } else if (!row.crashed) {
+    row.note = 'page did not answer the sample script'
+    row.blank = true
+  }
+  if (id) row.blocked = platformRuntime().adblockStats.perTab[id] ?? 0
+  row.ms = Date.now() - t0
+  if (id) await limit(Promise.resolve(core.commands.run('tab.close', { id, force: true }, w)), 10_000, 'close tab').catch(() => undefined)
+  return row
+}
+
+async function runSweep(ready: Promise<Core>, out: string, sitesFile: string): Promise<void> {
+  const cfg = JSON.parse(fs.readFileSync(sitesFile, 'utf8')) as { sites: SweepSite[]; adblock: boolean; slots?: number }
+  const sites = cfg.sites
+  const slots = Math.max(1, Math.min(2, cfg.slots ?? 2))
+  const rows: SweepRow[] = []
+  const meta: Record<string, unknown> = { adblock: cfg.adblock, slots }
+  const write = (): void => {
+    try {
+      fs.mkdirSync(path.dirname(out), { recursive: true })
+      fs.writeFileSync(out, JSON.stringify({ meta, rows }, null, 2) + '\n')
+    } catch (err) {
+      console.error('[sitecheck] could not write results', err)
+    }
+  }
+  const runLimit = 90_000 + Math.ceil(sites.length / slots) * 50_000
+  const guard = setTimeout(() => {
+    process.stdout.write(`[sitecheck] sweep run limit reached\n`)
+    meta.timedOut = true
+    write()
+    app.exit(0)
+  }, runLimit)
+  try {
+    const core = await limit(ready, 30_000, 'app ready')
+    await limit(core.waitIdle(), 15_000, 'idle').catch(() => undefined)
+    if (cfg.adblock) {
+      // the full lists are what a person's copy runs with; the bundled list is only a stand-in until they load
+      const t0 = Date.now()
+      while (platformRuntime().adblockLists !== 'full' && Date.now() - t0 < 60_000) await sleep(500)
+    } else {
+      await core.commands.run('adblock.toggle', { enabled: false }, core.first())
+    }
+    meta.lists = platformRuntime().adblockLists
+    meta.adblockSetting = core.store.state.settings.adblock !== false
+    const first = core.first()
+    if (!first) throw new Error('no window')
+    // the web features a page sees, once per run, on a plain public page
+    try {
+      const id = (await limit(Promise.resolve(core.commands.run('tab.new', { url: 'https://example.com/' }, first)), 15_000, 'open tab')) as string | undefined
+      await sleep(3000)
+      const wc = first.activeContents()
+      if (wc) meta.webApis = await js(wc, SWEEP_APIS)
+      if (id) await limit(Promise.resolve(core.commands.run('tab.close', { id, force: true }, first)), 10_000, 'close tab').catch(() => undefined)
+    } catch (err) {
+      meta.webApis = 'probe failed: ' + String(err)
+    }
+    const windows: SwyrWindow[] = [first]
+    while (windows.length < slots) windows.push(core.createWindow({ spaceId: first.activeSpaceId }))
+    let next = 0
+    await Promise.all(
+      windows.map(async (w, slot) => {
+        while (next < sites.length) {
+          const site = sites[next++]
+          step(site.key, `slot ${slot} adblock ${cfg.adblock ? 'on' : 'off'}`)
+          try {
+            rows.push(await limit(sweepOne(core, w, site, cfg.adblock), SWEEP_LOAD_MS + SWEEP_SETTLE_MS + 25_000, site.key))
+          } catch (err) {
+            rows.push({
+              key: site.key, kind: site.kind, url: site.url, adblock: cfg.adblock, load: err instanceof Timeout ? 'sweep timed out' : 'threw: ' + String(err).slice(0, 120), httpStatus: 0,
+              finalUrl: '', title: '', snippet: '', textLength: 0, elements: 0, media: 0, blank: true, spinner: false, consoleErrors: 0, firstError: '', firstErrorSource: '', uncaught: 0,
+              firstUncaught: '', crashed: '', dragElements: 0, dragRules: 0, blocked: 0, webdriver: null, ms: 0, note: ''
+            })
+            // a stuck tab is closed so the slot can go on
+            const id = w.activeItemId
+            if (id) await limit(Promise.resolve(core.commands.run('tab.close', { id, force: true }, w)), 10_000, 'close tab').catch(() => undefined)
+          }
+          write()
+        }
+      })
+    )
+  } catch (err) {
+    meta.error = String(err)
+    process.stdout.write(`[sitecheck] sweep failed: ${String(err)}\n`)
+  } finally {
+    clearTimeout(guard)
+    write()
+    app.quit()
+    setTimeout(() => app.exit(0), 5000).unref()
+  }
+}
+
 export async function runSiteCheck(ready: Promise<Core>, out: string): Promise<void> {
+  if (process.env.SWYR_SITESWEEP) return runSweep(ready, out, path.resolve(process.env.SWYR_SITESWEEP))
   const rows: Row[] = []
   const write = (): void => {
     try {
