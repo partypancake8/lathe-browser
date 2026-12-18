@@ -14,6 +14,7 @@ import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
+import { storeGuardState, storeInstallTest, type StoreInstallQuestion } from '../extensions/Extensions'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -79,6 +80,13 @@ export interface SwyrTestHook {
   sidePanelCapture?(filePath: string, windowId?: number): Promise<boolean>
   /** notifications extensions created in this run (test runs never show them) */
   extensionNotifications?(): Array<{ extensionId: string; id: string; title: string; message: string }>
+  // web store installs
+  /** answers for the next "Add ... to swyr?" questions, in order; none left: Cancel */
+  storeInstallAnswers?(answers: Array<'add' | 'cancel'>): void
+  /** every Add press so far: asked or refused, and whether it was added */
+  storeInstallLog?(): StoreInstallQuestion[]
+  /** the store channels limited to the store's exact origin, and whether store installs are available */
+  storeGuard?(): { wrapped: string[]; expected: number; available: boolean }
 }
 
 declare global {
@@ -256,6 +264,11 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     clientCertTest.answers.splice(0, clientCertTest.answers.length, ...answers.filter((a) => a === null || (typeof a === 'number' && Number.isInteger(a))))
   }
   hook.clientCertLog = () => clientCertTest.log.map((x) => ({ ...x, labels: [...x.labels] }))
+  hook.storeInstallAnswers = (answers) => {
+    storeInstallTest.answers.splice(0, storeInstallTest.answers.length, ...answers.filter((a) => a === 'add' || a === 'cancel'))
+  }
+  hook.storeGuard = () => storeGuardState()
+  hook.storeInstallLog = () => storeInstallTest.log.map((x) => ({ ...x, sites: [...x.sites] }))
   hook.swipeFeed = (urlPrefix, messages) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(urlPrefix))
     return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']

@@ -1,10 +1,10 @@
 // Chrome extensions: electron-chrome-extensions (MIT) on every profile session, the Chrome Web Store
 // through electron-chrome-web-store (MIT), and unpacked extensions loaded from settings.
-import { BaseWindow, BrowserWindow, dialog, nativeImage, type Session, type WebContents } from 'electron'
+import { BaseWindow, BrowserWindow, dialog, ipcMain, nativeImage, webContents, type Session, type WebContents, type WebFrameMain } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ElectronChromeExtensions } from 'electron-chrome-extensions'
-import { installChromeWebStore, uninstallExtension } from 'electron-chrome-web-store'
+import { installChromeWebStore, loadAllExtensions, uninstallExtension } from 'electron-chrome-web-store'
 import type { ExtensionRuntime, ExtensionSetting, Profile } from '@shared/types'
 import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
@@ -12,8 +12,180 @@ import { ExtensionApis, setExtensionApis } from './api'
 import type { ApiWindow, ExtensionApiHost } from './api/host'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
+import { classify } from '../security/IpcGuard'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
+const WEB_STORE_ORIGIN = 'https://chromewebstore.google.com'
+
+/** one Add to Chrome press: asked (the person chose), or refused without a question (not the store's own page in a tab) */
+export interface StoreInstallQuestion {
+  id: string
+  name: string
+  sites: string[]
+  how: 'asked' | 'refused'
+  added: boolean
+  why?: string
+}
+
+/** test runs (SWYR_TEST=1) never show the question: each press takes the next answer ('add' or 'cancel'; none left: Cancel) */
+export const storeInstallTest = {
+  answers: [] as Array<'add' | 'cancel'>,
+  log: [] as StoreInstallQuestion[]
+}
+
+const hiddenChar = (c: number): boolean => c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+const cleanText = (v: unknown, max: number): string => {
+  const t = [...String(v ?? '')].filter((ch) => !hiddenChar(ch.codePointAt(0) ?? 0)).join('').trim()
+  return t.length > max ? t.slice(0, max - 1) + '…' : t
+}
+
+/** the sites an extension asks to read, from its manifest: host permissions, match patterns and content script matches */
+export function manifestSites(manifest: unknown): string[] {
+  const m = (manifest ?? {}) as { host_permissions?: unknown; permissions?: unknown; content_scripts?: unknown }
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const patterns = [
+    ...list(m.host_permissions),
+    ...list(m.permissions).filter((p) => p === '<all_urls>' || p.includes('://')),
+    ...(Array.isArray(m.content_scripts) ? m.content_scripts.flatMap((c) => list((c as { matches?: unknown })?.matches)) : [])
+  ]
+  const out = [...new Set(patterns.map((p) => cleanText(p, 120)).filter(Boolean))]
+  return out.some((p) => p === '<all_urls>' || p === '*://*/*') ? ['all sites'] : out.slice(0, 20)
+}
+
+/** the IPC channels the store library answers for the store page (all registered by its installChromeWebStore) */
+export const STORE_CHANNELS: readonly string[] = [
+  'chromeWebstore.beginInstall',
+  'chromeWebstore.completeInstall',
+  'chromeWebstore.enableAppLauncher',
+  'chromeWebstore.getBrowserLogin',
+  'chromeWebstore.getExtensionStatus',
+  'chromeWebstore.getFullChromeVersion',
+  'chromeWebstore.getIsLauncherEnabled',
+  'chromeWebstore.getMV2DeprecationStatus',
+  'chromeWebstore.getReferrerChain',
+  'chromeWebstore.getStoreLogin',
+  'chromeWebstore.getWebGLStatus',
+  'chromeWebstore.install',
+  'chromeWebstore.isInIncognitoMode',
+  'chromeWebstore.isPendingCustodianApproval',
+  'chromeWebstore.setStoreLogin',
+  'chrome.runtime.getManifest',
+  'chrome.management.getAll',
+  'chrome.management.setEnabled',
+  'chrome.management.uninstall'
+]
+const STORE_CHANNEL_SET = new Set(STORE_CHANNELS)
+
+type InvokeHandler = (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const storeGuard = { installed: false, wrapped: new Set<string>(), available: true }
+
+/** which store channels answer only the store's own page, and whether store installs are available at all */
+export function storeGuardState(): { wrapped: string[]; expected: number; available: boolean } {
+  return { wrapped: [...storeGuard.wrapped].sort(), expected: STORE_CHANNELS.length, available: storeGuard.available }
+}
+
+/**
+ * The one test for "this is the store's own page": the store's exact origin, the top document (no parent frame), shown
+ * in an ordinary tab. Returns the tab's window, or why not. Used by every store channel and by the install question.
+ */
+export function storePage(frame: WebFrameMain | null | undefined): { win: BaseWindow } | { why: string } {
+  try {
+    if (!frame || frame.isDestroyed()) return { why: 'no frame' }
+    if (frame.parent) return { why: 'not the top document' }
+    if (frame.origin !== WEB_STORE_ORIGIN) return { why: 'not the store' }
+    const wc = webContents.fromFrame(frame)
+    const s = wc ? classify(wc) : null
+    if (!s || s.role !== 'webPage' || !s.w || s.w.closed || s.w.win.isDestroyed()) return { why: 'not a tab' }
+    return { win: s.w.win }
+  } catch {
+    return { why: 'error' }
+  }
+}
+
+function markStoreUnavailable(why: string): void {
+  if (storeGuard.available) console.error(`[swyr] web store installs are unavailable: ${why}`)
+  storeGuard.available = false
+}
+
+/**
+ * The store library answers its channels (install, uninstall, the list of installed extensions...) for any frame whose
+ * origin starts with the store's, a sub-frame or a host such as chromewebstore.google.com.<anything> included, so a
+ * page could list the extensions or remove one without a question. Before the library is first set up,
+ * ipcMain.handle is wrapped for exactly its channel names, so each handler it registers is registered already limited
+ * to the store's own page (storePage): no channel ever answers anything else. Returns whether the wrap is in place;
+ * when it is not, the library is never set up (store installs unavailable).
+ */
+function captureStoreChannels(): boolean {
+  if (storeGuard.installed) return true
+  // test runs can make the wrap fail, to prove the fail-closed path
+  if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_STORE_GUARD_FAIL === '1') return false
+  try {
+    const register = ipcMain.handle.bind(ipcMain)
+    const wrapped = (channel: string, handler: InvokeHandler): void => {
+      if (!STORE_CHANNEL_SET.has(channel)) return register(channel, handler)
+      register(channel, (event, ...args) => ('win' in storePage(event.senderFrame) ? handler(event, ...args) : undefined))
+      storeGuard.wrapped.add(channel)
+    }
+    // deliberate and permanent: ipcMain.handle stays wrapped for the life of the app (only the store channel names)
+    ipcMain.handle = wrapped
+    if (ipcMain.handle !== wrapped) return false
+    storeGuard.installed = true
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Second line of defence, after each setup (also one that threw): any store channel not registered through the wrap
+ * has its handler removed, so no page gets an answer on it, and store installs are reported unavailable.
+ */
+function checkStoreChannels(): void {
+  const missing = STORE_CHANNELS.filter((c) => !storeGuard.wrapped.has(c))
+  if (!missing.length) return
+  for (const c of missing) ipcMain.removeHandler(c)
+  markStoreUnavailable(`${missing.length} store channels could not be limited to the store's page`)
+}
+
+/**
+ * The question before a store install. Only the store's own page, as the top document of a tab, may ask: the store
+ * library hands its install API to any page whose address starts with the store's (a host such as
+ * chromewebstore.google.com.<anything> passed) and trusts the name the page gives, so anything else is refused here
+ * without a question. The question is a sheet on the tab's window naming the extension and the sites it can read.
+ */
+async function confirmStoreInstall(details: { id: string; localizedName: string; manifest: unknown; frame: WebFrameMain }, test: boolean): Promise<{ action: 'allow' | 'deny' }> {
+  const m = (details.manifest ?? {}) as { name?: unknown }
+  const name = cleanText(details.localizedName, 80) || cleanText(m.name, 80) || details.id
+  const sites = manifestSites(details.manifest)
+  const record = (q: Omit<StoreInstallQuestion, 'id' | 'name' | 'sites'>): void => {
+    if (test) storeInstallTest.log.push({ id: details.id, name, sites, ...q })
+  }
+  const page = storePage(details.frame)
+  const why = !storeGuard.available ? 'store unavailable' : 'why' in page ? page.why : ''
+  const win = 'win' in page ? page.win : null
+  if (why || !win) {
+    record({ how: 'refused', added: false, why: why || 'not a tab' })
+    return { action: 'deny' }
+  }
+  let added: boolean
+  if (test) added = storeInstallTest.answers.shift() === 'add'
+  else {
+    const reads = sites.length === 0 ? 'It asks to read no sites.' : sites[0] === 'all sites' ? 'It can read and change data on all sites.' : `It can read and change data on: ${sites.join(', ')}.`
+    const { response } = await dialog.showMessageBox(win as BrowserWindow, {
+      type: 'question',
+      buttons: ['Add Extension', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      message: `Add "${name}" to swyr?`,
+      detail: `${reads} You can remove it any time in Extensions.`
+    })
+    added = response === 0
+  }
+  record({ how: 'asked', added })
+  return { action: added ? 'allow' : 'deny' }
+}
 
 export interface ExtensionsHost {
   test: boolean
@@ -220,27 +392,23 @@ export class Extensions {
     const dir = this.host.extensionsDir(profile.id)
     try {
       fs.mkdirSync(dir, { recursive: true })
-      await installChromeWebStore({
+      // the store channels are wrapped as the library registers them (synchronously, before its first await); without
+      // the wrap the library is never set up: installed store extensions still load, the store gets no install API
+      if (!captureStoreChannels()) {
+        markStoreUnavailable('the store channels could not be limited to the store page')
+        if (!profile.incognito) await loadAllExtensions(ses, dir, { allowUnpacked: false })
+      } else await installChromeWebStore({
         session: ses,
         extensionsPath: dir,
         loadExtensions: !profile.incognito,
         allowUnpackedExtensions: false,
         autoUpdate: !this.host.test && !profile.incognito,
-        beforeInstall: async (details) => {
-          if (this.host.test) return { action: 'allow' }
-          const { response } = await dialog.showMessageBox({
-            type: 'question',
-            buttons: ['Add Extension', 'Cancel'],
-            defaultId: 0,
-            cancelId: 1,
-            message: `Add "${details.localizedName}" to swyr?`,
-            detail: 'It can read and change data on the sites it asks for. You can remove it any time in Extensions.'
-          })
-          return { action: response === 0 ? 'allow' : 'deny' }
-        }
+        beforeInstall: (details) => confirmStoreInstall(details, this.host.test)
       })
     } catch (err) {
       console.warn('[swyr] web store setup failed', (err as Error).message)
+    } finally {
+      checkStoreChannels()
     }
     if (profile.incognito) return
     // unpacked extensions from settings, and store installs the user turned off
