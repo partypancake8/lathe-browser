@@ -15,6 +15,8 @@ const unreachable: ErrorCopy = {
 }
 
 const BY_CODE: Record<number, ErrorCopy> = {
+  // swyr's own: the person closed the page from the "not responding" sheet
+  [1]: { title: 'This page stopped responding', detail: (h) => `${h} stopped responding, so swyr closed it. Reload to try again.` },
   [-102]: { title: "swyr can't reach this site", detail: (h) => `${h} refused to connect. Nothing is listening at that address, or it is turning visitors away.` },
   [-105]: { title: "swyr can't find this site", detail: (h) => `The address ${h} could not be found. Check the spelling, or search for the site instead.` },
   [-137]: { title: "swyr can't find this site", detail: (h) => `The address ${h} could not be looked up. Your DNS server may be having trouble.` },

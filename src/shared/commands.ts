@@ -18,6 +18,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'tab.rename', title: 'Rename Tab', palette: true },
   { name: 'tab.resetToPinnedUrl', title: 'Go Back to Pinned URL', palette: true },
   { name: 'tab.duplicate', title: 'Duplicate Tab', palette: true },
+  { name: 'tabs.search', title: 'Search Open Tabs', palette: true },
   { name: 'tab.activate', title: 'Switch to Tab' },
   { name: 'tab.goTo', title: 'Go to Sidebar Item' },
   { name: 'favorite.goTo', title: 'Go to Favorite' },
@@ -246,6 +247,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'tab.reopen', command: 'tab.reopen', accelerator: 'Cmd+Shift+T' },
   { id: 'tab.archiveAllToday', command: 'tab.archiveAllToday', accelerator: 'Cmd+Shift+K' },
   { id: 'tab.togglePin', command: 'tab.togglePin', accelerator: 'Cmd+D' },
+  // Chrome's Search Tabs key: every open tab of every space, with the count
+  { id: 'tabs.search', command: 'tabs.search', accelerator: 'Cmd+Shift+A' },
   { id: 'sidebar.toggle', command: 'sidebar.toggle', accelerator: 'Cmd+S' },
   // windows
   { id: 'window.new', command: 'window.new', accelerator: 'Cmd+N' },

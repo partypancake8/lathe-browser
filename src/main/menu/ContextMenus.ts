@@ -1,5 +1,5 @@
 // Native context menus for sidebar tab rows, space buttons and web pages.
-import { Menu, clipboard, type ContextMenuParams, type MenuItemConstructorOptions } from 'electron'
+import { Menu, app, clipboard, type ContextMenuParams, type MenuItemConstructorOptions } from 'electron'
 import type { Item } from '@shared/types'
 import { resolveWithSettings } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
@@ -7,10 +7,13 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { webContentMayOpen, webImageKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { extensionsService } from '../extensions/Extensions'
+import { saveLinkAs } from '../downloads/Downloads'
 
 export class ContextMenus {
   /** test mode only: the last menu that would have been shown (menus never pop up headless) */
   last: MenuItemConstructorOptions[] | null = null
+  /** test mode only: menu entries that would put system UI on screen or change the Mac (Look Up, Emoji & Symbols, Add to Dictionary), as run */
+  readonly systemLog: string[] = []
 
   constructor(private readonly core: Core) {}
 
@@ -39,6 +42,14 @@ export class ContextMenus {
     if (!entry || typeof entry.click !== 'function') return false
     ;(entry.click as () => void)()
     return true
+  }
+
+  /** an entry that opens system UI or writes to the Mac's own lists: test runs note it instead */
+  private system(what: string, fn: () => void): () => void {
+    return () => {
+      if (this.core.test) this.systemLog.push(what)
+      else fn()
+    }
   }
 
   private run(w: SwyrWindow, command: string, payload?: unknown): () => void {
@@ -77,6 +88,16 @@ export class ContextMenus {
     ])
   }
 
+  /** what a selection offers besides Copy: search for it, look it up, hear it, share it (Chrome on the Mac) */
+  private selectionTools(w: SwyrWindow, wc: Electron.WebContents, text: string, short: string): MenuItemConstructorOptions[] {
+    return [
+      { label: `Search for "${short}"`, click: this.run(w, 'tab.new', { url: resolveWithSettings(text, this.core.store.state.settings).url }) },
+      { label: `Look Up "${short}"`, click: this.system('lookUp', () => !wc.isDestroyed() && wc.showDefinitionForSelection()) },
+      { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] },
+      { label: 'Share', role: 'shareMenu', sharingItem: { texts: [text] } }
+    ]
+  }
+
   page(w: SwyrWindow, itemId: string, params: ContextMenuParams): void {
     const wc = w.tabs.get(itemId)?.webContents
     if (!wc) return
@@ -86,10 +107,16 @@ export class ContextMenus {
     if (params.linkURL && !webContentMayOpen(params.linkURL, wc.getURL())) {
       t.push({ label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) }, sep)
     } else if (params.linkURL) {
+      const link = params.linkURL
       t.push(
-        { label: 'Open Link in New Tab', click: this.run(w, 'tab.new', { url: params.linkURL, background: true }) },
-        { label: 'Open Link in Split View', click: this.run(w, 'split.add', { url: params.linkURL }) },
-        { label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) },
+        { label: 'Open Link in New Tab', click: this.run(w, 'tab.new', { url: link, background: true }) },
+        { label: 'Open Link in New Window', click: this.run(w, 'window.new', { url: link }) },
+        { label: 'Open Link in Private Window', click: this.run(w, 'window.newIncognito', { url: link }) },
+        { label: 'Open Link in Split View', click: this.run(w, 'split.add', { url: link }) },
+        sep,
+        // through the downloads path (its dangerous-file rules), asking where to save as Chrome does
+        { label: 'Save Link As…', click: () => !wc.isDestroyed() && saveLinkAs(wc, link) },
+        { label: 'Copy Link', click: () => clipboard.writeText(link) },
         sep
       )
     }
@@ -106,16 +133,34 @@ export class ContextMenus {
         sep
       )
     }
+    const text = (params.selectionText ?? '').trim()
+    const short = text.length > 24 ? text.slice(0, 24) + '…' : text
     if (params.isEditable) {
-      t.push({ role: 'cut', enabled: params.editFlags.canCut }, { role: 'copy', enabled: params.editFlags.canCopy }, { role: 'paste', enabled: params.editFlags.canPaste }, sep)
-    } else if (params.selectionText) {
-      const text = params.selectionText.trim()
-      const short = text.length > 24 ? text.slice(0, 24) + '…' : text
+      // a misspelled word: the spelling checker's guesses replace it, or it joins the dictionary
+      const word = params.misspelledWord
+      if (word) {
+        const guesses = (params.dictionarySuggestions ?? []).slice(0, 5)
+        if (guesses.length) for (const g of guesses) t.push({ label: g, click: () => !wc.isDestroyed() && wc.replaceMisspelling(g) })
+        else t.push({ label: 'No Guesses Found', enabled: false })
+        t.push({ label: 'Add to Dictionary', click: this.system(`addWord:${word}`, () => wc.session.addWordToSpellCheckerDictionary(word)) }, sep)
+      }
+      const f = params.editFlags
+      const edit = (fn: () => void) => () => !wc.isDestroyed() && fn()
       t.push(
-        { role: 'copy' },
-        { label: `Search for "${short}"`, click: this.run(w, 'tab.new', { url: resolveWithSettings(text, this.core.store.state.settings).url }) },
+        { label: 'Undo', enabled: f.canUndo !== false, click: edit(() => wc.undo()) },
+        { label: 'Redo', enabled: f.canRedo !== false, click: edit(() => wc.redo()) },
+        sep,
+        { role: 'cut', enabled: f.canCut },
+        { role: 'copy', enabled: f.canCopy },
+        { role: 'paste', enabled: f.canPaste },
+        { label: 'Paste and Match Style', enabled: f.canPaste !== false, click: edit(() => wc.pasteAndMatchStyle()) },
+        { label: 'Select All', enabled: f.canSelectAll !== false, click: edit(() => wc.selectAll()) },
         sep
       )
+      if (text) t.push(...this.selectionTools(w, wc, text, short), sep)
+      t.push({ label: 'Emoji & Symbols', click: this.system('emoji', () => app.showEmojiPanel()) }, sep)
+    } else if (text) {
+      t.push({ role: 'copy' }, ...this.selectionTools(w, wc, text, short), sep)
     }
     // items extensions added (chrome.contextMenus), one submenu per extension under its name
     const fromExtensions = extensionsService()?.contextMenuItems(wc, params) ?? []

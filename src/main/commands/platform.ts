@@ -14,7 +14,7 @@ import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
 import { Adblock, hostAllowed } from '../adblock/Adblock'
-import { Downloads } from '../downloads/Downloads'
+import { Downloads, useDownloads } from '../downloads/Downloads'
 import { Extensions, WEB_STORE_URL, setExtensions } from '../extensions/Extensions'
 import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
 import { ARC_SIDEBAR_PATH, readSidebarFile, summarize, type ImportedNode, type ImportedSidebar } from '../import/ArcImport'
@@ -286,6 +286,7 @@ export function initPlatform(core: Core): void {
     path.join(userData, 'adblock')
   )
   const downloads = new Downloads({ directory: () => core.store.state.settings.downloadDirectory, changed: notifyPlatform })
+  useDownloads(downloads)
   P = { core, extensions, adblock, downloads, panels: new Set(), defaultBrowser: isDefaultBrowser() }
 
   onProfileSession((ses: Session, profile: Profile) => {
@@ -864,7 +865,7 @@ export function registerPlatformCommands(c: Commands): void {
     return space.id
   })
 
-  c.register('window.newIncognito', ({ core }) => {
+  c.register('window.newIncognito', async ({ core }, p) => {
     const profile = makeIncognitoProfile()
     const s = core.store.state
     const order = s.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
@@ -877,6 +878,9 @@ export function registerPlatformCommands(c: Commands): void {
     })
     const w = core.createWindow({ spaceId: space.id })
     w.win.on('closed', () => purgePrivate(core, profile.id))
+    // Open Link in Private Window: the link opens as the private window's tab
+    const url = str(p.url)
+    if (url) await core.commands.run('tab.new', { url }, w)
     return w.id
   })
 

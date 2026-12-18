@@ -1,5 +1,5 @@
 // Modal dialogs drawn by the overlay: rename (favorites and any item), confirm space delete, confirm archive clear,
-// and the questions pages ask (leave a page that wants to stay, sign in to a site).
+// and the questions pages ask (leave a page that wants to stay, sign in to a site, alert, confirm and prompt).
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { DialogOverlay, ViewState } from '@shared/types'
 import { itemTitle, spaceCounts } from '@shared/ops'
@@ -159,6 +159,68 @@ function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
   )
 }
 
+// a page's own alert(), confirm() or prompt(): "<site> says", the message, and OK (Cancel for confirm and prompt)
+function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
+  const [text, setText] = useState(dialog.defaultText ?? '')
+  const field = useRef<HTMLInputElement>(null)
+  const okRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (dialog.jsKind === 'prompt') {
+      field.current?.focus()
+      field.current?.select()
+    } else okRef.current?.focus()
+  }, [dialog.jsKind])
+  const answer = (ok: boolean): void => void invoke('page.dialogRespond', { promptId: dialog.promptId, ok, text: ok ? text : undefined })
+  const message = dialog.message ?? ''
+  return (
+    <Card title={dialog.host ? `${dialog.host} says` : 'This page says'} onClose={() => answer(false)}>
+      {message && <p className="mb-4 max-h-[40vh] overflow-y-auto whitespace-pre-wrap break-words text-[13px] leading-5" data-js-message>{message}</p>}
+      {dialog.jsKind === 'prompt' && (
+        <label className="mb-4 flex h-10 items-center rounded-lg bg-[var(--select)] px-3">
+          <input
+            ref={field}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && answer(true)}
+            aria-label="Answer"
+            className="min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none"
+          />
+        </label>
+      )}
+      <div className="flex justify-end gap-2">
+        {dialog.jsKind !== 'alert' && (
+          <button className={btn} onClick={() => answer(false)}>
+            Cancel
+          </button>
+        )}
+        <button ref={okRef} className={primary} onClick={() => answer(true)}>
+          OK
+        </button>
+      </div>
+    </Card>
+  )
+}
+
+// a page stopped responding: Wait leaves it be, Close Page ends that page only (swyr keeps working)
+function PageHung({ dialog }: { dialog: DialogOverlay }): ReactNode {
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => ref.current?.focus(), [])
+  const answer = (close: boolean): void => void invoke('page.hungRespond', { promptId: dialog.promptId, close })
+  return (
+    <Card title="Page not responding" onClose={() => answer(false)}>
+      <p className="mb-4 break-words text-[13px] leading-5">{`${dialog.host || 'This page'} is not responding. You can wait for it, or close the page. Changes you made there may be lost.`}</p>
+      <div className="flex justify-end gap-2">
+        <button ref={ref} className={btn} onClick={() => answer(false)}>
+          Wait
+        </button>
+        <button className={danger} onClick={() => answer(true)}>
+          Close Page
+        </button>
+      </div>
+    </Card>
+  )
+}
+
 export function Dialogs({ vs, dialog }: { vs: ViewState; dialog: DialogOverlay }): ReactNode {
   switch (dialog.dialog) {
     case 'rename':
@@ -169,6 +231,10 @@ export function Dialogs({ vs, dialog }: { vs: ViewState; dialog: DialogOverlay }
       return <ConfirmClearArchive vs={vs} />
     case 'httpAuth':
       return <HttpAuth dialog={dialog} />
+    case 'pageHung':
+      return <PageHung key={dialog.promptId} dialog={dialog} />
+    case 'jsDialog':
+      return <JsDialog key={dialog.promptId} dialog={dialog} />
     case 'liveFolder': // round 3b
       return <LiveFolderEditor vs={vs} itemId={dialog.itemId} />
     default:

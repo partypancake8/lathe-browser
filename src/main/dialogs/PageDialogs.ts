@@ -21,7 +21,7 @@ import { app, dialog, type BaseWindow, type WebContents } from 'electron'
 import type { DialogOverlay } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { classify } from '../security/IpcGuard'
+import { classify, onSyncLater } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { gestureAt, inputAt } from '../security/UserGesture'
 import { isInternalUrl } from '../protocol/Protocol'
@@ -34,6 +34,18 @@ interface AuthPrompt {
   realm: string
   proxy: boolean
   callbacks: Array<(username?: string, password?: string) => void>
+  /** a page's own alert(), confirm() or prompt() instead of a sign-in: the page waits for reply */
+  js?: { kind: JsDialogKind; message: string; defaultText: string; reply: (ok: boolean, text: string | null) => void }
+  /** "page is not responding": Wait (false) or Close the page (true) */
+  hung?: { reply: (close: boolean) => void }
+}
+
+export type JsDialogKind = 'alert' | 'confirm' | 'prompt'
+/** pages with an alert, confirm or prompt waiting for an answer (their renderer is blocked until it comes) */
+const jsWaiting = new WeakSet<WebContents>()
+/** whether a page is waiting on one of its own dialogs (a page blocked there is not a hung page) */
+export function jsDialogOpen(wc: WebContents): boolean {
+  return jsWaiting.has(wc)
 }
 
 const TEST = process.env.SWYR_TEST === '1'
@@ -99,6 +111,8 @@ function committedUrl(wc: WebContents): string {
 
 function overlayFor(p: AuthPrompt): Omit<DialogOverlay, 'seq'> {
   const itemId = windowOf(p.wc)?.tabs.idOf(p.wc)
+  if (p.hung) return { kind: 'dialog', dialog: 'pageHung', promptId: p.id, host: p.host, itemId }
+  if (p.js) return { kind: 'dialog', dialog: 'jsDialog', promptId: p.id, host: p.host, itemId, jsKind: p.js.kind, message: p.js.message, defaultText: p.js.defaultText }
   return { kind: 'dialog', dialog: 'httpAuth', promptId: p.id, host: p.host, realm: p.realm, proxy: p.proxy, itemId }
 }
 
@@ -172,7 +186,7 @@ export function onTabSelected(w: SwyrWindow): void {
 }
 
 /** answer a sign-in: credentials, or nothing (cancelled: remembered for the tab and site) */
-function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; password?: string; cancelled?: boolean }): void {
+function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; password?: string; cancelled?: boolean; ok?: boolean; text?: string }): void {
   const q = queues.get(w) ?? []
   const i = q.indexOf(p)
   if (i < 0) return
@@ -180,6 +194,26 @@ function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; passw
   if (!q.length) queues.delete(w)
   const wasShowing = !w.closed && showing(w, p)
   if (wasShowing) w.closeOverlay()
+  if (p.hung) {
+    try {
+      p.hung.reply(answer.ok === true)
+    } catch {
+      /* the page is gone */
+    }
+    if (!w.closed && q.length && !w.overlayState) show(w)
+    return
+  }
+  if (p.js) {
+    jsWaiting.delete(p.wc)
+    const ok = answer.ok === true
+    try {
+      p.js.reply(ok, ok && p.js.kind === 'prompt' ? (answer.text ?? '') : null)
+    } catch {
+      /* the page is gone */
+    }
+    if (!w.closed && q.length && !w.overlayState) show(w)
+    return
+  }
   const ok = typeof answer.username === 'string'
   if (!ok && answer.cancelled && !p.wc.isDestroyed()) {
     const c = cancelledAuth.get(p.wc) ?? { at: 0, keys: new Set<string>() }
@@ -245,6 +279,8 @@ function watch(wc: WebContents): void {
  */
 export function startNavigation(wc: WebContents, run: () => void, byPerson: boolean | 'button' = true): void {
   quietCloses.delete(wc)
+  // a page waiting on its own alert, confirm or prompt cannot run its unload handlers: the question goes first
+  cancelJsDialogs(wc)
   pending.set(wc, { at: Date.now(), byPerson: byPerson === true })
   if (byPerson) personNavigated(wc)
   if (byPerson === true) actedAt.set(wc, Date.now())
@@ -300,6 +336,7 @@ export async function closeAsking(pages: WebContents | WebContents[] | undefined
 
 function closeOne(wc: WebContents): Promise<'closed' | 'stayed'> {
   quietCloses.delete(wc)
+  cancelJsDialogs(wc)
   actedAt.set(wc, Date.now())
   pending.set(wc, { at: Date.now(), byPerson: true })
   return new Promise((resolve) => {
@@ -435,11 +472,120 @@ export function forgetDialogs(w: SwyrWindow): void {
 }
 
 export function respondAuth(w: SwyrWindow | undefined, promptId: string | undefined, creds: { username: string; password: string } | null): boolean {
-  const p = w && queues.get(w)?.find((x) => !promptId || x.id === promptId)
+  const p = w && queues.get(w)?.find((x) => !x.js && !x.hung && (!promptId || x.id === promptId))
   if (!w || !p) return false
   settle(w, p, creds ? { username: creds.username, password: creds.password } : { cancelled: true })
   return true
 }
+
+/** answer a page's alert, confirm or prompt: OK (with the text typed for a prompt) or Cancel */
+export function respondJs(w: SwyrWindow | undefined, promptId: string | undefined, ok: boolean, text?: string): boolean {
+  const p = w && queues.get(w)?.find((x) => x.js && (!promptId || x.id === promptId))
+  if (!w || !p) return false
+  settle(w, p, { ok, text })
+  return true
+}
+
+/** answer the "not responding" sheet: Close ends the page, Wait leaves it be */
+export function respondHung(w: SwyrWindow | undefined, promptId: string | undefined, close: boolean): boolean {
+  const p = w && queues.get(w)?.find((x) => x.hung && (!promptId || x.id === promptId))
+  if (!w || !p) return false
+  settle(w, p, { ok: close })
+  return true
+}
+
+/** pages the person closed from the "not responding" sheet: their tab shows a notice instead of reloading */
+const closedHung = new WeakSet<WebContents>()
+export function wasClosedHung(wc: WebContents): boolean {
+  return closedHung.has(wc)
+}
+/** how long after Wait the question comes back while the page still does not respond */
+export const HUNG_ASK_AGAIN_MS = 30_000
+
+/**
+ * a tab's page stopped answering (Chromium's hang monitor) or answers again. The question waits for its tab to be
+ * selected and never covers another tab; the rest of swyr keeps working because only that page's renderer is stuck.
+ * A page waiting on its own alert, confirm or prompt is not hung. Close crashes that renderer only.
+ */
+function pageResponsive(wc: WebContents, responsive: boolean): void {
+  clearTimeout(hungTimers.get(wc))
+  hungTimers.delete(wc)
+  if (responsive) {
+    dropFor((p) => p.wc === wc && Boolean(p.hung))
+    return
+  }
+  const w = windowOf(wc)
+  if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || appQuitting()) return
+  if (queues.get(w)?.some((p) => p.wc === wc && p.hung)) return
+  enqueue(w, {
+    id: newId('hung'),
+    wc,
+    host: hostOf(committedUrl(wc)),
+    realm: '',
+    proxy: false,
+    callbacks: [],
+    hung: {
+      reply: (close) => {
+        if (wc.isDestroyed()) return
+        if (close) {
+          closedHung.add(wc)
+          wc.forcefullyCrashRenderer()
+          return
+        }
+        // Wait: asked again later if it still does not answer
+        hungTimers.set(wc, setTimeout(() => {
+          hungTimers.delete(wc)
+          if (!wc.isDestroyed() && !wc.isCrashed() && stillHung.has(wc)) pageResponsive(wc, false)
+        }, HUNG_ASK_AGAIN_MS))
+      }
+    }
+  })
+}
+const hungTimers = new WeakMap<WebContents, NodeJS.Timeout>()
+/** pages Chromium last reported as not responding (cleared when they respond) */
+const stillHung = new WeakSet<WebContents>()
+export function noteHung(wc: WebContents, hung: boolean): void {
+  if (hung) stillHung.add(wc)
+  else stillHung.delete(wc)
+  if (!hung) closedHung.delete(wc)
+  pageResponsive(wc, !hung)
+}
+
+/** a page about to be closed: its open alert, confirm or prompt is answered Cancel first, so the page can unload */
+export function cancelJsDialogs(wc: WebContents): void {
+  if (jsWaiting.has(wc)) dropFor((p) => p.wc === wc && Boolean(p.js))
+}
+
+/** most dialogs one page may ask in a row without the person acting in it, before the rest are answered at once */
+const JS_DIALOG_BURST = 30
+
+/**
+ * a page's alert(), confirm() or prompt() (the page preload sends it with ipcRenderer.sendSync and waits): asked
+ * on a sheet in the tab's window, in swyr's style, the way Chrome asks inside the tab. Resolves with the answer:
+ * { ok, text } (text only for a prompt). A page that is not in a tab, or that has gone, is answered Cancel at once.
+ */
+function askJs(wc: WebContents, kind: JsDialogKind, message: string, defaultText: string, url: string): Promise<{ ok: boolean; text: string | null }> {
+  return new Promise((resolve) => {
+    const w = windowOf(wc)
+    if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || appQuitting()) return resolve({ ok: false, text: null })
+    const burst = jsBursts.get(wc)
+    const acted = inputAt(wc)
+    if (burst && burst.since >= acted && burst.count >= JS_DIALOG_BURST) return resolve({ ok: false, text: null })
+    jsBursts.set(wc, burst && burst.since >= acted ? { since: burst.since, count: burst.count + 1 } : { since: Date.now(), count: 1 })
+    jsWaiting.add(wc)
+    enqueue(w, {
+      id: newId('page'),
+      wc,
+      host: hostOf(url) || hostOf(committedUrl(wc)),
+      realm: '',
+      proxy: false,
+      callbacks: [],
+      js: { kind, message, defaultText, reply: (ok, text) => resolve({ ok, text }) }
+    })
+  })
+}
+/** dialogs a page asked since the person last clicked or typed in it (a page looping on alert() is cut off) */
+const jsBursts = new WeakMap<WebContents, { since: number; count: number }>()
 
 export function installPageDialogs(core: Core): void {
   if (coreRef) return
@@ -449,6 +595,13 @@ export function installPageDialogs(core: Core): void {
     const username = str(p.username)
     const creds = p.cancel === true || username === undefined ? null : { username: username.slice(0, 1024), password: (str(p.password) ?? '').slice(0, 1024) }
     return respondAuth(w, str(p.promptId), creds)
+  })
+  core.commands.register('page.hungRespond', ({ w }, p) => respondHung(w, str(p.promptId), p.close === true))
+  core.commands.register('page.dialogRespond', ({ w }, p) => respondJs(w, str(p.promptId), p.ok === true, str(p.text)?.slice(0, 100000)))
+  onSyncLater('swyr:jsDialog', ['webPage'], (sender, kind, message, defaultText) => {
+    if (kind !== 'alert' && kind !== 'confirm' && kind !== 'prompt') return null
+    const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+    return askJs(sender.wc, kind, text(message, 10000), text(defaultText, 10000), sender.url)
   })
   app.on('web-contents-created', (_e, wc) => {
     wc.on('will-prevent-unload', (e) => onWillPreventUnload(e, wc))

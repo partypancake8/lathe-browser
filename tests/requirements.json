@@ -1211,9 +1211,9 @@
   "area": "Page interaction",
   "requirement": "Right-click on a link also offers Open Link in New Window, Open Link in Private Window and Save Link As.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): link menu is Open Link in New Tab, Open Link in Split View, Copy Link, then Back, Forward, Reload, Inspect",
-  "route": "menu entries on window.new, window.newIncognito and webContents.downloadURL"
+  "status": "done",
+  "evidence": "Open Link in New Window and Open Link in Private Window open the link as the new window's tab (window.new and window.newIncognito take a url); Save Link As… downloads it through the downloads list and asks where to save (Electron's save panel; test runs take the downloads folder and mark the entry saveAs)",
+  "check": "tests/p1-rows.mjs: PAGE-02 the link menu opens a link in a new window or a private window and saves it with Save Link As"
  },
  {
   "id": "PAGE-03",
@@ -1247,9 +1247,9 @@
   "area": "Page interaction",
   "requirement": "Right-click on selected text also offers Look Up \"<text>\", Speech and Share.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): not in the selection menu",
-  "route": "webContents.showDefinitionForSelection, the shareMenu role; macOS Services in page menus has no Electron API"
+  "status": "done",
+  "evidence": "the selection menu (pages and text fields) has Look Up \"<text>\" (webContents.showDefinitionForSelection), Speech (startSpeaking / stopSpeaking roles) and Share (the shareMenu role with the text); test runs note Look Up instead of opening the system popover. macOS Services in page menus has no Electron API",
+  "check": "tests/p1-rows.mjs: PAGE-06 the selection menu offers Look Up, Speech and Share"
  },
  {
   "id": "PAGE-07",
@@ -1265,18 +1265,18 @@
   "area": "Page interaction",
   "requirement": "Right-click in a text field also offers Undo, Redo, Paste and Match Style, Select All and Emoji & Symbols.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): editable menu is cut, copy, paste only",
-  "route": "menu roles undo, redo, pasteAndMatchStyle, selectAll"
+  "status": "done",
+  "evidence": "the text field menu is Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, then Emoji & Symbols (app.showEmojiPanel; noted, not shown, in test runs); the check types, selects all, undoes, redoes and pastes rich text as plain text",
+  "check": "tests/p1-rows.mjs: PAGE-08 the text field menu has Undo, Redo, Paste and Match Style, Select All and Emoji & Symbols, and they work"
  },
  {
   "id": "PAGE-09",
   "area": "Page interaction",
   "requirement": "Right-click on a misspelled word offers spelling suggestions that replace it, and Add to Dictionary.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): with misspelledWord and two dictionarySuggestions the menu shows none (pass-1 B6 confirmed)",
-  "route": "params.dictionarySuggestions, webContents.replaceMisspelling, session.addWordToSpellCheckerDictionary"
+  "status": "done",
+  "evidence": "a real right-click on a word the Mac spelling checker marked puts its guesses first; one replaces the word (replaceMisspelling); No Guesses Found when there are none; Add to Dictionary adds the word to the spelling checker's list (test runs note it and never write the Mac's own list)",
+  "check": "tests/p1-rows.mjs: PAGE-09 right-click on a misspelled word offers the spelling guesses, one replaces it, and Add to Dictionary"
  },
  {
   "id": "PAGE-10",
@@ -1328,18 +1328,18 @@
   "area": "Page interaction",
   "requirement": "confirm() asks and returns the answer the person gave.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "not proven: no check asks a confirm() and reads the answer"
+  "status": "done",
+  "evidence": "alert(), confirm() and prompt() go to swyr's own sheet on the tab's window (\"<site> says\"), from the page preload over a synchronous message; confirm returns true for OK and false for Cancel or Escape; a question waits for its own tab and never covers another; a page that asks again and again without the person acting is cut off after 30",
+  "check": "tests/p1-rows.mjs: PAGE-15 confirm() asks and returns the answer given (OK true, Cancel false), and alert() waits for OK"
  },
  {
   "id": "PAGE-16",
   "area": "Page interaction",
   "requirement": "prompt() asks for text and returns it instead of throwing.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa behaviour fails: \"prompt() is not supported.\" (B-010 open)",
-  "check": "qa/behaviour.mjs: prompt(): a page asking for text gets an answer instead of an exception",
-  "route": "a synchronous round trip from the page preload (ipcRenderer.sendSync) to an overlay dialog"
+  "status": "done",
+  "evidence": "prompt() asks on swyr's sheet with the default text selected and returns what was typed, or null for Cancel (qa behaviour B-010 fixed). Left: a prompt() inside an iframe still uses the engine's (Electron has no prompt there)",
+  "check": "tests/p1-rows.mjs: PAGE-16 prompt() asks on a sheet in the window and returns the text typed, or null for Cancel"
  },
  {
   "id": "PAGE-17",
@@ -1398,8 +1398,9 @@
   "area": "Page interaction",
   "requirement": "Pages can copy to the clipboard after a click, and reading the clipboard asks first.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "clipboard write is granted and clipboard read asks (README Permissions); no page-level check"
+  "status": "done",
+  "evidence": "a click lets the page write the clipboard (navigator.clipboard.writeText), without one it is refused; navigator.clipboard.readText asks first (the clipboard prompt) and gets the text after Allow",
+  "check": "tests/p1-rows.mjs: PAGE-23 a page copies to the clipboard after a click, and reading the clipboard asks first"
  },
  {
   "id": "PAGE-24",
@@ -1477,9 +1478,9 @@
   "area": "Page interaction",
   "requirement": "A hung page shows a \"page is not responding\" notice with Wait and Close, and swyr stays usable.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "src has no unresponsive handler",
-  "route": "webContents \"unresponsive\" and \"responsive\" events, forcefullyCrashRenderer for Close"
+  "status": "done",
+  "evidence": "\"Page not responding\" sheet with Wait and Close Page on webContents unresponsive (cleared on responsive; asked again 30 s after Wait while still stuck; never for a page waiting on its own dialog); Close crashes that renderer only and the tab shows \"This page stopped responding\" with Reload instead of reloading. Chromium's hang monitor only watches pages on screen, so the check reports the hang with the page's own unresponsive event on a really stuck page",
+  "check": "tests/p1-rows.mjs: PAGE-32 a hung page shows \"not responding\" with Wait and Close, and swyr stays usable"
  },
  {
   "id": "PAGE-33",
@@ -1513,9 +1514,9 @@
   "area": "Input and gestures",
   "requirement": "Pinch to zoom magnifies the page and pinching back restores it.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): a synthesized pinch left visualViewport.scale at 1; Electron turns visual zoom off unless setVisualZoomLevelLimits is called, and src never calls it",
-  "route": "webContents.setVisualZoomLevelLimits(1, 3) on every tab"
+  "status": "done",
+  "evidence": "setVisualZoomLevelLimits(1, 3) on every tab and after each navigation; a synthesized pinch magnifies the page (visualViewport.scale 2) and pinching back returns it to 1",
+  "check": "tests/p1-rows.mjs: INPUT-03 pinch to zoom magnifies the page and pinching back restores it"
  },
  {
   "id": "INPUT-04",
@@ -1637,10 +1638,9 @@
   "area": "Tabs and windows",
   "requirement": "Every open window comes back after a restart, each with its own size and position.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): two windows before the restart, one after; only the last main window's bounds are saved (tests/round3c-e2e.mjs \"window bounds persist across launches\")",
-  "check": "tests/round3c-e2e.mjs: window bounds persist across launches",
-  "route": "save the window list with bounds and active space in state.json"
+  "status": "done",
+  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back; a window saved on a display that is gone comes back on a connected one (validBounds)",
+  "check": "tests/p1-rows.mjs: TAB-08 every open window comes back after a restart with its own size, place and space"
  },
  {
   "id": "TAB-10",
@@ -1692,9 +1692,9 @@
   "area": "Tabs and windows",
   "requirement": "The History page lists visits by day, searches them, and deletes one visit, a range or everything.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "history.query is proven (parity row 80); history.remove and history.clear have no check",
-  "check": "parity:80"
+  "status": "done",
+  "evidence": "swyr://history groups visits by day and searches them; a row's remove button removes that page's visits on that day only (history.remove with from/to), Clear History… takes a time range (last hour, 24 hours, 7 days, 4 weeks, all time)",
+  "check": "tests/p1-rows.mjs: TAB-15 the History page lists visits by day, searches them, and deletes one visit, a range or everything"
  },
  {
   "id": "ARC-01",
@@ -2517,8 +2517,9 @@
   "area": "Input and gestures",
   "requirement": "IME composition works in the command bar: Enter that picks a candidate does not run the search, and the converted text stays in the field.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "the field is a cmdk input and cmdk skips its key handling while a composition is open (it checks isComposing and keyCode 229, node_modules/cmdk); the Escape and Cmd+Enter handlers in CommandBar.tsx do not look at composition; not proven in the overlay: no test types composition into the command bar"
+  "status": "done",
+  "evidence": "the command bar ignores keys that belong to an input method (isComposing or keyCode 229): Enter that picks a candidate does not run the search, Escape that cancels a composition does not close the bar; checked with DevTools input method events on the overlay",
+  "check": "tests/p1-rows.mjs: TXT-02 typing through an input method in the command bar: Enter or Escape while composing does not run or close the bar"
  },
  {
   "id": "TXT-03",
@@ -2526,7 +2527,7 @@
   "requirement": "Dictation (the dictation key) and the Emoji & Symbols panel (Fn or Ctrl+Cmd+Space) insert text into page fields and the command bar.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "both reach the focused Chromium field through the macOS text input system and swyr changes nothing; the page context menu has no Emoji & Symbols item (PAGE-08); system UI, not proven headless"
+  "evidence": "both reach the focused Chromium field through the macOS text input system and swyr changes nothing; the text field menu now has Emoji & Symbols (PAGE-08, app.showEmojiPanel); the panel and dictation are system UI, not proven headless"
  },
  {
   "id": "PASS-01",
@@ -2605,7 +2606,7 @@
   "requirement": "A window moved to another display keeps its layout, scale and sidebar, and a window whose display is unplugged comes back on a remaining display.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "validBounds checks saved bounds against the connected displays at launch and pulls an off-screen window back (WindowManager.ts, MAC-06); Chromium re-lays out on a scale change; the probe saw one 1920 x 1080 display, so a move between displays and an unplug are not proven; a split view lives inside one window",
+  "evidence": "validBounds checks saved bounds against the connected displays at launch and pulls an off-screen window back (WindowManager.ts, MAC-06); every window is saved and restored (TAB-08), and tests/p1-rows.mjs TAB-08 brings a window saved on a display that is gone back onto a connected one; Chromium re-lays out on a scale change; a live move between displays and an unplug while running are not proven (the probe saw one display); a split view lives inside one window",
   "check": "tests/round3c-e2e.mjs: window bounds persist across launches"
  },
  {
@@ -2631,18 +2632,18 @@
   "area": "Tabs and windows",
   "requirement": "swyr shows how many tabs are open and gives an overview of all of them.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "the sidebar lists tabs per space; there is no tab count and no overview across spaces",
-  "route": "a count from the window's items in the sidebar header and a command bar mode that lists every tab"
+  "status": "done",
+  "evidence": "Search Open Tabs (Cmd+Shift+A, Tabs menu, command bar) opens the command bar on every open tab of every space with the count (\"N open tabs\"), each named with its space, filtered as you type; Enter goes to the tab and its space",
+  "check": "tests/p1-rows.mjs: TABS-02 Search Open Tabs shows how many tabs are open and lists every one, from every space"
  },
  {
   "id": "TABS-03",
   "area": "Tabs and windows",
   "requirement": "Duplicate Tab copies a tab, and opening an address that is already open can switch to that tab instead of making a second one.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "tab.duplicate is in the Tabs menu, the tab's context menu and the command bar, and the probe saw it add one tab; opening the same address twice made two tabs; no test asserts what the copy loads",
-  "route": "a Settings option that makes tab.new activate an open item with the same address"
+  "status": "done",
+  "evidence": "Duplicate Tab copies the tab with its history (Back in the copy goes where the original's would); typing the address of an open tab in the command bar offers Switch, which selects that tab without opening a second",
+  "check": "tests/p1-rows.mjs: TABS-03 Duplicate Tab copies the page and its history, and an address already open switches to its tab"
  },
  {
   "id": "STOR-01",

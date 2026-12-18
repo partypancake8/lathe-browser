@@ -1,6 +1,6 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
-import type { Rect } from '@shared/types'
+import type { Rect, SavedWindow } from '@shared/types'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
 import { registerBuiltins } from '../commands/builtins'
@@ -8,6 +8,7 @@ import { Shortcuts } from '../shortcuts/Shortcuts'
 import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
+import { appQuitting } from '../util/QuitGuard'
 // round 2a
 import { reconcileSplits, registerSplitCommands } from '../commands/split'
 import { registerMediaCommands } from '../media/Media'
@@ -59,8 +60,45 @@ export class Core {
     return w
   }
 
+  /**
+   * launch: every main window open at the last quit comes back, each with its own size, place and space (a window
+   * whose display is gone is moved onto one that is there); with none saved, one window as before
+   */
+  restoreWindows(): SwyrWindow[] {
+    const s = this.store.state
+    const saved = (s.settings.windows ?? []).filter((x) => x && typeof x === 'object').slice(0, 20)
+    const out: SwyrWindow[] = []
+    // the window that was in front is made last, so it is in front again
+    for (const entry of [...saved].reverse()) {
+      const bounds = validBounds(entry.bounds) ?? undefined
+      const space = s.spaces.find((x) => x.id === entry.spaceId && !x.incognito)
+      const w = this.createWindow({ spaceId: space?.id, ...(bounds ? { bounds } : {}) })
+      const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && i.spaceId === w.activeSpaceId) : undefined
+      if (item) w.activate(item.id, { focus: false })
+      out.push(w)
+    }
+    if (!out.length) out.push(this.createWindow())
+    this.rememberWindows()
+    return out
+  }
+
+  /** keep the list of open main windows for the next launch (not while quitting: windows closing then still count) */
+  rememberWindows(): void {
+    const list: SavedWindow[] = this.windows
+      .filter((w) => !w.closed && !w.incognito && !w.blank && !w.win.isDestroyed())
+      .sort((a, b) => (a === this.focused ? -1 : b === this.focused ? 1 : 0))
+      .map((w) => {
+        const b = w.win.getNormalBounds()
+        return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId: w.activeSpaceId, ...(w.activeItemId ? { activeItemId: w.activeItemId } : {}) }
+      })
+    const prev = this.store.state.settings.windows
+    if (JSON.stringify(prev ?? []) === JSON.stringify(list)) return
+    this.store.update((s) => (s.settings.windows = list))
+  }
+
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */
   saveWindowBounds(w: SwyrWindow, now = false): void {
+    if (!w.closed && !appQuitting()) this.rememberWindows()
     if (w.closed || w.incognito || w.win.isFullScreen() || w.win.isMinimized()) return
     const b = w.win.getBounds()
     const prev = this.store.state.settings.windowBounds
@@ -87,6 +125,8 @@ export class Core {
     const i = this.windows.indexOf(w)
     if (i >= 0) this.windows.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
+    // a window the person closed does not come back; windows closing because swyr quits do
+    if (!appQuitting()) this.rememberWindows()
     this.store.flush()
   }
 

@@ -259,9 +259,12 @@ export function registerBuiltins(c: Commands): void {
 
   c.register('tab.reopen', ({ core, w }) => core.commands.run('archive.restore', {}, w))
 
-  c.register('tab.duplicate', ({ core, w }, p) => {
+  c.register('tab.duplicate', async ({ core, w }, p) => {
     const item = findItem(core, p.id, w)
     if (!item || !w) return undefined
+    // the copy keeps the tab's history (Back goes where the original's Back goes), as Chrome's Duplicate does
+    const from = w.tabs.historyOf(item.id)
+    if (from) w.tabs.seedHistory(item.url, from)
     return core.commands.run('tab.new', { url: item.url, spaceId: item.spaceId ?? w.activeSpaceId }, w)
   })
 
@@ -406,7 +409,7 @@ export function registerBuiltins(c: Commands): void {
   // ----- overlays
   c.register('commandbar.open', ({ w }, p) => {
     if (!w) return false
-    const mode = p.mode === 'current' ? 'current' : 'new'
+    const mode = p.mode === 'current' ? 'current' : p.mode === 'tabs' ? 'tabs' : 'new'
     const current = w.activeItem()
     // a blank tab or an internal swyr:// page opens the bar empty; a web page opens it on its URL
     const prefill = current && !/^(swyr:|about:blank)/.test(current.url) ? current.url : ''
@@ -414,6 +417,8 @@ export function registerBuiltins(c: Commands): void {
     w.openOverlay({ kind: 'commandbar', mode: mode === 'current' && !current ? 'new' : mode, query })
     return true
   })
+  // the overview of every open tab, in every space, with the count
+  c.register('tabs.search', (ctx) => ctx.core.commands.run('commandbar.open', { mode: 'tabs' }, ctx.w))
   c.register('commandbar.close', ({ w }) => {
     if (w?.overlayState?.kind === 'commandbar') w.closeOverlay()
     return true
@@ -505,7 +510,13 @@ export function registerBuiltins(c: Commands): void {
   c.register('zoom.reset', zoom(() => 0))
 
   // ----- windows and app
-  c.register('window.new', ({ core, w }) => core.createWindow({ spaceId: w?.activeSpaceId }).id)
+  c.register('window.new', async ({ core, w }, p) => {
+    const nw = core.createWindow({ spaceId: w?.activeSpaceId })
+    // Open Link in New Window: the link opens as the new window's tab
+    const url = str(p.url)
+    if (url) await core.commands.run('tab.new', { url }, nw)
+    return nw.id
+  })
   c.register('window.close', ({ w }) => {
     w?.win.close()
     return true
@@ -535,6 +546,7 @@ export function registerBuiltins(c: Commands): void {
   // test mode: native menus never pop up headless, so the last one is inspectable and clickable by label
   c.register('contextMenu.last', ({ core }) => core.contextMenus.lastLabels())
   c.register('contextMenu.click', ({ core }, p) => core.contextMenus.clickLast(str(p.label) ?? ''))
+  c.register('contextMenu.systemLog', ({ core }) => (core.test ? [...core.contextMenus.systemLog] : []))
 
   c.register('debug.titles', ({ w }) => (w ? w.order().map(itemTitle) : []))
 }

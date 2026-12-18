@@ -14,6 +14,13 @@ const WRITE_DELAY_MS = 800
 
 const RECORDABLE = /^(https?|file):/i
 
+/** a time range of visits: from inclusive, to exclusive (ms since 1970); either end may be left open */
+export interface VisitRange {
+  from?: number
+  to?: number
+}
+const inRange = (v: Visit, r: VisitRange): boolean => (r.from === undefined || v.visitedAt >= r.from) && (r.to === undefined || v.visitedAt < r.to)
+
 export class History {
   private readonly lists = new Map<string, Visit[]>()
   private readonly dirty = new Set<string>()
@@ -115,23 +122,28 @@ export class History {
     return fresh.length
   }
 
-  clear(profileId?: string): number {
+  /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms) */
+  clear(profileId?: string, range: VisitRange = {}): number {
     let n = 0
     for (const id of profileId ? [profileId] : this.knownProfiles()) {
-      n += this.list(id).length
-      this.lists.set(id, [])
-      this.touch(id)
+      const l = this.list(id)
+      const kept = l.filter((v) => !inRange(v, range))
+      n += l.length - kept.length
+      if (kept.length !== l.length) {
+        this.lists.set(id, kept)
+        this.touch(id)
+      }
     }
     this.flush()
     return n
   }
 
-  /** remove every visit of one URL */
-  remove(url: string, profileId?: string): number {
+  /** remove every visit of one URL (or only those in a time range, such as one day of the history page) */
+  remove(url: string, profileId?: string, range: VisitRange = {}): number {
     let n = 0
     for (const id of profileId ? [profileId] : this.knownProfiles()) {
       const l = this.list(id)
-      const kept = l.filter((v) => v.url !== url)
+      const kept = l.filter((v) => v.url !== url || !inRange(v, range))
       n += l.length - kept.length
       if (kept.length !== l.length) {
         this.lists.set(id, kept)

@@ -28,7 +28,8 @@ function historyPagePayload(core: Core, sender: Sender, command: string, payload
   if (!isRecord(payload) || typeof payload.url !== 'string' || payload.url.length > 8192) return null
   const url = payload.url
   if (!isFile(url) || isScriptUrl(url) || !historyHas(core, url)) return null
-  return { url, ...(typeof payload.profileId === 'string' ? { profileId: payload.profileId } : {}) }
+  const range = command === 'history.remove' ? Object.fromEntries((['from', 'to'] as const).filter((k) => typeof payload[k] === 'number').map((k) => [k, payload[k]])) : {}
+  return { url, ...(typeof payload.profileId === 'string' ? { profileId: payload.profileId } : {}), ...range }
 }
 
 /** commands an internal page (swyr://newtab, settings, archive) may run */

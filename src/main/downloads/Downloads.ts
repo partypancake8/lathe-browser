@@ -1,7 +1,7 @@
 // Downloads: will-download on every profile session, saved straight into the downloads folder (no dialog),
 // progress kept as runtime state for the sidebar panel. swyr never opens a download by itself: files open only
 // from the panel, and files that run code (dmg, pkg, app, sh, command, js, jar...) are flagged and ask first.
-import { app, type DownloadItem, type Session } from 'electron'
+import { app, type DownloadItem, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
@@ -29,10 +29,26 @@ export function uniquePath(dir: string, filename: string, exists: (p: string) =>
   return candidate
 }
 
+let current: Downloads | null = null
+/** the app's downloads list, for Save Link As in the page menu */
+export function useDownloads(d: Downloads): void {
+  current = d
+}
+
+/** Save Link As: the link downloads through the normal path, and the person picks where (test runs: the folder) */
+export function saveLinkAs(wc: WebContents, url: string): boolean {
+  if (!current || wc.isDestroyed()) return false
+  current.askWhere.set(url, Date.now())
+  wc.downloadURL(url)
+  return true
+}
+
 export class Downloads {
   readonly list: DownloadEntry[] = []
   private readonly items = new Map<string, DownloadItem>()
   private readonly sessions = new WeakSet<Session>()
+  /** links the person chose Save Link As for, and when: their download asks where to save */
+  readonly askWhere = new Map<string, number>()
 
   constructor(private readonly host: DownloadsHost) {}
 
@@ -78,7 +94,13 @@ export class Downloads {
       /* setSavePath reports the failure through 'done' */
     }
     const savePath = uniquePath(dir, item.getFilename())
-    item.setSavePath(savePath)
+    const first = item.getURLChain()[0] ?? item.getURL()
+    const asked = this.askWhere.get(first)
+    this.askWhere.delete(first)
+    const saveAs = asked !== undefined && Date.now() - asked < 60_000
+    // Save Link As: Electron's save panel on the window, starting in the downloads folder; test runs never show it
+    if (saveAs && process.env.SWYR_TEST !== '1') item.setSaveDialogOptions({ defaultPath: savePath })
+    else item.setSavePath(savePath)
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
@@ -90,7 +112,8 @@ export class Downloads {
       startedAt: Date.now(),
       dangerous: isDangerousDownload(path.basename(savePath)),
       ...(origin ? { profileId: origin.profileId } : {}),
-      ...(origin?.incognito ? { incognito: true } : {})
+      ...(origin?.incognito ? { incognito: true } : {}),
+      ...(saveAs ? { saveAs: true } : {})
     }
     this.list.unshift(entry)
     this.items.set(entry.id, item)

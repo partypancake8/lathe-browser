@@ -132,6 +132,35 @@ export function onSync(channel: string, roles: readonly SenderRole[], fn: (sende
   })
 }
 
+/**
+ * onSync() for a question the person answers later (a page's prompt()): the renderer waits on its sendSync until the
+ * promise settles, while main goes on. A refused sender, or a promise that fails, gets null back.
+ */
+export function onSyncLater(channel: string, roles: readonly SenderRole[], fn: (sender: Sender, ...args: unknown[]) => Promise<unknown> | null): void {
+  ipcMain.on(channel, (event, ...args: unknown[]) => {
+    const s = senderOf(event, roles)
+    if (!s) {
+      logRefusal(channel, event.sender)
+      event.returnValue = null
+      return
+    }
+    let p: Promise<unknown> | null
+    try {
+      p = fn(s, ...args)
+    } catch {
+      p = null
+    }
+    if (!p) {
+      event.returnValue = null
+      return
+    }
+    p.then(
+      (v) => (event.returnValue = v ?? null),
+      () => (event.returnValue = null)
+    )
+  })
+}
+
 // ----- payload checks
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

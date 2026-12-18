@@ -14,7 +14,8 @@ import { invoke } from '../common/store'
 
 interface Props {
   vs: ViewState
-  mode: 'new' | 'current'
+  /** tabs: every open tab of every space, with how many there are (Search Open Tabs) */
+  mode: 'new' | 'current' | 'tabs'
   initialQuery: string
 }
 
@@ -58,7 +59,19 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const resolved = useMemo(() => (q ? resolveWithSettings(q, state.settings) : null), [q, state.settings])
 
   // open tabs: the most recent ones on an empty query, otherwise only strong matches (every word in title or host)
+  // every open tab this window can show: those of every space (not another window's blank-window tabs)
+  const openTabs = useMemo(() => state.items.filter((i) => i.kind === 'tab' && (!i.blankWindow || i.blankWindow === win.id)), [state.items, win.id])
   const tabs = useMemo(() => {
+    if (mode === 'tabs') {
+      // the overview: all of them, newest first; a query keeps those it matches anywhere in the title or address
+      const sorted = [...openTabs].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+      if (!q) return sorted
+      return sorted
+        .map((i) => ({ i, s: fuzzyScore(q, itemTitle(i), i.url) }))
+        .filter((x) => x.s > 0)
+        .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
+        .map((x) => x.i)
+    }
     const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : ''))
     if (!q) return [...all].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 6)
     const isUrl = resolved?.kind === 'url'
@@ -68,7 +81,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
       .slice(0, 5)
       .map((x) => x.i)
-  }, [state.items, q, mode, win.activeItemId, resolved])
+  }, [state.items, openTabs, q, mode, win.activeItemId, resolved])
 
   // live suggestions: main fetches them (the overlay never touches the network), debounced 120 ms
   const [suggestRaw, setSuggestRaw] = useState<{ q: string; list: string[] }>({ q: '', list: [] })
@@ -287,6 +300,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
+    if (mode === 'tabs') return rows.tab.length ? [{ kind: 'tab' as RowKind, rows: rows.tab }] : []
     const order = sectionOrder(q, resolved?.kind ?? 'search', rows.tab.length > 0)
     return order.map((kind) => ({ kind, rows: rows[kind] })).filter((s) => s.rows.length > 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -310,6 +324,8 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       className="w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
       style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.04)' }}
       onKeyDown={(e) => {
+        // a key that belongs to an input method (picking or cancelling a candidate) is not the bar's
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return
         if (e.key === 'Escape') {
           e.preventDefault()
           void close()
@@ -326,15 +342,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
           ref={input}
           value={query}
           onValueChange={setQuery}
-          placeholder={mode === 'current' ? 'Search or enter URL to open here' : 'Search or enter URL'}
+          placeholder={mode === 'tabs' ? 'Search open tabs' : mode === 'current' ? 'Search or enter URL to open here' : 'Search or enter URL'}
           className="min-w-0 flex-1 bg-transparent text-[18px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
         />
-        <span className="shrink-0 rounded-md bg-[var(--select)] px-1.5 py-0.5 text-[11px] font-semibold">
-          {mode === 'current' ? 'Current tab' : 'New tab'}
+        <span className="shrink-0 rounded-md bg-[var(--select)] px-1.5 py-0.5 text-[11px] font-semibold" data-cb-mode={mode}>
+          {mode === 'tabs' ? (openTabs.length === 1 ? '1 open tab' : `${openTabs.length} open tabs`) : mode === 'current' ? 'Current tab' : 'New tab'}
         </span>
       </div>
       <Command.List className="max-h-[420px] overflow-y-auto border-t border-[var(--card-border)] px-2 py-2">
-        <Command.Empty className="px-3 py-3 text-[13px]">Type to search the web or your tabs.</Command.Empty>
+        <Command.Empty className="px-3 py-3 text-[13px]">{mode === 'tabs' ? 'No open tab matches.' : 'Type to search the web or your tabs.'}</Command.Empty>
         {sections.map((s) => (
           <Command.Group key={s.kind} heading={HEADINGS[s.kind]} className="cb-group">
             {s.rows.map((r) => (

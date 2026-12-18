@@ -7,14 +7,14 @@ import { profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
+import { PAGE_UNRESPONSIVE, isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, noteHung, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
 import { httpsFirstFailed } from '../network/HttpsFirst'
 
 export const WARM_CACHE = 8
@@ -156,7 +156,9 @@ export class TabViews {
   /** an unloaded tab comes back with its history, scroll position and form state; any other tab loads its URL */
   private load(item: Item, wc: WebContents): void {
     const url = item.url || 'swyr://newtab'
-    const saved = this.saved.get(item.id)
+    const seed = this.seeded && this.seeded.url === url && Date.now() - this.seeded.at < 5000 ? this.seeded.history : undefined
+    this.seeded = null
+    const saved = this.saved.get(item.id) ?? seed
     this.saved.delete(item.id)
     if (saved && saved.entries[saved.index]?.url === url) {
       wc.navigationHistory.restore({ entries: saved.entries, index: saved.index }).catch(() => {
@@ -169,6 +171,25 @@ export class TabViews {
     }
     startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined), false)
   }
+
+  /** a loaded tab's history, or the history kept for it while unloaded */
+  historyOf(id: string): SavedHistory | undefined {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed() || wc.isCrashed()) return this.saved.get(id)
+    try {
+      const entries = wc.navigationHistory.getAllEntries()
+      const index = wc.navigationHistory.getActiveIndex()
+      return entries.length && index >= 0 && index < entries.length ? { entries, index } : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** the next tab this window loads at `url` starts with this history (Duplicate); used once, within a few seconds */
+  seedHistory(url: string, history: SavedHistory): void {
+    this.seeded = { url, history, at: Date.now() }
+  }
+  private seeded: { url: string; history: SavedHistory; at: number } | null = null
 
   private saveHistory(id: string): void {
     const wc = this.views.get(id)?.webContents
@@ -445,9 +466,13 @@ export class TabViews {
       core.emitIdle()
       setTimeout(() => this.settle(id), 0)
     })
+    // pinch to zoom magnifies the page (Electron turns visual zoom off unless the limits are set); pinching back undoes it
+    const pinch = (): void => void wc.setVisualZoomLevelLimits(1, 3).catch(() => undefined)
+    pinch()
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       setUrl(url)
+      pinch()
     })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
       if (isMainFrame) setUrl(url)
@@ -501,10 +526,19 @@ export class TabViews {
       const r = rt()
       if (r) r.zoom = wc.getZoomLevel()
     })
+    // a page that stops answering: "not responding" with Wait and Close (dialogs/PageDialogs.ts)
+    wc.on('unresponsive', () => noteHung(wc, true))
+    wc.on('responsive', () => noteHung(wc, false))
     wc.on('render-process-gone', (_e, details) => {
       const r = rt()
       if (r) r.loading = false
       core.scheduleBroadcast()
+      // closed from the "not responding" sheet: the tab says so (with Reload) instead of loading the page again
+      if (wasClosedHung(wc)) {
+        const url = item()?.url || wc.getURL()
+        setTimeout(() => !wc.isDestroyed() && showErrorPage(wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url, true), 50)
+        return
+      }
       // a tab on screen reloads at once; a hidden one reloads when it is shown again (see show)
       if (details.reason !== 'clean-exit' && this.attached.includes(id)) setTimeout(() => this.reviveIfCrashed(id), 50)
     })

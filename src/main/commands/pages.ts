@@ -12,7 +12,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
 import { sitePattern, stylesFor } from '../styles/match'
-import { History } from '../history/History'
+import { History, type VisitRange } from '../history/History'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, decisions, originOf, setDecision } from '../sitesettings/SiteSettings'
@@ -402,14 +402,21 @@ export function registerPageCommands(c: Commands): void {
     const limit = typeof p.limit === 'number' && Number.isFinite(p.limit) ? Math.max(1, Math.min(5000, Math.floor(p.limit))) : 100
     return h.query({ query: str(p.query) ?? '', limit, profileId: str(p.profileId), dedupe: p.dedupe !== false })
   })
+  // a time range: from (inclusive) and to (exclusive), ms; History's Clear uses from (the last hour, day, week...),
+  // a row's remove the bounds of its day
+  const range = (p: Record<string, unknown>): VisitRange => {
+    const t = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+    return { from: t(p.from), to: t(p.to) }
+  }
   c.register('history.clear', ({ core, w }, p) => {
-    const n = start(core).history.clear(str(p.profileId))
-    w?.toast('History cleared')
+    const r = range(p)
+    const n = start(core).history.clear(str(p.profileId), r)
+    w?.toast(r.from === undefined && r.to === undefined ? 'History cleared' : n === 1 ? '1 visit removed' : `${n} visits removed`)
     return n
   })
   c.register('history.remove', ({ core }, p) => {
     const url = str(p.url)
-    return url ? start(core).history.remove(url, str(p.profileId)) : 0
+    return url ? start(core).history.remove(url, str(p.profileId), range(p)) : 0
   })
   c.register('history.open', (ctx) => openPage(ctx, 'swyr://history'))
   // the history page reopens a visit; a local file only opens when it really is in history

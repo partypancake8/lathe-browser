@@ -231,6 +231,7 @@ export class AppMenu {
           this.cmd('Rename Tab…', 'tab.rename'),
           this.cmd('Duplicate Tab', 'tab.duplicate'),
           this.cmd('Capture', 'page.capture'),
+          this.cmd('Search Open Tabs…', 'tabs.search'),
           sep,
           this.cmd('Next Tab', 'tab.next'),
           this.cmd('Previous Tab', 'tab.prev'),

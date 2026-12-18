@@ -1,4 +1,5 @@
-// swyr://history: visits grouped by day, a search box, and Clear History. Clicking a visit opens it in a new Today tab
+// swyr://history: visits grouped by day, a search box, and Clear History (a time range, or all of it); a row's remove
+// button removes that page's visits on that day. Clicking a visit opens it in a new Today tab
 // (history.visit: local files reopen too, because the main process checks the URL against history).
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -22,6 +23,24 @@ function dayLabel(t: number, now = Date.now()): string {
   if (t >= start.getTime() - DAY) return 'Yesterday'
   const sameYear = d.getFullYear() === new Date(now).getFullYear()
   return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
+}
+
+/** Clear History's time ranges, as Chrome offers them */
+const RANGES: Array<{ id: string; label: string; ms: number | null }> = [
+  { id: 'hour', label: 'Last hour', ms: 60 * 60 * 1000 },
+  { id: 'day', label: 'Last 24 hours', ms: DAY },
+  { id: 'week', label: 'Last 7 days', ms: 7 * DAY },
+  { id: 'month', label: 'Last 4 weeks', ms: 28 * DAY },
+  { id: 'all', label: 'All time', ms: null }
+]
+
+/** the start and end of the day a visit falls in (local time), for removing one row */
+function dayBounds(t: number): { from: number; to: number } {
+  const d = new Date(t)
+  d.setHours(0, 0, 0, 0)
+  const from = d.getTime()
+  d.setDate(d.getDate() + 1)
+  return { from, to: d.getTime() }
 }
 
 const timeLabel = (t: number): string => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -50,6 +69,7 @@ function HistoryPage(): ReactNode {
   const [query, setQuery] = useState('')
   const [rows, setRows] = useState<HistoryEntry[] | null>(null)
   const [confirm, setConfirm] = useState(false)
+  const [range, setRange] = useState('all')
 
   const load = useCallback((q: string) => {
     void invoke('history.query', { query: q, limit: 3000, dedupe: false }).then((r) => setRows(Array.isArray(r) ? (r as HistoryEntry[]) : []))
@@ -69,13 +89,21 @@ function HistoryPage(): ReactNode {
         <h1 className="flex-1 text-[26px] font-bold">History</h1>
         {confirm ? (
           <>
-            <span className="text-[13px] font-semibold">Clear all browsing history?</span>
+            <span className="text-[13px] font-semibold">Clear browsing history from</span>
+            <select aria-label="Time range" className={inputClass} value={range} onChange={(e) => setRange(e.target.value)}>
+              {RANGES.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
             <Button onClick={() => setConfirm(false)}>Keep</Button>
             <Button
               kind="danger"
               onClick={() => {
                 setConfirm(false)
-                void invoke('history.clear').then(() => load(query))
+                const ms = RANGES.find((r) => r.id === range)?.ms ?? null
+                void invoke('history.clear', ms === null ? {} : { from: Date.now() - ms }).then(() => load(query))
               }}
             >
               Clear History
@@ -115,7 +143,7 @@ function HistoryPage(): ReactNode {
         </Card>
       )}
       {groups.map((g) => (
-        <section key={g.day} className="mb-6">
+        <section key={g.day} className="mb-6" data-history-day={g.day}>
           <h2 className="mb-2 text-[13px] font-bold uppercase tracking-wide">{g.day}</h2>
           <Card>
             {g.rows.map((r) => (
@@ -141,7 +169,8 @@ function HistoryPage(): ReactNode {
                   title="Remove from history"
                   onClick={(e) => {
                     e.stopPropagation()
-                    void invoke('history.remove', { url: r.url, profileId: r.profileId }).then(() => load(query))
+                    // this row: the page's visits on that day only
+                    void invoke('history.remove', { url: r.url, profileId: r.profileId, ...dayBounds(r.visitedAt) }).then(() => load(query))
                   }}
                 >
                   <X size={14} strokeWidth={2.2} />

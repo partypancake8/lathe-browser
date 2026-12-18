@@ -133,7 +133,7 @@ if (!gotLock) {
     registerUpdateCommands(core.commands, () => c0.store.notify()) // round 7: in-app updates
     registerIpc(core)
     core.menu.refresh()
-    core.createWindow()
+    core.restoreWindows()
     app.dock?.setMenu(core.menu.dockMenu()) // round 3c
     startOnboarding(core) // round 3c: first run opens swyr://onboarding
     startAutoArchive(core)
@@ -152,7 +152,11 @@ app.on('window-all-closed', () => {
   if (TEST) app.quit()
 })
 
-app.on('before-quit', () => core?.store.flush())
+app.on('before-quit', () => {
+  // every open window comes back at the next launch, with the space and tab it shows now
+  core?.rememberWindows()
+  core?.store.flush()
+})
 
 // the quit path: once quitting starts, every window and view is destroyed and the process exits within seconds,
 // whatever a page or view does: a vetoed close, or a view whose renderer was killed, would otherwise cancel or

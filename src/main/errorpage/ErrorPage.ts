@@ -7,6 +7,9 @@ export const ERROR_PAGE = 'swyr://error'
 /** net error codes that are not failures worth a page (aborted by a new navigation, or by the user) */
 const IGNORED = new Set([-3])
 
+/** not a net error: the person closed a page that stopped responding (TabViews, the "not responding" sheet) */
+export const PAGE_UNRESPONSIVE = 1
+
 export function errorPageUrl(code: number, name: string, url: string): string {
   const q = new URLSearchParams({ code: String(code), name, url })
   return `${ERROR_PAGE}?${q.toString()}`

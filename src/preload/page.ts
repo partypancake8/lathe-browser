@@ -76,6 +76,15 @@ function pageSideStates(): void {
     changed?.()
   })
   const share = (data: unknown): Promise<unknown> => ipcRenderer.invoke('swyr:share', data).catch(() => 'AbortError')
+  // alert, confirm and prompt: asked by swyr on a sheet in the tab's window; the page waits for the answer, as it
+  // does for Chrome's own dialog (Electron alone has no prompt() at all)
+  const dialog = (kind: string, message: string, defaultText: string): unknown => {
+    try {
+      return ipcRenderer.sendSync('swyr:jsDialog', kind, message, defaultText) as unknown
+    } catch {
+      return null
+    }
+  }
   try {
     contextBridge.executeInMainWorld({
       func: pageStates,
@@ -87,7 +96,8 @@ function pageSideStates(): void {
         (fn: () => void): void => {
           if (!changed && typeof fn === 'function') changed = fn
         },
-        share
+        share,
+        dialog
       ]
     })
   } catch {
@@ -100,7 +110,13 @@ function pageSideStates(): void {
  * state(name): swyr's answer for a permission name, or null for one swyr leaves to the engine; refresh(): ask main
  * again now; onChange(fn): fn runs when main sends a new state; share: navigator.share's request to main.
  */
-function pageStates(state: (name: string) => string | null, refresh: () => void, onChange: (fn: () => void) => void, share: (data: unknown) => Promise<unknown>): void {
+function pageStates(
+  state: (name: string) => string | null,
+  refresh: () => void,
+  onChange: (fn: () => void) => void,
+  share: (data: unknown) => Promise<unknown>,
+  dialog: (kind: string, message: string, defaultText: string) => unknown
+): void {
   const g = globalThis as unknown as Record<string, unknown> & {
     Permissions?: { prototype: Record<string, unknown> }
     PermissionStatus?: { prototype: object }
@@ -113,6 +129,8 @@ function pageStates(state: (name: string) => string | null, refresh: () => void,
     DOMException: new (message: string, name: string) => Error
     Event: new (type: string) => object
     WeakRef: new <T extends object>(t: T) => { deref(): T | undefined }
+    addEventListener(type: string, fn: () => void, capture: boolean): void
+    setTimeout(fn: () => void, ms: number): unknown
   }
   type Status = {
     name?: string
@@ -267,6 +285,39 @@ function pageStates(state: (name: string) => string | null, refresh: () => void,
       }
     }
   }
+
+  // alert(), confirm() and prompt(): swyr's sheet. Not while the page unloads (Chrome ignores dialogs from
+  // beforeunload, pagehide and unload handlers too); a page swyr cannot ask about gets Cancel, as with dialogs off.
+  let unloading = false
+  let inBeforeUnload = false
+  g.addEventListener('beforeunload', () => {
+    inBeforeUnload = true
+    g.setTimeout(() => (inBeforeUnload = false), 0)
+  }, true)
+  g.addEventListener('pagehide', () => (unloading = true), true)
+  g.addEventListener('pageshow', () => (unloading = false), true)
+  const ask = (kind: string, message: string, defaultText: string): { ok?: unknown; text?: unknown } | null => {
+    if (unloading || inBeforeUnload) return null
+    const r = dialog(kind, message, defaultText)
+    return r && typeof r === 'object' ? (r as { ok?: unknown; text?: unknown }) : null
+  }
+  const own = (name: string, fn: object): void => {
+    try {
+      Object.defineProperty(g, name, { value: asNative(fn, name), writable: true, configurable: true, enumerable: true })
+    } catch {
+      /* the engine's own */
+    }
+  }
+  own('alert', function alert(...args: unknown[]): void {
+    ask('alert', args.length ? String(args[0]) : '', '')
+  })
+  own('confirm', function confirm(...args: unknown[]): boolean {
+    return ask('confirm', args.length ? String(args[0]) : '', '')?.ok === true
+  })
+  own('prompt', function prompt(...args: unknown[]): string | null {
+    const r = ask('prompt', args.length ? String(args[0]) : '', args.length > 1 && args[1] !== undefined ? String(args[1]) : '')
+    return r?.ok === true && typeof r.text === 'string' ? r.text : null
+  })
 
   // navigator.share and navigator.canShare (secure pages only, as in Chrome): text, title and an http(s) link
   const navProto = g.Navigator?.prototype

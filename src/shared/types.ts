@@ -146,7 +146,7 @@ export interface BlockedPopup {
 }
 
 export type OverlayState =
-  | { kind: 'commandbar'; mode: 'new' | 'current'; query: string; seq: number }
+  | { kind: 'commandbar'; mode: 'new' | 'current' | 'tabs'; query: string; seq: number }
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
@@ -253,7 +253,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type OverlayInput = DistributiveOmit<OverlayState, 'seq'>
 
 // round 2b: sidebar, folders, archive, library, space editor
-export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'httpAuth' // round 3b: liveFolder
+export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'httpAuth' | 'jsDialog' | 'pageHung' // round 3b: liveFolder
 
 /** a modal dialog drawn by the overlay view (src/renderer/overlay/dialogs); httpAuth is a page's own question */
 export interface DialogOverlay {
@@ -268,6 +268,10 @@ export interface DialogOverlay {
   realm?: string
   /** httpAuth: a proxy asks, not the site */
   proxy?: boolean
+  /** jsDialog: the page's alert, confirm or prompt (page.dialogRespond), its message and a prompt's default text */
+  jsKind?: 'alert' | 'confirm' | 'prompt'
+  message?: string
+  defaultText?: string
   seq: number
 }
 
@@ -377,6 +381,8 @@ export interface DownloadEntry {
   incognito?: boolean
   /** the profile whose session started the download */
   profileId?: string
+  /** started from Save Link As: the person was asked where to save it */
+  saveAs?: boolean
 }
 
 export interface AdblockStats {
@@ -624,6 +630,14 @@ export interface Settings {
   onboarded?: boolean
   /** bounds of the last moved or resized main window, restored on launch */
   windowBounds?: Rect
+  /** every open main window (not private or blank ones), the one in front first: each comes back at launch with its own bounds and space */
+  windows?: SavedWindow[]
+}
+
+export interface SavedWindow {
+  bounds: Rect
+  spaceId: string
+  activeItemId?: string
 }
 
 export interface WindowRuntime {
