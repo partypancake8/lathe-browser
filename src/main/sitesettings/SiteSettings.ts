@@ -125,7 +125,19 @@ export function decisions(core: Core, origin: string, ses?: Session | null): Dec
   return core.store.state.settings.sitePermissions?.[origin] ?? {}
 }
 
+/** told after a decision changed (PermissionPrompts.ts passes the new state to the site's open pages) */
+let decisionListener: ((origin: string, ses: Session | null | undefined) => void) | null = null
+
+export function onDecisionChange(fn: (origin: string, ses: Session | null | undefined) => void): void {
+  decisionListener = fn
+}
+
 export function setDecision(core: Core, origin: string, perm: SitePermission, value: PermissionDecision | null, ses?: Session | null): void {
+  storeDecision(core, origin, perm, value, ses)
+  decisionListener?.(origin, ses)
+}
+
+function storeDecision(core: Core, origin: string, perm: SitePermission, value: PermissionDecision | null, ses?: Session | null): void {
   if (ses && privateSessions.has(ses)) {
     let map = privateDecisions.get(ses)
     if (!map) privateDecisions.set(ses, (map = new Map()))

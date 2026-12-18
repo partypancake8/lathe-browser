@@ -6,15 +6,16 @@
 // is denied without a prompt for QUIET_AFTER_TIMEOUT_MS, so a page cannot put the question straight back up.
 // A screen sharing picker takes a Share only for itself (its promptId) and only once it has been on screen for
 // PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
-import type { Session, WebContents } from 'electron'
+import { webContents as allWebContents, type Session, type WebContents } from 'electron'
 import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { classify } from '../security/IpcGuard'
+import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { externalOpenKind } from '../security/urlPolicy'
 import { hasGesture, takeGesture } from '../security/UserGesture'
-import { checkPolicy, decisions, isPrivateSession, markPrivateSession, originOf, permissionsFor, remembered, requestPolicy, setDecision } from './SiteSettings'
+import { checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setDecision } from './SiteSettings'
+import { attachWebShare } from './WebShare'
 
 export const PROMPT_TIMEOUT_MS = 60_000
 /** after a prompt timed out: how long the same site, asking for the same thing, is denied without a prompt */
@@ -48,7 +49,73 @@ function timedOut(w: SwyrWindow, prompt: Prompt): void {
   let m = quiet.get(prompt.ses)
   if (!m) quiet.set(prompt.ses, (m = new Map()))
   m.set(quietKey(prompt.origin, prompt.perms), Date.now())
+  // the site reads "denied" while it is kept quiet (Chrome's embargo does the same)
+  sendPageState(prompt.origin)
   settle(w, prompt, false, false)
+}
+
+export type PageState = 'granted' | 'denied' | 'prompt'
+
+/**
+ * the permission names a page can query (navigator.permissions, Notification.permission) that swyr answers itself,
+ * with the Electron permission each stands for. Electron's check handler can only say yes or no, and no reads as
+ * "denied" in the page; the page preload (src/preload/page.ts) shows these states instead.
+ */
+const PAGE_NAMES: Record<string, { permission: string; media?: string }> = {
+  notifications: { permission: 'notifications' },
+  camera: { permission: 'media', media: 'video' },
+  microphone: { permission: 'media', media: 'audio' },
+  geolocation: { permission: 'geolocation' },
+  'clipboard-read': { permission: 'clipboard-read' },
+  midi: { permission: 'midi' },
+  'idle-detection': { permission: 'idle-detection' },
+  'window-management': { permission: 'window-management' },
+  'local-fonts': { permission: 'local-fonts' }
+}
+
+/**
+ * what a page of this origin is told about each permission: "granted" exactly when the permission check says yes,
+ * "denied" for a stored Block, a site kept quiet after an unanswered prompt, or a permission swyr never gives,
+ * and "prompt" when asking would show swyr's prompt. Only a report: nothing is granted from it.
+ */
+export function pageState(core: Core, ses: Session, origin: string): Record<string, PageState> {
+  const out: Record<string, PageState> = {}
+  for (const [name, { permission, media }] of Object.entries(PAGE_NAMES)) {
+    if (checkPolicy(core, permission, origin, media, ses)) {
+      out[name] = 'granted'
+      continue
+    }
+    const types = media ? [media] : undefined
+    const perms = permissionsFor(permission, types)
+    out[name] = requestPolicy(permission, origin, types) === 'ask' && remembered(decisions(core, origin, ses), perms) === null && !quieted(ses, origin, perms) ? 'prompt' : 'denied'
+  }
+  return out
+}
+
+/** a site's decisions changed: every open page of that origin gets its new state (main frames only) */
+function sendPageState(origin: string): void {
+  const core = coreRef
+  if (!core || !origin) return
+  for (const wc of allWebContents.getAllWebContents()) {
+    if (wc.isDestroyed() || originOf(wc.getURL()) !== origin || classify(wc)?.role !== 'webPage') continue
+    try {
+      wc.mainFrame.send('swyr:permState', pageState(core, wc.session, origin))
+    } catch {
+      /* the page is going away */
+    }
+  }
+}
+
+let pageStateWired = false
+/** the page preload asks for its own state when it starts: only a tab's main frame, for the origin it shows */
+function wirePageState(core: Core): void {
+  if (pageStateWired) return
+  pageStateWired = true
+  onSync('swyr:permState', ['webPage'], (sender) => {
+    const origin = originOf(sender.url)
+    return origin ? pageState(core, sender.wc.session, origin) : null
+  })
+  onDecisionChange((origin) => sendPageState(origin))
 }
 
 const LABELS: Record<SitePermission, string> = {
@@ -315,6 +382,8 @@ function openAppLink(core: Core, wc: WebContents | null, url: string | undefined
 export function attachPermissions(core: Core, ses: Session, incognito: boolean): void {
   coreRef = core
   if (incognito) markPrivateSession(ses)
+  wirePageState(core)
+  attachWebShare()
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own

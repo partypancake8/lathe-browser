@@ -1026,7 +1026,7 @@
   "requirement": "Camera, microphone, notification and location answers are remembered per site and can be changed in Site Settings.",
   "priority": "P1",
   "status": "done",
-  "evidence": "security suite step 7 and parity row 44",
+  "evidence": "security suite step 7 and parity row 44; pages read the answer as Chrome reports it: undecided is \"prompt\" (Notification.permission \"default\"), Allow \"granted\", Block \"denied\", with change events, also after a change in Site Settings (tests/permission-state.mjs)",
   "check": "tests/security.mjs: 7. permission requests prompt in the overlay and are remembered"
  },
  {

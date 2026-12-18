@@ -27,7 +27,10 @@ if (loc?.protocol === 'swyr:') {
     try {
       contextBridge.executeInMainWorld({
         func: (d: unknown) => {
-          const g = globalThis as unknown as { dispatchEvent(e: unknown): void; CustomEvent: new (type: string, init: { detail: unknown }) => unknown }
+          const g = globalThis as unknown as {
+            dispatchEvent(e: unknown): void
+            CustomEvent: new (type: string, init: { detail: unknown }) => unknown
+          }
           g.dispatchEvent(new g.CustomEvent('doc-updated', { detail: d }))
         },
         args: [detail]
@@ -42,13 +45,299 @@ if (loc?.protocol === 'swyr:') {
   } catch {
     /* the page keeps the stock objects */
   }
+  pageSideStates()
+}
+
+/**
+ * What a web page is told about its permissions. Electron's permission check can only say yes or no, and no reads as
+ * "denied" in the page, so a site nobody has decided about looked blocked (Chrome says "prompt", Notification.permission
+ * "default") and never asked. Main answers the state of this frame's own origin (granted / denied / prompt, see
+ * pageState in PermissionPrompts.ts) and sends it again whenever a decision changes; the page sees it through
+ * navigator.permissions, PermissionStatus change events and Notification. It is only a report: a request still goes
+ * through swyr's prompt, and a capability is only ever given by the permission handlers in main.
+ * Also navigator.share (WebShare.ts in main).
+ */
+function pageSideStates(): void {
+  type States = Record<string, string>
+  const isStates = (v: unknown): v is States => typeof v === 'object' && v !== null && Object.values(v).every((x) => typeof x === 'string')
+  const ask = (): States | null => {
+    try {
+      const v: unknown = ipcRenderer.sendSync('swyr:permState')
+      return isStates(v) ? v : null
+    } catch {
+      return null
+    }
+  }
+  let states = ask()
+  let changed: (() => void) | null = null
+  ipcRenderer.on('swyr:permState', (_e: IpcRendererEvent, v: unknown) => {
+    if (!isStates(v)) return
+    states = v
+    changed?.()
+  })
+  const share = (data: unknown): Promise<unknown> => ipcRenderer.invoke('swyr:share', data).catch(() => 'AbortError')
+  try {
+    contextBridge.executeInMainWorld({
+      func: pageStates,
+      args: [
+        (name: string): string | null => (states && typeof name === 'string' ? (states[name] ?? null) : null),
+        (): void => {
+          states = ask() ?? states
+        },
+        (fn: () => void): void => {
+          if (!changed && typeof fn === 'function') changed = fn
+        },
+        share
+      ]
+    })
+  } catch {
+    /* the page keeps the engine's answers */
+  }
+}
+
+/**
+ * runs in the page's main world, before any page script. Self-contained: executeInMainWorld serializes it.
+ * state(name): swyr's answer for a permission name, or null for one swyr leaves to the engine; refresh(): ask main
+ * again now; onChange(fn): fn runs when main sends a new state; share: navigator.share's request to main.
+ */
+function pageStates(state: (name: string) => string | null, refresh: () => void, onChange: (fn: () => void) => void, share: (data: unknown) => Promise<unknown>): void {
+  const g = globalThis as unknown as Record<string, unknown> & {
+    Permissions?: { prototype: Record<string, unknown> }
+    PermissionStatus?: { prototype: object }
+    Notification?: Record<string, unknown>
+    Navigator?: { prototype: Record<string, unknown> }
+    navigator: { userActivation?: { isActive: boolean } }
+    location: { href: string }
+    document: { baseURI: string }
+    isSecureContext?: boolean
+    DOMException: new (message: string, name: string) => Error
+    Event: new (type: string) => object
+    WeakRef: new <T extends object>(t: T) => { deref(): T | undefined }
+  }
+  type Status = {
+    name?: string
+    state: string
+    dispatchEvent(e: object): boolean
+    addEventListener(t: string, fn: (e: { stopImmediatePropagation(): void }) => void): void
+  }
+
+  // functions put on page objects read as native, like the engine's own (Function.prototype.toString)
+  const natives = new WeakMap<object, string>()
+  const asNative = <F extends object>(fn: F, name: string): F => {
+    natives.set(fn, `function ${name}() { [native code] }`)
+    return fn
+  }
+  try {
+    const before = Function.prototype.toString
+    const toString = asNative(function toString(this: unknown): string {
+      if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
+      return before.call(this as () => void)
+    }, 'toString')
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: toString,
+      writable: true,
+      configurable: true,
+      enumerable: false
+    })
+  } catch {
+    /* leave toString alone */
+  }
+
+  // PermissionStatus.state: swyr's answer where it has one
+  const statusProto = g.PermissionStatus?.prototype
+  const stateDesc = statusProto ? Object.getOwnPropertyDescriptor(statusProto, 'state') : undefined
+  const nativeState = stateDesc?.get
+  const nameDesc = statusProto ? Object.getOwnPropertyDescriptor(statusProto, 'name') : undefined
+  const names = new WeakMap<object, string>()
+  const nameOf = (s: object): string => names.get(s) ?? String(nameDesc?.get?.call(s) ?? '')
+  const shown = (s: object): string => state(nameOf(s)) ?? String(nativeState?.call(s))
+  if (statusProto && stateDesc && nativeState) {
+    try {
+      Object.defineProperty(statusProto, 'state', {
+        ...stateDesc,
+        get: asNative(function state(this: object): string {
+          return shown(this)
+        }, 'get state')
+      })
+    } catch {
+      /* the engine's state */
+    }
+  }
+
+  // change events: the state each status last reported; one event per real change, whoever noticed it first
+  const watched: Array<{ deref(): Status | undefined }> = []
+  const last = new WeakMap<object, string>()
+  const ours = new WeakSet<object>()
+  const watch = (s: Status, name: string): void => {
+    if (last.has(s)) return
+    names.set(s, name)
+    last.set(s, shown(s))
+    watched.push(new g.WeakRef(s))
+    // the engine's own change event: let it through only when the state shown really changed
+    s.addEventListener('change', (e) => {
+      if (ours.has(e)) return
+      const now = shown(s)
+      if (now === last.get(s)) e.stopImmediatePropagation()
+      else last.set(s, now)
+    })
+  }
+  onChange(() => {
+    for (let i = watched.length - 1; i >= 0; i--) {
+      const s = watched[i].deref()
+      if (!s) {
+        watched.splice(i, 1)
+        continue
+      }
+      const now = shown(s)
+      if (now === last.get(s)) continue
+      last.set(s, now)
+      const e = new g.Event('change')
+      ours.add(e)
+      s.dispatchEvent(e)
+    }
+  })
+
+  const permsProto = g.Permissions?.prototype
+  const query = permsProto?.query as ((this: unknown, d: unknown) => Promise<Status>) | undefined
+  if (permsProto && typeof query === 'function') {
+    try {
+      Object.defineProperty(permsProto, 'query', {
+        value: asNative(function query_(this: unknown, descriptor: unknown): Promise<Status> {
+          return query.call(this, descriptor).then((s) => {
+            const name = descriptor && typeof descriptor === 'object' ? (descriptor as { name?: unknown }).name : undefined
+            if (typeof name === 'string' && state(name) !== null) watch(s, name)
+            return s
+          })
+        }, 'query'),
+        writable: true,
+        configurable: true,
+        enumerable: true
+      })
+    } catch {
+      /* the engine's query */
+    }
+  }
+
+  // Notification.permission and requestPermission: "default" while undecided, as in Chrome
+  const N = g.Notification
+  if (N) {
+    const toWord = (s: string | null): string | null => (s === 'granted' ? 'granted' : s === 'denied' ? 'denied' : s === 'prompt' ? 'default' : null)
+    const permDesc = Object.getOwnPropertyDescriptor(N, 'permission')
+    const nativePerm = permDesc?.get
+    if (permDesc && nativePerm) {
+      try {
+        Object.defineProperty(N, 'permission', {
+          ...permDesc,
+          get: asNative(function permission(this: unknown): string {
+            return toWord(state('notifications')) ?? String(nativePerm.call(this))
+          }, 'get permission')
+        })
+      } catch {
+        /* the engine's answer */
+      }
+    }
+    const request = N.requestPermission as ((this: unknown) => Promise<string>) | undefined
+    if (typeof request === 'function') {
+      try {
+        Object.defineProperty(N, 'requestPermission', {
+          value: asNative(function requestPermission(this: unknown, callback?: unknown): Promise<string> {
+            return request.call(this).then((answer) => {
+              // a prompt closed without an answer leaves the question open ("default"); a Block or a site kept quiet stays "denied"
+              let out = answer
+              if (answer !== 'granted') {
+                refresh()
+                out = toWord(state('notifications')) === 'default' ? 'default' : answer
+              }
+              if (typeof callback === 'function') {
+                try {
+                  ;(callback as (p: string) => void)(out)
+                } catch {
+                  /* the page's callback threw */
+                }
+              }
+              return out
+            })
+          }, 'requestPermission'),
+          writable: true,
+          configurable: true,
+          enumerable: true
+        })
+      } catch {
+        /* the engine's request */
+      }
+    }
+  }
+
+  // navigator.share and navigator.canShare (secure pages only, as in Chrome): text, title and an http(s) link
+  const navProto = g.Navigator?.prototype
+  if (navProto && g.isSecureContext && !('share' in navProto)) {
+    const checked = (data: unknown): { title?: string; text?: string; url?: string } | null => {
+      if (!data || typeof data !== 'object') return null
+      const d = data as Record<string, unknown>
+      const files = d.files as { length?: number } | undefined
+      if (files && files.length) return null
+      const out: { title?: string; text?: string; url?: string } = {}
+      if (d.title !== undefined) out.title = String(d.title)
+      if (d.text !== undefined) out.text = String(d.text)
+      if (d.url !== undefined) {
+        let u: URL
+        try {
+          u = new URL(String(d.url), g.document.baseURI)
+        } catch {
+          return null
+        }
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+        out.url = u.href
+      }
+      return out.title !== undefined || out.text !== undefined || out.url !== undefined ? out : null
+    }
+    let busy = false
+    try {
+      Object.defineProperty(navProto, 'canShare', {
+        value: asNative(function canShare(data?: unknown): boolean {
+          return checked(data) !== null
+        }, 'canShare'),
+        writable: true,
+        configurable: true,
+        enumerable: true
+      })
+      Object.defineProperty(navProto, 'share', {
+        value: asNative(function share_(data?: unknown): Promise<void> {
+          const d = checked(data)
+          if (!d) return Promise.reject(new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied."))
+          if (busy) return Promise.reject(new g.DOMException('An earlier share has not yet completed.', 'InvalidStateError'))
+          if (!g.navigator.userActivation?.isActive) return Promise.reject(new g.DOMException('Must be handling a user gesture to perform a share request.', 'NotAllowedError'))
+          busy = true
+          return share(d).then((r) => {
+            busy = false
+            if (r === 'ok') return undefined
+            if (r === 'TypeError') throw new TypeError('Invalid share data.')
+            const name = r === 'InvalidStateError' || r === 'NotAllowedError' ? r : 'AbortError'
+            throw new g.DOMException(name === 'NotAllowedError' ? 'Permission denied' : name === 'AbortError' ? 'Share canceled' : 'An earlier share has not yet completed.', name)
+          })
+        }, 'share'),
+        writable: true,
+        configurable: true,
+        enumerable: true
+      })
+    } catch {
+      /* no navigator.share */
+    }
+  }
 }
 
 // Mouse thumb buttons (DOM button 3 = back, 4 = forward) on every page. Listening on window runs after the page's
 // own document handlers, so a page that handles the button itself and calls preventDefault keeps it. Only a real
 // button counts: an event a page script made up (isTrusted false) is not sent, and main checks the click too.
-type MouseUp = { button: number; isTrusted: boolean; defaultPrevented: boolean; preventDefault(): void }
-const target = globalThis as unknown as { addEventListener?: (type: string, fn: (e: MouseUp) => void) => void }
+type MouseUp = {
+  button: number
+  isTrusted: boolean
+  defaultPrevented: boolean
+  preventDefault(): void
+}
+const target = globalThis as unknown as {
+  addEventListener?: (type: string, fn: (e: MouseUp) => void) => void
+}
 target.addEventListener?.('mouseup', (m) => {
   if (!m.isTrusted || m.defaultPrevented || (m.button !== 3 && m.button !== 4)) return
   m.preventDefault()
