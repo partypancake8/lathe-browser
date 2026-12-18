@@ -1,10 +1,11 @@
 // Preload for tab pages (split panes and pop-up tabs included). Only swyr:// internal pages get an API (window.swyr, checked
 // again by main on every call). Web pages get no API and no Node or Electron objects: only Chrome's look
 // (navigator.userAgentData brands and window.chrome, see chromeLook.ts), set before page scripts run, the mouse
-// back/forward channel and the trackpad swipe samples (swipe.ts). Reader, Styles and the hide-element picker run from main in isolated worlds.
+// back/forward channel, the trackpad swipe samples (swipe.ts) and the count of capture tracks it holds (capture.ts). Reader, Styles and the hide-element picker run from main in isolated worlds.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { chromeLook } from './chromeLook'
 import { watchSwipes } from './swipe'
+import { watchCapture } from './capture'
 
 const loc = (globalThis as unknown as { location?: { protocol: string } }).location
 if (loc?.protocol === 'swyr:') {
@@ -46,6 +47,8 @@ if (loc?.protocol === 'swyr:') {
     /* the page keeps the stock objects */
   }
   pageSideStates()
+  // the camera, microphone or screen the page holds open, for the sidebar row's indicator (capture.ts)
+  watchCapture()
 }
 
 /**

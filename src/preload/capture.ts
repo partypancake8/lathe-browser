@@ -1,0 +1,117 @@
+// Page preload: which capture devices a web page says it still holds (camera, microphone, screen). Only a hint: the
+// sidebar mark is turned on by the main process's own grants (main/media/CaptureGrants.ts), and these counts can only
+// dim it to "allowed on this page" while the page lets its tracks go. Stop comes back from main and ends the tracks
+// this wrapper saw, with the engine's own MediaStreamTrack.stop; main then reloads the tab to be sure.
+import { contextBridge, ipcRenderer } from 'electron'
+
+export interface CaptureCounts {
+  camera: number
+  microphone: number
+  screen: number
+}
+
+export function watchCapture(): void {
+  let stopAll: (() => void) | null = null
+  ipcRenderer.on('swyr:captureStop', () => stopAll?.())
+  try {
+    contextBridge.executeInMainWorld({
+      func: captureWatch,
+      args: [
+        (c: CaptureCounts): void => ipcRenderer.send('swyr:capture', c),
+        (fn: () => void): void => {
+          if (!stopAll && typeof fn === 'function') stopAll = fn
+        }
+      ]
+    })
+  } catch {
+    /* no indicator on this page */
+  }
+}
+
+/** runs in the page's main world before any page script; self-contained (executeInMainWorld serializes it) */
+function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => void) => void): void {
+  type Track = { kind: string; readyState: string; addEventListener(t: string, fn: () => void): void }
+  type Stream = { getTracks(): Track[] }
+  const g = globalThis as unknown as {
+    MediaDevices?: { prototype: Record<string, unknown> }
+    MediaStreamTrack?: { prototype: Record<string, unknown> }
+    addEventListener(type: string, fn: () => void): void
+  }
+  const md = g.MediaDevices?.prototype
+  const tp = g.MediaStreamTrack?.prototype
+  if (!md || !tp) return
+  const stop = tp.stop as (this: Track) => void
+  const clone = tp.clone as (this: Track) => Track
+  const live = new Set<Track>()
+  const kinds = new WeakMap<Track, keyof CaptureCounts>()
+  let last = ''
+  const send = (): void => {
+    const c: CaptureCounts = { camera: 0, microphone: 0, screen: 0 }
+    for (const t of [...live]) {
+      if (t.readyState !== 'live') live.delete(t)
+      else c[kinds.get(t) ?? 'camera']++
+    }
+    const key = `${c.camera},${c.microphone},${c.screen}`
+    if (key === last) return
+    last = key
+    try {
+      report(c)
+    } catch {
+      /* the page is going away */
+    }
+  }
+  const add = (t: Track, kind: keyof CaptureCounts): void => {
+    kinds.set(t, kind)
+    live.add(t)
+    t.addEventListener('ended', send)
+  }
+  const wrap = (name: string, screen: boolean): void => {
+    const orig = md[name] as ((this: unknown, ...a: unknown[]) => Promise<Stream>) | undefined
+    if (typeof orig !== 'function') return
+    const fn = {
+      [name](this: unknown, ...args: unknown[]): Promise<Stream> {
+        return orig.apply(this, args).then((s) => {
+          try {
+            for (const t of s.getTracks()) add(t, screen ? 'screen' : t.kind === 'video' ? 'camera' : 'microphone')
+            send()
+          } catch {
+            /* the stream still goes to the page */
+          }
+          return s
+        })
+      }
+    }[name]
+    md[name] = fn
+  }
+  wrap('getUserMedia', false)
+  wrap('getDisplayMedia', true)
+  // stop() ends a track without an 'ended' event; a clone holds the device as long as the original does
+  tp.stop = {
+    stop(this: Track): void {
+      stop.call(this)
+      if (live.has(this)) send()
+    }
+  }.stop
+  tp.clone = {
+    clone(this: Track): Track {
+      const c = clone.call(this)
+      const kind = kinds.get(this)
+      if (live.has(this) && kind) add(c, kind)
+      return c
+    }
+  }.clone
+  onStop(() => {
+    for (const t of [...live]) {
+      try {
+        stop.call(t)
+      } catch {
+        /* already ended */
+      }
+    }
+    send()
+  })
+  g.addEventListener('pagehide', () => {
+    live.clear()
+    send()
+  })
+}

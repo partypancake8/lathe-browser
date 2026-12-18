@@ -1,8 +1,8 @@
-// swyr://library: Archive, Spaces, Downloads, Notes, Canvases, Styles and Media in one place.
+// swyr://library: Archive, Bookmarks, Spaces, Downloads, Notes, Canvases, Styles and Media in one place.
 import { SpaceIcon } from '../../common/SpaceIcon'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Archive, Clapperboard, Download, LayoutGrid, Paintbrush, Pencil, Shapes, StickyNote, Trash2, type LucideIcon } from 'lucide-react'
+import { Archive, Bookmark, Clapperboard, Download, LayoutGrid, Paintbrush, Pencil, Shapes, StickyNote, Trash2, type LucideIcon } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
 import type { LibrarySection, Space, ViewState } from '@shared/types'
@@ -12,7 +12,7 @@ import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { ArchiveView } from '../archive/ArchiveView'
 import { DocumentsView, MediaView } from './DocumentsView' // round 3b
-import { DownloadsView, StylesView } from './LibraryLists'
+import { BookmarksView, DownloadsView, StylesView } from './LibraryLists'
 
 interface SectionDef {
   id: LibrarySection
@@ -24,6 +24,7 @@ interface SectionDef {
 
 const SECTIONS: SectionDef[] = [
   { id: 'archive', label: 'Archive', icon: Archive },
+  { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
   { id: 'spaces', label: 'Spaces', icon: LayoutGrid },
   { id: 'downloads', label: 'Downloads', icon: Download, empty: { title: 'No downloads yet', body: 'Files you download in swyr show up here, newest first, with buttons to open them or show them in Finder.' } },
   { id: 'notes', label: 'Notes', icon: StickyNote, empty: { title: 'No notes yet', body: 'Notes are quick pages for text and links that you can pin in the sidebar like a tab.' } },
@@ -141,7 +142,7 @@ function LibraryPage(): ReactNode {
     return () => window.removeEventListener('hashchange', on)
   }, [])
   const def = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]
-  const counts: Partial<Record<LibrarySection, number>> = { archive: vs?.state.archive.length ?? 0, spaces: vs?.state.spaces.length ?? 0 }
+  const counts: Partial<Record<LibrarySection, number>> = { archive: vs?.state.archive.length ?? 0, bookmarks: vs?.state.bookmarks?.length ?? 0, spaces: vs?.state.spaces.length ?? 0 }
   return (
     <div className="flex min-h-screen">
       <nav className="sticky top-0 flex h-screen w-[220px] shrink-0 flex-col gap-0.5 border-r border-[var(--card-border)] px-3 py-8" aria-label="Library sections">
@@ -170,6 +171,8 @@ function LibraryPage(): ReactNode {
         <div className="mx-auto max-w-[760px] px-8 py-10">
           {section === 'archive' ? (
             <ArchiveView vs={vs} />
+          ) : section === 'bookmarks' ? (
+            <BookmarksView vs={vs} />
           ) : section === 'spaces' ? (
             vs ? <SpacesView vs={vs} /> : null
           ) : section === 'notes' ? ( // round 3b

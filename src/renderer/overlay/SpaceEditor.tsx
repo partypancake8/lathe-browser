@@ -75,7 +75,7 @@ function IconPicker({ value, onPick }: { value: string; onPick: (name: string) =
             data-icon-name={name}
             className={`flex h-8 items-center justify-center rounded-md hover:bg-[var(--select)] ${name === value ? 'bg-[var(--select)] ring-1 ring-[var(--accent)]' : ''}`}
             onClick={() => onPick(name)}
-            aria-label={name}
+            aria-label={`Icon ${name.replace(/-/g, ' ')}`}
             aria-pressed={name === value}
             title={name}
           >
@@ -181,14 +181,14 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
           </button>
         )}
         <div className="flex flex-1 flex-wrap justify-end gap-1">
-          {THEME_PRESETS.map((p) => (
+          {THEME_PRESETS.map((p, i) => (
             <button
               key={p.join()}
               className="h-6 w-6 rounded-full border border-[var(--card-border)]"
               style={{ background: `linear-gradient(135deg, ${p.join(', ')})` }}
               onClick={() => setColors([...p])}
-              aria-label="Preset"
-              title="Preset"
+              aria-label={`Colour preset ${i + 1}`}
+              title={`Colour preset ${i + 1}`}
             />
           ))}
         </div>

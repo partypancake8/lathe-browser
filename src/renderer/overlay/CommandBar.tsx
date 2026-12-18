@@ -2,7 +2,7 @@
 // and commands, in the order src/shared/commandbarRank.ts decides.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Command } from 'cmdk'
-import { ArrowRight, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
+import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
 import { COMMANDS, shortcutLabels } from '@shared/commands'
 import { itemTitle } from '@shared/ops'
@@ -27,6 +27,7 @@ const HEADINGS: Record<RowKind, string> = {
   search: 'Search',
   suggestion: 'Suggestions',
   tab: 'Open tabs',
+  bookmark: 'Bookmarks',
   history: 'History',
   archive: 'Archive',
   command: 'Commands'
@@ -124,6 +125,19 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .map((x) => x.a)
   }, [state.archive, q])
 
+  // saved bookmarks of this window's profile that match the typed words (title, address or folder)
+  const profileId = spacesById.get(win.activeSpaceId)?.profileId
+  const bookmarks = useMemo(() => {
+    if (!q) return []
+    return (state.bookmarks ?? [])
+      .filter((b) => !profileId || b.profileId === profileId || spacesById.get(win.activeSpaceId)?.incognito)
+      .map((b) => ({ b, s: fuzzyScore(q, `${b.title} ${b.folder}`, b.url) }))
+      .filter((x) => x.s > 0)
+      .sort((x, y) => y.s - x.s)
+      .slice(0, 5)
+      .map((x) => x.b)
+  }, [state.bookmarks, q, profileId, spacesById, win.activeSpaceId])
+
   // round 3a: history matches for the typed query, minus pages already open as tabs
   const [historyRows, setHistoryRows] = useState<HistoryEntry[]>([])
   useEffect(() => {
@@ -167,7 +181,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // every row of every section, in display order
   const sections = useMemo(() => {
-    const rows: Record<RowKind, Row[]> = { url: [], sitesearch: [], search: [], suggestion: [], tab: [], history: [], archive: [], command: [] }
+    const rows: Record<RowKind, Row[]> = { url: [], sitesearch: [], search: [], suggestion: [], tab: [], bookmark: [], history: [], archive: [], command: [] }
     if (resolved?.kind === 'url') {
       rows.url.push({
         value: 'url',
@@ -248,6 +262,21 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
+    for (const b of bookmarks) {
+      rows.bookmark.push({
+        value: `bkm:${b.id}`,
+        kind: 'bookmark',
+        url: b.url,
+        run: () => go(b.url),
+        body: (
+          <>
+            <Bookmark size={16} strokeWidth={1.9} />
+            <span className="min-w-0 flex-1 truncate font-medium">{b.title || displayUrl(b.url)}</span>
+            <span className="max-w-[40%] shrink-0 truncate text-[12px]">{b.folder || displayUrl(b.url)}</span>
+          </>
+        )
+      })
+    }
     if (q) {
       for (const h of history) {
         rows.history.push({
@@ -304,7 +333,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
     const order = sectionOrder(q, resolved?.kind ?? 'search', rows.tab.length > 0)
     return order.map((kind) => ({ kind, rows: rows[kind] })).filter((s) => s.rows.length > 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, resolved, suggestions, tabs, history, archived, commands, labels, mode, state.settings.searchEngine, spacesById, win.activeSpaceId])
+  }, [q, resolved, suggestions, tabs, bookmarks, history, archived, commands, labels, mode, state.settings.searchEngine, spacesById, win.activeSpaceId])
 
   const flat = useMemo(() => sections.flatMap((s) => s.rows), [sections])
   const first = flat[0]?.value ?? ''

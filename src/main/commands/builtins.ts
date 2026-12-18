@@ -159,6 +159,9 @@ const REPLACE_IN_PAGE = String.raw`(query, replacement, all) => {
   return count
 }`
 
+/** windows whose keyboard focus F6 moved into the sidebar */
+const sidebarKeyboard = new WeakSet<SwyrWindow>()
+
 export function registerBuiltins(c: Commands): void {
   // ----- tabs
   c.register('tab.new', ({ core, w }, p) => {
@@ -380,6 +383,35 @@ export function registerBuiltins(c: Commands): void {
       win.layout()
     }
     return core.store.state.settings.sidebarVisible
+  })
+
+  // F6: the keyboard moves between the page and the sidebar (the active row first; Tab walks every row and button)
+  c.register('sidebar.focus', ({ core, w }, p) => {
+    if (!w || w.closed) return false
+    const shell = w.shell.webContents
+    const page = w.activeContents()
+    // where the keyboard is: the shell when it has focus, or when F6 put it there and the page has not taken it back
+    const inSidebar = shell.isFocused() || (sidebarKeyboard.has(w) && !page?.isFocused())
+    if (p.to === 'page' || (p.to !== 'sidebar' && inSidebar)) {
+      sidebarKeyboard.delete(w)
+      if (!page) return false
+      page.focus()
+      return 'page'
+    }
+    sidebarKeyboard.add(w)
+    if (!core.store.state.settings.sidebarVisible) {
+      core.store.update((s) => (s.settings.sidebarVisible = true))
+      w.layout()
+    }
+    shell.focus()
+    const id = JSON.stringify(w.activeItemId ?? '')
+    void shell
+      .executeJavaScript(
+        `(() => { const sel = '[data-item-id="' + CSS.escape(${id}) + '"]'; const el = document.querySelector(sel) || document.querySelector('[data-sidebar-root] [tabindex="0"], [data-sidebar-root] button'); if (el) el.focus({ focusVisible: true }); return Boolean(el) })()`,
+        true
+      )
+      .catch(() => false)
+    return 'sidebar'
   })
 
   c.register('sidebar.setWidth', ({ core }, p) => {

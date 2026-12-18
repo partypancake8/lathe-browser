@@ -19,6 +19,7 @@ import { classify } from '../security/IpcGuard'
 import { schemeOf } from '../security/urlPolicy'
 import { askScreen, screenGate } from './PermissionPrompts'
 import { decisions, originOf, setDecision } from './SiteSettings'
+import { captureGrant } from '../media/CaptureGrants'
 
 const THUMB_WIDTH = 240
 const THUMB_TIMEOUT_MS = 1500
@@ -102,6 +103,8 @@ export function attachScreenShare(core: Core, ses: Session): void {
       if (!wc || !request.userGesture || !screenGate(core, wc, ses, origin, frame.url, true)) return deny()
       // a stream handed over: the site is listed in Site Settings, where Block stops it
       const shared = (streams: Parameters<typeof callback>[0]): void => {
+        // the tab's capture indicator hears of the stream as it is handed over (any frame, iframes included)
+        if (!captureGrant(wc, { screen: true }, { url: frame.url, isMainFrame: !frame.parent }, true)) return deny()
         answer(streams)
         if (!decisions(core, origin, ses).screen) setDecision(core, origin, 'screen', 'allow', ses)
       }

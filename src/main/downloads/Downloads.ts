@@ -1,5 +1,6 @@
-// Downloads: will-download on every profile session, saved straight into the downloads folder (no dialog),
-// progress kept as runtime state for the sidebar panel. swyr never opens a download by itself: files open only
+// Downloads: will-download on every profile session, saved straight into the downloads folder, or asking where for each
+// download when the person turned that on in Settings (and for Save Link As); progress kept as runtime state for the
+// sidebar panel, where a failed or cancelled download can be retried. swyr never opens a download by itself: files open only
 // from the panel, and files that run code (dmg, pkg, app, sh, command, js, jar...) are flagged and ask first.
 import { app, type DownloadItem, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
@@ -17,6 +18,8 @@ export interface DownloadOrigin {
 export interface DownloadsHost {
   directory(): string | undefined
   changed(): void
+  /** Settings: ask where to save each download */
+  askEachTime?(): boolean
 }
 
 /** a free file name in dir: "name.ext", then "name (1).ext", ... */
@@ -47,6 +50,8 @@ export class Downloads {
   readonly list: DownloadEntry[] = []
   private readonly items = new Map<string, DownloadItem>()
   private readonly sessions = new WeakSet<Session>()
+  /** where each download came from (its session and full address), for Retry */
+  private readonly sources = new Map<string, { ses: Session; url: string }>()
   /** links the person chose Save Link As for, and when: their download asks where to save */
   readonly askWhere = new Map<string, number>()
 
@@ -59,7 +64,7 @@ export class Downloads {
   attach(ses: Session, origin?: DownloadOrigin): void {
     if (this.sessions.has(ses)) return
     this.sessions.add(ses)
-    ses.on('will-download', (_event, item) => this.track(item, origin))
+    ses.on('will-download', (_event, item) => this.track(item, origin, ses))
   }
 
   /**
@@ -79,6 +84,7 @@ export class Downloads {
       const item = this.items.get(d.id)
       if (item && d.state === 'progressing') item.cancel()
       this.items.delete(d.id)
+      this.sources.delete(d.id)
     }
     const keep = this.list.filter((d) => !gone.includes(d))
     this.list.splice(0, this.list.length, ...keep)
@@ -86,7 +92,7 @@ export class Downloads {
     return gone.length
   }
 
-  private track(item: DownloadItem, origin?: DownloadOrigin): void {
+  private track(item: DownloadItem, origin: DownloadOrigin | undefined, ses: Session): void {
     const dir = this.directory()
     try {
       fs.mkdirSync(dir, { recursive: true })
@@ -97,8 +103,9 @@ export class Downloads {
     const first = item.getURLChain()[0] ?? item.getURL()
     const asked = this.askWhere.get(first)
     this.askWhere.delete(first)
-    const saveAs = asked !== undefined && Date.now() - asked < 60_000
-    // Save Link As: Electron's save panel on the window, starting in the downloads folder; test runs never show it
+    const saveAs = (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true
+    // Save Link As, or every download with "Ask where to save each file" on: Electron's save panel on the window,
+    // starting in the downloads folder; test runs never show it (they save into the folder and record saveAs)
     if (saveAs && process.env.SWYR_TEST !== '1') item.setSaveDialogOptions({ defaultPath: savePath })
     else item.setSavePath(savePath)
     const entry: DownloadEntry = {
@@ -117,6 +124,8 @@ export class Downloads {
     }
     this.list.unshift(entry)
     this.items.set(entry.id, item)
+    // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
+    this.sources.set(entry.id, { ses, url: first })
     item.on('updated', (_e, state) => {
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
@@ -152,6 +161,31 @@ export class Downloads {
     return n
   }
 
+  /**
+   * Retry from the panel: a download Chromium can continue (the server keeps the file and the part is on disk) goes on
+   * where it stopped; any other failed or cancelled one starts again from its address in the same profile, as a new
+   * row in place of the old one. Returns how, or false when there is nothing to retry.
+   */
+  retry(id: string): 'resumed' | 'restarted' | false {
+    const d = this.get(id)
+    if (!d || (d.state !== 'interrupted' && d.state !== 'cancelled')) return false
+    const item = this.items.get(id)
+    if (d.state === 'interrupted' && item && item.getState() === 'interrupted' && item.canResume()) {
+      item.resume()
+      return 'resumed'
+    }
+    const src = this.sources.get(id)
+    if (!src || !/^(https?|ftp):/i.test(src.url)) return false
+    if (item && item.getState() === 'interrupted') item.cancel()
+    this.items.delete(id)
+    this.sources.delete(id)
+    const i = this.list.indexOf(d)
+    if (i >= 0) this.list.splice(i, 1)
+    src.ses.downloadURL(src.url)
+    this.host.changed()
+    return 'restarted'
+  }
+
   cancel(id: string): boolean {
     const item = this.items.get(id)
     if (!item) return false
@@ -163,6 +197,7 @@ export class Downloads {
   clear(viewer?: { incognito: boolean; profileId: string }): number {
     const mine = new Set(this.visibleTo(viewer))
     const keep = this.list.filter((d) => d.state === 'progressing' || !mine.has(d))
+    for (const d of this.list) if (!keep.includes(d)) this.sources.delete(d.id)
     const removed = this.list.length - keep.length
     this.list.splice(0, this.list.length, ...keep)
     this.host.changed()

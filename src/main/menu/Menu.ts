@@ -47,7 +47,8 @@ export class AppMenu {
       item?.section,
       s.settings.shortcuts,
       s.settings.sidebarVisible,
-      w?.fullscreen
+      w?.fullscreen,
+      item ? w?.media.muted.has(item.id) : false
     ])
     if (sig === this.signature) return
     this.signature = sig
@@ -104,6 +105,7 @@ export class AppMenu {
           sep,
           this.cmd('New Live Folder…', 'liveFolder.editor'), // round 3b
           sep,
+          this.cmd('Open File…', 'file.open'),
           this.cmd('Open Location', 'commandbar.open', { mode: 'current' }),
           this.cmd('Edit Current URL', 'commandbar.open', { mode: 'current' }, 'commandbar.editUrl'),
           sep,
@@ -162,6 +164,7 @@ export class AppMenu {
         label: 'View',
         submenu: [
           this.cmd(s.settings.sidebarVisible ? 'Hide Sidebar' : 'Show Sidebar', 'sidebar.toggle'),
+          this.cmd('Move Focus to Sidebar or Page', 'sidebar.focus'),
           this.cmd('Reader Mode', 'page.readerMode'),
           sep,
           this.cmd('Add Split View', 'split.add'),
@@ -220,7 +223,11 @@ export class AppMenu {
           this.cmd('Archive All Today Tabs', 'tab.archiveAllToday'),
           sep,
           this.cmd('History', 'history.open'),
-          this.cmd('Downloads', 'downloads.open')
+          this.cmd('Downloads', 'downloads.open'),
+          sep,
+          this.cmd('Bookmark This Page', 'bookmark.add'),
+          this.cmd('Bookmarks', 'library.open', { section: 'bookmarks' }),
+          this.cmd('Export Bookmarks…', 'bookmarks.exportHtml')
         ]
       },
       {
@@ -230,6 +237,7 @@ export class AppMenu {
           this.cmd('Add to Favorites', 'tab.favorite'),
           this.cmd('Rename Tab…', 'tab.rename'),
           this.cmd('Duplicate Tab', 'tab.duplicate'),
+          this.cmd(item && w?.media.muted.has(item.id) ? 'Unmute Tab' : 'Mute Tab', 'tab.toggleMute'),
           this.cmd('Capture', 'page.capture'),
           this.cmd('Search Open Tabs…', 'tabs.search'),
           sep,

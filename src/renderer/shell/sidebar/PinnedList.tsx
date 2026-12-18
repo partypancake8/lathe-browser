@@ -65,6 +65,7 @@ export function Divider({ hasToday }: { hasToday: boolean }): ReactNode {
           data-no-dnd
           className="no-drag -my-1 shrink-0 rounded-md px-1 text-[12.5px] font-semibold leading-[20px] opacity-85 hover:bg-[var(--row-hover)] hover:opacity-100"
           title="Archive all Today tabs (⇧⌘K)"
+          aria-label="Archive all Today tabs"
           onClick={() => invoke('tab.archiveAllToday')}
         >
           ↓ Clear

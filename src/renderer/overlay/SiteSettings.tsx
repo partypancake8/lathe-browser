@@ -174,9 +174,9 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         </Group>
         <Group title="Zoom">
           <Line icon={<ZoomIn size={16} strokeWidth={1.9} />} label={`${zoomPct}%`} detail={zoomPct === 100 ? 'Actual size' : 'Zoomed for this tab'}>
-            <Button onClick={() => run('zoom.out')} title="Zoom out">−</Button>
-            <Button onClick={() => run('zoom.in')} title="Zoom in">+</Button>
-            <Button disabled={info.zoom === 0} onClick={() => run('zoom.reset')}>Reset</Button>
+            <Button onClick={() => run('zoom.out')} title="Zoom out" aria-label="Zoom out">−</Button>
+            <Button onClick={() => run('zoom.in')} title="Zoom in" aria-label="Zoom in">+</Button>
+            <Button disabled={info.zoom === 0} onClick={() => run('zoom.reset')} aria-label="Reset zoom">Reset</Button>
           </Line>
         </Group>
         <Group
@@ -200,7 +200,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
               return (
                 <Line key={p} icon={<Icon size={16} strokeWidth={1.9} />} label={meta.label} detail={allowed ? 'Allowed' : 'Blocked'}>
                   <Toggle label={allowed ? `Block ${meta.label.toLowerCase()}` : `Allow ${meta.label.toLowerCase()}`} on={allowed} onChange={(v) => set(v ? 'allow' : 'deny')} />
-                  <Button onClick={() => set(null)} title="Forget this decision; the site asks again next time">
+                  <Button onClick={() => set(null)} title="Forget this decision; the site asks again next time" aria-label={`Reset ${meta.label.toLowerCase()} permission`}>
                     Reset
                   </Button>
                 </Line>
@@ -213,7 +213,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
             return (
               <Line key={`app:${scheme}`} icon={<ExternalLink size={16} strokeWidth={1.9} />} label={`Open ${scheme}: links`} detail={allowed ? 'Allowed after a click' : 'Blocked'}>
                 <Toggle label={allowed ? `Block ${scheme} links` : `Allow ${scheme} links`} on={allowed} onChange={(v) => set(v ? 'allow' : 'deny')} />
-                <Button onClick={() => set(null)} title="Forget this decision; the site asks again next time">
+                <Button onClick={() => set(null)} title="Forget this decision; the site asks again next time" aria-label={`Reset ${scheme} links`}>
                   Reset
                 </Button>
               </Line>
@@ -223,7 +223,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         {!isFile && (
           <Group title="This site">
             <Line icon={<Trash2 size={16} strokeWidth={1.9} />} label="Clear cookies and site data for this site">
-              <Button kind="danger" onClick={() => run('siteSettings.clearData')}>
+              <Button kind="danger" onClick={() => run('siteSettings.clearData')} aria-label="Clear cookies and site data">
                 Clear
               </Button>
             </Line>

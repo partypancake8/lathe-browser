@@ -1,6 +1,6 @@
-// Sidebar downloads panel: progress, open, show in Finder, cancel, clear.
+// Sidebar downloads panel: progress, open, show in Finder, cancel, retry, clear.
 import { useEffect, type ReactNode } from 'react'
-import { File, FolderOpen, TriangleExclamationPoint, X } from 'lucide-react'
+import { File, FolderOpen, RotateCw, TriangleExclamationPoint, X } from 'lucide-react'
 import type { DownloadEntry } from '@shared/types'
 import { invoke } from '../common/store'
 import { startPlatformSync, usePlatform } from './urlrow/platform'
@@ -41,14 +41,19 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
         )}
       </button>
       {d.state === 'progressing' ? (
-        <button className="icon-btn !h-6 !w-6" title="Cancel" onClick={() => invoke('downloads.cancel', { id: d.id })}>
+        <button className="icon-btn !h-6 !w-6" title="Cancel" aria-label="Cancel download" onClick={() => invoke('downloads.cancel', { id: d.id })}>
           <X size={14} strokeWidth={2} />
         </button>
       ) : done ? (
-        <button className="icon-btn !h-6 !w-6" title="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
+        <button className="icon-btn !h-6 !w-6" title="Show in Finder" aria-label="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
           <FolderOpen size={14} strokeWidth={2} />
         </button>
-      ) : null}
+      ) : (
+        // failed or cancelled: Retry goes on where it stopped when the server allows it, else starts again
+        <button data-download-retry="" className="icon-btn !h-6 !w-6" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
+          <RotateCw size={14} strokeWidth={2} />
+        </button>
+      )}
     </div>
   )
 }
@@ -66,7 +71,7 @@ export function DownloadsPanel({ windowId }: { windowId: number }): ReactNode {
             Clear
           </button>
         )}
-        <button className="icon-btn !h-7 !w-7" title="Close" onClick={() => invoke('downloads.open', { show: false })}>
+        <button className="icon-btn !h-7 !w-7" title="Close" aria-label="Close downloads" onClick={() => invoke('downloads.open', { show: false })}>
           <X size={14} strokeWidth={2} />
         </button>
       </div>

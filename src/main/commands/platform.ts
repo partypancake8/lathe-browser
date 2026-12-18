@@ -58,6 +58,7 @@ export const PLATFORM_PAGE_COMMANDS = [
   'downloads.openFile',
   'downloads.reveal',
   'downloads.clear',
+  'downloads.retry',
   'adblock.toggle',
   'linkRules.add',
   'linkRules.update',
@@ -68,6 +69,8 @@ export const PLATFORM_PAGE_COMMANDS = [
   'profile.rename',
   'profile.delete',
   'browser.makeDefault',
+  'browser.dismissDefault',
+  'app.setOpenAtLogin',
   'shortcuts.record',
   'shortcuts.reset'
 ]
@@ -85,9 +88,40 @@ let P: PlatformServices | null = null
 
 // ----- runtime state
 
+/** test runs: what the system answers for "is swyr the default browser" and for the login item (nothing real changes) */
+const testSystem: { defaultBrowser: boolean; openAtLogin: boolean } = { defaultBrowser: false, openAtLogin: false }
+/** test hook: pretend another app took the default browser setting, or gave it back */
+export function setTestDefaultBrowser(v: boolean): void {
+  if (process.env.SWYR_TEST === '1') testSystem.defaultBrowser = v
+}
+
 function isDefaultBrowser(): boolean {
+  if (P?.core.test) return testSystem.defaultBrowser
   try {
     return app.isDefaultProtocolClient('http') && app.isDefaultProtocolClient('https')
+  } catch {
+    return false
+  }
+}
+
+/** read the default browser again (Settings, the app becoming active): remember it was ours, and notice losing it */
+function checkDefaultBrowser(): void {
+  if (!P) return
+  const now = isDefaultBrowser()
+  const changed = now !== P.defaultBrowser
+  P.defaultBrowser = now
+  const s = P.core.store.state.settings
+  if (now && !s.wasDefaultBrowser) P.core.store.update((st) => (st.settings.wasDefaultBrowser = true))
+  if (changed) {
+    notifyPlatform()
+    P.core.scheduleBroadcast() // swyr://settings reads the platform state again
+  }
+}
+
+function openAtLogin(): boolean {
+  if (P?.core.test) return testSystem.openAtLogin
+  try {
+    return app.getLoginItemSettings().openAtLogin
   } catch {
     return false
   }
@@ -121,7 +155,9 @@ export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
     downloadDirectory: P.downloads.directory(),
     update: updateRuntime(),
     captivePortal: captiveRuntime(),
-    requestBlocking: requestBlocking()
+    requestBlocking: requestBlocking(),
+    openAtLogin: openAtLogin(),
+    defaultBrowserLost: !P.defaultBrowser && P.core.store.state.settings.wasDefaultBrowser === true
   }
 }
 
@@ -288,9 +324,16 @@ export function initPlatform(core: Core): void {
     },
     path.join(userData, 'adblock')
   )
-  const downloads = new Downloads({ directory: () => core.store.state.settings.downloadDirectory, changed: notifyPlatform })
+  const downloads = new Downloads({
+    directory: () => core.store.state.settings.downloadDirectory,
+    changed: notifyPlatform,
+    askEachTime: () => core.store.state.settings.askDownloadLocation === true
+  })
   useDownloads(downloads)
-  P = { core, extensions, adblock, downloads, panels: new Set(), defaultBrowser: isDefaultBrowser() }
+  P = { core, extensions, adblock, downloads, panels: new Set(), defaultBrowser: false }
+  checkDefaultBrowser()
+  // coming back to swyr (after System Settings or another browser's question): the default browser is read again
+  app.on('did-become-active', checkDefaultBrowser)
 
   onProfileSession((ses: Session, profile: Profile) => {
     adblock.attach(ses)
@@ -457,7 +500,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
 
 export function registerPlatformCommands(c: Commands): void {
   c.register('platform.state', ({ w }) => {
-    if (P) P.defaultBrowser = isDefaultBrowser()
+    checkDefaultBrowser()
     return platformRuntime(w)
   })
 
@@ -478,7 +521,8 @@ export function registerPlatformCommands(c: Commands): void {
       'secureDns',
       'secureDnsTemplate',
       'searchSuggest',
-      'httpsFirst'
+      'httpsFirst',
+      'askDownloadLocation'
     ]
     core.store.update((s) => {
       const st = s.settings as unknown as Record<string, unknown>
@@ -496,7 +540,7 @@ export function registerPlatformCommands(c: Commands): void {
         }
         // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
         if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
-        if (key === 'httpsFirst' && typeof v !== 'boolean') continue
+        if ((key === 'httpsFirst' || key === 'askDownloadLocation') && typeof v !== 'boolean') continue
         if (key === 'secureDnsTemplate') {
           if (v === '' || v === null) v = undefined
           else if ((v = cleanDohTemplate(v)) === null) continue
@@ -644,6 +688,7 @@ export function registerPlatformCommands(c: Commands): void {
     return resolved
   })
   c.register('downloads.cancel', (_ctx, p) => Boolean(P && str(p.id) && P.downloads.cancel(str(p.id)!)))
+  c.register('downloads.retry', (_ctx, p) => (P && str(p.id) ? P.downloads.retry(str(p.id)!) : false))
   c.register('downloads.clear', ({ w }) => (P ? P.downloads.clear(viewerOf(w)) : 0))
   c.register('downloads.openFile', async ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
@@ -760,10 +805,26 @@ export function registerPlatformCommands(c: Commands): void {
     if (!core.test) {
       app.setAsDefaultProtocolClient('http')
       app.setAsDefaultProtocolClient('https')
-    }
-    if (P) P.defaultBrowser = isDefaultBrowser()
+    } else testSystem.defaultBrowser = true // a test run records the hand-over (macOS asks the person in real use)
+    checkDefaultBrowser()
     notifyPlatform()
     return P?.defaultBrowser ?? false
+  })
+  // the sidebar row after another app took the default: "not now" hides it until swyr is the default again
+  c.register('browser.dismissDefault', ({ core }) => {
+    core.store.update((s) => (s.settings.wasDefaultBrowser = false))
+    notifyPlatform()
+    return true
+  })
+
+  // ----- start at login (Settings); macOS 13 and later lists swyr under Login Items in System Settings
+  c.register('app.setOpenAtLogin', ({ core }, p) => {
+    const open = typeof p.open === 'boolean' ? p.open : !openAtLogin()
+    if (core.test) testSystem.openAtLogin = open
+    else app.setLoginItemSettings({ openAtLogin: open })
+    notifyPlatform()
+    core.scheduleBroadcast()
+    return openAtLogin()
   })
 
   // ----- importer and export
@@ -838,6 +899,7 @@ export function registerPlatformCommands(c: Commands): void {
       for (const sp of spaces) sp.profileId = fallback.id
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
       st.settings.extensions = (st.settings.extensions ?? []).filter((x) => x.profileId !== profile.id)
+      for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
     void forgetProfileSession(profile.id, true)

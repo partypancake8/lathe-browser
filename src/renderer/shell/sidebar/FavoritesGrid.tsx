@@ -8,6 +8,7 @@ import { awayFromPinned, favoritesFor, itemTitle } from '@shared/ops'
 import { Favicon } from '../../common/Favicon'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
+import { FOCUS_RING, rowKeyDown } from './keys'
 import { useDndUi, zoneDndId, type DragData } from './dnd'
 import { useItemDnd } from './TabRow'
 
@@ -39,10 +40,11 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       {...dnd.listeners}
       {...dnd.nativeDrag}
       role="button"
-      tabIndex={-1}
+      tabIndex={0}
       title={itemTitle(item)}
       aria-label={itemTitle(item)}
-      className={`group no-drag relative flex h-[var(--sb-tile-h)] min-w-0 flex-1 items-center justify-center rounded-[var(--sb-radius)] outline-none ${
+      aria-current={active ? 'page' : undefined}
+      className={`group no-drag relative flex h-[var(--sb-tile-h)] min-w-0 flex-1 items-center justify-center rounded-[var(--sb-radius)] outline-none ${FOCUS_RING} ${
         active
           ? 'bg-[color-mix(in_srgb,var(--accent)_24%,var(--tile-active))] shadow-sm ring-2 ring-inset ring-[color-mix(in_srgb,var(--accent)_80%,transparent)]'
           : 'bg-[var(--tile)] hover:bg-[var(--row-active)]'
@@ -51,6 +53,7 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
         if (e.button === 0) void invoke('tab.activate', { id: item.id })
       }}
       onContextMenu={(e) => showMenu(favoriteMenu(item), e)}
+      onKeyDown={(e) => rowKeyDown(e, () => void invoke('tab.activate', { id: item.id }), () => favoriteMenu(item))}
       data-item={item.id} data-item-id={item.id}
       data-section="favorites"
     >

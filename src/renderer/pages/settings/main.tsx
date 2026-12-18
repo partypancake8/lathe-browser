@@ -336,6 +336,9 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         <Row setting="downloadDirectory" label="Save downloads to" detail={p ? tildify(p.downloadDirectory) : ''}>
           <Button onClick={() => invoke('downloads.setDirectory')}>Change…</Button>
         </Row>
+        <Row setting="askDownloadLocation" label="Ask where to save each file" detail="Each download opens the save panel, starting in the folder above.">
+          <Toggle label="Ask where to save each file" on={s.askDownloadLocation === true} onChange={(v) => set({ askDownloadLocation: v })} />
+        </Row>
       </Section>
 
       <UpdatesSection p={p} />
@@ -351,6 +354,9 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
               Make swyr the default browser
             </Button>
           )}
+        </Row>
+        <Row setting="openAtLogin" label="Open swyr when you log in" detail="swyr starts with your Mac. It is listed under Login Items in System Settings.">
+          <Toggle label="Open swyr when you log in" on={p?.openAtLogin === true} onChange={(v) => void invoke('app.setOpenAtLogin', { open: v })} />
         </Row>
       </Section>
     </>

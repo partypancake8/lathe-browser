@@ -2,7 +2,7 @@
 // Pure functions, no Electron or DOM, so tests/unit.mjs checks them directly.
 
 /** the row kinds the Command Bar renders, each row carries one as data-kind */
-export type RowKind = 'url' | 'search' | 'suggestion' | 'tab' | 'history' | 'archive' | 'command' | 'sitesearch'
+export type RowKind = 'url' | 'search' | 'suggestion' | 'tab' | 'bookmark' | 'history' | 'archive' | 'command' | 'sitesearch'
 
 /** the lowercase words of a query that count for tab matching: 3 or more characters */
 export function queryTokens(query: string): string[] {
@@ -42,11 +42,11 @@ export function strongTabMatch(query: string, title: string, url: string, queryI
 export function sectionOrder(query: string, kind: 'url' | 'search' | 'siteSearch', strongTab: boolean): RowKind[] {
   const q = query.trim()
   if (!q) return ['tab', 'command']
-  if (kind === 'url') return ['url', 'search', 'tab', 'history', 'archive', 'command']
-  if (kind === 'siteSearch') return ['sitesearch', 'search', 'tab', 'history', 'archive', 'command']
+  if (kind === 'url') return ['url', 'search', 'tab', 'bookmark', 'history', 'archive', 'command']
+  if (kind === 'siteSearch') return ['sitesearch', 'search', 'tab', 'bookmark', 'history', 'archive', 'command']
   const words = q.split(/\s+/).length
-  if (strongTab && words <= 2) return ['tab', 'search', 'suggestion', 'history', 'archive', 'command']
-  return ['search', 'suggestion', 'tab', 'history', 'archive', 'command']
+  if (strongTab && words <= 2) return ['tab', 'search', 'suggestion', 'bookmark', 'history', 'archive', 'command']
+  return ['search', 'suggestion', 'tab', 'bookmark', 'history', 'archive', 'command']
 }
 
 /** the suggestion rows to show: the engine's list without the typed text itself or repeats, at most `max` */

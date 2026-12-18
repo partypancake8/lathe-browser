@@ -380,7 +380,7 @@ export class SwyrWindow {
       sidebarVisible: this.sidebarVisible(),
       bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
       loaded: [...this.tabs.mru],
-      tabs: Object.fromEntries(this.tabs.runtime),
+      tabs: Object.fromEntries([...this.tabs.runtime].map(([id, r]) => [id, this.media.decorate(id, r)])),
       overlay: this.overlayState,
       renamingItemId: this.renamingItemId,
       fullscreen: this.fullscreen,

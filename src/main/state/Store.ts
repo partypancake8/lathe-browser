@@ -14,6 +14,8 @@ const withoutSecrets = (key: string, value: unknown): unknown => (SECRET_KEYS.ha
 type Listener = (state: PersistedState) => void
 
 const WRITE_DELAY_MS = 250
+/** the address schemes a saved bookmark may have */
+const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
 
 /** upgrade an older document in place; add a case per schema bump */
@@ -30,6 +32,20 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
     archive: Array.isArray(s.archive) ? s.archive : [],
     settings: { ...defaultSettings(), ...(s.settings ?? {}) },
     styles: Array.isArray(s.styles) ? s.styles : []
+  }
+  // saved bookmarks (added in 0.2.4): kept when well formed and pointing at a web page or a local file (a script or
+  // data address written into the file by hand is dropped); the field stays absent until the first one
+  if (Array.isArray(s.bookmarks)) {
+    out.bookmarks = s.bookmarks.filter(
+      (b) =>
+        b &&
+        typeof b.id === 'string' &&
+        typeof b.url === 'string' &&
+        typeof b.profileId === 'string' &&
+        typeof b.title === 'string' &&
+        typeof b.folder === 'string' &&
+        BOOKMARK_SCHEMES.test(b.url)
+    )
   }
   if (version < 1) {
     // version 0 had no schema field; nothing else to convert yet

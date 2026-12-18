@@ -6,10 +6,11 @@ import type { Rect, TestState } from '@shared/types'
 import { TAB_RADIUS } from '../views/TabViews'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { activePartition, platformRuntime, testAppLinks, testShellLog } from '../commands/platform'
+import { activePartition, platformRuntime, setTestDefaultBrowser, testAppLinks, testShellLog } from '../commands/platform'
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
+import { testMenuLog } from '../commands/items'
 import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
@@ -91,6 +92,11 @@ export interface SwyrTestHook {
   storeInstallLog?(): StoreInstallQuestion[]
   /** the store channels limited to the store's exact origin, and whether store installs are available */
   storeGuard?(): { wrapped: string[]; expected: number; available: boolean }
+  // default browser
+  /** what the system answers for "is swyr the default browser" from now on (another app took it, or gave it back) */
+  setDefaultBrowser?(v: boolean): void
+  /** the menus renderers asked for so far (labels), newest last; a test run never pops one up */
+  menuLog?(): string[][]
 }
 
 declare global {
@@ -274,6 +280,8 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   hook.storeInstallRelease = () => storeInstallTest.release()
   hook.storeInstallHeld = () => storeInstallTest.held.length
   hook.storeGuard = () => storeGuardState()
+  hook.setDefaultBrowser = (v) => setTestDefaultBrowser(v)
+  hook.menuLog = () => testMenuLog.map((m) => [...m])
   hook.storeInstallLog = () => storeInstallTest.log.map((x) => ({ ...x, sites: [...x.sites] }))
   hook.swipeFeed = (urlPrefix, messages) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(urlPrefix))

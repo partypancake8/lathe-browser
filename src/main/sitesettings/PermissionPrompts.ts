@@ -17,6 +17,8 @@ import { handOffAppLink } from '../commands/appLinks'
 import { hasGesture, takeGesture } from '../security/UserGesture'
 import { appLinkDecision, checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
 import { attachWebShare } from './WebShare'
+import { captureClosed, captureGrant, mediaKinds } from '../media/CaptureGrants'
+import { useSystemPicker } from './ScreenShare'
 
 setNeverAppSchemes(neverAppScheme)
 
@@ -459,7 +461,17 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
   if (incognito) markPrivateSession(ses)
   wirePageState(core)
   attachWebShare()
-  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+  ses.setPermissionRequestHandler((wc, permission, answer, details) => {
+    // a camera or microphone grant (asked, remembered or by policy) is told to the tab's capture indicator on its way
+    // to the page; the answer itself is unchanged, except while the person stopped this page visit from the row
+    const kinds = mediaKinds(permission, (details as { mediaTypes?: string[] }).mediaTypes)
+    const frame = { url: details.requestingUrl || '', isMainFrame: details.isMainFrame !== false }
+    const callback = (allow: boolean): void => {
+      // screen sharing goes on to swyr's picker, which tells the indicator once a stream is handed over; the macOS
+      // picker never reports back, so with it the grant here is the only signal
+      if (permission === 'display-capture' && !useSystemPicker(core)) return answer(allow && !captureClosed(wc))
+      answer(kinds ? captureGrant(wc, kinds, frame, allow) : allow)
+    }
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own
     if (permission === 'openExternal') {

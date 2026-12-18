@@ -14,6 +14,8 @@ import { startNavigation } from './dialogs/PageDialogs'
 import { inputAt } from './security/UserGesture'
 import { handleSwipe, setSwipeCore } from './gestures/SwipeNav'
 import { httpsFirstContinue } from './network/HttpsFirst'
+import { onCaptureGrant } from './media/CaptureGrants'
+import { originOf } from './sitesettings/SiteSettings'
 
 /** how soon after the mouse-down a back or forward button's mouse-up must arrive */
 const MOUSE_NAV_MS = 2000
@@ -51,6 +53,11 @@ export const PAGE_COMMANDS = new Set([
   'space.switch',
   // the "no secure connection" page (swyr://error with https=1): Continue to the http site
   'httpsFirst.continue',
+  // swyr://library: Bookmarks
+  'bookmark.open',
+  'bookmark.update',
+  'bookmark.remove',
+  'bookmarks.exportHtml',
   ...PLATFORM_PAGE_COMMANDS, // round 2c
   ...PAGE_3A_COMMANDS, // round 3a: swyr://styles, swyr://history
   ...DOCUMENT_PAGE_COMMANDS, // round 3b
@@ -89,6 +96,38 @@ export function registerIpc(core: Core): void {
   // page preload: trackpad swipe samples (gestures/SwipeNav.ts acts only while real wheel input reaches the page)
   setSwipeCore(core)
   on('swyr:swipe', ['webPage', 'internalPage'], (sender, msg) => void handleSwipe(sender.wc, msg))
+  // the capture indicator: main's own grants of a camera, microphone or screen to any frame of a tab turn it on
+  // (media/CaptureGrants.ts); a frame of another site than the page is named on the mark
+  onCaptureGrant(({ wc, kinds, frameUrl, isMainFrame }) => {
+    const page = originOf(wc.getURL())
+    const own = originOf(frameUrl)
+    let frameHost: string | null = null
+    if (!isMainFrame) {
+      frameHost = ''
+      if (own && own !== page) {
+        try {
+          frameHost = new URL(own).host
+        } catch {
+          /* no host to name */
+        }
+      }
+    }
+    for (const w of core.windows) {
+      const id = w.tabs.idOf(wc)
+      if (id) w.media.noteGrant(id, kinds, frameHost)
+    }
+  })
+  // page preload: how many camera, microphone and screen tracks the page's main world says it holds (preload/capture.ts).
+  // Only a hint for its own tab's mark, which it can make quieter but never remove (MediaTracker.pageReport)
+  on('swyr:capture', ['webPage'], (sender, c) => {
+    if (!isRecord(c)) return
+    const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(99, Math.floor(v))) : 0)
+    const holding = n(c.camera) + n(c.microphone) + n(c.screen) > 0
+    for (const w of core.windows) {
+      const id = w.tabs.idOf(sender.wc)
+      if (id) w.media.pageReport(id, holding)
+    }
+  })
   handle('swyr:getState', ['shell', 'overlay', 'internalPage'], (sender) => (sender.w ? sender.w.viewState() : null))
 }
 

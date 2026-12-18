@@ -5,6 +5,7 @@ import type { Item, LiveFolderSource, MenuEntry, Space, ViewState } from '@share
 import { childrenOf, itemTitle } from '@shared/ops'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
+import { FOCUS_RING, rowKeyDown } from './keys'
 import { justDragged } from './dnd'
 import { DropLine, ROW_INDENT, ROW_PAD, useItemDnd } from './TabRow'
 
@@ -51,8 +52,8 @@ export function LiveFolderRow({ folder, depth, vs, space: _space }: { folder: It
       {...dnd.listeners}
       role="treeitem"
       aria-expanded={open}
-      tabIndex={-1}
-      className={`sb-row group no-drag outline-none hover:bg-[var(--row-hover)] ${dnd.isDragging ? 'opacity-40' : ''}`}
+      tabIndex={0}
+      className={`sb-row group no-drag outline-none ${FOCUS_RING} hover:bg-[var(--row-hover)] ${dnd.isDragging ? 'opacity-40' : ''}`}
       style={{ paddingLeft: ROW_PAD - 4 + depth * ROW_INDENT, gap: 6 }}
       onClick={() => {
         if (!justDragged()) void invoke('liveFolder.toggle', { itemId: folder.id })
@@ -62,6 +63,7 @@ export function LiveFolderRow({ folder, depth, vs, space: _space }: { folder: It
         void invoke('liveFolder.editor', { itemId: folder.id })
       }}
       onContextMenu={(e) => showMenu(liveMenu(folder), e)}
+      onKeyDown={(e) => rowKeyDown(e, () => void invoke('liveFolder.toggle', { itemId: folder.id }), () => liveMenu(folder))}
       data-item={folder.id} data-item-id={folder.id}
       data-kind="liveFolder"
       data-depth={depth}

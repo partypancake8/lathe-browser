@@ -13,6 +13,8 @@ import { appQuitting } from '../util/QuitGuard'
 import { reconcileSplits, registerSplitCommands } from '../commands/split'
 import { registerMediaCommands } from '../media/Media'
 import { registerPopupCommands } from '../commands/popups'
+import { registerFileCommands } from '../commands/files'
+import { registerBookmarkCommands } from '../commands/bookmarks'
 
 export class Core {
   readonly store: Store
@@ -33,6 +35,8 @@ export class Core {
     registerSplitCommands(this.commands)
     registerMediaCommands(this.commands)
     registerPopupCommands(this.commands)
+    registerFileCommands(this.commands)
+    registerBookmarkCommands(this.commands)
     this.shortcuts = new Shortcuts(this)
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)

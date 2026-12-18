@@ -1,11 +1,15 @@
 // Media: which tab of a window plays audio or video, sidebar controls, and automatic picture-in-picture.
 import type { WebContents, WebFrameMain } from 'electron'
-import type { MediaEntry, MediaRuntime } from '@shared/types'
+import type { CaptureState, MediaEntry, MediaRuntime, TabRuntime } from '@shared/types'
 import { itemTitle } from '@shared/ops'
 import type { Commands } from '../commands/Commands'
 import type { SwyrWindow } from '../windows/SwyrWindow'
+import { closeCapture, reopenCapture, type CaptureKinds } from './CaptureGrants'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+/** headless test runs keep every page silent (see index.ts): a tab swyr unmutes stays muted underneath */
+const SILENT_TEST = process.env.SWYR_TEST === '1' && process.env.SWYR_AUDIO !== '1'
 
 /** request picture-in-picture for the playing video, if any; resolves true when it entered */
 export const PIP_ENTER = `(async () => {
@@ -116,10 +120,25 @@ export class MediaTracker {
   current: string | null = null
   /** tabs we put into picture-in-picture */
   readonly pip = new Set<string>()
+  /** tabs the person muted; kept while the tab is unloaded, so it comes back muted */
+  readonly muted = new Set<string>()
+  /** tabs whose page visit was handed the camera, microphone or screen (told by main's grants, CaptureGrants.ts) */
+  readonly capture = new Map<string, CaptureState & { fromFrame: boolean }>()
 
   constructor(private readonly w: SwyrWindow) {}
 
   wire(id: string, wc: WebContents): void {
+    if (this.muted.has(id)) wc.setAudioMuted(true)
+    // a new document of the main frame (a navigation or a reload) holds nothing until it asks again; did-navigate is
+    // the main frame's only, so an iframe that navigates leaves the mark
+    wc.on('did-navigate', () => {
+      reopenCapture(wc)
+      this.clearCapture(id)
+    })
+    wc.on('render-process-gone', () => {
+      reopenCapture(wc)
+      this.clearCapture(id)
+    })
     const started = (): void => {
       const fresh = !this.playing.has(id) || this.current !== id
       this.playing.add(id)
@@ -153,14 +172,84 @@ export class MediaTracker {
   }
 
   forget(id: string): void {
+    this.capture.delete(id)
     this.playing.delete(id)
     this.pip.delete(id)
     if (this.current === id) this.current = [...this.playing][0] ?? null
   }
 
-  /** a tab that plays media must not be evicted from the warm cache */
+  /** mute or unmute a tab (undefined: toggle); returns whether it is muted now */
+  setMuted(id: string, muted?: boolean): boolean {
+    const next = muted ?? !this.muted.has(id)
+    if (next) this.muted.add(id)
+    else this.muted.delete(id)
+    const wc = this.w.tabs.get(id)?.webContents
+    if (wc && !wc.isDestroyed()) wc.setAudioMuted(next || SILENT_TEST)
+    this.w.core.scheduleBroadcast()
+    return next
+  }
+
+  /** main handed a capture device to a frame of this tab's page: the mark goes on (or back to "in use") */
+  noteGrant(id: string, kinds: CaptureKinds, frameHost: string | null): void {
+    const c = this.capture.get(id) ?? { camera: false, microphone: false, screen: false, live: true, frames: [], fromFrame: false }
+    c.camera ||= Boolean(kinds.camera)
+    c.microphone ||= Boolean(kinds.microphone)
+    c.screen ||= Boolean(kinds.screen)
+    c.live = true
+    if (frameHost !== null) {
+      c.fromFrame = true
+      if (frameHost && !c.frames.includes(frameHost)) c.frames = [...c.frames, frameHost].slice(0, 8)
+    }
+    this.capture.set(id, c)
+    this.w.core.scheduleBroadcast()
+  }
+
+  /**
+   * what the page's own main world says it still holds (preload/capture.ts). Only a hint: it can turn a granted mark
+   * quieter ("allowed on this page") or back to "in use", and never adds or removes the mark. A device handed to an
+   * embedded frame is out of the page script's sight, so then the hint is ignored.
+   */
+  pageReport(id: string, holding: boolean): void {
+    const c = this.capture.get(id)
+    if (!c || c.fromFrame || c.live === holding) return
+    c.live = holding
+    this.w.core.scheduleBroadcast()
+  }
+
+  /** the page visit ended (navigation, reload, crash): nothing is held any more */
+  clearCapture(id: string): void {
+    if (this.capture.delete(id)) this.w.core.scheduleBroadcast()
+  }
+
+  /**
+   * the row's Stop: no device is handed to this page visit any more, the page's tracks are ended where the page lets
+   * swyr reach them, and the tab reloads, which is what makes sure: a new document holds nothing it did not ask for.
+   */
+  stopCapture(id: string): boolean {
+    const wc = this.w.tabs.get(id)?.webContents
+    if (!this.capture.has(id) || !wc || wc.isDestroyed()) return false
+    closeCapture(wc)
+    try {
+      wc.mainFrame.send('swyr:captureStop')
+    } catch {
+      /* the page is going away */
+    }
+    startNavigation(wc, () => wc.reload())
+    return true
+  }
+
+  /** a tab's runtime as the sidebar sees it: whether it plays sound, is muted, or holds a capture device */
+  decorate(id: string, r: TabRuntime): TabRuntime {
+    const playing = this.playing.has(id)
+    const muted = this.muted.has(id)
+    const capturing = this.capture.get(id)
+    if (!playing && !muted && !capturing) return r
+    return { ...r, ...(playing ? { audible: true } : {}), ...(muted ? { muted: true } : {}), ...(capturing ? { capturing: { camera: capturing.camera, microphone: capturing.microphone, screen: capturing.screen, live: capturing.live, frames: [...capturing.frames] } } : {}) }
+  }
+
+  /** a tab that plays media or holds a capture device (a call) must not be evicted from the warm cache */
   protects(id: string): boolean {
-    return this.playing.has(id) || this.current === id
+    return this.playing.has(id) || this.current === id || this.capture.has(id)
   }
 
   runtime(): MediaRuntime | null {
@@ -230,6 +319,16 @@ export function registerMediaCommands(c: Commands): void {
     if (!w || !id) return false
     w.activate(id)
     return true
+  })
+  c.register('tab.toggleMute', ({ w }, p) => {
+    const id = str(p.id) ?? str(p.itemId) ?? w?.focusedItemId() ?? undefined
+    if (!w || !id || !w.core.store.state.items.some((i) => i.id === id)) return false
+    return w.media.setMuted(id, typeof p.muted === 'boolean' ? p.muted : undefined)
+  })
+  c.register('tab.stopCapture', ({ w }, p) => {
+    const id = str(p.id) ?? str(p.itemId) ?? w?.focusedItemId() ?? undefined
+    if (!w || !id) return false
+    return w.media.stopCapture(id)
   })
   c.register('media.pip', async ({ w }, p) => {
     const id = str(p.itemId) ?? w?.media.current

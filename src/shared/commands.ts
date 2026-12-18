@@ -44,6 +44,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'sidebar.toggle', title: 'Show or Hide Sidebar', palette: true },
   { name: 'sidebar.setWidth', title: 'Set Sidebar Width' },
   { name: 'sidebar.peek', title: 'Peek Sidebar' },
+  { name: 'sidebar.focus', title: 'Move Focus Between Sidebar and Page', palette: true },
   { name: 'commandbar.open', title: 'Open Command Bar' },
   { name: 'commandbar.close', title: 'Close Command Bar' },
   { name: 'window.new', title: 'New Window', palette: true },
@@ -97,6 +98,14 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'media.close', title: 'Stop Media', palette: true },
   { name: 'media.activate', title: 'Go to Playing Tab', palette: true },
   { name: 'media.pip', title: 'Picture in Picture', palette: true },
+  { name: 'tab.toggleMute', title: 'Mute or Unmute Tab', palette: true },
+  { name: 'tab.stopCapture', title: 'Stop Camera, Microphone and Screen Sharing and Reload', palette: true },
+  { name: 'file.open', title: 'Open File…', palette: true },
+  { name: 'bookmark.add', title: 'Bookmark This Page', palette: true },
+  { name: 'bookmark.update', title: 'Edit Bookmark' },
+  { name: 'bookmark.remove', title: 'Remove Bookmark' },
+  { name: 'bookmark.open', title: 'Open Bookmark' },
+  { name: 'bookmarks.exportHtml', title: 'Export Bookmarks…', palette: true },
   // round 2c: platform
   { name: 'extensions.open', title: 'Extensions', palette: true },
   { name: 'extensions.openStore', title: 'Open the Chrome Web Store', palette: true },
@@ -106,6 +115,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'extensions.openPopup', title: 'Open Extension Popup' },
   { name: 'downloads.setDirectory', title: 'Change Downloads Folder…' },
   { name: 'downloads.cancel', title: 'Cancel Download' },
+  { name: 'downloads.retry', title: 'Retry Download' },
   { name: 'downloads.openFile', title: 'Open Downloaded File' },
   { name: 'downloads.reveal', title: 'Show Download in Finder' },
   { name: 'downloads.clear', title: 'Clear Downloads' },
@@ -123,6 +133,8 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'profile.switch', title: 'Switch Profile' },
   { name: 'window.newIncognito', title: 'New Private Window', palette: true },
   { name: 'browser.makeDefault', title: 'Make swyr the Default Browser', palette: true },
+  { name: 'browser.dismissDefault', title: 'Hide the Default Browser Reminder' },
+  { name: 'app.setOpenAtLogin', title: 'Open swyr at Login', palette: true },
   // round 3a: Styles, Site Settings, Reader, History, capture
   { name: 'style.save', title: 'Save Style' },
   { name: 'style.toggle', title: 'Turn Style On or Off' },
@@ -243,6 +255,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { id: 'commandbar.current', command: 'commandbar.open', payload: { mode: 'current' }, accelerator: 'Cmd+L', title: 'Open Location' },
   // Cmd+K: the same bar on the current tab's URL, fully selected; Enter loads in this tab. Pages that use Cmd+K lose it.
   { id: 'commandbar.editUrl', command: 'commandbar.open', payload: { mode: 'current' }, accelerator: 'Cmd+K', title: 'Edit Current URL' },
+  // Open File: a local page, PDF or picture in a new tab, as in Chrome and Safari
+  { id: 'file.open', command: 'file.open', accelerator: 'Cmd+O' },
   { id: 'tab.close', command: 'tab.close', accelerator: 'Cmd+W' },
   { id: 'tab.reopen', command: 'tab.reopen', accelerator: 'Cmd+Shift+T' },
   { id: 'tab.archiveAllToday', command: 'tab.archiveAllToday', accelerator: 'Cmd+Shift+K' },
@@ -250,6 +264,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // Chrome's Search Tabs key: every open tab of every space, with the count
   { id: 'tabs.search', command: 'tabs.search', accelerator: 'Cmd+Shift+A' },
   { id: 'sidebar.toggle', command: 'sidebar.toggle', accelerator: 'Cmd+S' },
+  // F6, as in Chrome: the keyboard moves between the page and the sidebar
+  { id: 'sidebar.focus', command: 'sidebar.focus', accelerator: 'F6' },
   // windows
   { id: 'window.new', command: 'window.new', accelerator: 'Cmd+N' },
   { id: 'window.newIncognito', command: 'window.newIncognito', accelerator: 'Cmd+Shift+N' },

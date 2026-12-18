@@ -25,8 +25,10 @@ const STATIC: SettingEntry[] = [
   { id: 'httpsFirst', pane: 'general', label: 'Use secure connections first', detail: 'Try http:// sites over HTTPS first.', keywords: 'https first https only upgrade secure connection http not secure warning tls ssl' },
   { id: 'secureDns', pane: 'general', label: 'Secure DNS', detail: 'Encrypt DNS lookups with DNS over HTTPS.', keywords: 'dns over https doh encrypted lookups privacy network provider resolver cloudflare google quad9 custom' },
   { id: 'downloadDirectory', pane: 'general', label: 'Save downloads to', keywords: 'downloads folder location directory' },
+  { id: 'askDownloadLocation', pane: 'general', label: 'Ask where to save each file', keywords: 'downloads save as location ask prompt dialog' },
   { id: 'updates', pane: 'general', label: 'Check for updates', detail: 'The current version and the last check.', keywords: 'update upgrade version release new software' },
   { id: 'defaultBrowser', pane: 'general', label: 'Default browser', detail: 'Make swyr the default browser.', keywords: 'default browser links other apps' },
+  { id: 'openAtLogin', pane: 'general', label: 'Open swyr when you log in', detail: 'Start swyr with your Mac.', keywords: 'login item startup start at login launch boot' },
   // Profiles
   { id: 'profiles', pane: 'profiles', label: 'Your profiles', detail: 'Each profile has its own cookies, logins, history, extensions and Favorites.', keywords: 'profile rename delete cookies logins accounts' },
   { id: 'profileNew', pane: 'profiles', label: 'New profile', keywords: 'add profile create' },

@@ -215,7 +215,10 @@ function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise
   return core.commands.run('tab.new', { url }, w)
 }
 
-const LIBRARY_SECTIONS = new Set(['archive', 'spaces', 'downloads', 'notes', 'canvases', 'styles', 'media'])
+/** menus a test run would have shown (test runs never pop one up), newest last */
+export const testMenuLog: string[][] = []
+
+const LIBRARY_SECTIONS = new Set(['archive', 'bookmarks', 'spaces', 'downloads', 'notes', 'canvases', 'styles', 'media'])
 const DIALOGS = new Set<DialogKind>(['rename', 'confirmDeleteSpace', 'confirmClearArchive'])
 
 export function registerItemCommands(c: Commands): void {
@@ -485,7 +488,11 @@ export function registerItemCommands(c: Commands): void {
   c.register('menu.popup', ({ core, w }, p) => {
     if (!w || !Array.isArray(p.entries)) return false
     const entries = p.entries as MenuEntry[]
-    if (core.test) return entries.map((e) => e.label ?? '-')
+    if (core.test) {
+      const labels = entries.map((e) => e.label ?? '-')
+      testMenuLog.push(labels)
+      return labels
+    }
     const x = num(p.x)
     const y = num(p.y)
     Menu.buildFromTemplate(buildMenu(core, w, entries)).popup({ window: w.win, ...(x !== undefined && y !== undefined ? { x: Math.round(x), y: Math.round(y) } : {}) })

@@ -29,6 +29,7 @@ import { SpaceSwitcher } from './sidebar/SpaceSwitcher'
 import { MediaBar } from './MediaBar'
 import { UpdateBar } from './UpdateBar'
 import { CaptiveBar } from './CaptiveBar'
+import { DefaultBar } from './DefaultBar'
 import { SidebarToggle } from './urlrow/Toolbar'
 
 /** pointer drags start after 5 px; Option-drags and drags from inputs or buttons marked data-no-dnd are left alone */
@@ -260,6 +261,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
 
         <MediaBar vs={vs} />
         <CaptiveBar />
+        <DefaultBar />
         <UpdateBar />
         <div className="flex h-10 shrink-0 items-center gap-1 pt-1">
           <button className="icon-btn" title="Archive" onClick={() => invoke('archive.open')} onContextMenu={(e) => showMenu([{ label: 'Open Library', command: 'library.open' }], e)}>

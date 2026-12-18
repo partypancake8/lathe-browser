@@ -1,6 +1,6 @@
 // Library sections for Styles and Downloads.
 import { useEffect, useState, type ReactNode } from 'react'
-import { ExternalLink, File, FolderOpen, Paintbrush, Share2, Trash2 } from 'lucide-react'
+import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } from 'lucide-react'
 import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
 import { invoke } from '../../common/store'
 
@@ -120,9 +120,83 @@ export function DownloadsView(): ReactNode {
                   </button>
                 </>
               )}
+              {(d.state === 'interrupted' || d.state === 'cancelled') && (
+                <button className="icon-btn" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
+                  <RotateCw size={16} strokeWidth={1.9} />
+                </button>
+              )}
             </div>
           ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+/** Library > Bookmarks: saved pages by folder, with a filter by title or address; open, move to a folder, remove */
+export function BookmarksView({ vs }: { vs: ViewState | null }): ReactNode {
+  const all = vs?.state.bookmarks ?? []
+  const [filter, setFilter] = useState('')
+  const q = filter.trim().toLowerCase()
+  const shown = q ? all.filter((b) => `${b.title} ${b.url} ${b.folder}`.toLowerCase().includes(q)) : all
+  const folders = [...new Set(all.map((b) => b.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+  const groups = [...new Set(shown.map((b) => b.folder))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
+  return (
+    <div data-library="bookmarks">
+      <div className="mb-1 flex items-center gap-3">
+        <h1 className="flex-1 text-[26px] font-bold">Bookmarks</h1>
+        <button className="rounded-lg bg-[var(--select)] px-2.5 py-1 text-[12px] font-semibold hover:brightness-95" onClick={() => invoke('bookmarks.exportHtml', {})}>
+          Export Bookmarks…
+        </button>
+      </div>
+      <p className="mb-4 text-[14px]">Pages you saved with Bookmark This Page, without keeping a tab open. The command bar finds them by title or address.</p>
+      {all.length === 0 ? (
+        <EmptyCard id="bookmarks" title="No bookmarks yet" body="Choose Bookmark This Page in the Archive menu or the command bar to save a page here without keeping its tab." />
+      ) : (
+        <>
+          <input
+            className="mb-4 w-full rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[14px] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            placeholder="Find bookmarks by title or address"
+            aria-label="Find bookmarks"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <datalist id="bookmark-folders">
+            {folders.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+          {groups.map((g) => (
+            <section key={g || '-'} className="mb-5" data-bookmark-folder={g}>
+              <h2 className="mb-2 text-[13px] font-bold uppercase tracking-wide">{g || 'Not in a folder'}</h2>
+              <div className="overflow-hidden rounded-xl border border-[var(--card-border)]">
+                {shown
+                  .filter((b) => b.folder === g)
+                  .map((b) => (
+                    <div key={b.id} className="flex items-center gap-3 border-b border-[var(--card-border)] px-4 py-2.5 last:border-b-0" data-bookmark={b.id}>
+                      <button className="min-w-0 flex-1 text-left" title={b.url} onClick={() => invoke('bookmark.open', { id: b.id })}>
+                        <div className="truncate text-[15px] font-semibold">{b.title || b.url}</div>
+                        <div className="truncate text-[12px]">{b.url}</div>
+                      </button>
+                      <input
+                        className="w-36 shrink-0 rounded-md border border-[var(--card-border)] bg-transparent px-2 py-1 text-[12px] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                        list="bookmark-folders"
+                        placeholder="Folder"
+                        aria-label={`Folder for ${b.title || b.url}`}
+                        defaultValue={b.folder}
+                        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                        onBlur={(e) => e.target.value.trim() !== b.folder && invoke('bookmark.update', { id: b.id, folder: e.target.value })}
+                      />
+                      <button className="icon-btn" title="Remove" aria-label={`Remove ${b.title || b.url}`} onClick={() => invoke('bookmark.remove', { id: b.id })}>
+                        <Trash2 size={16} strokeWidth={1.9} />
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </section>
+          ))}
+          {shown.length === 0 && <p className="text-[14px]">No bookmark matches.</p>}
+        </>
       )}
     </div>
   )

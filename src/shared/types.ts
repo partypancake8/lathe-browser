@@ -116,6 +116,18 @@ export interface PersistedState {
   archive: ArchiveEntry[]
   settings: Settings
   styles: Style[]
+  /** pages saved without keeping a tab or a sidebar row (Library > Bookmarks, the command bar finds them) */
+  bookmarks?: Bookmark[]
+}
+
+/** a saved page: no tab, no sidebar row; filed in a folder ('' for none) of one regular profile */
+export interface Bookmark {
+  id: string
+  profileId: string
+  url: string
+  title: string
+  folder: string
+  createdAt: number
 }
 
 export interface Rect {
@@ -136,6 +148,27 @@ export interface TabRuntime {
   popupSite?: string
   /** that site already has Pop-ups: Allow */
   popupSiteAllowed?: boolean
+  /** the page plays audio or video (the row shows a speaker) */
+  audible?: boolean
+  /** the person muted this tab */
+  muted?: boolean
+  /** the camera, microphone or screen was handed to this page visit (any frame of it); see CaptureState */
+  capturing?: CaptureState
+}
+
+/**
+ * capture devices handed to a tab's page since its main frame last loaded, as the main process granted them. The mark
+ * stays until the page is left or reloaded, the tab closes, its page crashes, or the person stops it; what the page
+ * reports about its own tracks can only make it quieter (live false), never remove it.
+ */
+export interface CaptureState {
+  camera: boolean
+  microphone: boolean
+  screen: boolean
+  /** false: the page says it let go of every device (shown as "allowed on this page" rather than "in use") */
+  live: boolean
+  /** hosts of embedded frames of another site that were given a device */
+  frames: string[]
 }
 
 /** a pop-up the blocker stopped: the toolbar's blocked pop-ups menu can open it once */
@@ -321,7 +354,7 @@ export interface MenuEntry {
   submenu?: MenuEntry[]
 }
 
-export type LibrarySection = 'archive' | 'spaces' | 'downloads' | 'notes' | 'canvases' | 'styles' | 'media'
+export type LibrarySection = 'archive' | 'bookmarks' | 'spaces' | 'downloads' | 'notes' | 'canvases' | 'styles' | 'media'
 // round 2c: platform layer (extensions, ad blocker, downloads, link rules, profiles, importer).
 // Interface merging keeps these additive; nothing above is renamed.
 
@@ -355,6 +388,10 @@ export interface Settings {
   adblockAllow?: string[]
   /** where downloads are saved; defaults to ~/Downloads */
   downloadDirectory?: string
+  /** ask where to save each download (the save panel opens for every one) */
+  askDownloadLocation?: boolean
+  /** swyr was seen as the default browser; losing that later shows the "make default again" row */
+  wasDefaultBrowser?: boolean
   /** a custom search engine's suggestions address (OpenSearch JSON, %s for the words); used only for custom engines */
   searchSuggest?: string
 }
@@ -418,6 +455,10 @@ export interface PlatformRuntime {
    * is starting again after that ('retrying'), by profile id; profiles that are fine are not listed
    */
   requestBlocking?: Record<string, RequestBlockingState>
+  /** swyr starts when the person logs in to the Mac (Settings switch; macOS keeps the truth) */
+  openAtLogin?: boolean
+  /** swyr was the default browser and another app took it: the sidebar offers it back until fixed or dismissed */
+  defaultBrowserLost?: boolean
 }
 
 /** the built-in request blocker of a profile that is not running normally */

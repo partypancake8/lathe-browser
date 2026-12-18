@@ -21,6 +21,7 @@ import { installClientCertificates } from './security/ClientCerts'
 import { installQuitGuard } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
 import { installPageDialogs } from './dialogs/PageDialogs'
+import { openLocalFiles } from './commands/files'
 
 const TEST = process.env.SWYR_TEST === '1'
 // test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
@@ -112,6 +113,15 @@ app.on('open-url', (event, url) => {
   if (/^https?:/i.test(url)) openUrl(url)
 })
 
+// a file Finder opens with swyr (double-click when swyr is its app, a drop on the Dock icon): a tab; files that arrive
+// while swyr starts wait for it
+const pendingFiles: string[] = []
+app.on('open-file', (event, file) => {
+  event.preventDefault()
+  if (!core) pendingFiles.push(file)
+  else void openLocalFiles(core, [file]).catch((err) => console.error('[swyr] open file failed', err))
+})
+
 const gotLock = TEST ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -123,7 +133,7 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
-    // round 3c: About panel and the dock icon in development (swyr never adds itself as a login item)
+    // round 3c: About panel and the dock icon in development (swyr is a login item only when the person turns that on in Settings)
     setupAppIdentity(TEST)
     setupDefaultSession()
     core = new Core()
@@ -143,6 +153,7 @@ if (!gotLock) {
     startUpdateChecks()
     markReady(core)
     for (const p of pendingUrls.splice(0)) openUrl(p.url, p.source)
+    if (pendingFiles.length) void openLocalFiles(core, pendingFiles.splice(0)).catch((err) => console.error('[swyr] open file failed', err))
 
     app.on('activate', () => {
       if (core && !core.windows.length && !TEST) core.createWindow()

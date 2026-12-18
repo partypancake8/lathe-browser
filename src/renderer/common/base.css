@@ -281,3 +281,31 @@
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
   }
 }
+
+/* Reduce Motion (System Settings > Accessibility > Display): nothing in swyr's own views slides, spins or fades.
+   The loading bar stays as a still bar so a loading tab is still marked. Outside any layer and !important, so no
+   component rule (Tailwind's animate-spin, transitions) wins over it. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  .loading-bar,
+  .space-in-next,
+  .space-in-prev,
+  .animate-spin {
+    animation: none !important;
+  }
+
+  .loading-bar {
+    width: 100% !important;
+    opacity: 0.6;
+  }
+}

@@ -5,6 +5,7 @@ import type { Item, MenuEntry, Space, ViewState } from '@shared/types'
 import { childrenOf, itemTitle, windowSpaces } from '@shared/ops'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
+import { FOCUS_RING, rowKeyDown } from './keys'
 import { justDragged } from './dnd'
 import { DropLine, ROW_INDENT, ROW_PAD, RenameInput, useItemDnd } from './TabRow'
 
@@ -42,8 +43,8 @@ export function FolderRow({ folder, depth, vs, space }: { folder: Item; depth: n
       {...dnd.listeners}
       role="treeitem"
       aria-expanded={open}
-      tabIndex={-1}
-      className={`sb-row group no-drag outline-none hover:bg-[var(--row-hover)] ${into ? 'drop-into' : ''} ${
+      tabIndex={0}
+      className={`sb-row group no-drag outline-none ${FOCUS_RING} hover:bg-[var(--row-hover)] ${into ? 'drop-into' : ''} ${
         dnd.isDragging ? 'opacity-40' : ''
       }`}
       style={{ paddingLeft: ROW_PAD - 4 + depth * ROW_INDENT, gap: 6 }}
@@ -55,6 +56,7 @@ export function FolderRow({ folder, depth, vs, space }: { folder: Item; depth: n
         if (!renaming) void invoke('folder.rename', { itemId: folder.id })
       }}
       onContextMenu={(e) => showMenu(folderMenu(folder, vs, space), e)}
+      onKeyDown={(e) => !renaming && rowKeyDown(e, () => void invoke('folder.toggle', { itemId: folder.id }), () => folderMenu(folder, vs, space))}
       data-item={folder.id} data-item-id={folder.id}
       data-kind="folder"
       data-depth={depth}

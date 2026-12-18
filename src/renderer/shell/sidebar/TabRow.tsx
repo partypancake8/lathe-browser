@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
-import { CornerUpLeft, X } from "lucide-react";
-import type { Item, MenuEntry, Space, ViewState } from "@shared/types";
+import { CornerUpLeft, Mic, MonitorUp, Video, Volume2, VolumeX, X } from "lucide-react";
+import type { CaptureState, Item, MenuEntry, Space, ViewState } from "@shared/types";
 import { awayFromPinned, itemTitle, rowLabel, windowSpaces } from "@shared/ops";
 import { AddressText } from "../../common/AddressText";
 import { Favicon } from "../../common/Favicon";
@@ -23,8 +23,23 @@ import {
   type Indicator,
 } from "./dnd";
 import { SplitIcons, splitTitle, splitTooltip } from "../SplitRow";
+import { FOCUS_RING, rowKeyDown } from "./keys";
 
 export const ROW_INDENT = 16;
+
+/** what a capturing tab holds, in words: "camera and microphone", "screen" */
+function captureWords(c: { camera: boolean; microphone: boolean; screen: boolean }): string {
+  const parts = [c.camera && "camera", c.microphone && "microphone", c.screen && "screen"].filter(Boolean) as string[];
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : (parts[0] ?? "");
+}
+
+/** the capture mark's tooltip: in use or only allowed, which embedded sites got it, and what a click does */
+function captureTitle(c: CaptureState): string {
+  const words = captureWords(c);
+  const head = c.live ? `Using your ${words}` : `Allowed to use your ${words} on this page`;
+  const from = c.frames.length ? ` (from ${c.frames.join(", ")})` : "";
+  return `${head}${from}. Click to stop and reload the page.`;
+}
 
 /** Chrome's tab group colours */
 const GROUP_COLORS: Record<string, string> = {
@@ -205,6 +220,11 @@ export function tabMenu(
       },
     SEP,
     { label: "Duplicate", command: "tab.duplicate", payload: { id: item.id } },
+    Boolean(vs.window.tabs[item.id]?.audible || vs.window.tabs[item.id]?.muted) && {
+      label: vs.window.tabs[item.id]?.muted ? "Unmute Tab" : "Mute Tab",
+      command: "tab.toggleMute",
+      payload: { id: item.id },
+    },
     {
       label: "Copy URL",
       command: "item.copyUrl",
@@ -239,6 +259,9 @@ export function TabRow({
   const loaded = win.loaded.includes(item.id);
   const loading = Boolean(win.tabs[item.id]?.loading) && loaded;
   const group = win.tabs[item.id]?.group;
+  const muted = Boolean(win.tabs[item.id]?.muted);
+  const sound = muted || Boolean(win.tabs[item.id]?.audible);
+  const capturing = win.tabs[item.id]?.capturing;
   const away = awayFromPinned(item);
   const dnd = useItemDnd(item);
   const split = item.kind === "split";
@@ -268,8 +291,9 @@ export function TabRow({
       {...dnd.listeners}
       {...(renaming ? {} : dnd.nativeDrag)}
       role="button"
-      tabIndex={-1}
-      className={`sb-row group no-drag outline-none ${
+      tabIndex={0}
+      aria-current={active ? "page" : undefined}
+      className={`sb-row group no-drag outline-none ${FOCUS_RING} ${
         active
           ? "bg-[var(--row-active)] shadow-sm"
           : "hover:bg-[var(--row-hover)]"
@@ -281,6 +305,14 @@ export function TabRow({
         if (e.button === 1) void invoke("tab.close", { id: item.id });
       }}
       onContextMenu={(e) => showMenu(tabMenu(item, vs, space), e)}
+      onKeyDown={(e) =>
+        !renaming &&
+        rowKeyDown(
+          e,
+          () => void invoke("tab.activate", { id: item.id }),
+          () => tabMenu(item, vs, space),
+        )
+      }
       onDoubleClick={() =>
         !renaming && invoke("tab.rename", { itemId: item.id })
       }
@@ -308,6 +340,54 @@ export function TabRow({
         >
           <Favicon item={item} size={16} />
         </span>
+      )}
+      {!renaming && capturing && (
+        // main handed the camera, microphone or screen to this page visit: a red mark (dimmer once the page says it let
+        // go, never gone until the page is left); one click stops it all and reloads the page
+        <button
+          data-no-dnd
+          data-capture={captureWords(capturing)}
+          data-capture-state={capturing.live ? "live" : "allowed"}
+          className="-mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--danger)] hover:bg-[var(--row-hover)]"
+          style={capturing.live ? undefined : { opacity: 0.55 }}
+          title={captureTitle(capturing)}
+          aria-label={`${capturing.live ? "Using" : "Allowed"} ${captureWords(capturing)}${capturing.frames.length ? ` from ${capturing.frames.join(", ")}` : ""}, stop and reload`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void invoke("tab.stopCapture", { id: item.id });
+          }}
+        >
+          {capturing.screen ? (
+            <MonitorUp size={14} strokeWidth={2.2} />
+          ) : capturing.camera ? (
+            <Video size={14} strokeWidth={2.2} />
+          ) : (
+            <Mic size={14} strokeWidth={2.2} />
+          )}
+        </button>
+      )}
+      {!renaming && sound && (
+        // a tab that plays sound shows a speaker next to its icon (where hovering never moves it); one click mutes or unmutes it
+        <button
+          data-no-dnd
+          data-mute={muted ? "muted" : "audible"}
+          className="-mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[var(--row-hover)]"
+          title={muted ? "Unmute tab" : "Mute tab"}
+          aria-label={muted ? "Unmute tab" : "Mute tab"}
+          aria-pressed={muted}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void invoke("tab.toggleMute", { id: item.id });
+          }}
+        >
+          {muted ? (
+            <VolumeX size={14} strokeWidth={2} />
+          ) : (
+            <Volume2 size={14} strokeWidth={2} />
+          )}
+        </button>
       )}
       {renaming ? (
         <RenameInput item={item} />
