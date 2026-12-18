@@ -17,7 +17,7 @@
 // frames that answer 401 just fail, as they would for a page nobody is looking at. The dialog belongs to its tab:
 // it waits for a background tab to be selected and never switches tabs. A Cancel is remembered for that tab and
 // site (whatever realm the server names) until the person navigates the tab again, so nothing can ask over and over.
-import { app, dialog, type BaseWindow, type WebContents } from 'electron'
+import { app, dialog, type BaseWindow, type WebContents, type WebFrameMain } from 'electron'
 import type { DialogOverlay } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -35,7 +35,18 @@ interface AuthPrompt {
   proxy: boolean
   callbacks: Array<(username?: string, password?: string) => void>
   /** a page's own alert(), confirm() or prompt() instead of a sign-in: the page waits for reply */
-  js?: { kind: JsDialogKind; message: string; defaultText: string; reply: (ok: boolean, text: string | null) => void }
+  js?: {
+    kind: JsDialogKind
+    message: string
+    defaultText: string
+    /** asked by a frame of another site inside the page: the sheet names that frame's host */
+    embedded: boolean
+    /** the page asked before since it was loaded: the sheet offers to stop its dialogs */
+    offerSuppress: boolean
+    /** asked through Electron's own dialog path (a frame inside the page) rather than the page preload */
+    native: boolean
+    reply: (ok: boolean, text: string | null) => void
+  }
   /** "page is not responding": Wait (false) or Close the page (true) */
   hung?: { reply: (close: boolean) => void }
 }
@@ -112,7 +123,19 @@ function committedUrl(wc: WebContents): string {
 function overlayFor(p: AuthPrompt): Omit<DialogOverlay, 'seq'> {
   const itemId = windowOf(p.wc)?.tabs.idOf(p.wc)
   if (p.hung) return { kind: 'dialog', dialog: 'pageHung', promptId: p.id, host: p.host, itemId }
-  if (p.js) return { kind: 'dialog', dialog: 'jsDialog', promptId: p.id, host: p.host, itemId, jsKind: p.js.kind, message: p.js.message, defaultText: p.js.defaultText }
+  if (p.js)
+    return {
+      kind: 'dialog',
+      dialog: 'jsDialog',
+      promptId: p.id,
+      host: p.host,
+      itemId,
+      jsKind: p.js.kind,
+      message: p.js.message,
+      defaultText: p.js.defaultText,
+      ...(p.js.embedded ? { embedded: true } : {}),
+      ...(p.js.offerSuppress ? { offerSuppress: true } : {})
+    }
   return { kind: 'dialog', dialog: 'httpAuth', promptId: p.id, host: p.host, realm: p.realm, proxy: p.proxy, itemId }
 }
 
@@ -166,6 +189,9 @@ function enqueue(w: SwyrWindow, p: AuthPrompt): void {
   watch(p.wc)
   if (!selected(w, p) || q.some((x) => showing(w, x))) return
   if (!w.overlayState || w.overlayState.kind === 'toast') show(w)
+  // a page's own alert, confirm or prompt never covers or replaces swyr's UI (the command bar, a permission prompt,
+  // a sheet swyr opened): it waits behind it and is asked when it closes (onDialogOverlayClosed)
+  else if (p.js) return
   else if (!q.some((x) => x !== p && selected(w, x))) w.openOverlay(overlayFor(p))
 }
 
@@ -186,7 +212,7 @@ export function onTabSelected(w: SwyrWindow): void {
 }
 
 /** answer a sign-in: credentials, or nothing (cancelled: remembered for the tab and site) */
-function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; password?: string; cancelled?: boolean; ok?: boolean; text?: string }): void {
+function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; password?: string; cancelled?: boolean; ok?: boolean; text?: string; suppress?: boolean }): void {
   const q = queues.get(w) ?? []
   const i = q.indexOf(p)
   if (i < 0) return
@@ -205,6 +231,8 @@ function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; passw
   }
   if (p.js) {
     jsWaiting.delete(p.wc)
+    // "Don't let this page show more dialogs": only when the sheet offered it; lasts until the tab navigates
+    if (answer.suppress === true && p.js.offerSuppress && !p.wc.isDestroyed()) jsSuppressed.add(p.wc)
     const ok = answer.ok === true
     try {
       p.js.reply(ok, ok && p.js.kind === 'prompt' ? (answer.text ?? '') : null)
@@ -258,12 +286,18 @@ function dropFor(match: (p: AuthPrompt) => boolean): void {
   for (const [w, q] of [...queues]) for (const p of [...q]) if (match(p)) settle(w, p, {})
 }
 
+/** navigations that load a page in the tab (anything else is an app link handed off, or refused) */
+const PAGE_LOADING = /^(https?|file|about|data|blob|swyr|chrome-extension|view-source|chrome|devtools):/i
+
 function watch(wc: WebContents): void {
   if (watched.has(wc)) return
   watched.add(wc)
   wc.once('destroyed', () => dropFor((p) => p.wc === wc))
   wc.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return
+    // a navigation to an app link never replaces the page (it is handed to the app, after asking): the page's
+    // questions stay
+    if (!PAGE_LOADING.test(details.url)) return
     // a new navigation in the tab: questions asked before it no longer apply
     dropFor((p) => p.wc === wc)
   })
@@ -479,10 +513,10 @@ export function respondAuth(w: SwyrWindow | undefined, promptId: string | undefi
 }
 
 /** answer a page's alert, confirm or prompt: OK (with the text typed for a prompt) or Cancel */
-export function respondJs(w: SwyrWindow | undefined, promptId: string | undefined, ok: boolean, text?: string): boolean {
+export function respondJs(w: SwyrWindow | undefined, promptId: string | undefined, ok: boolean, text?: string, suppress = false): boolean {
   const p = w && queues.get(w)?.find((x) => x.js && (!promptId || x.id === promptId))
   if (!w || !p) return false
-  settle(w, p, { ok, text })
+  settle(w, p, { ok, text, suppress })
   return true
 }
 
@@ -560,32 +594,138 @@ export function cancelJsDialogs(wc: WebContents): void {
 const JS_DIALOG_BURST = 30
 
 /**
- * a page's alert(), confirm() or prompt() (the page preload sends it with ipcRenderer.sendSync and waits): asked
- * on a sheet in the tab's window, in swyr's style, the way Chrome asks inside the tab. Resolves with the answer:
- * { ok, text } (text only for a prompt). A page that is not in a tab, or that has gone, is answered Cancel at once.
+ * a page's alert(), confirm() or prompt(): asked on a sheet in the tab's window, in swyr's style, the way Chrome asks
+ * inside the tab. from: who the sheet names (the page's host, or for a frame of another site inside it that frame's
+ * host, both found by main). Resolves with the answer: { ok, text } (text only for a prompt). A page that is not in
+ * a tab, that has gone, that the person stopped from showing dialogs, or that asked too often is answered Cancel at once.
  */
-function askJs(wc: WebContents, kind: JsDialogKind, message: string, defaultText: string, url: string): Promise<{ ok: boolean; text: string | null }> {
+function askJs(wc: WebContents, kind: JsDialogKind, message: string, defaultText: string, from: { host: string; embedded: boolean; native?: boolean }): Promise<{ ok: boolean; text: string | null }> {
   return new Promise((resolve) => {
     const w = windowOf(wc)
-    if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || appQuitting()) return resolve({ ok: false, text: null })
+    if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || jsSuppressed.has(wc) || appQuitting()) return resolve({ ok: false, text: null })
     const burst = jsBursts.get(wc)
     const acted = inputAt(wc)
     if (burst && burst.since >= acted && burst.count >= JS_DIALOG_BURST) return resolve({ ok: false, text: null })
     jsBursts.set(wc, burst && burst.since >= acted ? { since: burst.since, count: burst.count + 1 } : { since: Date.now(), count: 1 })
+    // from the second dialog of the page onward the sheet offers to stop them (per tab, until it navigates)
+    const asked = (jsAsked.get(wc) ?? 0) + 1
+    jsAsked.set(wc, asked)
     jsWaiting.add(wc)
     enqueue(w, {
       id: newId('page'),
       wc,
-      host: hostOf(url) || hostOf(committedUrl(wc)),
+      host: from.host,
       realm: '',
       proxy: false,
       callbacks: [],
-      js: { kind, message, defaultText, reply: (ok, text) => resolve({ ok, text }) }
+      js: { kind, message, defaultText, embedded: from.embedded, offerSuppress: asked > 1, native: from.native === true, reply: (ok, text) => resolve({ ok, text }) }
     })
   })
 }
 /** dialogs a page asked since the person last clicked or typed in it (a page looping on alert() is cut off) */
 const jsBursts = new WeakMap<WebContents, { since: number; count: number }>()
+/** how many dialogs the tab's page asked since the tab last navigated */
+const jsAsked = new WeakMap<WebContents, number>()
+/** tabs whose page the person stopped from showing dialogs, until the tab navigates */
+const jsSuppressed = new WeakSet<WebContents>()
+
+/** the host a frame's origin names ('' for an opaque origin such as a sandboxed frame) */
+function originHost(origin: string): string {
+  if (!origin || origin === 'null') return ''
+  return hostOf(origin)
+}
+
+/**
+ * who a dialog from this frame of a tab's page is shown as, decided here in main from the frame itself: the main
+ * frame and frames of the same origin speak for the page (its host); a frame of another origin is "an embedded page
+ * at" its own host. null: the frame is gone.
+ */
+export function dialogAttribution(wc: WebContents, frame: WebFrameMain | null | undefined): { host: string; embedded: boolean } | null {
+  if (!frame || wc.isDestroyed()) return null
+  let top: WebFrameMain
+  let topOrigin: string
+  let frameOrigin: string
+  let frameUrl: string
+  try {
+    top = wc.mainFrame
+    if (frame === top || frame.parent === null) return { host: hostOf(committedUrl(wc)), embedded: false }
+    topOrigin = top.origin
+    frameOrigin = frame.origin
+    frameUrl = frame.url
+  } catch {
+    return null
+  }
+  if (frameOrigin && frameOrigin !== 'null' && frameOrigin === topOrigin) return { host: hostOf(committedUrl(wc)), embedded: false }
+  return { host: originHost(frameOrigin) || (frameOrigin === 'null' ? '' : hostOf(frameUrl)), embedded: true }
+}
+
+interface RunDialogInfo {
+  frame?: WebFrameMain | null
+  dialogType?: string
+  messageText?: string
+  defaultPromptText?: string
+}
+type RunDialogCallback = (success: boolean, userInput: string) => void
+type RunDialogListener = (info: RunDialogInfo, callback: RunDialogCallback) => void
+/** dialogs asked through Electron's own path whose answer must no longer be sent (Electron cancelled them) */
+const nativeCancelled = new WeakMap<WebContents, number>()
+
+/**
+ * Electron's own alert/confirm path, which every frame without swyr's page preload takes (frames inside a page:
+ * preloads run in the main frame only). Electron answers it with a native message box (and prompt() with null);
+ * for a tab's web page swyr asks on its sheet instead, with the frame's host found from the frame Electron names.
+ * Anything else (swyr's own pages, extension pages) keeps Electron's handling. Electron emits these as internal
+ * events on the webContents ('-run-dialog' and '-cancel-dialogs'); if a later Electron stops emitting them, frames
+ * fall back to Electron's own handling, as before.
+ */
+function takeFrameDialogs(wc: WebContents): void {
+  const ee = wc as unknown as {
+    listeners(name: string): RunDialogListener[]
+    removeAllListeners(name: string): void
+    on(name: string, fn: (...a: unknown[]) => void): void
+  }
+  let electrons: RunDialogListener[]
+  try {
+    electrons = ee.listeners('-run-dialog')
+  } catch {
+    return
+  }
+  if (!electrons.length) return
+  ee.removeAllListeners('-run-dialog')
+  const fallback = (info: RunDialogInfo, callback: RunDialogCallback): void => {
+    for (const fn of electrons) fn.call(wc, info, callback)
+  }
+  ee.on('-run-dialog', (...a: unknown[]) => {
+    const info = (a[0] ?? {}) as RunDialogInfo
+    const callback = a[1] as RunDialogCallback
+    if (typeof callback !== 'function') return
+    const kind = info.dialogType
+    const s = wc.isDestroyed() ? null : classify(wc)
+    if (!s || s.role !== 'webPage' || (kind !== 'alert' && kind !== 'confirm' && kind !== 'prompt')) return fallback(info, callback)
+    const answer = (ok: boolean, text: string): void => {
+      try {
+        if (!wc.isDestroyed()) callback(ok, text)
+      } catch {
+        /* the frame is gone */
+      }
+    }
+    const from = dialogAttribution(wc, info.frame)
+    if (!from) return answer(false, '')
+    // Chrome gives a frame of another site no prompt(): it gets null, without a sheet
+    if (from.embedded && kind === 'prompt') return answer(false, '')
+    const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+    const epoch = nativeCancelled.get(wc) ?? 0
+    void askJs(wc, kind, text(info.messageText, 10000), text(info.defaultPromptText, 10000), { ...from, native: true }).then((r) => {
+      if ((nativeCancelled.get(wc) ?? 0) !== epoch) return
+      answer(r.ok, r.ok && kind === 'prompt' ? (r.text ?? '') : '')
+    })
+  })
+  // Electron cancels the dialogs of a page it is navigating away from or closing: the sheet goes, and no answer is sent
+  ee.on('-cancel-dialogs', () => {
+    nativeCancelled.set(wc, (nativeCancelled.get(wc) ?? 0) + 1)
+    if (jsWaiting.has(wc)) dropFor((p) => p.wc === wc && p.js?.native === true)
+  })
+}
 
 export function installPageDialogs(core: Core): void {
   if (coreRef) return
@@ -597,13 +737,14 @@ export function installPageDialogs(core: Core): void {
     return respondAuth(w, str(p.promptId), creds)
   })
   core.commands.register('page.hungRespond', ({ w }, p) => respondHung(w, str(p.promptId), p.close === true))
-  core.commands.register('page.dialogRespond', ({ w }, p) => respondJs(w, str(p.promptId), p.ok === true, str(p.text)?.slice(0, 100000)))
+  core.commands.register('page.dialogRespond', ({ w }, p) => respondJs(w, str(p.promptId), p.ok === true, str(p.text)?.slice(0, 100000), p.suppress === true))
   onSyncLater('swyr:jsDialog', ['webPage'], (sender, kind, message, defaultText) => {
     if (kind !== 'alert' && kind !== 'confirm' && kind !== 'prompt') return null
     const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
-    return askJs(sender.wc, kind, text(message, 10000), text(defaultText, 10000), sender.url)
+    return askJs(sender.wc, kind, text(message, 10000), text(defaultText, 10000), { host: hostOf(sender.url) || hostOf(committedUrl(sender.wc)), embedded: false })
   })
   app.on('web-contents-created', (_e, wc) => {
+    takeFrameDialogs(wc)
     wc.on('will-prevent-unload', (e) => onWillPreventUnload(e, wc))
     wc.on('will-navigate', (e) => {
       if (!e.isMainFrame) return
@@ -627,6 +768,9 @@ export function installPageDialogs(core: Core): void {
     })
     wc.on('did-navigate', () => {
       committedAt.set(wc, Date.now())
+      // a new page in the tab: it may show dialogs again, and the first one has no "show more" choice
+      jsAsked.delete(wc)
+      jsSuppressed.delete(wc)
       pending.delete(wc)
     })
     wc.on('did-redirect-navigation', (details) => {

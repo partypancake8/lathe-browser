@@ -82,7 +82,11 @@ export interface SwyrTestHook {
   extensionNotifications?(): Array<{ extensionId: string; id: string; title: string; message: string }>
   // web store installs
   /** answers for the next "Add ... to swyr?" questions, in order; none left: Cancel */
-  storeInstallAnswers?(answers: Array<'add' | 'cancel'>): void
+  storeInstallAnswers?(answers: Array<'add' | 'cancel' | 'add-held'>): void
+  /** give the held Add answers ('add-held'); returns how many were waiting */
+  storeInstallRelease?(): number
+  /** how many Add answers are held now */
+  storeInstallHeld?(): number
   /** every Add press so far: asked or refused, and whether it was added */
   storeInstallLog?(): StoreInstallQuestion[]
   /** the store channels limited to the store's exact origin, and whether store installs are available */
@@ -265,8 +269,10 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   }
   hook.clientCertLog = () => clientCertTest.log.map((x) => ({ ...x, labels: [...x.labels] }))
   hook.storeInstallAnswers = (answers) => {
-    storeInstallTest.answers.splice(0, storeInstallTest.answers.length, ...answers.filter((a) => a === 'add' || a === 'cancel'))
+    storeInstallTest.answers.splice(0, storeInstallTest.answers.length, ...answers.filter((a) => a === 'add' || a === 'cancel' || a === 'add-held'))
   }
+  hook.storeInstallRelease = () => storeInstallTest.release()
+  hook.storeInstallHeld = () => storeInstallTest.held.length
   hook.storeGuard = () => storeGuardState()
   hook.storeInstallLog = () => storeInstallTest.log.map((x) => ({ ...x, sites: [...x.sites] }))
   hook.swipeFeed = (urlPrefix, messages) => {

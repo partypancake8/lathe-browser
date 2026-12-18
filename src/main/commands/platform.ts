@@ -37,7 +37,7 @@ import { externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
-import { setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
+import { httpsFirstLoadUrl, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
 import { handOffAppLink } from './appLinks'
@@ -249,7 +249,7 @@ export function initPlatform(core: Core): void {
       if (!view) throw new Error('tab not created')
       if (external && url) {
         if (item) core.store.update(() => (item.url = url))
-        startNavigation(view.webContents, () => void view.webContents.loadURL(url).catch(() => undefined))
+        startNavigation(view.webContents, () => void view.webContents.loadURL(httpsFirstLoadUrl(view.webContents, url)).catch(() => undefined))
       }
       return [view.webContents, w.win]
     },
@@ -302,7 +302,7 @@ export function initPlatform(core: Core): void {
   core.store.onChange(() => notifyPlatform())
   startNetwork(core, notifyPlatform) // Secure DNS and the captive portal check
   startHttpsFirst(core) // http:// tried over HTTPS first, with a fallback
-  setRequestPathCheck((ses) => adblock.requestStatus(ses) === 'ok')
+  setRequestPathCheck((ses) => adblock.requestPathState(ses), (ses) => adblock.whenReady(ses))
   onNetworkBack(() => P?.downloads.resumeInterrupted()) // after sleep or a lost network, cut downloads go on
 }
 

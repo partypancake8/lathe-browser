@@ -154,10 +154,16 @@ export function onSyncLater(channel: string, roles: readonly SenderRole[], fn: (
       event.returnValue = null
       return
     }
-    p.then(
-      (v) => (event.returnValue = v ?? null),
-      () => (event.returnValue = null)
-    )
+    // the answer can come after the sender is gone (its tab closed while the person thought): setting returnValue
+    // then throws, and nothing may be left as an unhandled rejection
+    const reply = (v: unknown): void => {
+      try {
+        if (!event.sender.isDestroyed()) event.returnValue = v ?? null
+      } catch {
+        /* the sender went away */
+      }
+    }
+    p.then(reply, () => reply(null))
   })
 }
 

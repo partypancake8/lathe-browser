@@ -114,8 +114,19 @@ try {
   const before = await appLinks()
   check('3 nothing is handed off before the answer', () => assert.deepEqual(before, []))
 
+  // ----- the page's own dialog while the app prompt is up: it waits behind the prompt and does not replace it
+  await pageJs(page, `setTimeout(() => { window.answered = confirm('Still there?') }, 0); 1`)
+  await sleep(800)
+  const during = (await t.state()).windows[0].overlay
+  check('2 a page dialog does not replace the app prompt', () => assert.equal(during?.promptId, p1?.promptId, JSON.stringify(during)))
+
   // ----- 3 Allow: one hand-off, remembered for the site and this scheme
   if (p1) await t.dispatch('permission.respond', { allow: true, promptId: p1.promptId })
+  // the page dialog that waited comes up once the prompt is answered; answer it so the page goes on
+  const jsSheet = (st) => (st?.windows?.[0]?.overlay?.kind === 'dialog' && st.windows[0].overlay.dialog === 'jsDialog' ? st.windows[0].overlay : null)
+  const waited = jsSheet(await t.waitFor((st) => jsSheet(st), 'the page dialog after the prompt', 5000).catch(() => null))
+  check('2 the page dialog that waited behind the app prompt shows after it', () => assert.ok(waited?.promptId, 'no page dialog'))
+  if (waited) await t.dispatch('page.dialogRespond', { promptId: waited.promptId, ok: true })
   await sleep(500)
   s = await t.state()
   check('2 the same request again while the prompt was up did not stack a second prompt', () => assert.equal(prompt(s), null, JSON.stringify(prompt(s))))

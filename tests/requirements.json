@@ -703,7 +703,7 @@
   "requirement": "Password manager / autofill",
   "priority": "P1",
   "status": "out of scope",
-  "evidence": "Electron exposes no Chromium password manager or autofill; the recommended path is a password manager extension (Bitwarden, 1Password) from the Chrome Web Store"
+  "evidence": "Electron exposes no Chromium password manager or autofill; the recommended path is a password manager extension from the Chrome Web Store"
  },
  {
   "id": "80",
@@ -773,7 +773,7 @@
   "requirement": "A site's passkey sign-in and passkey creation (WebAuthn with a platform authenticator) work with Touch ID or iCloud Keychain passkeys.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "passkeys work through a password manager extension: tests/passkeys-e2e.mjs loads a test provider with the same takeover 1Password uses (an isolated content script plus a document_start main-world script, runtime messaging, a web-accessible confirmation frame) and a local site creates and signs in with a user-verified passkey, its signature checked; not proven: the real 1Password vault and its passkey sheet (needs the owner's vault), and the platform authenticators of macOS, which stay unavailable: isUserVerifyingPlatformAuthenticatorAvailable() is false (also with app.configureWebAuthn touchID set, since the app has no keychain-access-groups entitlement)",
+  "evidence": "passkeys work through a password manager extension: tests/passkeys-e2e.mjs loads a test provider with the same takeover a password manager extension uses (an isolated content script plus a document_start main-world script, runtime messaging, a web-accessible confirmation frame) and a local site creates and signs in with a user-verified passkey, its signature checked; not proven: a real password manager vault and its passkey sheet (needs the owner's vault), and the platform authenticators of macOS, which stay unavailable: isUserVerifyingPlatformAuthenticatorAvailable() is false (also with app.configureWebAuthn touchID set, since the app has no keychain-access-groups entitlement)",
   "route": "Touch ID (app.configureWebAuthn touchID) needs keychain-access-groups, a restricted entitlement macOS only accepts with an embedded macOS provisioning profile for com.swyr.browser (none exists; an ad-hoc binary claiming it is killed at launch), and gives device-bound keys, not iCloud Keychain; iCloud Keychain passkeys on any site need Apple's com.apple.developer.web-browser.public-key-credential managed entitlement (Account Holder request, Apple review), which Electron 45 does not use: its platformPasskeys mode needs an associated domain per site",
   "check": "tests/passkeys-e2e.mjs: PASSKEYS extension route ok"
  },
@@ -853,7 +853,7 @@
  {
   "id": "SIGN-10",
   "area": "Sign-in and identity",
-  "requirement": "A password manager extension (1Password, Bitwarden) installs, reaches its desktop app and fills logins on pages.",
+  "requirement": "A password manager extension installs, reaches its desktop app and fills logins on pages.",
   "priority": "P0",
   "status": "done",
   "evidence": "tests/p0-standins.mjs loads a password manager stand-in built the way password managers with a desktop app work: a content script, an inline menu frame from the extension inside the site, and a service worker holding one long-lived native messaging port (connectNative) to a local desktop app host, which Chrome-style lookup finds and starts with the extension origin; the menu lists the login the app holds for the site, one real click in it fills name and password with the input and change events sites listen for, and the site accepts the login. The passkey takeover is tests/passkeys-e2e.mjs, native messaging in the signed app tests/packaged-platform.mjs. Not driven: a real vault, its desktop app and its store install (the store path is EXT-01)",
@@ -866,7 +866,7 @@
   "priority": "P1",
   "status": "missing",
   "evidence": "Electron has no autofill (electron issue 54142 open); swyr has no form filler",
-  "route": "fill identities and cards through 1Password or Bitwarden; no built-in route in Electron"
+  "route": "fill identities and cards through a password manager extension; no built-in route in Electron"
  },
  {
   "id": "SIGN-12",
@@ -1864,7 +1864,7 @@
  {
   "id": "EXT-09",
   "area": "Extensions",
-  "requirement": "Extensions reach desktop apps through native messaging (1Password, Bitwarden, KeePassXC).",
+  "requirement": "Extensions reach desktop apps through native messaging (password managers and similar apps).",
   "priority": "P0",
   "status": "done",
   "evidence": "proven in the signed app",

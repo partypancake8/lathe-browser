@@ -114,6 +114,8 @@ export class Adblock {
   readonly stats: AdblockStats = { blocked: 0, perTab: {} }
   lists: 'bundled' | 'full' = 'bundled'
   private readonly sessions = new Set<Session>()
+  /** profile sessions whose built-in request listeners are in place */
+  private readonly requestsReady = new WeakSet<Session>()
   private ipcReady = false
   private framesWatched = false
   private preloadPath: string | null = null
@@ -212,6 +214,7 @@ export class Adblock {
       // rules and webRequest listeners (see requestExtension.ts); the built-in extension asks this class instead
       releaseClientHintHook(ses)
       this.requests.attach(ses)
+      this.trackReady(ses)
     } else {
       ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
         callback(this.beforeRequest(details, details.webContents, ses))
@@ -239,6 +242,24 @@ export class Adblock {
     return ses.isPersistent() ? this.requests.whenReady(ses) : Promise.resolve('ready')
   }
 
+  /**
+   * whether a session's top-level requests pass this class now (HTTPS-first upgrades them there): 'ready'; 'starting'
+   * (a profile session whose request listeners are not in place yet, at launch or after Retry); 'failed'
+   */
+  requestPathState(ses: Session): 'ready' | 'starting' | 'failed' {
+    if (!ses.isPersistent() || !this.sessions.has(ses)) return 'ready'
+    const st = this.requests.status(ses)
+    if (st === 'failed') return 'failed'
+    return st === 'ok' && this.requestsReady.has(ses) ? 'ready' : 'starting'
+  }
+
+  /** note when a profile session's request listeners are in place */
+  private trackReady(ses: Session): void {
+    void this.requests.whenReady(ses).then((st) => {
+      if (st === 'ready') this.requestsReady.add(ses)
+    })
+  }
+
   /** whether a session's network blocking failed to start ('failed'), is starting again ('retrying') or is fine */
   requestStatus(ses: Session): 'ok' | 'failed' | 'retrying' {
     return ses.isPersistent() && this.sessions.has(ses) ? this.requests.status(ses) : 'ok'
@@ -246,7 +267,9 @@ export class Adblock {
 
   /** start a session's network blocking again after it failed to start */
   retryRequests(ses: Session): boolean {
-    return ses.isPersistent() && this.sessions.has(ses) ? this.requests.retry(ses) : false
+    if (!ses.isPersistent() || !this.sessions.has(ses) || !this.requests.retry(ses)) return false
+    this.trackReady(ses)
+    return true
   }
 
   /**

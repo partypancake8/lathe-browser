@@ -15,8 +15,15 @@ export function errorPageUrl(code: number, name: string, url: string): string {
   return `${ERROR_PAGE}?${q.toString()}`
 }
 
+/** whether a URL is swyr's error page: the swyr: scheme and exactly the host "error" (swyr://errorx is not it) */
 export function isErrorPageUrl(url: string | undefined): boolean {
-  return Boolean(url && url.startsWith(ERROR_PAGE))
+  if (!url) return false
+  try {
+    const u = new URL(url)
+    return u.protocol === 'swyr:' && u.host === 'error'
+  } catch {
+    return false
+  }
 }
 
 /** the URL that failed, when `url` is an error page */

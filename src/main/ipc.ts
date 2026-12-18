@@ -13,6 +13,7 @@ import { historyHas } from './commands/pages'
 import { startNavigation } from './dialogs/PageDialogs'
 import { inputAt } from './security/UserGesture'
 import { handleSwipe, setSwipeCore } from './gestures/SwipeNav'
+import { httpsFirstContinue } from './network/HttpsFirst'
 
 /** how soon after the mouse-down a back or forward button's mouse-up must arrive */
 const MOUSE_NAV_MS = 2000
@@ -71,6 +72,8 @@ export function registerIpc(core: Core): void {
     if (!isCommandName(command) || MAIN_ONLY_COMMANDS.has(command)) throw new Error('bad command')
     if (sender.role === 'internalPage' && !PAGE_COMMANDS.has(command)) throw new Error(`not allowed: ${command}`)
     const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
+    // Continue on the "no secure connection" notice: only the page showing that notice, for that very address
+    if (command === 'httpsFirst.continue') return sender.role === 'internalPage' && httpsFirstContinue(sender.wc, typeof p.url === 'string' ? p.url : '')
     return clone(await core.commands.run(command, p, sender.w))
   })
   // page preload: mouse back/forward buttons, from tab pages only; the sender navigates its own

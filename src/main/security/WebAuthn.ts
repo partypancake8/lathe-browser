@@ -7,7 +7,7 @@
 // swyr answers it here: one account is used at once (the person already touched the key, as in Chrome), several are
 // offered on a native sheet on the page's window, and anything uncertain cancels.
 //
-// Passkeys from a password manager extension (1Password, Bitwarden) need nothing here: the extension's own content
+// Passkeys from a password manager extension need nothing here: the extension's own content
 // scripts replace navigator.credentials in the page (a main-world script plus an isolated one that talks to the
 // extension), which swyr's extension support runs as Chrome does. Extensions are not loaded in private windows, so
 // there a page only reaches Chromium's own authenticators.

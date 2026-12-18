@@ -276,6 +276,10 @@ export interface DialogOverlay {
   jsKind?: 'alert' | 'confirm' | 'prompt'
   message?: string
   defaultText?: string
+  /** jsDialog: asked by a frame of another site inside the page ("An embedded page at <host> says") */
+  embedded?: boolean
+  /** jsDialog: the page asked before: offer "Don't let this page show more dialogs" (page.dialogRespond suppress) */
+  offerSuppress?: boolean
   seq: number
 }
 

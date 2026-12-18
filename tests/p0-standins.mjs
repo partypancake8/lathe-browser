@@ -533,6 +533,20 @@ try {
     assert.equal(log.at(-1).name, STORE_NAME, 'the question names the extension')
     assert.deepEqual(log.at(-1).sites, ['https://*.example.com/*'], 'the question names the sites it can read')
 
+    // Add given only after the tab left the store page: the install does not go on (the asker is checked again)
+    await answers(['add-held'])
+    await clickAt(store, 120, 110)
+    await until(() => ev(() => globalThis.__swyr.storeInstallHeld?.() ?? -1), (n) => n === 1, 'the question is open', 15000)
+    await t.dispatch('tab.navigate', { url: A('/start') })
+    await until(() => ev(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), A('/start')), (v) => v === true, 'the tab left the store')
+    assert.equal(await ev(() => globalThis.__swyr.storeInstallRelease()), 1)
+    log = await until(askLog, (l) => l.length > 0 && l.at(-1).why !== undefined, 'the late Add recorded')
+    assert.equal(log.at(-1).added, false, 'a late Add from a page that left the store installs nothing')
+    assert.match(log.at(-1).why, /store page changed/)
+    await sleep(1000)
+    assert.equal(await installed(), false, 'nothing installed after the page left the store')
+    await open(`${store}/detail/${STORE_ID}`, `Store: ${STORE_NAME}`)
+
     // Add installs it from the store's download address and lists it as a store extension
     await answers(['add'])
     assert.equal(await press(store), 'success')
@@ -575,7 +589,14 @@ try {
       const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url)
       const sub = wc.mainFrame.frames.find((x) => x.origin === 'https://chromewebstore.google.com')
       const top = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('https://chromewebstore.google.com/'))
-      const call = (channel, frame, sender, ...args) => ipcMain._invokeHandlers.get(channel)({ senderFrame: frame, sender, frameId: frame.routingId, processId: frame.processId }, ...args)
+      // ipcMain._invokeHandlers is a private Electron field: if a new Electron drops or renames it, say so plainly
+      const handlers = ipcMain._invokeHandlers
+      if (!(handlers instanceof Map)) throw new Error(`ipcMain._invokeHandlers (private Electron field) is missing or not a Map (${Object.prototype.toString.call(handlers)}): this check reads registered handlers through it and needs updating for this Electron`)
+      const call = (channel, frame, sender, ...args) => {
+        const fn = handlers.get(channel)
+        if (typeof fn !== 'function') throw new Error(`ipcMain._invokeHandlers has no handler for ${channel}`)
+        return fn({ senderFrame: frame, sender, frameId: frame.routingId, processId: frame.processId }, ...args)
+      }
       return {
         subList: (await call('chrome.management.getAll', sub, wc)) ?? null,
         subRemove: (await call('chrome.management.uninstall', sub, wc, id, {})) ?? null,
@@ -744,13 +765,17 @@ if (!only.length || only.includes('EXT-01')) {
         const seen = (globalThis.__storeChannelsSeen = new Set())
         const look = () => {
           const map = ipcMain._invokeHandlers
-          if (!(map instanceof Map)) return seen.add('no handler table')
+          if (!(map instanceof Map)) return void (globalThis.__storeChannelTableMissing = Object.prototype.toString.call(map))
           for (const n of names) if (map.has(n)) seen.add(n)
         }
         look()
         globalThis.__storeChannelWatch = setInterval(look, 10)
       }, STORE_CHANNELS)
-      const seenChannels = () => ev(() => [...globalThis.__storeChannelsSeen])
+      const seenChannels = async () => {
+        const missing = await ev(() => globalThis.__storeChannelTableMissing ?? null)
+        if (missing) throw new Error(`ipcMain._invokeHandlers (private Electron field) is missing or not a Map (${missing}): this check watches store channel registrations through it and needs updating for this Electron`)
+        return ev(() => [...globalThis.__storeChannelsSeen])
+      }
       await t.waitFor((s) => s.windows?.length === 1, 'started')
       await t.waitIdle()
       await open(A('/start'), '/start')
@@ -790,6 +815,31 @@ if (!only.length || only.includes('EXT-01')) {
       assert.equal((await ev(() => globalThis.__swyr.storeInstallLog())).length, 0, 'no question was asked')
       assert.deepEqual(await seenChannels(), [], 'a store channel had a handler at some point')
       await ev(() => clearInterval(globalThis.__storeChannelWatch))
+    })
+  } finally {
+    await t.close()
+  }
+}
+// ===================================================================== EXT-01, availability per setup
+// the first profile's store setup throws before the store library registers anything (test-only switch): store
+// installs are unavailable then, and a second profile whose setup succeeds with every store channel limited makes
+// them available again; no channel answered unguarded at any moment
+if (!only.length || only.includes('EXT-01')) {
+  process.env.SWYR_TEST_STORE_SETUP_FAIL = 'once'
+  t = await launch({ userData: path.join(work, 'profile-setup-fail'), log: process.env.SWYR_TEST_LOG === '1' })
+  delete process.env.SWYR_TEST_STORE_SETUP_FAIL
+  try {
+    await part('EXT-01 a store setup that failed once does not keep store installs unavailable after a later profile sets up with every channel limited', async () => {
+      await t.waitFor((s) => s.windows?.length === 1, 'started')
+      await t.waitIdle()
+      await open(A('/start'), '/start')
+      const first = await until(() => ev(() => globalThis.__swyr.storeGuard()), (g) => g && g.available === false, 'the first setup failed')
+      assert.deepEqual(first.wrapped, [], 'nothing registered by the failed setup')
+      const second = await t.dispatch('profile.new', { name: 'Second' })
+      await t.dispatch('profile.switch', { id: second })
+      await open(A('/second'), '/second')
+      const g = await until(() => ev(() => globalThis.__swyr.storeGuard()), (g) => g && g.available === true, 'store installs available after the second profile set up', 20000)
+      assert.deepEqual(g.wrapped, [...STORE_CHANNELS].sort(), 'every store channel limited to the store page')
     })
   } finally {
     await t.close()

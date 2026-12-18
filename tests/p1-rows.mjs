@@ -42,6 +42,8 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
   const p = u.pathname
   if (p === '/dialogs') return html(res, `<!doctype html><title>Dialogs</title>${BUTTONS}`)
+  if (p === '/frames')
+    return html(res, `<!doctype html><title>Frames</title><iframe id="same" src="/p/child"></iframe><iframe id="other" src="http://localhost:${port}/p/xchild"></iframe>`)
   if (p === '/edit')
     return html(res, `<!doctype html><title>Edit</title><style>body{margin:0}</style>
 <textarea id="t" spellcheck="true" style="position:absolute;left:0;top:0;width:600px;height:120px;font:32px monospace;padding:0;border:0"></textarea>
@@ -229,6 +231,138 @@ try {
     await t.dispatch('tab.reload')
     await t.waitFor((s) => !jsDialog(s) && !win(s).tabs[win(s).activeItemId]?.loading, 'reloaded without the question', 10000)
     assert.equal(await until(() => tabEval('window.__r === undefined').catch(() => null), (v) => v === true, 'a fresh document'), true)
+  })
+
+  // ===================================================================== PAGE-15 (review notes)
+  await part('PAGE-15 a page dialog from a timer waits behind the command bar and is asked when the bar closes', async () => {
+    await open(A('/dialogs'))
+    await t.dispatch('commandbar.open', { mode: 'new' })
+    await t.waitFor((s) => win(s).overlay?.kind === 'commandbar', 'bar open')
+    await tabEval(`setTimeout(() => { window.__r = confirm('From a timer') }, 50); 1`)
+    await sleep(1200)
+    s = await t.state()
+    assert.equal(win(s).overlay?.kind, 'commandbar', 'the page dialog replaced the command bar: ' + JSON.stringify(win(s).overlay))
+    assert.equal(await overlayJs(`Boolean(document.querySelector('[cmdk-input]'))`), true, 'the bar is still on screen')
+    await t.dispatch('commandbar.close')
+    s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'confirm', 'the confirm after the bar closed', 8000)
+    assert.equal(jsDialog(s).message, 'From a timer')
+    await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
+    await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK').click()`)
+    await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
+    assert.equal(await tabEval('window.__r'), true)
+  })
+
+  await part('PAGE-15 from the second dialog of a page on, "Don\'t let this page show more dialogs" stops them until the tab navigates', async () => {
+    await open(A('/dialogs'))
+    const ok = async () => {
+      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
+      await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK').click()`)
+      await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
+    }
+    await tabEval(`setTimeout(() => { window.__r = confirm('One') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'One', 'the first dialog', 8000)
+    assert.ok(!jsDialog(s).offerSuppress, 'the first dialog has no such choice')
+    assert.equal(await overlayJs(`Boolean(document.querySelector('[data-js-suppress]'))`), false)
+    await ok()
+    await tabEval(`setTimeout(() => { window.__r = confirm('Two') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'Two', 'the second dialog', 8000)
+    assert.equal(jsDialog(s).offerSuppress, true, 'the second dialog offers it')
+    assert.match(await until(() => overlayJs(`document.querySelector('[role="dialog"]')?.innerText ?? ''`), (v) => /show more dialogs/.test(v), 'the choice on the sheet'), /Don't let this page show more dialogs/)
+    await overlayJs(`document.querySelector('[data-js-suppress]').click(); 1`)
+    await ok()
+    assert.equal(await tabEval('window.__r'), true, 'the answer still counts')
+    // stopped: the next one answers at once, without a sheet
+    await tabEval(`setTimeout(() => { window.__r3 = confirm('Three'); window.__p4 = prompt('Four', 'x') }, 0); 1`)
+    await sleep(800)
+    assert.equal(jsDialog(await t.state()), null, 'no sheet once stopped')
+    assert.deepEqual(await tabEval('[window.__r3, window.__p4]'), [false, null], 'answered at once: Cancel')
+    // a navigation lets the page ask again, and its first dialog has no choice
+    await t.dispatch('tab.reload')
+    await until(() => tabEval('window.__r === undefined').catch(() => null), (v) => v === true, 'reloaded')
+    await tabEval(`setTimeout(() => { window.__r = confirm('Again') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'Again', 'asked again after a navigation', 8000)
+    assert.ok(!jsDialog(s).offerSuppress)
+    await ok()
+  })
+
+  await part('PAGE-15 alert, confirm and prompt in frames: same-origin frames ask as the page, other sites as "an embedded page at", and their prompt() gets null', async () => {
+    await open(A('/frames'))
+    // the test driver (Playwright) answers every native page dialog it sees at once unless a listener takes it: frames
+    // have no page preload, so their dialogs pass that way; a listener that does nothing leaves the answer to swyr
+    const pwPage = await until(async () => t.app.windows().find((p) => p.url() === A('/frames')) ?? null, (p) => p !== null, 'the page in the test driver')
+    pwPage.on('dialog', () => undefined)
+    const frameJs = (origin, js) =>
+      ev(({ webContents }, [u, o, code]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+        const f = wc?.mainFrame.frames.find((x) => x.origin === o)
+        return f ? f.executeJavaScript(code, true) : 'no frame'
+      }, [A('/frames'), origin, js])
+    const same = `http://127.0.0.1:${port}`
+    const other = `http://localhost:${port}`
+    await until(() => frameJs(other, 'document.readyState'), (v) => v === 'complete', 'the frames loaded')
+    const answer = async (label) => {
+      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}))`), (v) => v === true, label + ' button')
+      await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`)
+      await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
+    }
+    // a same-origin frame: the page's own host
+    await frameJs(same, `setTimeout(() => { window.__r = confirm('From the same site') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'From the same site', 'the same-origin frame asks', 8000)
+    assert.equal(jsDialog(s).host, `127.0.0.1:${port}`)
+    assert.ok(!jsDialog(s).embedded)
+    await answer('OK')
+    assert.equal(await frameJs(same, 'window.__r'), true, 'the frame got OK')
+    await frameJs(same, `setTimeout(() => { window.__p = prompt('Name?', 'Ada') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'prompt', 'the same-origin frame prompt', 8000)
+    assert.ok(await typeIn('swyr://overlay', [{ text: 'Grace' }, ...key('Enter')]))
+    await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
+    assert.equal(await frameJs(same, 'window.__p'), 'Grace', 'prompt() in a same-origin frame returns the text')
+    // a frame of another site: named by its own host, found by main from the frame
+    await frameJs(other, `setTimeout(() => { window.__r = confirm('From an embed') }, 0); 1`)
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'From an embed', 'the cross-origin frame asks', 8000)
+    assert.equal(jsDialog(s).embedded, true)
+    assert.equal(jsDialog(s).host, `localhost:${port}`)
+    assert.match(await overlayJs(`document.querySelector('[role="dialog"]').innerText`), new RegExp(`An embedded page at localhost:${port} says`))
+    await answer('Cancel')
+    assert.equal(await frameJs(other, 'window.__r'), false, 'the frame got Cancel')
+    // its prompt(): null at once, no sheet
+    assert.equal(await frameJs(other, `prompt('Secret?', 'x')`), null)
+    await sleep(300)
+    assert.equal(jsDialog(await t.state()), null, 'no sheet for a cross-origin prompt')
+  })
+
+  await part('PAGE-15 an answer that arrives after the page is gone leaves no unhandled rejection', async () => {
+    await open(A('/dialogs'))
+    await ev(({ ipcMain, webContents }, u) => {
+      globalThis.__rejections = []
+      globalThis.__onRejection = (r) => globalThis.__rejections.push(String(r?.message ?? r))
+      process.on('unhandledRejection', globalThis.__onRejection)
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+      // the sync reply of a sender that is gone: Electron throws when returnValue is set
+      const event = { sender: wc, senderFrame: wc.mainFrame, frameId: wc.mainFrame.routingId, processId: wc.mainFrame.processId }
+      Object.defineProperty(event, 'returnValue', { set() { throw new Error('reply to a destroyed sender') } })
+      ipcMain.emit('swyr:jsDialog', event, 'confirm', 'Gone?', '')
+    }, A('/dialogs'))
+    s = await t.waitFor((s) => jsDialog(s)?.message === 'Gone?', 'the question', 8000)
+    await t.dispatch('page.dialogRespond', { promptId: jsDialog(s).promptId, ok: true })
+    await sleep(500)
+    const rejections = await ev(() => {
+      process.off('unhandledRejection', globalThis.__onRejection)
+      return globalThis.__rejections
+    })
+    assert.deepEqual(rejections, [], 'no unhandled rejection')
+  })
+
+  await part('PAGE-02 Save Link As is offered for http and https links only', async () => {
+    await open(A('/links'))
+    let labels = await menuFor(A('/links'), { linkURL: 'https://example.com/file.zip' })
+    assert.ok(labels.includes('Save Link As…'), labels.join('|'))
+    labels = await menuFor(A('/links'), { linkURL: 'about:blank' })
+    assert.ok(!labels.includes('Save Link As…') && labels.includes('Copy Link'), 'about:blank: ' + labels.join('|'))
+    await open('swyr://settings')
+    const settingsUrl = await ev(({ webContents }) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://settings')).getURL())
+    labels = await menuFor(settingsUrl, { linkURL: 'swyr://history' })
+    assert.ok(!labels.includes('Save Link As…') && labels.includes('Copy Link'), 'a swyr:// link: ' + labels.join('|'))
   })
 
   // ===================================================================== PAGE-08

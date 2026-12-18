@@ -139,6 +139,30 @@ try {
   assert.ok(waited >= 2500 && waited < 9000, 'fell back after about 3 s: ' + waited)
   console.log('ok timeout fallback after', waited, 'ms')
 
+  step('Continue counts only from the notice page itself, and only swyr://error is the notice')
+  const slowHttp = `http://slow.example.com:${HP}/`
+  const invokeFrom = (prefix, url) =>
+    t.app.evaluate(({ webContents }, [p, u]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      return wc ? wc.executeJavaScript(`window.swyr.invoke('httpsFirst.continue', { url: ${JSON.stringify(u)} }).then((r) => r, (e) => 'refused: ' + e.message)`, true) : 'no page'
+    }, [prefix, url])
+  // another internal page shown beside the notice (a split pane in the same window) may not continue for it
+  assert.notEqual(await t.dispatch('split.add', { url: 'swyr://newtab' }), false)
+  await waitPage((p) => p.url.startsWith('swyr://newtab'), 'the new tab page beside the notice')
+  assert.ok((await urls()).some(interstitialFor(slowHttp)), 'the notice is still shown')
+  assert.equal(await invokeFrom('swyr://newtab', slowHttp), false, 'another internal page continued for the notice')
+  // a page at swyr://errorx is not the error page, whatever its query says
+  const lookalike = `http://lookalike.example.com:${HP}/`
+  await t.dispatch('tab.new', { url: `swyr://errorx?code=0&name=x&https=1&url=${encodeURIComponent(lookalike)}` })
+  await waitPage((p) => p.url.startsWith('swyr://errorx'), 'the lookalike page')
+  assert.equal(await invokeFrom('swyr://errorx', lookalike), false, 'swyr://errorx continued as if it were the notice')
+  await t.dispatch('tab.new', { url: lookalike })
+  await waitPage(interstitialFor(lookalike), 'the lookalike host still gets the notice (not remembered)')
+  // the notice itself still continues
+  const slowGate = (await urls()).find(interstitialFor(slowHttp))
+  assert.equal(await t.app.evaluate(({ webContents }, [id, u]) => webContents.fromId(id).executeJavaScript(`window.swyr.invoke('httpsFirst.continue', { url: ${JSON.stringify(u)} })`, true), [slowGate.id, slowHttp]), true, 'the notice page continues')
+  console.log('ok Continue only from the notice page for its own address')
+
   step('an address typed with no scheme is tried over https and falls back to http')
   await t.dispatch('tab.new', { url: `typed.example.com:${HP}/x` })
   gate = await waitPage(interstitialFor(`http://typed.example.com:${HP}/x`), 'the notice for a typed address whose https fails')

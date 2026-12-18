@@ -10,7 +10,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
-import { noteTyped } from '../network/HttpsFirst'
+import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -21,7 +21,7 @@ const SECTIONS: Section[] = ['favorites', 'pinned', 'today']
  * could not return to it. Wait for the first commit (capped at 1.5 s) and then load.
  */
 function loadAfterFirstCommit(wc: Electron.WebContents, url: string): void {
-  const load = (): void => startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined))
+  const load = (): void => startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined))
   if (wc.getURL() !== '' || !wc.isLoading()) return load()
   let done = false
   const go = (): void => {

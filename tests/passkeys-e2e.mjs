@@ -4,8 +4,8 @@
 //   1. what the page sees with nothing set up (no platform authenticator; a request never completes on its own)
 //   2. a security key (a CDP virtual CTAP2 key: test only) through Chromium's own WebAuthn, including the passkey
 //      account choice swyr answers (src/main/security/WebAuthn.ts)
-//   3. a password manager extension's passkeys (tests/fixtures/ext-passkey: the main-world takeover pattern 1Password
-//      and Bitwarden use) on the same page
+//   3. a password manager extension's passkeys (tests/fixtures/ext-passkey: the main-world takeover pattern password
+//      manager extensions use) on the same page
 //   4. the boundaries: no takeover on swyr:// pages or in a private window (extensions are not loaded there)
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

@@ -15,7 +15,7 @@ import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
-import { httpsFirstFailed } from '../network/HttpsFirst'
+import { httpsFirstFailed, httpsFirstLoadUrl } from '../network/HttpsFirst'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -165,11 +165,11 @@ export class TabViews {
         // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
         // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
         const now = this.w.core.store.state.items.find((i) => i.id === item.id)
-        if (!wc.isDestroyed() && now?.url === url) startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined), false)
+        if (!wc.isDestroyed() && now?.url === url) startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
       })
       return
     }
-    startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined), false)
+    startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
   }
 
   /** a loaded tab's history, or the history kept for it while unloaded */
@@ -561,7 +561,7 @@ export class TabViews {
     this.revived.set(id, [...recent, now])
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
     const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || wc.getURL() || 'swyr://newtab'
-    startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined), false)
+    startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
   }
 
   /** attach the given ids at the given rects, detach every other tab view */

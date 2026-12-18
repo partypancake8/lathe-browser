@@ -4,7 +4,7 @@ import type { Item } from '@shared/types'
 import { resolveWithSettings } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { webContentMayOpen, webImageKind } from '../security/urlPolicy'
+import { schemeOf, webContentMayOpen, webImageKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { extensionsService } from '../extensions/Extensions'
 import { saveLinkAs } from '../downloads/Downloads'
@@ -113,12 +113,13 @@ export class ContextMenus {
         { label: 'Open Link in New Window', click: this.run(w, 'window.new', { url: link }) },
         { label: 'Open Link in Private Window', click: this.run(w, 'window.newIncognito', { url: link }) },
         { label: 'Open Link in Split View', click: this.run(w, 'split.add', { url: link }) },
-        sep,
-        // through the downloads path (its dangerous-file rules), asking where to save as Chrome does
-        { label: 'Save Link As…', click: () => !wc.isDestroyed() && saveLinkAs(wc, link) },
-        { label: 'Copy Link', click: () => clipboard.writeText(link) },
         sep
       )
+      // through the downloads path (its dangerous-file rules), asking where to save as Chrome does; only a web
+      // address can be saved (a mailto:, tel: or other app link is no file)
+      const scheme = schemeOf(link)
+      if (scheme === 'http' || scheme === 'https') t.push({ label: 'Save Link As…', click: () => !wc.isDestroyed() && saveLinkAs(wc, link) })
+      t.push({ label: 'Copy Link', click: () => clipboard.writeText(link) }, sep)
     }
     // an image: open it, save it through the downloads path (and its dangerous-file rules), copy it or its address.
     // Open in a new tab only for web images (a data: or blob: image is no page of its own; it is saved or copied)

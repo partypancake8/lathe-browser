@@ -162,6 +162,7 @@ function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
 // a page's own alert(), confirm() or prompt(): "<site> says", the message, and OK (Cancel for confirm and prompt)
 function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
   const [text, setText] = useState(dialog.defaultText ?? '')
+  const [suppress, setSuppress] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -170,10 +171,11 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
       field.current?.select()
     } else okRef.current?.focus()
   }, [dialog.jsKind])
-  const answer = (ok: boolean): void => void invoke('page.dialogRespond', { promptId: dialog.promptId, ok, text: ok ? text : undefined })
+  const answer = (ok: boolean): void => void invoke('page.dialogRespond', { promptId: dialog.promptId, ok, text: ok ? text : undefined, suppress: dialog.offerSuppress === true && suppress })
   const message = dialog.message ?? ''
+  const title = dialog.embedded ? (dialog.host ? `An embedded page at ${dialog.host} says` : 'An embedded page on this page says') : dialog.host ? `${dialog.host} says` : 'This page says'
   return (
-    <Card title={dialog.host ? `${dialog.host} says` : 'This page says'} onClose={() => answer(false)}>
+    <Card title={title} onClose={() => answer(false)}>
       {message && <p className="mb-4 max-h-[40vh] overflow-y-auto whitespace-pre-wrap break-words text-[13px] leading-5" data-js-message>{message}</p>}
       {dialog.jsKind === 'prompt' && (
         <label className="mb-4 flex h-10 items-center rounded-lg bg-[var(--select)] px-3">
@@ -185,6 +187,12 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
             aria-label="Answer"
             className="min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none"
           />
+        </label>
+      )}
+      {dialog.offerSuppress && (
+        <label className="mb-4 flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={suppress} onChange={(e) => setSuppress(e.target.checked)} aria-label="Don't let this page show more dialogs" data-js-suppress />
+          {"Don't let this page show more dialogs"}
         </label>
       )}
       <div className="flex justify-end gap-2">

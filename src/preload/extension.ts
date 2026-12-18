@@ -12,7 +12,7 @@ function patchNativeMessaging(): void {
   const rt = chromeObj?.runtime
   if (!rt || (rt as { __swyrNative?: boolean }).__swyrNative) return
   // Chromium's native `browser` namespace is a separate object that lacks the APIs the library preload added to
-  // `chrome` (windows, tabs events, contextMenus...); extensions that use `browser.*` (1Password) crash without them
+  // `chrome` (windows, tabs events, contextMenus...); extensions that use `browser.*` (some password manager extensions) crash without them
   const g = globalThis as unknown as { browser?: unknown }
   if (g.browser !== chromeObj) {
     try {

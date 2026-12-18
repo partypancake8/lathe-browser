@@ -27,10 +27,19 @@ export interface StoreInstallQuestion {
   why?: string
 }
 
-/** test runs (SWYR_TEST=1) never show the question: each press takes the next answer ('add' or 'cancel'; none left: Cancel) */
+/**
+ * test runs (SWYR_TEST=1) never show the question: each press takes the next answer ('add' or 'cancel'; none left:
+ * Cancel). 'add-held' is Add given only when the test calls release(), as a person who takes their time would.
+ */
 export const storeInstallTest = {
-  answers: [] as Array<'add' | 'cancel'>,
-  log: [] as StoreInstallQuestion[]
+  answers: [] as Array<'add' | 'cancel' | 'add-held'>,
+  log: [] as StoreInstallQuestion[],
+  held: [] as Array<() => void>,
+  release(): number {
+    const n = this.held.length
+    for (const fn of this.held.splice(0)) fn()
+    return n
+  }
 }
 
 const hiddenChar = (c: number): boolean => c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
@@ -78,7 +87,13 @@ const STORE_CHANNEL_SET = new Set(STORE_CHANNELS)
 
 type InvokeHandler = (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/**
+ * installed: ipcMain.handle is wrapped. wrapped: store channels registered limited to the store page. available: the
+ * last profile set up got every store channel limited (an earlier failed setup does not keep later ones out).
+ */
 const storeGuard = { installed: false, wrapped: new Set<string>(), available: true }
+/** test runs (SWYR_TEST_STORE_SETUP_FAIL=once): the first profile's store setup has failed */
+let storeSetupFailedOnce = false
 
 /** which store channels answer only the store's own page, and whether store installs are available at all */
 export function storeGuardState(): { wrapped: string[]; expected: number; available: boolean } {
@@ -108,6 +123,12 @@ function markStoreUnavailable(why: string): void {
   storeGuard.available = false
 }
 
+/** a profile's store setup finished without an error and every store channel is limited: installs work again */
+function markStoreAvailable(): void {
+  if (!storeGuard.available) console.warn('[swyr] web store installs are available again')
+  storeGuard.available = true
+}
+
 /**
  * The store library answers its channels (install, uninstall, the list of installed extensions...) for any frame whose
  * origin starts with the store's, a sub-frame or a host such as chromewebstore.google.com.<anything> included, so a
@@ -124,8 +145,21 @@ function captureStoreChannels(): boolean {
     const register = ipcMain.handle.bind(ipcMain)
     const wrapped = (channel: string, handler: InvokeHandler): void => {
       if (!STORE_CHANNEL_SET.has(channel)) return register(channel, handler)
-      register(channel, (event, ...args) => ('win' in storePage(event.senderFrame) ? handler(event, ...args) : undefined))
+      // marked before it is registered: whatever register does, a channel is never left registered and unmarked
+      // (unmarked channels are removed and keep the store unavailable, see checkStoreChannels). A register that
+      // throws leaves nothing behind: no handler, guarded or not, stays on the channel.
       storeGuard.wrapped.add(channel)
+      try {
+        register(channel, (event, ...args) => ('win' in storePage(event.senderFrame) ? handler(event, ...args) : undefined))
+      } catch (err) {
+        storeGuard.wrapped.delete(channel)
+        try {
+          ipcMain.removeHandler(channel)
+        } catch {
+          /* nothing registered */
+        }
+        throw err
+      }
     }
     // deliberate and permanent: ipcMain.handle stays wrapped for the life of the app (only the store channel names)
     ipcMain.handle = wrapped
@@ -141,11 +175,12 @@ function captureStoreChannels(): boolean {
  * Second line of defence, after each setup (also one that threw): any store channel not registered through the wrap
  * has its handler removed, so no page gets an answer on it, and store installs are reported unavailable.
  */
-function checkStoreChannels(): void {
+function checkStoreChannels(): boolean {
   const missing = STORE_CHANNELS.filter((c) => !storeGuard.wrapped.has(c))
-  if (!missing.length) return
+  if (!missing.length) return true
   for (const c of missing) ipcMain.removeHandler(c)
   markStoreUnavailable(`${missing.length} store channels could not be limited to the store's page`)
+  return false
 }
 
 /**
@@ -169,8 +204,11 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
     return { action: 'deny' }
   }
   let added: boolean
-  if (test) added = storeInstallTest.answers.shift() === 'add'
-  else {
+  if (test) {
+    const answer = storeInstallTest.answers.shift()
+    if (answer === 'add-held') await new Promise<void>((resolve) => storeInstallTest.held.push(resolve))
+    added = answer === 'add' || answer === 'add-held'
+  } else {
     const reads = sites.length === 0 ? 'It asks to read no sites.' : sites[0] === 'all sites' ? 'It can read and change data on all sites.' : `It can read and change data on: ${sites.join(', ')}.`
     const { response } = await dialog.showMessageBox(win as BrowserWindow, {
       type: 'question',
@@ -182,6 +220,16 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
       detail: `${reads} You can remove it any time in Extensions.`
     })
     added = response === 0
+  }
+  // the page may have changed while the question was open (navigated, closed, the store unavailable): Add counts
+  // only if the asker is still the store's own page in a tab, by the same test as before
+  if (added) {
+    const after = storePage(details.frame)
+    const changed = !storeGuard.available ? 'store unavailable' : 'why' in after ? after.why : ''
+    if (changed) {
+      record({ how: 'asked', added: false, why: `the store page changed during the question: ${changed}` })
+      return { action: 'deny' }
+    }
   }
   record({ how: 'asked', added })
   return { action: added ? 'allow' : 'deny' }
@@ -390,7 +438,13 @@ export class Extensions {
 
   private async init(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
+    let setUp = false
     try {
+      // test runs can make the first profile's setup fail before the store library registers anything
+      if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_STORE_SETUP_FAIL === 'once' && !storeSetupFailedOnce) {
+        storeSetupFailedOnce = true
+        throw new Error('test: store setup failed')
+      }
       fs.mkdirSync(dir, { recursive: true })
       // the store channels are wrapped as the library registers them (synchronously, before its first await); without
       // the wrap the library is never set up: installed store extensions still load, the store gets no install API
@@ -404,11 +458,13 @@ export class Extensions {
         allowUnpackedExtensions: false,
         autoUpdate: !this.host.test && !profile.incognito,
         beforeInstall: (details) => confirmStoreInstall(details, this.host.test)
-      })
+      }).then(() => (setUp = true))
     } catch (err) {
       console.warn('[swyr] web store setup failed', (err as Error).message)
     } finally {
-      checkStoreChannels()
+      // availability is decided per setup: one that finished with every channel limited makes installs available
+      // (again); any channel not limited is removed and keeps them unavailable, whatever came before
+      if (checkStoreChannels() && setUp && storeGuard.installed) markStoreAvailable()
     }
     if (profile.incognito) return
     // unpacked extensions from settings, and store installs the user turned off

@@ -7,7 +7,13 @@
 //
 // How: the upgrade is made on the request path every top-level request already passes (the ad blocker's built-in
 // request extension in profile sessions, the session hooks in private ones; see adblock/requestExtension.ts), so no
-// plain-http request for an upgraded address leaves the machine. The tab's own navigation events decide success
+// plain-http request for an upgraded address leaves the machine. While a session's request path is not in place
+// (still starting at launch, or its built-in blocker failed), the upgrade is made before the navigation instead:
+// a page's own navigation to http is stopped in will-navigate and the https address loaded in its place, and the
+// addresses swyr loads itself (typed, opened, restored) are loaded as https (httpsFirstLoadUrl), so no http request
+// leaves for those either (will-navigate runs before the navigation's request is made). Only a navigation neither
+// path sees (Back, Forward or Reload to an http entry) is replaced once it has started, so its http request may
+// already have gone out. The tab's own navigation events decide success
 // (a commit), failure (did-fail-load) and the timeout. Sub-resources and sub-frames are never touched. Never upgraded:
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
 // (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in (captive
@@ -16,7 +22,7 @@ import { app, webContents, type Session, type WebContents } from 'electron'
 import { isInternalHost } from '../extensions/api/patterns'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
-import { ERROR_PAGE } from '../errorpage/ErrorPage'
+import { ERROR_PAGE, isErrorPageUrl } from '../errorpage/ErrorPage'
 import { captiveHosts } from './Network'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
@@ -95,7 +101,7 @@ export function interstitialUrl(httpUrl: string, code: number, name: string): st
 
 /** the http address a "no secure connection" page is about, or null when the URL is not one */
 export function interstitialTarget(url: string): string | null {
-  if (!url.startsWith(ERROR_PAGE)) return null
+  if (!isErrorPageUrl(url)) return null
   try {
     const q = new URL(url).searchParams
     const target = q.get('url') ?? ''
@@ -123,12 +129,19 @@ const allowed = new WeakMap<Session, Set<string>>()
 const typed = new Map<string, number>()
 const watched = new WeakSet<WebContents>()
 let enabled: () => boolean = () => false
-/** whether a session's top-level requests reach httpsFirstRequest (false while its blocker failed to start) */
-let requestPath: (ses: Session) => boolean = () => true
+/**
+ * whether a session's top-level requests reach httpsFirstRequest: 'ready'; 'starting' (at launch, or started again
+ * after a failure, not in place yet); 'failed' (its built-in blocker did not start)
+ */
+export type RequestPathState = 'ready' | 'starting' | 'failed'
+let requestPath: (ses: Session) => RequestPathState = () => 'ready'
+/** resolves once a session's request path is in place or has failed */
+let requestPathSettled: (ses: Session) => Promise<unknown> = () => Promise.resolve()
 
-/** platform: how to tell whether a session's request path runs (adblock/Adblock.ts requestStatus) */
-export function setRequestPathCheck(fn: (ses: Session) => boolean): void {
+/** platform: how to tell whether a session's request path runs, and wait for it (adblock/Adblock.ts) */
+export function setRequestPathCheck(fn: (ses: Session) => RequestPathState, settled?: (ses: Session) => Promise<unknown>): void {
   requestPath = fn
+  if (settled) requestPathSettled = settled
 }
 /** test runs: what the upgrade did, in order */
 export const httpsFirstLog: Array<{ event: string; url: string; detail?: string }> = []
@@ -165,13 +178,45 @@ function clear(wc: WebContents): void {
 function begin(wc: WebContents, ses: Session, httpUrl: string, httpsUrl: string): void {
   clear(wc)
   const a: Attempt = { httpUrl, httpsUrl, host: hostOf(httpUrl), ses, timer: null }
-  a.timer = setTimeout(() => {
+  const arm = (): void => {
     if (attempts.get(wc) !== a || wc.isDestroyed()) return
-    log('timeout', httpsUrl)
-    fallBack(wc, a, a.httpUrl, 0, 'ERR_TIMED_OUT')
-  }, FALLBACK_TIMEOUT_MS)
-  a.timer.unref?.()
+    a.timer = setTimeout(() => {
+      if (attempts.get(wc) !== a || wc.isDestroyed()) return
+      log('timeout', httpsUrl)
+      fallBack(wc, a, a.httpUrl, 0, 'ERR_TIMED_OUT')
+    }, FALLBACK_TIMEOUT_MS)
+    a.timer.unref?.()
+  }
   attempts.set(wc, a)
+  // a session whose request path is still starting holds its first navigations until it is in place (they load
+  // again then): the time without an answer counts from there, not from a navigation that was waiting
+  if (requestPath(ses) === 'starting') void requestPathSettled(ses).then(arm, arm)
+  else arm()
+}
+
+/**
+ * the https address to load instead of a top-level http one in a tab whose session's request path is not in place
+ * (still starting, or failed): null when the request path takes care of it, or the address is not upgraded
+ */
+function backupUpgrade(wc: WebContents, url: string): string | null {
+  if (!/^http:/i.test(url) || !enabled() || wc.isDestroyed() || requestPath(wc.session) === 'ready' || !isTab(wc)) return null
+  const httpsUrl = httpsUpgradeOf(url)
+  const host = hostOf(url)
+  if (!httpsUrl || isAllowed(wc.session, host) || captiveHosts().includes(host)) return null
+  return httpsUrl
+}
+
+/**
+ * the address to load for a URL swyr loads into a tab itself (typed, opened, restored): the https address while the
+ * tab's request path is not in place to upgrade it, so the http request is never made; else the URL as given
+ */
+export function httpsFirstLoadUrl(wc: WebContents, url: string): string {
+  const httpsUrl = backupUpgrade(wc, url)
+  if (!httpsUrl) return url
+  watchTab(wc)
+  log('upgrade', url, 'load')
+  begin(wc, wc.session, url, httpsUrl)
+  return httpsUrl
 }
 
 /** the HTTPS attempt failed: the "no secure connection" page (or the http page, for a site already allowed) */
@@ -189,23 +234,37 @@ function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, na
 function watchTab(wc: WebContents): void {
   if (watched.has(wc)) return
   watched.add(wc)
+  // a page's own navigation to an http address while the session's request path is not in place: it is stopped
+  // before its request is made (will-navigate comes before the request) and the https address loads instead
+  wc.on('will-navigate', (e) => {
+    if (!e.isMainFrame || e.isSameDocument) return
+    const httpsUrl = backupUpgrade(wc, e.url)
+    if (!httpsUrl) return
+    e.preventDefault()
+    log('upgrade', e.url, 'before-request')
+    begin(wc, wc.session, e.url, httpsUrl)
+    setImmediate(() => {
+      if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+    })
+  })
   wc.on('did-start-navigation', (d) => {
     if (!d.isMainFrame || d.isSameDocument) return
+    // a navigation to an app link never replaces the page: an attempt under way is not affected by it
+    if (!/^(https?|file|about|data|blob|swyr|chrome-extension|view-source|chrome|devtools):/i.test(d.url)) return
     // a new navigation in the tab: an attempt still waiting is over (an upgraded request comes after this event)
     if (attempts.get(wc)?.httpsUrl !== d.url) clear(wc)
-    // a session whose request path did not start (its built-in blocker failed): the upgrade is made here instead, by
-    // starting the https navigation in place of the http one
-    if (/^http:/i.test(d.url) && enabled() && !requestPath(wc.session) && isTab(wc)) {
-      const httpsUrl = httpsUpgradeOf(d.url)
-      const host = hostOf(d.url)
-      if (httpsUrl && !isAllowed(wc.session, host) && !captiveHosts().includes(host)) {
-        log('upgrade', d.url, 'navigation')
-        begin(wc, wc.session, d.url, httpsUrl)
-        setImmediate(() => {
-          if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
-        })
-        return
-      }
+    // the last resort, for navigations swyr starts that httpsFirstLoadUrl does not see (Back, Forward, Reload to an
+    // http entry) while the request path is not in place: the https navigation replaces the http one, which has
+    // already started by now (its request may have gone out). A page's own navigations (they name the frame that
+    // started them) are stopped in will-navigate, which comes after this event and before their request.
+    const httpsUrl = d.initiator ? null : backupUpgrade(wc, d.url)
+    if (httpsUrl) {
+      log('upgrade', d.url, 'started')
+      begin(wc, wc.session, d.url, httpsUrl)
+      setImmediate(() => {
+        if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+      })
+      return
     }
     const at = typed.get(d.url)
     if (at === undefined) return
@@ -312,24 +371,28 @@ export function startHttpsFirst(core: Core): void {
   app.on('web-contents-created', (_e, wc) => watchTab(wc))
 }
 
-export function registerHttpsFirstCommands(c: Commands): void {
-  /**
-   * Continue on the "no secure connection" page: the site opens over http for the rest of the session. The page then
-   * loads the address itself. Only for an address a page in this window is showing that page for.
-   */
-  c.register('httpsFirst.continue', ({ w }, p) => {
-    const url = typeof p.url === 'string' ? p.url : ''
-    const host = /^http:\/\//i.test(url) ? hostOf(url) : ''
-    if (!host || !w) return false
-    for (const id of w.tabs.visible()) {
-      const wc = w.tabs.get(id)?.webContents
-      if (!wc || wc.isDestroyed() || interstitialTarget(wc.getURL()) !== url) continue
-      allowHttp(wc.session, host)
-      log('continue', url)
-      return true
-    }
+/**
+ * Continue on the "no secure connection" page (the httpsFirst.continue command, ipc.ts): the site opens over http for
+ * the rest of the session, and the page then loads the address itself. Only from the very page showing the notice
+ * for that address (the sender, checked in main; no other page of the window counts).
+ */
+export function httpsFirstContinue(sender: WebContents, url: string): boolean {
+  const host = /^http:\/\//i.test(url) ? hostOf(url) : ''
+  if (!host || sender.isDestroyed() || !isTab(sender)) return false
+  let shown: string
+  try {
+    shown = sender.mainFrame.url || sender.getURL()
+  } catch {
     return false
-  })
+  }
+  if (interstitialTarget(shown) !== url) return false
+  allowHttp(sender.session, host)
+  log('continue', url)
+  return true
+}
+
+export function registerHttpsFirstCommands(c: Commands): void {
+  // httpsFirst.continue is not a command anyone may dispatch: only the notice page itself, through ipc.ts
   /** test runs: what HTTPS-first did */
   if (TEST) c.register('httpsFirst.testLog', () => httpsFirstLog.slice())
 }
