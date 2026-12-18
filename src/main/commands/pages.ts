@@ -19,7 +19,8 @@ import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDeci
 import { attachPermissions, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession } from '../profiles/Profiles'
-import { platformRuntime } from './platform'
+import { blockedOnTab, platformRuntime } from './platform'
+import { certificateExceptionFor } from '../security/CertErrors'
 import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
@@ -163,6 +164,8 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     adblockEnabled: s.settings.adblock !== false,
     adblockAllowed: Boolean(bareHost && /^https?:/i.test(url) && hostAllowed(bareHost, s.settings.adblockAllow ?? [])),
     blockedCount: item ? (plat.adblockStats.perTab[item.id] ?? 0) : 0,
+    blocked: item ? blockedOnTab(item.id) : [],
+    certificateException: Boolean(wc && !wc.isDestroyed() && certificateExceptionFor(wc.session, url)),
     requestBlocking: profileId ? plat.requestBlocking?.[profileId] : undefined,
     styles: web ? stylesFor(s.styles ?? [], url, false) : [],
     zoom: wc && !wc.isDestroyed() ? wc.getZoomLevel() : 0,

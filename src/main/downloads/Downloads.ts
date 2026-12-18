@@ -194,9 +194,10 @@ export class Downloads {
   }
 
   /** remove finished entries from the list (files stay on disk) */
-  clear(viewer?: { incognito: boolean; profileId: string }): number {
+  /** finished downloads leave the list (the files stay); with `from`, only those started since then (ms) */
+  clear(viewer?: { incognito: boolean; profileId: string }, from?: number): number {
     const mine = new Set(this.visibleTo(viewer))
-    const keep = this.list.filter((d) => d.state === 'progressing' || !mine.has(d))
+    const keep = this.list.filter((d) => d.state === 'progressing' || !mine.has(d) || (from !== undefined && d.startedAt < from))
     for (const d of this.list) if (!keep.includes(d)) this.sources.delete(d.id)
     const removed = this.list.length - keep.length
     this.list.splice(0, this.list.length, ...keep)

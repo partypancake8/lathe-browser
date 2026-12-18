@@ -102,6 +102,11 @@ export class History {
     )
   }
 
+  /** the addresses visited in a time range (one profile), newest last */
+  urlsInRange(profileId: string, range: VisitRange): string[] {
+    return [...new Set(this.list(profileId).filter((v) => inRange(v, range)).map((v) => v.url))]
+  }
+
   /** whether a URL was visited (in any profile, or the one named) */
   has(url: string, profileId?: string): boolean {
     for (const id of profileId ? [profileId] : this.knownProfiles()) if (this.list(id).some((v) => v.url === url)) return true

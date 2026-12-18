@@ -321,6 +321,19 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         ))}
       </Section>
 
+      <Section title="Privacy">
+        <Row setting="clearBrowsingData" label="Clear browsing data" detail="History, cookies and site data, cached files and the downloads list, for the last hour up to all time.">
+          <Button onClick={() => invoke('browsingData.open')}>Clear…</Button>
+        </Row>
+        <Row
+          setting="doNotTrack"
+          label="Send a Do Not Track request"
+          detail="swyr always tells sites not to sell or share your data (Global Privacy Control). Do Not Track adds the older request; most sites ignore it."
+        >
+          <Toggle label="Send a Do Not Track request" on={s.doNotTrack === true} onChange={(v) => set({ doNotTrack: v })} />
+        </Row>
+      </Section>
+
       <Section title="Network">
         <Row
           setting="httpsFirst"

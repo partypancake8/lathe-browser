@@ -16,6 +16,7 @@ import { handleSwipe, setSwipeCore } from './gestures/SwipeNav'
 import { httpsFirstContinue } from './network/HttpsFirst'
 import { onCaptureGrant } from './media/CaptureGrants'
 import { originOf } from './sitesettings/SiteSettings'
+import { certInfoForPage, certProceedFromPage } from './security/CertErrors'
 
 /** how soon after the mouse-down a back or forward button's mouse-up must arrive */
 const MOUSE_NAV_MS = 2000
@@ -58,6 +59,9 @@ export const PAGE_COMMANDS = new Set([
   'bookmark.update',
   'bookmark.remove',
   'bookmarks.exportHtml',
+  // the certificate error page: whether it may offer Proceed, and Proceed itself
+  'cert.info',
+  'cert.proceed',
   ...PLATFORM_PAGE_COMMANDS, // round 2c
   ...PAGE_3A_COMMANDS, // round 3a: swyr://styles, swyr://history
   ...DOCUMENT_PAGE_COMMANDS, // round 3b
@@ -81,6 +85,9 @@ export function registerIpc(core: Core): void {
     const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
     // Continue on the "no secure connection" notice: only the page showing that notice, for that very address
     if (command === 'httpsFirst.continue') return sender.role === 'internalPage' && httpsFirstContinue(sender.wc, typeof p.url === 'string' ? p.url : '')
+    // the certificate error page: what it may show, and Proceed; only that page, for its own address and certificate
+    if (command === 'cert.info') return sender.role === 'internalPage' ? clone(await certInfoForPage(sender.wc, typeof p.url === 'string' ? p.url : '')) : { overridable: false, reason: 'unknown' }
+    if (command === 'cert.proceed') return sender.role === 'internalPage' && (await certProceedFromPage(sender.wc, typeof p.url === 'string' ? p.url : '', p.fingerprint))
     return clone(await core.commands.run(command, p, sender.w))
   })
   // page preload: mouse back/forward buttons, from tab pages only; the sender navigates its own

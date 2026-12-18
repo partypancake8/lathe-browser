@@ -80,6 +80,7 @@ export class AppMenu {
           sep,
           this.cmd('Settings…', 'settings.open'),
           this.cmd('Extensions', 'extensions.open'),
+          this.cmd('Clear Browsing Data…', 'browsingData.open'),
           this.cmd('Make swyr the Default Browser', 'browser.makeDefault'),
           sep,
           { role: 'services' },
@@ -134,7 +135,8 @@ export class AppMenu {
               this.cmd('From Safari', 'import.history', { browser: 'safari' })
             ]
           },
-          this.cmd('Export swyr Data…', 'data.export')
+          this.cmd('Export swyr Data…', 'data.export'),
+          this.cmd('Import swyr Data…', 'data.import')
         ]
       },
       {

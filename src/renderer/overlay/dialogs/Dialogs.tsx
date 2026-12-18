@@ -209,6 +209,68 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
   )
 }
 
+// Clear Browsing Data, as in Chrome: a time range and what to clear, for this window's profile
+const CLEAR_RANGE_LABELS: Array<[string, string]> = [
+  ['hour', 'Last hour'],
+  ['day', 'Last 24 hours'],
+  ['week', 'Last 7 days'],
+  ['month', 'Last 4 weeks'],
+  ['all', 'All time']
+]
+const CLEAR_KINDS: Array<[key: 'history' | 'cookies' | 'cache' | 'downloads', label: string, detail: string]> = [
+  ['history', 'Browsing history', 'Pages you visited'],
+  ['cookies', 'Cookies and other site data', 'Signs you out of most sites'],
+  ['cache', 'Cached images and files', 'Some sites may load more slowly next time'],
+  ['downloads', 'Download history', 'The list only; the files stay where they are']
+]
+
+function ClearBrowsingData(): ReactNode {
+  const [range, setRange] = useState('hour')
+  const [what, setWhat] = useState({ history: true, cookies: true, cache: true, downloads: true })
+  const [busy, setBusy] = useState(false)
+  const ref = useRef<HTMLSelectElement>(null)
+  useEffect(() => ref.current?.focus(), [])
+  const close = (): void => void invoke('overlay.close')
+  const clear = async (): Promise<void> => {
+    setBusy(true)
+    await invoke('browsingData.clear', { range, ...what }).catch(() => undefined)
+    close()
+  }
+  return (
+    <Card title="Clear Browsing Data" onClose={close}>
+      <label className="mb-3 flex items-center justify-between gap-3 text-[13px] font-semibold">
+        Time range
+        <select ref={ref} aria-label="Time range" value={range} onChange={(e) => setRange(e.target.value)} className="rounded-lg bg-[var(--select)] px-2 py-1.5 text-[13px] font-medium outline-none">
+          {CLEAR_RANGE_LABELS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="mb-4 flex flex-col gap-2">
+        {CLEAR_KINDS.map(([key, label, detail]) => (
+          <label key={key} className="flex items-start gap-2.5 text-[13px]">
+            <input type="checkbox" className="mt-0.5" aria-label={label} checked={what[key]} onChange={(e) => setWhat({ ...what, [key]: e.target.checked })} />
+            <span>
+              <span className="block font-semibold">{label}</span>
+              <span className="block text-[12px]">{detail}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="flex justify-end gap-2">
+        <button className={btn} onClick={close}>
+          Cancel
+        </button>
+        <button className={danger} disabled={busy || !Object.values(what).some(Boolean)} onClick={() => void clear()}>
+          Clear Data
+        </button>
+      </div>
+    </Card>
+  )
+}
+
 // a page stopped responding: Wait leaves it be, Close Page ends that page only (swyr keeps working)
 function PageHung({ dialog }: { dialog: DialogOverlay }): ReactNode {
   const ref = useRef<HTMLButtonElement>(null)
@@ -243,6 +305,8 @@ export function Dialogs({ vs, dialog }: { vs: ViewState; dialog: DialogOverlay }
       return <PageHung key={dialog.promptId} dialog={dialog} />
     case 'jsDialog':
       return <JsDialog key={dialog.promptId} dialog={dialog} />
+    case 'clearBrowsingData':
+      return <ClearBrowsingData />
     case 'liveFolder': // round 3b
       return <LiveFolderEditor vs={vs} itemId={dialog.itemId} />
     default:

@@ -23,6 +23,8 @@ const STATIC: SettingEntry[] = [
   { id: 'adblock', pane: 'general', label: 'Block ads and trackers', detail: 'EasyList and EasyPrivacy.', keywords: 'ad blocker adblock trackers privacy content blocking' },
   { id: 'adblockAllow', pane: 'general', label: 'Sites allowed to show ads', keywords: 'ad blocker allow list whitelist exception site' },
   { id: 'httpsFirst', pane: 'general', label: 'Use secure connections first', detail: 'Try http:// sites over HTTPS first.', keywords: 'https first https only upgrade secure connection http not secure warning tls ssl' },
+  { id: 'clearBrowsingData', pane: 'general', label: 'Clear browsing data', detail: 'History, cookies and site data, cached files and the downloads list.', keywords: 'clear delete history cookies cache site data downloads privacy last hour all time' },
+  { id: 'doNotTrack', pane: 'general', label: 'Send a Do Not Track request', detail: 'Global Privacy Control is always sent.', keywords: 'dnt do not track global privacy control gpc privacy sell share' },
   { id: 'secureDns', pane: 'general', label: 'Secure DNS', detail: 'Encrypt DNS lookups with DNS over HTTPS.', keywords: 'dns over https doh encrypted lookups privacy network provider resolver cloudflare google quad9 custom' },
   { id: 'downloadDirectory', pane: 'general', label: 'Save downloads to', keywords: 'downloads folder location directory' },
   { id: 'askDownloadLocation', pane: 'general', label: 'Ask where to save each file', keywords: 'downloads save as location ask prompt dialog' },
@@ -44,6 +46,7 @@ const STATIC: SettingEntry[] = [
   // Advanced
   { id: 'import', pane: 'advanced', label: IMPORT_FROM_LABEL, detail: 'Brings in your spaces, pinned tabs, folders and open tabs.', keywords: 'import sidebar migrate other browser' },
   { id: 'export', pane: 'advanced', label: 'Export swyr data', detail: 'Saves your spaces, tabs, archive and settings as one JSON file.', keywords: 'export backup json data' },
+  { id: 'importData', pane: 'advanced', label: 'Import swyr data', detail: 'Restores everything from a file Export swyr data saved.', keywords: 'import restore backup json data' },
   { id: 'reset', pane: 'advanced', label: 'Reset settings', detail: 'Puts every setting and shortcut back to its default.', keywords: 'reset defaults restore factory' }
 ]
 

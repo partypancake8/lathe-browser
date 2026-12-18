@@ -18,6 +18,8 @@ import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
 import { registerNetworkCommands } from '../network/Network'
 import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
+import { registerCertCommands } from '../security/CertErrors'
+import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
@@ -574,6 +576,8 @@ export function registerBuiltins(c: Commands): void {
   registerSuggest(c) // Command Bar live search suggestions, fetched here, never from the overlay
   registerNetworkCommands(c) // Secure DNS state, the captive portal check and its sign-in tab
   registerHttpsFirstCommands(c) // Continue on the "no secure connection" page
+  registerCertCommands(c) // Proceed past a certificate error, until swyr quits
+  registerBrowsingDataCommands(c) // Clear Browsing Data, and a site's storage figures
 
   // test mode: native menus never pop up headless, so the last one is inspectable and clickable by label
   c.register('contextMenu.last', ({ core }) => core.contextMenus.lastLabels())

@@ -32,6 +32,8 @@ import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { exportDocuments } from './documents' // round 3b
+import { documents } from '../documents/DocumentStore'
+import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
 import { updateRuntime } from '../updates/Updater' // round 7
 import { externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
@@ -41,6 +43,7 @@ import { httpsFirstLoadUrl, setRequestPathCheck, startHttpsFirst } from '../netw
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
 import { handOffAppLink } from './appLinks'
+import { startPrivacySignals } from '../privacy/PrivacySignals'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -54,6 +57,8 @@ export const PLATFORM_PAGE_COMMANDS = [
   'extensions.remove',
   'extensions.toggle',
   'extensions.revokeDebugger',
+  'extensions.openOptions',
+  'extensions.checkUpdates',
   'downloads.setDirectory',
   'downloads.openFile',
   'downloads.reveal',
@@ -65,6 +70,8 @@ export const PLATFORM_PAGE_COMMANDS = [
   'linkRules.remove',
   'import.arc',
   'data.export',
+  'data.import',
+  'browsingData.open',
   'profile.new',
   'profile.rename',
   'profile.delete',
@@ -133,6 +140,26 @@ function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: s
   const space = w.closed ? undefined : w.space()
   const profile = space ? P.core.store.state.profiles.find((x) => x.id === space.profileId) : undefined
   return { incognito: Boolean(profile?.incognito || space?.incognito), profileId: space?.profileId ?? '' }
+}
+
+/** what the ad blocker blocked on a tab's current page, by host (most first), each with its addresses */
+export function blockedOnTab(itemId: string): { host: string; count: number; urls: string[] }[] {
+  const by = new Map<string, string[]>()
+  for (const url of P?.adblock.blockedOn(itemId) ?? []) {
+    let host: string
+    try {
+      host = new URL(url).hostname
+    } catch {
+      continue
+    }
+    by.set(host, [...(by.get(host) ?? []), url])
+  }
+  return [...by].map(([host, urls]) => ({ host, count: urls.length, urls })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+}
+
+/** Clear Browsing Data: a profile's finished downloads leave the list (all, or those started since `from`) */
+export function clearDownloadsList(profileId: string, from?: number, incognito = false): number {
+  return P ? P.downloads.clear({ incognito, profileId }, from) : 0
 }
 
 /** platform runtime state; with a window, downloads are the ones that window may list */
@@ -342,9 +369,11 @@ export function initPlatform(core: Core): void {
     attachWebAuthn(ses)
   })
   void adblock.loadFullLists()
+  extensions.startUpdateChecks(liveSessions) // store extensions update themselves
   core.store.onChange(() => notifyPlatform())
   startNetwork(core, notifyPlatform) // Secure DNS and the captive portal check
   startHttpsFirst(core) // http:// tried over HTTPS first, with a fallback
+  startPrivacySignals(core) // Global Privacy Control on every request, and Do Not Track when it is on
   setRequestPathCheck((ses) => adblock.requestPathState(ses), (ses) => adblock.whenReady(ses))
   onNetworkBack(() => P?.downloads.resumeInterrupted()) // after sleep or a lost network, cut downloads go on
 }
@@ -522,7 +551,8 @@ export function registerPlatformCommands(c: Commands): void {
       'secureDnsTemplate',
       'searchSuggest',
       'httpsFirst',
-      'askDownloadLocation'
+      'askDownloadLocation',
+      'doNotTrack'
     ]
     core.store.update((s) => {
       const st = s.settings as unknown as Record<string, unknown>
@@ -540,7 +570,7 @@ export function registerPlatformCommands(c: Commands): void {
         }
         // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
         if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
-        if ((key === 'httpsFirst' || key === 'askDownloadLocation') && typeof v !== 'boolean') continue
+        if ((key === 'httpsFirst' || key === 'askDownloadLocation' || key === 'doNotTrack') && typeof v !== 'boolean') continue
         if (key === 'secureDnsTemplate') {
           if (v === '' || v === null) v = undefined
           else if ((v = cleanDohTemplate(v)) === null) continue
@@ -616,6 +646,31 @@ export function registerPlatformCommands(c: Commands): void {
     const profileId = extProfile(core, id, str(p.profileId), w)
     return P.extensions.revokeDebugger(sessionFor(core, profileId, w).ses, profileId, id)
   })
+  /** an extension's options page, in a tab of a space that uses the extension's profile */
+  c.register('extensions.openOptions', async ({ core, w }, p) => {
+    const id = str(p.id)
+    if (!P || !id || !w) return false
+    const profileId = extProfile(core, id, str(p.profileId), w)
+    const { ses, profile } = sessionFor(core, profileId, w)
+    if (profile.incognito) return false
+    const url = P.extensions.optionsUrl(ses, id)
+    if (!url) return false
+    if (w.space().profileId !== profile.id) await core.commands.run('profile.switch', { id: profile.id }, w)
+    const itemId = (await core.commands.run('tab.new', { url: 'about:blank' }, w)) as string
+    const item = core.store.state.items.find((i) => i.id === itemId)
+    const view = w.tabs.get(itemId) ?? (item ? w.tabs.ensure(item) : undefined)
+    if (!view || !item) return false
+    core.store.update(() => (item.url = url))
+    startNavigation(view.webContents, () => void view.webContents.loadURL(url).catch(() => undefined))
+    return itemId
+  })
+  /** check the store extensions for updates now (they also check on their own) */
+  c.register('extensions.checkUpdates', async ({ w }) => {
+    if (!P) return []
+    const updated = await P.extensions.checkUpdates(liveSessions())
+    w?.toast(updated.length ? `${updated.length === 1 ? '1 extension' : `${updated.length} extensions`} updated` : 'Extensions are up to date')
+    return updated
+  })
   registerExtensionApiCommands(c)
   c.register('extensions.openPopup', ({ w }, p) => {
     const id = str(p.id) ?? str(p.extensionId)
@@ -689,7 +744,7 @@ export function registerPlatformCommands(c: Commands): void {
   })
   c.register('downloads.cancel', (_ctx, p) => Boolean(P && str(p.id) && P.downloads.cancel(str(p.id)!)))
   c.register('downloads.retry', (_ctx, p) => (P && str(p.id) ? P.downloads.retry(str(p.id)!) : false))
-  c.register('downloads.clear', ({ w }) => (P ? P.downloads.clear(viewerOf(w)) : 0))
+  c.register('downloads.clear', ({ w }, p) => (P ? P.downloads.clear(viewerOf(w), typeof p.from === 'number' && Number.isFinite(p.from) ? p.from : undefined) : 0))
   c.register('downloads.openFile', async ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
     if (!d || d.state !== 'completed') return false
@@ -870,6 +925,83 @@ export function registerPlatformCommands(c: Commands): void {
     const data = withoutPrivate(core.store.state)
     fs.writeFileSync(file, JSON.stringify({ ...data, documents: exportDocuments() }, null, 1))
     return file
+  })
+
+  // Import swyr Data: the file Export swyr Data wrote puts spaces, tabs, folders, favorites, archive entries,
+  // bookmarks, profiles, the settings a file may carry, notes and canvases back, each checked (state/ImportData.ts).
+  // Page styles, what this Mac has installed (extensions) and open private windows stay. Asks first, outside test
+  // runs; a file that fails a check changes nothing.
+  c.register('data.import', async ({ core, w }, p) => {
+    // the file comes only from the open panel here; a test run may name one (SWYR_TEST=1 only)
+    let file: string | undefined
+    if (core.test && process.env.SWYR_TEST === '1') {
+      file = str(p.path)
+      if (!file) return { error: 'a path is required in test mode' }
+    } else {
+      const res = await dialog.showOpenDialog({ title: 'Import swyr Data', buttonLabel: 'Import', properties: ['openFile'], filters: [{ name: 'swyr data', extensions: ['json'] }] })
+      if (res.canceled || !res.filePaths[0]) return null
+      file = res.filePaths[0]
+    }
+    let raw: Record<string, unknown>
+    let next: ImportedData
+    try {
+      raw = readImportFile(file)
+      next = sanitizeImport(raw, core.store.state)
+    } catch (err) {
+      if (err instanceof ImportRejected) return { error: err.message }
+      throw err
+    }
+    const question = importQuestion(next)
+    if (!core.test) {
+      const opts = { type: 'warning' as const, buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1, ...question }
+      const r = w && !w.closed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
+      if (r.response !== 0) return null
+      // what stays from this Mac is read again: settings may have changed while the question was open
+      try {
+        next = sanitizeImport(raw, core.store.state)
+      } catch (err) {
+        if (err instanceof ImportRejected) return { error: err.message }
+        throw err
+      }
+    }
+    const docList = next.documents
+    const cur = core.store.state
+    const priv = privateIds(cur)
+    // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
+    const settings = next.settings as unknown as Record<string, unknown>
+    for (const it of cur.items) core.destroyItemViews(it.id)
+    core.store.update((st) => {
+      st.profiles = [...next.profiles, ...cur.profiles.filter((x) => priv.has(x.id))]
+      st.spaces = [...next.spaces, ...cur.spaces.filter((x) => priv.has(x.profileId) || x.incognito)]
+      st.items = [...next.items, ...cur.items.filter((x) => priv.has(x.profileId))]
+      st.archive = next.archive
+      // page styles are never imported: this Mac's stay as they are
+      if (next.bookmarks) st.bookmarks = next.bookmarks
+      st.settings = settings as unknown as Settings
+    })
+    const store = documents()
+    for (const doc of docList) {
+      const id = doc.id
+      const prev = store.get(id)
+      if (!prev || prev.kind === doc.kind) store.put(doc, { touch: false })
+    }
+    store.flush()
+    // shortcuts one by one through the same checks as Settings > Shortcuts (a key needs a modifier and no clash)
+    const shortcutsSkipped: string[] = []
+    if (next.shortcuts) {
+      core.shortcuts.reset()
+      for (const [id, accelerator] of next.shortcuts) if (!core.shortcuts.set(id, accelerator).ok) shortcutsSkipped.push(id)
+    }
+    core.shortcuts.reloadBindings()
+    for (const win of core.windows) {
+      if (win.closed || win.blank) continue
+      const keep = spaceById(core.store.state, win.activeSpaceId)
+      win.switchSpace(keep?.id ?? sortedSpaces(core.store.state).find((x) => !x.incognito)?.id ?? core.store.state.spaces[0].id)
+      win.layout()
+    }
+    core.store.flush()
+    if (!core.test) w?.toast('swyr data imported')
+    return { spaces: next.spaces.length, items: next.items.length, documents: docList.length, dropped: { ...next.dropped, shortcuts: shortcutsSkipped }, question }
   })
 
   // ----- profiles

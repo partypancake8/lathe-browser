@@ -1,0 +1,242 @@
+// Clear Browsing Data, as in Chrome: history, cookies and other site data, cached images and files, and the
+// downloads list, for the last hour, day, week, four weeks or all time, in one sheet (browsingData.open) for the
+// window's profile. All time clears everything of those kinds except extensions' own storage. A shorter range clears
+// the sites seen in it: the pages and frames that loaded (from history and from this run), whose cookies, storage
+// and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
+// is emptied whole for any range. Also Site Settings' storage figures for one site (siteSettings.storage).
+import { app, type Session, type WebContents } from 'electron'
+import type { Profile } from '@shared/types'
+import type { Commands } from '../commands/Commands'
+import type { Core } from '../windows/WindowManager'
+import type { SwyrWindow } from '../windows/SwyrWindow'
+import { historyService } from '../commands/pages'
+import { onProfileSession, profileSession, regularProfiles } from '../profiles/Profiles'
+import { originOf } from '../sitesettings/SiteSettings'
+import { clearDownloadsList } from '../commands/platform'
+
+export const CLEAR_RANGES = { hour: 3600_000, day: 86400_000, week: 7 * 86400_000, month: 28 * 86400_000, all: null } as const
+export type ClearRange = keyof typeof CLEAR_RANGES
+
+/** how many sites and cookies one session remembers for range clearing (oldest dropped first) */
+const SEEN_LIMIT = 20000
+
+interface Seen {
+  /** web origins a page or frame loaded, with the last time */
+  origins: Map<string, number>
+  /** cookies written (domain, path and name), with the last time */
+  cookies: Map<string, { at: number; url: string; name: string }>
+}
+const seen = new WeakMap<Session, Seen>()
+
+function seenOf(ses: Session): Seen {
+  let s = seen.get(ses)
+  if (!s) seen.set(ses, (s = { origins: new Map(), cookies: new Map() }))
+  return s
+}
+
+function bump<V>(m: Map<string, V>, key: string, v: V): void {
+  m.delete(key)
+  m.set(key, v)
+  if (m.size > SEEN_LIMIT) m.delete(m.keys().next().value as string)
+}
+
+function noteOrigin(ses: Session, url: string): void {
+  if (!/^https?:/i.test(url)) return
+  const origin = originOf(url)
+  if (origin) bump(seenOf(ses).origins, origin, Date.now())
+}
+
+let started = false
+
+function start(): void {
+  if (started) return
+  started = true
+  app.on('web-contents-created', (_e, wc: WebContents) => {
+    wc.on('did-frame-navigate', (_ev, url) => {
+      if (!wc.isDestroyed()) noteOrigin(wc.session, url)
+    })
+  })
+  onProfileSession((ses) => {
+    ses.cookies.on('changed', (_e, cookie, _cause, removed) => {
+      if (removed || !cookie.domain) return
+      const host = cookie.domain.replace(/^\./, '')
+      const url = `${cookie.secure ? 'https' : 'http'}://${host}${cookie.path || '/'}`
+      bump(seenOf(ses).cookies, `${cookie.domain}\u0000${cookie.path}\u0000${cookie.name}`, { at: Date.now(), url, name: cookie.name })
+    })
+  })
+}
+
+export interface ClearOptions {
+  /** ms since 1970; undefined clears all time */
+  from?: number
+  history: boolean
+  cookies: boolean
+  cache: boolean
+  downloads: boolean
+}
+
+export interface ClearResult {
+  history: number
+  sites: number
+  cookies: number
+  cache: boolean
+  downloads: number
+}
+
+/** the regular profile a window's Clear Browsing Data acts on (a private window: the first regular profile) */
+/** the profile of the window the command came from: a private window clears its own session, nothing else */
+function profileFor(core: Core, w: SwyrWindow | undefined): Profile {
+  const s = core.store.state
+  const p = s.profiles.find((x) => x.id === w?.space().profileId)
+  return p ?? regularProfiles(s)[0] ?? s.profiles[0]
+}
+
+/** the origins of the extensions a session has loaded: their own storage is never site data */
+function extensionOrigins(ses: Session): string[] {
+  try {
+    return ses.extensions.getAllExtensions().map((e) => `chrome-extension://${e.id}`)
+  } catch {
+    return []
+  }
+}
+
+const SITE_DATA_TYPES = ['cookies', 'localStorage', 'indexedDB', 'fileSystems', 'serviceWorkers', 'webSQL', 'backgroundFetch'] as const
+
+export async function clearSiteData(ses: Session, from: number | undefined, profileId: string): Promise<{ sites: number; cookies: number }> {
+  if (from === undefined) {
+    const before = (await ses.cookies.get({}).catch(() => [])).length
+    const exclude = extensionOrigins(ses)
+    await ses.clearData({ dataTypes: [...SITE_DATA_TYPES], ...(exclude.length ? { excludeOrigins: exclude } : {}) })
+    const s = seenOf(ses)
+    s.origins.clear()
+    s.cookies.clear()
+    return { sites: -1, cookies: before }
+  }
+  const s = seenOf(ses)
+  const origins = new Set<string>()
+  for (const [o, at] of s.origins) if (at >= from) origins.add(o)
+  for (const url of historyService()?.urlsInRange(profileId, { from }) ?? []) {
+    const o = /^https?:/i.test(url) ? originOf(url) : ''
+    if (o) origins.add(o)
+  }
+  // each site's cookies (those sent to it), storage, caches of its service workers and the workers themselves
+  for (const origin of origins) {
+    await ses.clearStorageData({ origin }).catch(() => undefined)
+    s.origins.delete(origin)
+  }
+  // every cookie written in the range, whichever site wrote it
+  let cookies = 0
+  for (const [key, c] of [...s.cookies]) {
+    if (c.at < from) continue
+    await ses.cookies.remove(c.url, c.name).then(() => cookies++, () => undefined)
+    s.cookies.delete(key)
+  }
+  return { sites: origins.size, cookies }
+}
+
+export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, opts: ClearOptions): Promise<ClearResult> {
+  const profile = profileFor(core, w)
+  const ses = profileSession(profile)
+  const out: ClearResult = { history: 0, sites: 0, cookies: 0, cache: false, downloads: 0 }
+  // a private window keeps no history
+  if (opts.history && !profile.incognito) out.history = historyService()?.clear(profile.id, opts.from !== undefined ? { from: opts.from } : {}) ?? 0
+  if (opts.cookies) Object.assign(out, await clearSiteData(ses, opts.from, profile.id))
+  if (opts.cache) {
+    await ses.clearCache()
+    await ses.clearCodeCaches({}).catch(() => undefined)
+    out.cache = true
+  }
+  if (opts.downloads) out.downloads = clearDownloadsList(profile.id, opts.from, Boolean(profile.incognito))
+  return out
+}
+
+/** how much a site stores: cookies sent to it, its local storage, and Chromium's quota-managed storage */
+export interface SiteStorage {
+  origin: string
+  cookies: number
+  cookieBytes: number
+  localStorageBytes: number
+  /** IndexedDB, Cache Storage, service workers and file systems (Chromium's quota manager) */
+  usage: number
+  quota: number
+}
+
+/** a world of its own for reading a page's storage figures (the page's scripts never see it) */
+const STORAGE_WORLD = 1063
+
+export async function siteStorage(wc: WebContents): Promise<SiteStorage | null> {
+  if (wc.isDestroyed()) return null
+  const url = wc.getURL()
+  const origin = /^https?:/i.test(url) ? originOf(url) : ''
+  if (!origin) return null
+  const cookies = await wc.session.cookies.get({ url }).catch(() => [])
+  const cookieBytes = cookies.reduce((n, c) => n + c.name.length + c.value.length, 0)
+  const js = `(() => {
+    let ls = 0
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); ls += (k.length + (localStorage.getItem(k) || '').length) * 2 } } catch {}
+    return ls
+  })()`
+  const ls = Number(await wc.executeJavaScriptInIsolatedWorld(STORAGE_WORLD, [{ code: js }], false).catch(() => 0)) || 0
+  const q = await usageAndQuota(wc, origin)
+  return { origin, cookies: cookies.length, cookieBytes, localStorageBytes: ls, usage: q.usage, quota: q.quota }
+}
+
+/**
+ * Chromium's own figures for an origin's quota-managed storage (IndexedDB, Cache Storage, service workers, file
+ * systems) and the quota it holds the origin to, through the page's DevTools protocol for a moment. When something
+ * else is attached to the page (an extension's debugger, DevTools), nothing is read: { 0, 0 }.
+ */
+async function usageAndQuota(wc: WebContents, origin: string): Promise<{ usage: number; quota: number }> {
+  const d = wc.debugger
+  if (d.isAttached()) return { usage: 0, quota: 0 }
+  try {
+    d.attach('1.3')
+  } catch {
+    return { usage: 0, quota: 0 }
+  }
+  try {
+    const r = (await d.sendCommand('Storage.getUsageAndQuota', { origin })) as { usage?: number; quota?: number }
+    return { usage: Number(r.usage) || 0, quota: Number(r.quota) || 0 }
+  } catch {
+    return { usage: 0, quota: 0 }
+  } finally {
+    try {
+      d.detach()
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : d)
+
+export function registerBrowsingDataCommands(c: Commands): void {
+  start()
+  /** the Clear Browsing Data sheet on the window */
+  c.register('browsingData.open', ({ w }) => {
+    if (!w) return false
+    w.openOverlay({ kind: 'dialog', dialog: 'clearBrowsingData' })
+    return true
+  })
+  /** range: hour, day, week, month or all (or from: ms since 1970); what: history, cookies, cache, downloads */
+  c.register('browsingData.clear', async ({ core, w }, p) => {
+    const range = typeof p.range === 'string' && p.range in CLEAR_RANGES ? (p.range as ClearRange) : undefined
+    const span = range ? CLEAR_RANGES[range] : undefined
+    const from = typeof p.from === 'number' && Number.isFinite(p.from) ? p.from : span ? Date.now() - span : undefined
+    if (!range && from === undefined && p.range !== undefined) return false
+    const r = await clearBrowsingData(core, w, {
+      from,
+      history: bool(p.history, true),
+      cookies: bool(p.cookies, true),
+      cache: bool(p.cache, true),
+      downloads: bool(p.downloads, true)
+    })
+    w?.toast('Browsing data cleared')
+    return r
+  })
+  /** Site Settings: what the active site stores, and the quota Chromium holds it to */
+  c.register('siteSettings.storage', async ({ w }) => {
+    const wc = w?.activeContents()
+    return wc ? siteStorage(wc) : null
+  })
+}

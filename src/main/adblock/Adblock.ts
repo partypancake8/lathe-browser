@@ -14,8 +14,11 @@ import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 import { httpsFirstRequest } from '../network/HttpsFirst'
+import { privacyHeaderList } from '../privacy/PrivacySignals'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
+/** how many blocked addresses Site Settings can list for one page */
+const BLOCKED_LIST_LIMIT = 500
 /** the cached lists are fetched again once they are a week old */
 const LIST_MAX_AGE_MS = 7 * 24 * 3600 * 1000
 /** how long after launch a refresh starts, so it never competes with the first page loads */
@@ -112,6 +115,8 @@ function tabContents(tabId: number): WebContents | undefined {
 export class Adblock {
   private engine: ElectronBlocker
   readonly stats: AdblockStats = { blocked: 0, perTab: {} }
+  /** the addresses blocked on each tab's current page (Site Settings lists them) */
+  private readonly blockedUrls = new Map<string, string[]>()
   lists: 'bundled' | 'full' = 'bundled'
   private readonly sessions = new Set<Session>()
   /** profile sessions whose built-in request listeners are in place */
@@ -199,11 +204,21 @@ export class Adblock {
     return this.host.enabled() && !this.pageAllowed(pageUrl)
   }
 
-  private count(webContentsId: number | undefined): void {
+  private count(webContentsId: number | undefined, url: string): void {
     this.stats.blocked += 1
     const item = this.host.itemIdFor(webContentsId)
-    if (item) this.stats.perTab[item] = (this.stats.perTab[item] ?? 0) + 1
+    if (item) {
+      this.stats.perTab[item] = (this.stats.perTab[item] ?? 0) + 1
+      const list = this.blockedUrls.get(item) ?? []
+      if (list.length < BLOCKED_LIST_LIMIT) list.push(url.slice(0, 2048))
+      this.blockedUrls.set(item, list)
+    }
     this.host.changed()
+  }
+
+  /** what was blocked on a tab's current page: each address (the first BLOCKED_LIST_LIMIT) */
+  blockedOn(itemId: string): string[] {
+    return [...(this.blockedUrls.get(itemId) ?? [])]
   }
 
   attach(ses: Session): void {
@@ -282,6 +297,7 @@ export class Adblock {
   private beforeRequest(details: BlockDetails, wc: WebContents | undefined, ses: Session): Electron.CallbackResponse {
     if (details.resourceType === 'mainFrame') {
       const item = this.host.itemIdFor(details.webContentsId)
+      if (item) this.blockedUrls.delete(item)
       if (item && this.stats.perTab[item]) {
         this.stats.perTab[item] = 0
         this.host.changed()
@@ -296,7 +312,7 @@ export class Adblock {
     try {
       this.engine.onBeforeRequest(details as Electron.OnBeforeRequestListenerDetails, (res) => {
         if (res.cancel || res.redirectURL) {
-          this.count(details.webContentsId)
+          this.count(details.webContentsId, details.url)
           if (DEBUG) console.log('[swyr:adblock] blocked', details.resourceType, details.url.slice(0, 200), 'on', pageUrl?.slice(0, 80))
         }
         out = res
@@ -345,7 +361,8 @@ export class Adblock {
       const changed = Object.entries(next).filter(([k, v]) => record[k] !== v)
       return changed.length ? changed.map(([name, value]) => ({ name, value })) : null
     },
-    hintHeaders: () => Object.entries(chromeClientHintHeaders('https://x/', {})).map(([name, value]) => ({ name, value }))
+    hintHeaders: () => Object.entries(chromeClientHintHeaders('https://x/', {})).map(([name, value]) => ({ name, value })),
+    privacyHeaders: () => privacyHeaderList()
     }
   }
 
@@ -416,5 +433,6 @@ export class Adblock {
 
   forgetTab(itemId: string): void {
     delete this.stats.perTab[itemId]
+    this.blockedUrls.delete(itemId)
   }
 }

@@ -1,10 +1,10 @@
 // Chrome extensions: electron-chrome-extensions (MIT) on every profile session, the Chrome Web Store
 // through electron-chrome-web-store (MIT), and unpacked extensions loaded from settings.
-import { BaseWindow, BrowserWindow, dialog, ipcMain, nativeImage, webContents, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, nativeImage, webContents, type Session, type WebContents, type WebFrameMain } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ElectronChromeExtensions } from 'electron-chrome-extensions'
-import { installChromeWebStore, loadAllExtensions, uninstallExtension } from 'electron-chrome-web-store'
+import { installChromeWebStore, loadAllExtensions, uninstallExtension, updateExtensions } from 'electron-chrome-web-store'
 import type { ExtensionRuntime, ExtensionSetting, Profile } from '@shared/types'
 import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
@@ -337,6 +337,14 @@ function iconDataUrl(dir: string, manifest: Manifest): string | undefined {
   }
 }
 
+/** what a manifest asks for: API permissions, site access and the sites its content scripts run on */
+function asksFor(manifest: unknown): string[] {
+  const m = (manifest && typeof manifest === 'object' ? manifest : {}) as Record<string, unknown>
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const scripts = Array.isArray(m.content_scripts) ? m.content_scripts.flatMap((c) => strings((c as { matches?: unknown } | null)?.matches)) : []
+  return [...new Set([...strings(m.permissions), ...strings(m.host_permissions), ...scripts])]
+}
+
 function readManifest(dir: string): Manifest | undefined {
   try {
     return JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest
@@ -439,6 +447,18 @@ export class Extensions {
   private async init(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
     let setUp = false
+    // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
+    const off = new Set(this.host.settings().filter((x) => x.profileId === profile.id && !x.enabled && x.source === 'store').map((x) => x.id))
+    const exts = ses.extensions
+    const load = exts.loadExtension
+    const storeRoot = path.resolve(dir)
+    if (off.size) {
+      exts.loadExtension = async function (this: Electron.Extensions, p: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
+        const resolved = path.resolve(p)
+        if (resolved.startsWith(storeRoot + path.sep) && off.has(path.basename(path.dirname(resolved)))) return undefined as unknown as Electron.Extension
+        return load.call(exts, p, opts)
+      } as typeof exts.loadExtension
+    }
     try {
       // test runs can make the first profile's setup fail before the store library registers anything
       if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_STORE_SETUP_FAIL === 'once' && !storeSetupFailedOnce) {
@@ -456,7 +476,8 @@ export class Extensions {
         extensionsPath: dir,
         loadExtensions: !profile.incognito,
         allowUnpackedExtensions: false,
-        autoUpdate: !this.host.test && !profile.incognito,
+        // store extensions update on swyr's own schedule (startUpdateChecks), which tests can run
+        autoUpdate: false,
         beforeInstall: (details) => confirmStoreInstall(details, this.host.test)
       }).then(() => (setUp = true))
     } catch (err) {
@@ -465,6 +486,7 @@ export class Extensions {
       // availability is decided per setup: one that finished with every channel limited makes installs available
       // (again); any channel not limited is removed and keeps them unavailable, whatever came before
       if (checkStoreChannels() && setUp && storeGuard.installed) markStoreAvailable()
+      exts.loadExtension = load
     }
     if (profile.incognito) return
     // unpacked extensions from settings, and store installs the user turned off
@@ -520,7 +542,10 @@ export class Extensions {
     if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: true })
     if (!enabled && loaded) ses.extensions.removeExtension(id)
     const base: ExtensionSetting = s ?? { id, path: path_, enabled, profileId, source: 'unpacked' }
-    this.host.saveSettings([...list.filter((x) => x !== s), { ...base, enabled }])
+    // turning on an update that needed approval approves it (swyr://extensions names what it adds beside the button)
+    const next: ExtensionSetting = { ...base, enabled }
+    if (enabled) delete next.needsApproval
+    this.host.saveSettings([...list.filter((x) => x !== s), next])
     this.host.changed()
     return true
   }
@@ -553,6 +578,98 @@ export class Extensions {
     this.apis.debugger.revoke(ses, id)
     this.host.changed()
     return true
+  }
+
+  /** the options page of a loaded extension (options_ui, else options_page), as a chrome-extension:// address */
+  optionsUrl(ses: Session, id: string): string | null {
+    const ext = ses.extensions.getExtension(id)
+    if (!ext || isRequestExtension(ext)) return null
+    const m = (ext.manifest ?? {}) as { options_ui?: { page?: unknown }; options_page?: unknown }
+    const page = typeof m.options_ui?.page === 'string' ? m.options_ui.page : typeof m.options_page === 'string' ? m.options_page : ''
+    const clean = page.replace(/^\/+/, '')
+    if (!clean || clean.includes('..') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) return null
+    return `chrome-extension://${ext.id}/${clean}`
+  }
+
+  private lastUpdateCheck = 0
+  private updateTimer: NodeJS.Timeout | null = null
+
+  /**
+   * Chrome Web Store extensions update themselves: a check shortly after launch, every five hours after that, and when
+   * swyr comes to the front after three hours without one. Test runs check only when SWYR_TEST_EXT_UPDATE_MS says when.
+   */
+  startUpdateChecks(sessions: () => Map<string, Session>): void {
+    if (this.updateTimer) return
+    const testDelay = this.host.test ? Number(process.env.SWYR_TEST_EXT_UPDATE_MS) : NaN
+    if (this.host.test && !(testDelay > 0)) return
+    const first = this.host.test ? testDelay : 60_000
+    const run = (): void => void this.checkUpdates(sessions()).catch(() => undefined)
+    this.updateTimer = setTimeout(() => {
+      run()
+      this.updateTimer = setInterval(run, 5 * 3600_000)
+      this.updateTimer.unref()
+    }, first)
+    this.updateTimer.unref()
+    app.on('did-become-active', () => {
+      if (Date.now() - this.lastUpdateCheck > 3 * 3600_000) run()
+    })
+  }
+
+  /**
+   * check every profile's store extensions for a newer version and install it; returns what was updated. A version
+   * that asks for more than the installed one (API permissions, sites, sites its scripts run on) is downloaded but
+   * never loaded: the extension is turned off and swyr://extensions says it needs approval, naming what it adds.
+   */
+  async checkUpdates(sessions: Map<string, Session>): Promise<Array<{ id: string; profileId: string; from: string; to: string; needsApproval?: string[] }>> {
+    this.lastUpdateCheck = Date.now()
+    const out: Array<{ id: string; profileId: string; from: string; to: string; needsApproval?: string[] }> = []
+    for (const [profileId, ses] of sessions) {
+      const e = this.entry(ses)
+      if (!e || e.profile.incognito) continue
+      await e.ready
+      const before = new Map(ses.extensions.getAllExtensions().map((x) => [x.id, { version: x.version, asks: asksFor(x.manifest) }]))
+      const storeDir = path.resolve(this.host.extensionsDir(profileId))
+      const held: Array<{ id: string; path: string; version: string; added: string[] }> = []
+      // the store library loads an update with ses.extensions.loadExtension: an update that asks for more is held
+      const exts = ses.extensions
+      const load = exts.loadExtension
+      exts.loadExtension = async function (this: Electron.Extensions, dir: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
+        const resolved = path.resolve(dir)
+        const id = path.basename(path.dirname(resolved))
+        const was = before.get(id)
+        if (was && resolved.startsWith(storeDir + path.sep)) {
+          const next = readManifest(resolved) as Record<string, unknown> | undefined
+          const added = next ? asksFor(next).filter((a) => !was.asks.includes(a)) : ['an unreadable manifest']
+          if (added.length) {
+            held.push({ id, path: resolved, version: typeof next?.version === 'string' ? next.version : '', added })
+            // not loaded: the library goes on as if it were, and removes the old version's files
+            return { id, name: id, path: resolved, version: String(next?.version ?? ''), url: `chrome-extension://${id}/`, manifest: next ?? {} } as Electron.Extension
+          }
+        }
+        return load.call(exts, dir, opts)
+      } as typeof exts.loadExtension
+      try {
+        await updateExtensions(ses)
+      } catch (err) {
+        console.warn('[swyr] extension update check failed', (err as Error).message)
+      } finally {
+        exts.loadExtension = load
+      }
+      for (const h of held) {
+        const list = this.host.settings()
+        const s = list.find((x) => x.id === h.id && x.profileId === profileId)
+        const base: ExtensionSetting = s ?? { id: h.id, enabled: false, profileId, source: 'store' }
+        this.host.saveSettings([...list.filter((x) => x !== s), { ...base, path: h.path, enabled: false, needsApproval: h.added }])
+        if (ses.extensions.getExtension(h.id)) ses.extensions.removeExtension(h.id)
+        out.push({ id: h.id, profileId, from: before.get(h.id)?.version ?? '', to: h.version, needsApproval: h.added })
+      }
+      for (const x of ses.extensions.getAllExtensions()) {
+        const was = before.get(x.id)?.version
+        if (was && was !== x.version) out.push({ id: x.id, profileId, from: was, to: x.version })
+      }
+    }
+    if (out.length) this.host.changed()
+    return out
   }
 
   /** the display name and toolbar icon of a loaded extension */
@@ -641,6 +758,7 @@ export class Extensions {
           iconDataUrl: this.iconCache.get(ext.id),
           description: localize(ext, manifest, manifest.description),
           source: setting?.source ?? 'unpacked',
+          ...(this.optionsUrl(ses, ext.id) ? { hasOptions: true } : {}),
           ...(setting?.debugger ? { debugger: setting.debugger } : {})
         })
         seen.add(`${profileId}:${ext.id}`)
@@ -659,7 +777,8 @@ export class Extensions {
         hasAction: Boolean(manifest?.action ?? manifest?.browser_action),
         description: manifest ? localize(fake, manifest, manifest.description) : undefined,
         iconDataUrl: s.path && manifest ? iconDataUrl(s.path, manifest) : undefined,
-        source: s.source ?? 'unpacked'
+        source: s.source ?? 'unpacked',
+        ...(s.needsApproval?.length ? { needsApproval: s.needsApproval } : {})
       })
     }
     return out

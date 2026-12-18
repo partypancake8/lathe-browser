@@ -11,7 +11,7 @@
 // Sessions that cannot hold extensions (private windows) keep the session.webRequest hooks.
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, type Session, type WebContents } from 'electron'
+import { app, webContents, type Session, type WebContents } from 'electron'
 import { onSync } from '../security/IpcGuard'
 
 export const REQUESTS_CHANNEL = 'swyr:requests'
@@ -39,6 +39,8 @@ export interface RequestHandlers {
   sendHeaders(ses: Session, url: string, hints: Header[]): Header[] | null
   /** the client hint headers a secure request carries in Chrome (fixed values) */
   hintHeaders(ses: Session): Header[]
+  /** the privacy signals every request carries (Sec-GPC, and DNT when it is on: privacy/PrivacySignals.ts) */
+  privacyHeaders(ses: Session): Header[]
 }
 
 const MANIFEST = {
@@ -106,7 +108,18 @@ const PAGE_SCRIPT = `'use strict'
     const out = ask('headersReceived', brief(d), (d.responseHeaders || []).map((h) => ({ name: h.name, value: h.value ?? '' })))
     return Array.isArray(out) ? { responseHeaders: out } : undefined
   }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'responseHeaders', 'extraHeaders'])
-  rules.then(() => ask('ready'), () => ask('ready'))
+  // the privacy signals on every request (rule 3); main calls this again when the Do Not Track setting changes
+  const privacy = () => {
+    const list = ask('privacyHeaders')
+    const headers = Array.isArray(list) ? list.map((h) => ({ header: h.name, operation: 'set', value: h.value })) : []
+    if (!chrome.declarativeNetRequest) return Promise.resolve()
+    return chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [3],
+      addRules: headers.length ? [{ id: 3, priority: 1, action: { type: 'modifyHeaders', requestHeaders: headers }, condition: { regexFilter: '^(https?|wss?)://', resourceTypes: ALL } }] : []
+    })
+  }
+  globalThis.__swyrPrivacy = () => privacy().then(() => true, () => false)
+  rules.then(privacy, privacy).then(() => ask('ready'), () => ask('ready'))
 })()
 `
 const PAGE_HTML = `<!doctype html><meta charset="utf-8"><title>swyr requests</title><script src="requests.js"></script>\n`
@@ -342,6 +355,8 @@ export class RequestExtension {
         }
         case 'hintHeaders':
           return this.handlers.hintHeaders(ses)
+        case 'privacyHeaders':
+          return this.handlers.privacyHeaders(ses)
         case 'ready': {
           const was = this.status(ses)
           this.readySessions.add(ses)
@@ -356,5 +371,16 @@ export class RequestExtension {
           return null
       }
     })
+  }
+}
+
+/** the built-in extension sets its privacy header rule again in every session (the Do Not Track setting changed) */
+export function refreshPrivacyRules(): void {
+  for (const wc of webContents.getAllWebContents()) {
+    if (wc.isDestroyed() || wc.getType() !== 'backgroundPage') continue
+    const id = /^chrome-extension:\/\/([a-p]{32})\//.exec(wc.getURL())?.[1]
+    const ext = id ? wc.session.extensions.getExtension(id) : null
+    if (!ext || !isRequestExtension(ext) || wc.getURL() !== `chrome-extension://${id}/${REQUESTS_PAGE}`) continue
+    void wc.executeJavaScript('globalThis.__swyrPrivacy ? globalThis.__swyrPrivacy() : false', false).catch(() => undefined)
   }
 }

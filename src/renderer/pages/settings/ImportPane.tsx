@@ -16,6 +16,7 @@ export function AdvancedPane(): ReactNode {
   const [result, setResult] = useState<ImportResult>(null)
   const [busy, setBusy] = useState(false)
   const [exported, setExported] = useState<string | null>(null)
+  const [imported, setImported] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
 
   const runImport = async (): Promise<void> => {
@@ -70,6 +71,20 @@ export function AdvancedPane(): ReactNode {
           </Button>
         </Row>
         {exported && <Row label="Exported" detail={exported} />}
+        <Row setting="importData" label="Import swyr data" detail="Restores everything from a file Export swyr data saved. Your current spaces, tabs and settings are replaced.">
+          <Button
+            onClick={() =>
+              void invoke('data.import').then((r) => {
+                if (r && typeof r === 'object') setImported('error' in r ? String((r as { error: unknown }).error) : 'Restored from the file.')
+              })
+            }
+          >
+            <span className="flex items-center gap-1.5">
+              <Upload size={14} /> Import…
+            </span>
+          </Button>
+        </Row>
+        {imported && <Row label="Import" detail={imported} />}
         <Row setting="reset" label="Reset settings" detail="Puts every setting and shortcut back to its default. Spaces, tabs, extensions and Link Rules stay.">
           {confirmReset ? (
             <>

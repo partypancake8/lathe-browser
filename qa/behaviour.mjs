@@ -966,12 +966,14 @@ try {
     await errorPage('http://swyr-behaviour-check.invalid/', 'NAME_NOT_RESOLVED')
   })
 
-  await check('error-pages', 'self-signed certificate: the error page appears, the page never renders and there is no way to proceed', async () => {
+  await check('error-pages', 'self-signed certificate: the error page appears, the page never renders and Proceed is only behind Advanced', async () => {
     assert.ok(S.tlsPort, 'the TLS fixture started (openssl)')
     await errorPage(`https://127.0.0.1:${S.tlsPort}/secret`, 'CERT_AUTHORITY_INVALID')
     const text = await tabEval('document.body.innerText')
     assert.ok(!text.includes('this must never render'), 'the untrusted page is not shown')
-    assert.ok(!/proceed|continue|anyway/i.test(text), 'no proceed link: ' + text.slice(0, 200))
+    // as in Chrome: no proceed link on the page itself; Advanced explains the risk first (tests/p1-safety.mjs, SEC-05)
+    assert.ok(!/proceed|continue|anyway/i.test(text), 'no proceed link before Advanced: ' + text.slice(0, 200))
+    assert.ok(/Advanced/.test(text), 'Advanced is offered: ' + text.slice(0, 200))
     assert.equal(S.state.tlsRequests, 0, 'the server never got an HTTP request')
   })
 

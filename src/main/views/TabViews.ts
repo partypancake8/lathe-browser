@@ -16,6 +16,7 @@ import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
+import { certificateExceptionFor } from '../security/CertErrors'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -62,6 +63,12 @@ interface SavedHistory {
   index: number
 }
 
+/** the URL row's Not secure mark: the page in front was loaded past a certificate error the person passed */
+function markCert(r: TabRuntime, wc: WebContents): void {
+  if (!wc.isDestroyed() && certificateExceptionFor(wc.session, wc.getURL())) r.certException = true
+  else delete r.certException
+}
+
 export class TabViews {
   readonly views = new Map<string, WebContentsView>()
   readonly runtime = new Map<string, TabRuntime>()
@@ -98,6 +105,14 @@ export class TabViews {
   }
 
   /** visible tab ids in z-order */
+  /** the Not secure mark of every tab, again (a certificate exception was turned off) */
+  refreshCertMarks(): void {
+    for (const [id, r] of this.runtime) {
+      const wc = this.views.get(id)?.webContents
+      if (wc) markCert(r, wc)
+    }
+  }
+
   visible(): string[] {
     return [...this.attached]
   }
@@ -449,6 +464,7 @@ export class TabViews {
       r.canGoBack = wc.navigationHistory.canGoBack()
       r.canGoForward = wc.navigationHistory.canGoForward()
       r.loading = wc.isLoading()
+      markCert(r, wc)
       core.scheduleBroadcast()
     }
     const setUrl = (url: string): void => {

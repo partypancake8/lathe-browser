@@ -18,6 +18,7 @@ import { frontmostApp, type SourceApp } from './linkrules/SourceApp'
 import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
+import { installCertErrors } from './security/CertErrors'
 import { installQuitGuard, quitUrgently } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
@@ -66,6 +67,8 @@ if (TEST && process.env.SWYR_TEST_TRUST_CERT) {
 installHardening()
 // a site that asks for a client certificate: swyr asks which one, never the first one silently (security/ClientCerts.ts)
 installClientCertificates()
+// a certificate error the person chose to pass (Proceed on the error page) loads for that host until swyr quits
+installCertErrors()
 registerSchemePrivileges()
 // site compatibility: every session (created anywhere) sends Chrome's user agent and client hint brands
 installChromeIdentity()

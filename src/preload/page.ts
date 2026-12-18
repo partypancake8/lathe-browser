@@ -46,9 +46,36 @@ if (loc?.protocol === 'swyr:') {
   } catch {
     /* the page keeps the stock objects */
   }
+  try {
+    const v: unknown = ipcRenderer.sendSync('swyr:privacy')
+    contextBridge.executeInMainWorld({ func: privacySignals, args: [Boolean(v && typeof v === 'object' && (v as { dnt?: unknown }).dnt === true)] })
+  } catch {
+    /* the page keeps the stock objects */
+  }
   pageSideStates()
   // the camera, microphone or screen the page holds open, for the sidebar row's indicator (capture.ts)
   watchCapture()
+}
+
+/**
+ * runs in the page's main world, before any page script (self-contained): Global Privacy Control is on
+ * (navigator.globalPrivacyControl, as the Sec-GPC header every request carries says), and navigator.doNotTrack says
+ * "1" when Do Not Track is on in Settings, as the DNT header does
+ */
+function privacySignals(dnt: boolean): void {
+  const nav = (globalThis as unknown as { Navigator?: { prototype: object } }).Navigator?.prototype
+  if (!nav) return
+  const getter = (name: string, value: unknown): void => {
+    const get = { [`get ${name}`]: function (): unknown { return value } }[`get ${name}`]
+    try {
+      Object.defineProperty(get, 'toString', { value: () => `function get ${name}() { [native code] }`, configurable: true })
+      Object.defineProperty(nav, name, { get, set: undefined, enumerable: true, configurable: true })
+    } catch {
+      /* leave the engine's own */
+    }
+  }
+  getter('globalPrivacyControl', true)
+  if (dnt) getter('doNotTrack', '1')
 }
 
 /**

@@ -1,7 +1,7 @@
 // Site Settings popover: ad blocking, styles, zoom, permissions, site data and extensions
 // for the active site. Opened from the URL row (siteSettings.open), anchored under it.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { AppWindow, Bell, ExternalLink, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, ShieldOff, Trash2, Type, ZoomIn } from 'lucide-react'
+import { AppWindow, Bell, ExternalLink, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldAlert, ShieldCheck, ShieldOff, Trash2, Type, ZoomIn } from 'lucide-react'
 import type { SiteInfo, SitePermission, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
 import { Favicon } from '../common/Favicon'
@@ -89,12 +89,36 @@ function Line({ icon, label, detail, children }: { icon: ReactNode; label: React
   )
 }
 
+/** bytes as people read them: 0 B, 12 KB, 3.4 MB, 120 GB */
+export function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 1000) return `${Math.max(0, Math.round(n || 0))} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = n
+  let i = -1
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000
+    i++
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1).replace(/\.0$/, '')} ${units[i]}`
+}
+
+interface SiteStorage {
+  cookies: number
+  cookieBytes: number
+  localStorageBytes: number
+  usage: number
+  quota: number
+}
+
 export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   const [info, setInfo] = useState<SiteInfo | null>(null)
+  const [storage, setStorage] = useState<SiteStorage | null>(null)
+  const [showBlocked, setShowBlocked] = useState(false)
   const refresh = useCallback(() => {
     void invoke('siteSettings.info').then((r) => {
       if (r && typeof r === 'object') setInfo(r as SiteInfo)
     })
+    void invoke('siteSettings.storage').then((r) => setStorage(r && typeof r === 'object' ? (r as SiteStorage) : null))
   }, [])
   // refetch after every state broadcast (toggles, zoom, recorded permissions)
   useEffect(() => refresh(), [vs, refresh])
@@ -123,8 +147,17 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   const blocking = info.adblockEnabled && !info.adblockAllowed
   return (
     <Popover vs={vs} label="Site Settings">
-      <SiteHeader info={info} sub={isFile ? info.title || 'Local file' : info.url.startsWith('https:') ? 'Secure connection' : 'Not secure'} />
+      <SiteHeader info={info} sub={isFile ? info.title || 'Local file' : info.certificateException ? 'Not secure: certificate not valid' : info.url.startsWith('https:') ? 'Secure connection' : 'Not secure'} />
       <div className="min-h-0 overflow-y-auto">
+        {info.certificateException && (
+          <Group title="Security">
+            <Line icon={<ShieldAlert size={16} strokeWidth={1.9} />} label="Certificate warnings are off for this site" detail="You chose to proceed despite an invalid certificate. Until swyr quits.">
+              <Button onClick={() => run('cert.revoke', { url: info.url })} data-testid="site-cert-revoke">
+                Turn back on
+              </Button>
+            </Line>
+          </Group>
+        )}
         {!isFile && (
           <Group title="Ad blocking">
             {info.adblockEnabled && info.requestBlocking ? (
@@ -151,6 +184,23 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
                   onChange={(v) => (info.adblockEnabled ? run('siteSettings.setAdblock', { allow: !v }) : run('adblock.toggle', { enabled: true }))}
                 />
               </Line>
+            )}
+            {(info.blocked?.length ?? 0) > 0 && (
+              <>
+                <button className="mt-0.5 text-[12px] font-semibold text-[var(--accent)]" data-testid="site-blocked-toggle" onClick={() => setShowBlocked(!showBlocked)}>
+                  {showBlocked ? 'Hide what was blocked' : 'Show what was blocked'}
+                </button>
+                {showBlocked && (
+                  <ul className="mt-1 max-h-[180px] overflow-y-auto text-[12px]" data-testid="site-blocked-list" aria-label="Blocked on this page">
+                    {info.blocked!.map((b) => (
+                      <li key={b.host} className="flex justify-between gap-2 py-0.5" title={b.urls.slice(0, 20).join('\n')} data-blocked-host={b.host}>
+                        <span className="truncate font-medium">{b.host}</span>
+                        <span className="shrink-0">{b.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
           </Group>
         )}
@@ -222,7 +272,18 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         </Group>
         {!isFile && (
           <Group title="This site">
-            <Line icon={<Trash2 size={16} strokeWidth={1.9} />} label="Clear cookies and site data for this site">
+            <Line
+              icon={<Trash2 size={16} strokeWidth={1.9} />}
+              label="Clear cookies and site data for this site"
+              detail={
+                storage ? (
+                  <span data-testid="site-storage">
+                    {`Uses ${formatBytes(storage.usage + storage.localStorageBytes + storage.cookieBytes)} · ${storage.cookies} ${storage.cookies === 1 ? 'cookie' : 'cookies'}`}
+                    {storage.quota > 0 ? ` · limit ${formatBytes(storage.quota)}` : ''}
+                  </span>
+                ) : undefined
+              }
+            >
               <Button kind="danger" onClick={() => run('siteSettings.clearData')} aria-label="Clear cookies and site data">
                 Clear
               </Button>

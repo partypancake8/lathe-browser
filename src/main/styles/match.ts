@@ -100,7 +100,8 @@ export function styleCss(s: Style): string {
     const scale = Math.max(0.5, Math.min(3, s.fontScale))
     out.push(`html { zoom: ${scale} !important; }`)
   }
-  const hidden = (s.hiddenSelectors ?? []).map((x) => x.trim()).filter((x) => x && !/[{}]/.test(x))
+  // a hidden-element entry is a selector and nothing else: no at-rule, no second rule, no escape, nothing that loads
+  const hidden = (s.hiddenSelectors ?? []).map((x) => x.trim()).filter((x) => x && x.length <= 500 && !/[@;{}\\]|\/\*|\*\/|url\(|src\(|image\(/i.test(x))
   for (const sel of hidden) out.push(`${sel} { display: none !important; }`)
   if (s.css && s.css.trim()) out.push(s.css)
   return out.join('\n')

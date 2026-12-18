@@ -865,7 +865,7 @@
   "requirement": "Addresses and payment cards can be filled into checkout forms (built in, or through the password manager extension).",
   "priority": "P1",
   "status": "missing",
-  "evidence": "Electron has no autofill (electron issue 54142 open); swyr has no form filler",
+  "evidence": "Electron has no autofill (electron issue 54142 open); swyr has no form filler. Not reached in pass b: the extension route uses the same fill path as SIGN-10's stand-in, but no check covers addresses or cards yet",
   "route": "fill identities and cards through a password manager extension; no built-in route in Electron"
  },
  {
@@ -1804,8 +1804,9 @@
   "area": "Extensions",
   "requirement": "Installed store extensions update themselves.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "autoUpdate is on outside tests (Extensions.ts); no check"
+  "status": "done",
+  "evidence": "Store extensions check for updates one minute after launch, every five hours, and on coming to the front after three hours, and install a newer version from the store; Update on swyr://extensions checks at once (proved against local stand-ins for the store's update and download addresses). An update that asks for more (API permissions, site access, content script sites) is never loaded: the extension is turned off and swyr://extensions says it needs approval and what it adds, with Approve",
+  "check": "tests/p1-safety.mjs: EXT-02 an installed store extension updates itself"
  },
  {
   "id": "EXT-03",
@@ -1821,8 +1822,9 @@
   "area": "Extensions",
   "requirement": "An extension's options page opens from the extensions page.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "Extensions.ts opens options_ui or options_page; no check"
+  "status": "done",
+  "evidence": "swyr://extensions shows Options for an extension with options_ui or options_page; it opens in a tab (never a pop-up) of a space that uses the extension's profile",
+  "check": "tests/p1-safety.mjs: EXT-04 the extensions page opens an extension"
  },
  {
   "id": "EXT-05",
@@ -1875,7 +1877,7 @@
   "requirement": "Installing an extension names the sites it can read, and its site access can be limited later.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "the install question has generic text and there is no per-site access setting"
+  "evidence": "the store install question names the extension and the sites from its manifest (Extensions.ts confirmStoreInstall, tests/p0-standins.mjs EXT-01); there is no per-site access setting: Electron loads content scripts and host permissions as the manifest says, with no runtime withholding of sites"
  },
  {
   "id": "EXT-11",
@@ -1983,16 +1985,16 @@
   "priority": "P0",
   "status": "done",
   "evidence": "qa behaviour check passes",
-  "check": "qa/behaviour.mjs: self-signed certificate: the error page appears, the page never renders and there is no way to proceed"
+  "check": "qa/behaviour.mjs: self-signed certificate: the error page appears, the page never renders and Proceed is only behind Advanced"
  },
  {
   "id": "SEC-05",
   "area": "Security and privacy",
   "requirement": "From a certificate error page the person can proceed anyway for that host and session, behind a clear warning.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "by design today: the qa check asserts there is no way to proceed (pass-1 B12 confirmed)",
-  "route": "certificate-error event: preventDefault and callback(true) after an explicit click, remembered per host until quit"
+  "status": "done",
+  "evidence": "A certificate error page has Advanced, which names the certificate (subject, issuer, SHA-256) and offers Proceed to <host> (unsafe) for a short list of errors only (authority, name, date, weak key or signature, non-unique name, revocation not checkable); any other or unknown error never. Proceed comes only from the error page itself, for the address and certificate it showed; the exception lasts until swyr quits, for that profile, host and port, and certificate (security/CertErrors.ts). HTTPS-only (HSTS) hosts get no Proceed: the check asks Chromium with an http://host:1/ request that is upgraded for an HTTPS-only host and refused before connecting for any other, so nothing is sent in clear text, and any other answer counts as HTTPS-only. The URL row says Not secure while an exception is on and opens Site Settings, which can turn the warning back on",
+  "check": "tests/p1-safety.mjs: SEC-05 a certificate error page offers Proceed behind Advanced"
  },
  {
   "id": "SEC-06",
@@ -2018,7 +2020,7 @@
   "requirement": "Known phishing and malware sites and downloads are stopped with a warning page.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "no Safe Browsing in Electron (electron issue 4440, will not add); the ad blocker lists are not a malware service",
+  "evidence": "no Safe Browsing in Electron (electron issue 4440, will not add); the ad blocker lists are not a malware service. Not reached in pass b: a local stand-in of the Update API could prove the checks, but the real service needs a Google API key and its terms, which is the owner's call",
   "route": "Google Safe Browsing API (Update API local list) checked in webRequest and on downloads"
  },
  {
@@ -2053,18 +2055,18 @@
   "area": "Security and privacy",
   "requirement": "Site Settings can reset a site's permissions and clear its cookies and storage.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "siteSettings.resetPermissions and clearData exist; parity row 44 covers permissions, clearing data has no check",
-  "check": "parity:44"
+  "status": "done",
+  "evidence": "Site Settings' Clear removes the site's cookies (those sent to it), local storage, IndexedDB and other storage; other sites keep theirs (only the check was missing: it passes on the earlier build too). Clears the exact origin, not every subdomain of the site",
+  "check": "tests/p1-safety.mjs: SEC-12 Site Settings clears one site"
  },
  {
   "id": "SEC-13",
   "area": "Security and privacy",
   "requirement": "Clear Browsing Data clears history, cookies and site data, cache and the downloads list, for the last hour, day, week or all time.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "only history.clear and per-site clearData exist (pass-1 B10 confirmed)",
-  "route": "session.clearStorageData, clearCache and History with a time range, behind one dialog and a menu item"
+  "status": "done",
+  "evidence": "Clear Browsing Data… (swyr menu, command bar, Settings > Privacy) opens a sheet: Last hour, Last 24 hours, Last 7 days, Last 4 weeks or All time, and history, cookies and site data, cached files and the downloads list (privacy/BrowsingData.ts). All time keeps extensions' own storage. A shorter range clears the sites seen in it (history and the pages and frames of this run) and every cookie written in it this run; the cache has no time stamps to read, so it is emptied whole for any range. From a private window it clears that window's own session",
+  "check": "tests/p1-safety.mjs: SEC-13 Clear Browsing Data clears history"
  },
  {
   "id": "SEC-14",
@@ -2108,7 +2110,7 @@
   "requirement": "The released app is signed and notarized, so it opens without a Gatekeeper override.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "signed with an Apple Development certificate and not notarized (README); the first open needs right-click Open",
+  "evidence": "signed with an Apple Development certificate and not notarized (README); the first open needs right-click Open. Needs a paid Developer ID certificate and notarization credentials in the release workflow; nothing a local check can stand in for",
   "route": "Developer ID certificate and notarytool in the release workflow"
  },
  {
@@ -2293,9 +2295,9 @@
   "area": "Data and reliability",
   "requirement": "The whole profile (spaces, tabs, notes, canvases, settings) can be exported and restored from the export.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "Export swyr Data writes everything except secrets (data.export); there is no import of that file",
-  "route": "a data.import command that reads the export"
+  "status": "done",
+  "evidence": "Import swyr Data… (File menu, Settings > Advanced) restores a file from Export swyr Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, swyr's own partitions, site icons as inline images only)",
+  "check": "tests/p1-safety.mjs: DATA-01 a file from Export swyr Data restores"
  },
  {
   "id": "DATA-02",
@@ -2330,7 +2332,7 @@
   "requirement": "A short real-site check (YouTube, Google search, Reddit, Google Docs) passes before each release.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "npm run sitecheck passed all four on 2026-11-14; it is not part of npm test or the release workflow",
+  "evidence": "npm run sitecheck passed all four on 2026-11-14; it is not part of npm test or the release workflow. Not reached in pass b (it needs the live sites, so it belongs in the release workflow, not npm test)",
   "check": "qa/sitecheck.mjs: reddit loads"
  },
  {
@@ -2536,7 +2538,7 @@
   "requirement": "On a sign-up form, the password manager extension offers to save the new login and suggests a strong password.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "built-in saving, a saved-logins list and generated passwords are ruled out by the owner (row 79, OOS-01) and stay out; what is left is the extension route (SIGN-10): the extension sees new-password fields in swyr; not proven headless against a real vault"
+  "evidence": "built-in saving, a saved-logins list and generated passwords are ruled out by the owner (row 79, OOS-01) and stay out; what is left is the extension route (SIGN-10): the extension sees new-password fields in swyr; not proven headless against a real vault. Not reached in pass b"
  },
  {
   "id": "OPEN-01",
@@ -2580,9 +2582,9 @@
   "area": "Security and privacy",
   "requirement": "swyr sends the Global Privacy Control signal (Sec-GPC: 1) on every request and exposes navigator.globalPrivacyControl; Do Not Track can be switched on.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "probe: a page's own request carries no Sec-GPC and no DNT header, and navigator.globalPrivacyControl is undefined",
-  "route": "session.webRequest.onBeforeSendHeaders adds Sec-GPC: 1 (and DNT: 1 when asked) on every session; the navigator property needs a script in the page's main world, set from a preload with webFrame.executeJavaScript"
+  "status": "done",
+  "evidence": "Every request carries Sec-GPC: 1 (a network rule of the built-in request extension in profiles, the session hook in private windows), pages see navigator.globalPrivacyControl; Settings > Privacy turns on Do Not Track (DNT: 1 and navigator.doNotTrack). The navigator properties are set in a tab's top document; frames get the headers",
+  "check": "tests/p1-safety.mjs: PRIV-01 every request carries Sec-GPC"
  },
  {
   "id": "PRIV-02",
@@ -2590,7 +2592,7 @@
   "requirement": "Fingerprinting surfaces (canvas readback, audio, fonts, hardware details) are limited for pages that read them.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "no such code in src: swyr's identity layer only sets Chrome's UA string and client hint brands (installChromeIdentity); Electron exposes no fingerprint protection setting; tracker blocking itself is row 78",
+  "evidence": "no such code in src: swyr's identity layer only sets Chrome's UA string and client hint brands (installChromeIdentity); Electron exposes no fingerprint protection setting; tracker blocking itself is row 78; left open in pass b: spoofing these values breaks sites that rely on them, which is the owner's call",
   "route": "no known route short of preload spoofing, which breaks sites that rely on the real values"
  },
  {
@@ -2598,9 +2600,9 @@
   "area": "Security and privacy",
   "requirement": "A site's menu shows what was blocked on the page: a count and the list of blocked trackers.",
   "priority": "P1",
-  "status": "partial",
-  "evidence": "Site Settings info carries adblockEnabled and blockedCount (parity 44); the list of blocked addresses is not kept or shown",
-  "check": "parity:44"
+  "status": "done",
+  "evidence": "Site Settings shows the count of what the blocker stopped on the page and, under Show what was blocked, each host with its count (each address on hover); the list starts again with each page",
+  "check": "tests/p1-safety.mjs: PRIV-03 Site Settings shows how many requests were blocked"
  },
  {
   "id": "DISP-01",
@@ -2652,9 +2654,9 @@
   "area": "Data and reliability",
   "requirement": "Site Settings shows how much storage a site uses (cookies, local storage, cache) and a quota that Chromium enforces.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "Site Settings can clear a site's data (SEC-12) but shows no usage numbers (its info has permissions, adblockEnabled, blockedCount, styles, extensions and zoom, parity 44); probe: navigator.storage.estimate() reports a quota of about 388 GB here, Chromium's default, and swyr sets none",
-  "route": "CDP Storage.getUsageAndQuota(origin) through webContents.debugger, shown beside the clear button"
+  "status": "done",
+  "evidence": "Site Settings shows what a site stores beside Clear: total size, cookie count and Chromium's quota for the origin (cookies, local storage, and Chromium's quota manager through Storage.getUsageAndQuota for a moment; nothing is read while another debugger is attached). swyr keeps Chromium's default quota",
+  "check": "tests/p1-safety.mjs: STOR-01 Site Settings shows how much a site stores"
  },
  {
   "id": "STOR-02",

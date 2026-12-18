@@ -1,7 +1,7 @@
-// swyr://extensions: installed extensions with on/off, remove, "Load Unpacked" and a link to the store.
+// swyr://extensions: installed extensions with on/off, remove, options, "Load Unpacked", Update and a link to the store.
 import { createRoot } from 'react-dom/client'
 import { useState, type ReactNode } from 'react'
-import { FolderOpen, Store, Trash2 } from 'lucide-react'
+import { FolderOpen, RefreshCw, Store, Trash2 } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
 import '../settings/settings.css'
@@ -48,6 +48,11 @@ function ExtensionsPage(): ReactNode {
             <FolderOpen size={14} /> Load Unpacked…
           </span>
         </Button>
+        <Button onClick={() => run('extensions.checkUpdates')} title="Update store extensions now">
+          <span className="flex items-center gap-1.5">
+            <RefreshCw size={14} /> Update
+          </span>
+        </Button>
         <Button kind="primary" onClick={() => run('extensions.openStore')}>
           <span className="flex items-center gap-1.5">
             <Store size={14} /> Chrome Web Store
@@ -91,7 +96,23 @@ function ExtensionsPage(): ReactNode {
                     </button>
                   </div>
                 )}
+                {ext.needsApproval?.length ? (
+                  // a store update asks for more than what was installed: it stays off until the person approves
+                  <div className="mt-1 text-[12px] font-semibold text-[var(--danger)]" data-testid="extension-needs-approval">
+                    Update needs approval: it adds {ext.needsApproval.join(', ')}
+                  </div>
+                ) : null}
               </div>
+              {ext.needsApproval?.length ? (
+                <Button onClick={() => run('extensions.toggle', { id: ext.id, profileId: ext.profileId, enabled: true })} data-testid="extension-approve" title={`Approve the update of ${ext.name} and turn it on`}>
+                  Approve
+                </Button>
+              ) : null}
+              {ext.hasOptions && ext.enabled && (
+                <Button onClick={() => run('extensions.openOptions', { id: ext.id, profileId: ext.profileId })} data-testid="extension-options" title={`Options for ${ext.name}`}>
+                  Options
+                </Button>
+              )}
               {confirm === `${ext.profileId}:${ext.id}` ? (
                 <>
                   <Button onClick={() => setConfirm(null)}>Keep</Button>

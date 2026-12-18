@@ -103,6 +103,13 @@ function platformHint(): string {
 
 const applied = new WeakSet<Session>()
 
+/** headers every request of a session without the built-in request extension also carries (privacy signals) */
+let extraHeaders: () => Record<string, string> = () => ({})
+
+export function setExtraRequestHeaders(fn: () => Record<string, string>): void {
+  extraHeaders = fn
+}
+
 /** give one session the Chrome identity (idempotent) */
 export function applyChromeIdentity(ses: Session): void {
   if (applied.has(ses)) return
@@ -110,7 +117,7 @@ export function applyChromeIdentity(ses: Session): void {
   ses.setUserAgent(chromeLikeUserAgent(ses.getUserAgent()))
   ses.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, (details, callback) => {
     try {
-      const out = chromeClientHintHeaders(details.url, details.requestHeaders)
+      const out = /^(https?|wss?):/i.test(details.url) ? { ...chromeClientHintHeaders(details.url, details.requestHeaders), ...extraHeaders() } : chromeClientHintHeaders(details.url, details.requestHeaders)
       callback({ requestHeaders: out })
     } catch {
       callback({})

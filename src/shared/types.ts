@@ -290,7 +290,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type OverlayInput = DistributiveOmit<OverlayState, 'seq'>
 
 // round 2b: sidebar, folders, archive, library, space editor
-export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'httpAuth' | 'jsDialog' | 'pageHung' // round 3b: liveFolder
+export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'httpAuth' | 'jsDialog' | 'pageHung' | 'clearBrowsingData' // round 3b: liveFolder
 
 /** a modal dialog drawn by the overlay view (src/renderer/overlay/dialogs); httpAuth is a page's own question */
 export interface DialogOverlay {
@@ -407,6 +407,10 @@ export interface ExtensionRuntime {
   hasAction?: boolean
   description?: string
   source?: 'unpacked' | 'store'
+  /** the extension has an options page (extensions.openOptions) */
+  hasOptions?: boolean
+  /** a store update asks for more than the version the person installed: off until approved, with what it adds */
+  needsApproval?: string[]
 }
 
 export type DownloadStateName = 'progressing' | 'completed' | 'cancelled' | 'interrupted'
@@ -537,6 +541,8 @@ export interface Settings {
   secureDnsTemplate?: string
   /** HTTPS-first: http:// addresses are tried over HTTPS first (network/HttpsFirst.ts); unset is on */
   httpsFirst?: boolean
+  /** send Do Not Track (DNT: 1 and navigator.doNotTrack) with every request; Global Privacy Control is always sent */
+  doNotTrack?: boolean
 }
 
 /** something a page may share through getDisplayMedia: a screen or window (desktopCapturer id) or a tab */
@@ -596,6 +602,10 @@ export interface SiteInfo {
   /** ads allowed on this site (settings.adblockAllow) */
   adblockAllowed: boolean
   blockedCount: number
+  /** what was blocked on this page, by host (most first), with each address */
+  blocked?: { host: string; count: number; urls: string[] }[]
+  /** the person passed a certificate error for this host (until swyr quits) */
+  certificateException?: boolean
   /** this profile's request blocker failed to start, or is starting again (absent when it runs) */
   requestBlocking?: RequestBlockingState
   styles: Style[]
@@ -746,6 +756,8 @@ export interface LinkRule {
 export interface ExtensionSetting {
   /** the extension's first debugger API attach was answered: allow attaches without asking again, deny refuses */
   debugger?: 'allow' | 'deny'
+  /** a store update that asks for more than the installed version: held (off) until the person approves it */
+  needsApproval?: string[]
 }
 
 export interface ExtensionRuntime {
@@ -776,6 +788,8 @@ export interface WindowRuntime {
 export interface TabRuntime {
   /** names of the extensions whose debugger API is attached to this tab (the toolbar shows it) */
   debuggedBy?: string[]
+  /** the page in front was loaded past a certificate error (the person chose Proceed): the URL row says Not secure */
+  certException?: boolean
   /** the extension tab group this tab is in */
   group?: { id: number; title: string; color: string }
 }

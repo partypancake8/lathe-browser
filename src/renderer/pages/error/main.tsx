@@ -1,6 +1,7 @@
 // swyr://error?code=&name=&url=: what went wrong in plain words, with Retry and Copy URL. With https=1 it is
 // HTTPS-first's "no secure connection" page for an http:// address (main/network/HttpsFirst.ts): Continue to site
-// (remembered for the session) or Go back.
+// (remembered for the session) or Go back. A certificate error has Advanced, which explains the risk and, where
+// Chrome would allow it, offers Proceed to the host (unsafe) until swyr quits (main/security/CertErrors.ts).
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowLeft, Check, Copy, RotateCw, ShieldAlert, Unplug } from 'lucide-react'
@@ -20,6 +21,14 @@ function hostOf(url: string): string {
   try {
     const u = new URL(url)
     return u.host || u.href
+  } catch {
+    return url
+  }
+}
+
+function hostnameOf(url: string): string {
+  try {
+    return new URL(url).hostname || url
   } catch {
     return url
   }
@@ -97,6 +106,74 @@ function NotSecurePage(): ReactNode {
   )
 }
 
+const isCertError = code <= -200 && code > -300
+
+/** Advanced, on a certificate error: what the risk is, and Proceed where it is allowed */
+interface CertInfo {
+  overridable: boolean
+  reason?: string
+  subject?: string
+  issuer?: string
+  fingerprint?: string
+}
+
+function CertAdvanced({ host }: { host: string }): ReactNode {
+  const [open, setOpen] = useState(false)
+  const [info, setInfo] = useState<CertInfo | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!open || info) return
+    void invoke('cert.info', { url: failedUrl })
+      .then((r) => setInfo(r && typeof r === 'object' ? (r as CertInfo) : { overridable: false }))
+      .catch(() => setInfo({ overridable: false }))
+  }, [open, info])
+  const proceed = async (): Promise<void> => {
+    setBusy(true)
+    // the certificate this page showed: main accepts Proceed for that one only
+    const ok = await invoke('cert.proceed', { url: failedUrl, fingerprint: info?.fingerprint }).catch(() => false)
+    if (ok === true) location.replace(failedUrl)
+    else setBusy(false)
+  }
+  if (!open) {
+    return (
+      <button data-testid="cert-advanced" className="mt-4 text-[13px] font-semibold underline" onClick={() => setOpen(true)}>
+        Advanced
+      </button>
+    )
+  }
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3 text-[13.5px] leading-relaxed" data-testid="cert-details">
+      <p className="mb-2">
+        This server could not prove that it is {host}: its security certificate is not trusted by this Mac. This may be caused by a misconfiguration, or by someone
+        intercepting your connection to steal passwords, messages or card details.
+      </p>
+      {info?.fingerprint && (
+        <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px]" data-testid="cert-identity">
+          <dt className="font-semibold">Issued to</dt>
+          <dd className="break-all" data-testid="cert-subject">{info.subject || 'unknown'}</dd>
+          <dt className="font-semibold">Issued by</dt>
+          <dd className="break-all" data-testid="cert-issuer">{info.issuer || 'unknown'}</dd>
+          <dt className="font-semibold">SHA-256</dt>
+          <dd className="break-all font-mono" data-testid="cert-fingerprint">{info.fingerprint}</dd>
+        </dl>
+      )}
+      {info === null ? (
+        <p>Checking…</p>
+      ) : info.overridable ? (
+        <button data-testid="cert-proceed" disabled={busy} className="font-semibold text-[var(--danger)] underline" onClick={() => void proceed()}>
+          Proceed to {host} (unsafe)
+        </button>
+      ) : (
+        <p data-testid="cert-no-proceed">
+          {info.reason === 'httpsOnly'
+            ? `You cannot visit ${host} right now because it only accepts secure connections (HSTS). Network errors and attacks are usually temporary, so this page will probably work later.`
+            : `You cannot visit ${host} right now because its certificate cannot be accepted at all.`}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function ErrorPage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
@@ -142,6 +219,7 @@ function ErrorPage(): ReactNode {
             {copied ? <Check size={15} strokeWidth={2.2} /> : <Copy size={15} strokeWidth={2.2} />} {copied ? 'Copied' : 'Copy URL'}
           </button>
         </div>
+        {isCertError && /^https:/i.test(failedUrl) && <CertAdvanced host={hostnameOf(failedUrl)} />}
       </div>
     </div>
   )
