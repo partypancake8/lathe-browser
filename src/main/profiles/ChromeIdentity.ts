@@ -118,6 +118,16 @@ export function applyChromeIdentity(ses: Session): void {
   })
 }
 
+/**
+ * a session whose requests go through swyr's built-in request extension (src/main/adblock/requestExtension.ts) gets
+ * its client hint headers there: while a session has any session.webRequest listener, Electron sends its requests
+ * past Chromium's extension request path, and no extension's declarativeNetRequest rule or webRequest listener runs
+ */
+export function releaseClientHintHook(ses: Session): void {
+  applied.add(ses)
+  ses.webRequest.onBeforeSendHeaders(null)
+}
+
 /** every session, wherever it is created (profiles, private windows, previews, extension pages), gets the Chrome identity */
 export function installChromeIdentity(): void {
   app.userAgentFallback = chromeLikeUserAgent(app.userAgentFallback)

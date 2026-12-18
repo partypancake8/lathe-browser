@@ -91,6 +91,18 @@ if (isWorker || href.startsWith('chrome-extension://')) {
   }
 }
 
+// swyr's built-in request extension (src/main/adblock/requestExtension.ts): its background page asks main about each
+// request synchronously, as its blocking webRequest listeners must answer at once. Main accepts only that page.
+if (!isWorker && /^chrome-extension:\/\/[a-p]{32}\/swyr-requests\.html$/.test(href)) {
+  const ask = (kind: string, a?: unknown, b?: unknown): unknown => ipcRenderer.sendSync('swyr:requests', kind, a, b)
+  try {
+    contextBridge.exposeInMainWorld('__swyrRequests', ask)
+  } catch {
+    // background pages run without context isolation: the preload shares the page's globals
+    ;(globalThis as unknown as Record<string, unknown>).__swyrRequests = ask
+  }
+}
+
 // action popups: report the document's natural size (scroll size) whenever it changes; main applies it only to popups
 interface El {
   scrollWidth: number

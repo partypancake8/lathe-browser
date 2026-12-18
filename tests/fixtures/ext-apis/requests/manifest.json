@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr request rules test",
+  "version": "1.0",
+  "description": "A content blocker and privacy extension in miniature: declarativeNetRequest rules of every kind and webRequest listeners.",
+  "permissions": ["declarativeNetRequest", "webRequest", "webRequestBlocking"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" },
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "static_rules", "enabled": true, "path": "rules.json" }]
+  }
+}

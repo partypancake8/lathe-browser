@@ -130,6 +130,14 @@ try {
   for (const { url, type, p } of prefs) {
     if (type === 'remote') continue
     const where = `${type} ${url}`
+    if (type === 'backgroundPage') {
+      // Chromium makes extension background pages itself (no Electron web preferences); the only one here is swyr's
+      // built-in request extension (src/main/adblock/requestExtension.ts), and it has no Node
+      assert.match(url, /^chrome-extension:\/\/[a-p]{32}\/swyr-requests\.html$/, 'background page ' + where)
+      const node = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.executeJavaScript('typeof require + typeof process'), url)
+      assert.equal(node, 'undefinedundefined', 'node ' + where)
+      continue
+    }
     assert.equal(p.sandbox, true, 'sandbox ' + where)
     assert.equal(p.contextIsolation, true, 'contextIsolation ' + where)
     assert.ok(!p.nodeIntegration && !p.nodeIntegrationInWorker && !p.nodeIntegrationInSubFrames, 'node ' + where)

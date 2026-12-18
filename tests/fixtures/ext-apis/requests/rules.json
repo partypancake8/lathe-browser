@@ -1,0 +1,3 @@
+[
+  { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "/static-block", "resourceTypes": ["xmlhttprequest", "image", "script", "sub_frame"] } }
+]

@@ -9,7 +9,7 @@ import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
-import { scopedScriptlet } from '../src/main/adblock/scriptlets.ts'
+import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlets.ts'
 import vm from 'node:vm'
 
 let n = 0
@@ -438,6 +438,31 @@ proxyApplyFn()`
   assert.throws(run((c) => c), { name: 'RangeError', message: /call stack/ }) // run bare, the second copy overwrites the first one's state
   assert.match(run(scopedScriptlet)(), /probe/)
   assert.ok(scopedScriptlet('a()\n// trailing comment').endsWith('\n})();'))
+})
+
+test('ad blocker: hiding rules for a frame go into that frame\'s document as one style element', () => {
+  // a minimal document: the script adds the rules once the document element is there
+  const made = []
+  const doc = (ready) => ({
+    documentElement: ready ? { appendChild: (el) => made.push(el) } : null,
+    head: null,
+    createElement: (tag) => ({ tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v }, textContent: '' }),
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn }
+  })
+  const css = '.ad[data-x="</style>"] { display: none !important; }'
+  const now = doc(true)
+  vm.runInContext(frameStyleScript(css), vm.createContext({ document: now }))
+  assert.equal(made.length, 1)
+  assert.equal(made[0].tag, 'style')
+  assert.equal(made[0].textContent, css, 'the rules arrive unchanged, quotes and all')
+  assert.ok('data-swyr-cosmetic' in made[0].attrs)
+  const later = doc(false)
+  vm.runInContext(frameStyleScript(css), vm.createContext({ document: later }))
+  assert.equal(made.length, 1, 'nothing before the document element exists')
+  later.documentElement = { appendChild: (el) => made.push(el) }
+  later.listeners.readystatechange()
+  assert.equal(made.length, 2)
 })
 
 test('glob match: same answers as before, and linear on a hostile pattern', () => {

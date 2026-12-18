@@ -1847,9 +1847,9 @@
   "area": "Extensions",
   "requirement": "A declarativeNetRequest content blocker blocks what it should.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "session rules are accepted and read back, and the manifest's static rulesets load (getEnabledRulesets / updateEnabledRulesets); no rule blocks a request yet: swyr's own session.webRequest hooks (ad blocker, Chrome client hint headers) make Electron route requests past Chromium's extension request path; with those hooks off, session and static rules block (SWYR_DNR_PROBE=1 node tests/ext-gaps-e2e.mjs, BUGS.md 74)",
-  "route": "move the ad blocker and the client hint headers off session.webRequest (or hand requests on to the extension rules) so Chromium's declarativeNetRequest runs; then try a declarativeNetRequest content blocker under the test hook"
+  "status": "done",
+  "evidence": "with swyr's ad blocker and client hint headers on, a test content blocker's static, dynamic and session block rules block page requests, its redirect and modifyHeaders rules apply, and webRequest listeners see page requests; swyr's blocker still blocks; an extension without host access changes nothing and swyr:// pages and swyr's own requests are never touched (BUGS.md 74); a real store content blocker was not tried here",
+  "check": "tests/ext-requests-e2e.mjs: 1 a static ruleset block rule blocks a page request"
  },
  {
   "id": "EXT-08",

@@ -11,6 +11,7 @@ import { securePrefs } from '../security/Hardening'
 import { ExtensionApis, setExtensionApis } from './api'
 import type { ApiWindow, ExtensionApiHost } from './api/host'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
+import { isRequestExtension } from '../adblock/requestExtension'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 
@@ -254,6 +255,8 @@ export class Extensions {
   }
 
   private onLoaded(profile: Profile, ext: Electron.Extension): void {
+    // swyr's own request handling (src/main/adblock/requestExtension.ts) is never listed or saved
+    if (isRequestExtension(ext)) return
     if (profile.incognito) return this.host.changed()
     const list = this.host.settings()
     const storeDir = path.resolve(this.host.extensionsDir(profile.id))
@@ -288,6 +291,7 @@ export class Extensions {
     const s = list.find((x) => x.id === id && x.profileId === profileId)
     const loaded = ses.extensions.getExtension(id)
     if (!s && !loaded) return false
+    if (loaded && isRequestExtension(loaded)) return false
     const path_ = s?.path ?? loaded?.path
     if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: true })
     if (!enabled && loaded) ses.extensions.removeExtension(id)
@@ -303,6 +307,7 @@ export class Extensions {
     const s = list.find((x) => x.id === id && x.profileId === profileId)
     const loaded = ses.extensions.getExtension(id)
     if (!s && !loaded) return false
+    if (loaded && isRequestExtension(loaded)) return false
     if (loaded) ses.extensions.removeExtension(id)
     if (s?.source === 'store' || (loaded && loaded.path.startsWith(path.resolve(this.host.extensionsDir(profileId))))) {
       await uninstallExtension(id, { session: ses, extensionsPath: this.host.extensionsDir(profileId) }).catch(() => undefined)
@@ -396,6 +401,7 @@ export class Extensions {
         /* no action state yet */
       }
       for (const ext of ses.extensions.getAllExtensions()) {
+        if (isRequestExtension(ext)) continue
         const manifest = (ext.manifest ?? {}) as Manifest
         const action = manifest.action ?? manifest.browser_action
         if (!this.iconCache.has(ext.id)) this.iconCache.set(ext.id, iconDataUrl(ext.path, manifest))

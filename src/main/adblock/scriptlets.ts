@@ -8,3 +8,8 @@
 export function scopedScriptlet(code: string): string {
   return `(function () {\n${code}\n})();`
 }
+
+/** a script that adds hiding rules to a frame's document (insertCSS reaches only a tab's top document) */
+export function frameStyleScript(css: string): string {
+  return `(() => { const add = () => { const s = document.createElement('style'); s.setAttribute('data-swyr-cosmetic', ''); s.textContent = ${JSON.stringify(css)}; (document.head || document.documentElement).appendChild(s) }; if (document.documentElement) add(); else document.addEventListener('readystatechange', add, { once: true }) })()`
+}

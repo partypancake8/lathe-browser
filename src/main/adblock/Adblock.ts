@@ -1,7 +1,7 @@
 // Ad and tracker blocking with @ghostery/adblocker-electron (MPL-2.0, see THIRD_PARTY_LICENSES.md).
 // A small bundled list is active immediately; the prebuilt EasyList + EasyPrivacy engine replaces it once
 // fetched (cached under userData/adblock). Blocking is per session, with a per-site allow list.
-import { net, type Session } from 'electron'
+import { app, net, webContents, webFrameMain, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { handleEvent } from '../security/IpcGuard'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,13 +10,25 @@ import { createRequire } from 'node:module'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
-import { scopedScriptlet } from './scriptlets'
+import { frameStyleScript, scopedScriptlet } from './scriptlets'
+import { RequestExtension, type ExtRequest, type Header, type RequestHandlers } from './requestExtension'
+import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
 /** the cached lists are fetched again once they are a week old */
 const LIST_MAX_AGE_MS = 7 * 24 * 3600 * 1000
 /** how long after launch a refresh starts, so it never competes with the first page loads */
 const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_REFRESH_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_REFRESH_MS) : 120000
+/** test runs only: a filter list file in place of the bundled and downloaded lists */
+const TEST_FILTERS = (() => {
+  const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
+  if (!file) return undefined
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+})()
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 
 export interface AdblockHost {
@@ -66,19 +78,52 @@ function hostOfUrl(url: string | undefined): string {
   }
 }
 
+/** the fields of a request the blocker reads, in Electron's session.webRequest shape */
+interface BlockDetails {
+  id: number
+  url: string
+  resourceType: string
+  referrer: string
+  webContentsId?: number
+}
+
+/** Chrome's webRequest resource types in Electron's spelling (the rest are spelled the same) */
+const ELECTRON_TYPES: Record<string, string> = { main_frame: 'mainFrame', sub_frame: 'subFrame', xmlhttprequest: 'xhr', csp_report: 'cspReport', websocket: 'webSocket' }
+
+export function electronDetails(d: ExtRequest): BlockDetails {
+  return {
+    id: Number(d.requestId) || 0,
+    url: d.url,
+    resourceType: ELECTRON_TYPES[d.type] ?? d.type,
+    // the document the request comes from: what Electron's referrer usually is, without the referrer policy's trimming
+    referrer: d.documentUrl ?? d.initiator ?? '',
+    webContentsId: d.tabId >= 0 ? d.tabId : undefined
+  }
+}
+
+/** a webRequest tabId is the webContents id in Electron */
+function tabContents(tabId: number): WebContents | undefined {
+  if (tabId < 0) return undefined
+  const wc = webContents.fromId(tabId)
+  return wc && !wc.isDestroyed() ? wc : undefined
+}
+
 export class Adblock {
   private engine: ElectronBlocker
   readonly stats: AdblockStats = { blocked: 0, perTab: {} }
   lists: 'bundled' | 'full' = 'bundled'
   private readonly sessions = new Set<Session>()
   private ipcReady = false
+  private framesWatched = false
   private preloadPath: string | null = null
+  private readonly requests: RequestExtension
 
   constructor(
     private readonly host: AdblockHost,
     private readonly cacheDir: string
   ) {
-    this.engine = ElectronBlocker.parse(BUNDLED_FILTERS)
+    this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
+    this.requests = new RequestExtension(path.join(cacheDir, 'requests-extension'), this.requestHandlers())
     try {
       this.preloadPath = createRequire(__filename).resolve('@ghostery/adblocker-electron-preload')
     } catch {
@@ -88,6 +133,7 @@ export class Adblock {
 
   /** fetch (or read from cache) the prebuilt EasyList + EasyPrivacy engine; stays on the bundled list when offline */
   async loadFullLists(): Promise<void> {
+    if (TEST_FILTERS !== undefined) return
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
       const cachePath = path.join(this.cacheDir, 'engine-ads-tracking.bin')
@@ -160,47 +206,19 @@ export class Adblock {
   attach(ses: Session): void {
     if (this.sessions.has(ses)) return
     this.sessions.add(ses)
-    ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-      const wc = details.webContents
-      if (details.resourceType === 'mainFrame') {
-        const item = this.host.itemIdFor(details.webContentsId)
-        if (item && this.stats.perTab[item]) {
-          this.stats.perTab[item] = 0
-          this.host.changed()
-        }
-        callback({})
-        return
-      }
-      const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : undefined
-      if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) {
-        callback({})
-        return
-      }
-      try {
-        this.engine.onBeforeRequest(details, (res) => {
-          if (res.cancel || res.redirectURL) {
-            this.count(details.webContentsId)
-            if (DEBUG) console.log('[swyr:adblock] blocked', details.resourceType, details.url.slice(0, 200), 'on', pageUrl?.slice(0, 80))
-          }
-          callback(res)
-        })
-      } catch {
-        callback({})
-      }
-    })
-    ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-      const wc = details.webContents
-      const pageUrl = details.resourceType === 'mainFrame' ? details.url : wc && !wc.isDestroyed() ? wc.getURL() : undefined
-      if (!this.active(pageUrl)) {
-        callback({})
-        return
-      }
-      try {
-        this.engine.onHeadersReceived(details, callback)
-      } catch {
-        callback({})
-      }
-    })
+    if (ses.isPersistent()) {
+      // a profile session: no session.webRequest listener, or Electron skips every extension's declarativeNetRequest
+      // rules and webRequest listeners (see requestExtension.ts); the built-in extension asks this class instead
+      releaseClientHintHook(ses)
+      this.requests.attach(ses)
+    } else {
+      ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+        callback(this.beforeRequest(details, details.webContents))
+      })
+      ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
+        this.headersReceived(details, details.webContents, callback)
+      })
+    }
     if (this.preloadPath) {
       try {
         ses.registerPreloadScript({ id: 'swyr-adblock-cosmetics', type: 'frame', filePath: this.preloadPath })
@@ -208,6 +226,119 @@ export class Adblock {
         console.warn('[swyr] ad blocker cosmetic preload failed', (err as Error).message)
       }
       this.ensureIpc()
+    }
+    this.watchFrames()
+  }
+
+  /** resolves once a profile session's request listeners are in place (at once for other sessions) */
+  whenReady(ses: Session): Promise<void> {
+    return ses.isPersistent() ? this.requests.whenReady(ses) : Promise.resolve()
+  }
+
+  /** the network rules for one request: cancel, redirect (to a neutral data: URL) or nothing */
+  private beforeRequest(details: BlockDetails, wc: WebContents | undefined): Electron.CallbackResponse {
+    if (details.resourceType === 'mainFrame') {
+      const item = this.host.itemIdFor(details.webContentsId)
+      if (item && this.stats.perTab[item]) {
+        this.stats.perTab[item] = 0
+        this.host.changed()
+      }
+      return {}
+    }
+    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : undefined
+    if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
+    let out: Electron.CallbackResponse = {}
+    try {
+      this.engine.onBeforeRequest(details as Electron.OnBeforeRequestListenerDetails, (res) => {
+        if (res.cancel || res.redirectURL) {
+          this.count(details.webContentsId)
+          if (DEBUG) console.log('[swyr:adblock] blocked', details.resourceType, details.url.slice(0, 200), 'on', pageUrl?.slice(0, 80))
+        }
+        out = res
+      })
+    } catch {
+      out = {}
+    }
+    return out
+  }
+
+  /** the blocker's $csp rules on documents */
+  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined, callback: (res: Electron.HeadersReceivedResponse) => void): void {
+    const pageUrl = details.resourceType === 'mainFrame' ? details.url : wc && !wc.isDestroyed() ? wc.getURL() : undefined
+    if (!this.active(pageUrl)) return callback({})
+    try {
+      this.engine.onHeadersReceived(details as Electron.OnHeadersReceivedListenerDetails, callback)
+    } catch {
+      callback({})
+    }
+  }
+
+  /** the built-in extension's requests, in the shape the session hooks get */
+  private requestHandlers(): RequestHandlers {
+    return {
+    beforeRequest: (_ses, d) => {
+      const r = this.beforeRequest(electronDetails(d), tabContents(d.tabId))
+      if (r.cancel) return { cancel: true }
+      if (r.redirectURL) return { redirectUrl: r.redirectURL }
+      return null
+    },
+    headersReceived: (_ses, d, headers) => {
+      const responseHeaders: Record<string, string[]> = {}
+      for (const h of headers) (responseHeaders[h.name] ??= []).push(h.value)
+      let out: Header[] | null = null
+      this.headersReceived({ ...electronDetails(d), responseHeaders }, tabContents(d.tabId), (res) => {
+        if (!res.responseHeaders) return
+        out = []
+        for (const [name, v] of Object.entries(res.responseHeaders)) for (const value of Array.isArray(v) ? v : [v]) out.push({ name, value: String(value) })
+      })
+      return out
+    },
+    sendHeaders: (_ses, url, hints) => {
+      const record: Record<string, string> = {}
+      for (const h of hints) record[h.name] = h.value
+      const next = chromeClientHintHeaders(url, record)
+      const changed = Object.entries(next).filter(([k, v]) => record[k] !== v)
+      return changed.length ? changed.map(([name, value]) => ({ name, value })) : null
+    },
+    hintHeaders: () => Object.entries(chromeClientHintHeaders('https://x/', {})).map(([name, value]) => ({ name, value }))
+    }
+  }
+
+  /**
+   * the blocker's page script runs only in a tab's top document (sub-frames get no preload), so a frame's hiding
+   * rules and scriptlets for its own address are applied from here when it commits a document
+   */
+  private watchFrames(): void {
+    if (this.framesWatched) return
+    this.framesWatched = true
+    app.on('web-contents-created', (_e, wc) => {
+      if (!this.sessions.has(wc.session)) return
+      wc.on('did-frame-navigate', (_ev, url, _code, _status, isMainFrame, processId, routingId) => {
+        if (isMainFrame || !/^https?:/i.test(url)) return
+        const frame = webFrameMain.fromId(processId, routingId)
+        if (frame) void this.frameCosmetics(wc, frame, url)
+      })
+    })
+  }
+
+  private async frameCosmetics(wc: WebContents, frame: WebFrameMain, url: string): Promise<void> {
+    if (wc.isDestroyed() || !this.active(wc.getURL()) || !this.active(url)) return
+    const run = (code: string): void => {
+      try {
+        void frame.executeJavaScript(code, true).catch(() => undefined)
+      } catch {
+        /* the frame went away */
+      }
+    }
+    const frameSender = {
+      insertCSS: async (css: string) => run(frameStyleScript(css)),
+      executeJavaScript: async (code: string) => run(scopedScriptlet(code))
+    }
+    const event = { sender: frameSender, frameId: frame.routingId, processId: frame.processId }
+    try {
+      await this.engine.onInjectCosmeticFilters(event as never, url, undefined as never)
+    } catch {
+      /* no rules for this frame */
     }
   }
 

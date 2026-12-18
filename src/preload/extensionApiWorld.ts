@@ -637,3 +637,35 @@ export function installExtensionApis(bridge: ApiBridge): void {
     })
   }
 }
+
+/**
+ * chrome.webRequest.onHeadersReceived as Chromium has it. The extensions library's preload replaces the event with
+ * one that its main-process half never fires, so no extension heard a response header. The run before the library
+ * keeps the native event aside (on the chrome object, not enumerable); the run after it puts it back. Self-contained:
+ * it runs in the extension's main world.
+ */
+export function keepNativeHeadersReceived(): void {
+  type Obj = Record<string, unknown>
+  const chrome = (globalThis as unknown as { chrome?: Obj }).chrome
+  const KEY = '__swyrNativeHeadersReceived'
+  if (!chrome) return
+  if (!Object.isFrozen(chrome)) {
+    const webRequest = chrome.webRequest as Obj | undefined
+    const native = webRequest?.onHeadersReceived
+    if (!native || chrome[KEY]) return
+    try {
+      Object.defineProperty(chrome, KEY, { value: native, enumerable: false, configurable: false, writable: false })
+    } catch {
+      /* not extensible */
+    }
+    return
+  }
+  const native = chrome[KEY]
+  const webRequest = chrome.webRequest as Obj | undefined
+  if (!native || !webRequest || webRequest.onHeadersReceived === native) return
+  try {
+    Object.defineProperty(webRequest, 'onHeadersReceived', { value: native, enumerable: true, configurable: true, writable: true })
+  } catch {
+    /* frozen */
+  }
+}

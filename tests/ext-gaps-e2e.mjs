@@ -5,7 +5,7 @@
 //   3. storage.local / storage.session setAccessLevel; content scripts reach storage.session only once it is opened
 //   4. privacy.services.*: get reports false (swyr saves no passwords and fills nothing), set and clear resolve
 //   5. permissions.addHostAccessRequest / removeHostAccessRequest resolve
-//   6. static declarativeNetRequest rulesets from the manifest apply; getEnabledRulesets / updateEnabledRulesets
+//   6. static declarativeNetRequest rulesets from the manifest load and apply; getEnabledRulesets / updateEnabledRulesets
 //   7. webRequest.onAuthRequired: an extension with webRequestAuthProvider answers HTTP auth; one without does not
 //   8. runtime.requestUpdateCheck / setUninstallURL, extension.isAllowed*Access, idle, action.setBadgeTextColor
 //   9. identity: getRedirectURL, launchWebAuthFlow in a normal swyr tab (no window), getAuthToken and
@@ -262,25 +262,6 @@ try {
   const rs = await gap('rulesets')
   const on1 = await fetched('/static-on-blocked')
   const off1 = await fetched('/static-off-blocked')
-  // a diagnostic run (SWYR_DNR_PROBE=1) takes swyr's own request hooks (ad blocker, Chrome identity headers) off the
-  // profile session: Electron then hands requests to Chromium's extension request path, and the rules apply
-  const probe = process.env.SWYR_DNR_PROBE === '1'
-  let applied = null
-  if (probe) {
-    await gap('sessionRule')
-    await t.app.evaluate(({ session }, part) => {
-      const wr = session.fromPartition(part).webRequest
-      wr.onBeforeRequest(null)
-      wr.onHeadersReceived(null)
-      wr.onBeforeSendHeaders(null)
-    }, partition)
-    // a page's request factory is chosen when it loads: load it again
-    await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.reload(), url)
-    await sleep(500)
-    await waitPage(url, 'document.readyState === "complete" && document.documentElement.dataset.swyrGapScript === "1"')
-    applied = { session: await fetched('/session-blocked'), on: await fetched('/static-on-blocked'), off: await fetched('/static-off-blocked') }
-    console.log('without swyr request hooks', JSON.stringify(applied))
-  }
   const sw = await gap('swapRulesets')
   await sleep(200)
   const on2 = await fetched('/static-on-blocked')
@@ -292,20 +273,14 @@ try {
     assert.deepEqual(sw.update, { value: 'undefined' })
     assert.deepEqual(sw.enabled, { value: ['static_off'] })
     assert.ok(sw.unknown.error, 'an unknown ruleset is refused')
-    // the disabled ruleset never blocks; the enabled one is not reached either while swyr's own request hooks hold
-    // the requests (see the diagnostic above)
-    assert.equal(off1, 'reached')
-    assert.equal(on2, 'reached')
   })
-  if (probe) {
-    check('6 diagnostic: without swyr\'s request hooks the rules apply', () => {
-      assert.match(applied.session, /^blocked/, 'a session rule blocks')
-      assert.match(applied.on, /^blocked/, 'the enabled static ruleset blocks')
-      assert.equal(applied.off, 'reached')
-      assert.equal(on2, 'reached', 'static_on disabled now')
-      assert.match(off2, /^blocked/, 'static_off enabled now')
-    })
-  }
+  // the rules apply while swyr's ad blocker and client hint headers are on (tests/ext-requests-e2e.mjs has the rest)
+  check('6 the enabled static ruleset blocks, the disabled one does not, and a swap changes which', () => {
+    assert.match(on1, /^blocked/, 'static_on blocks')
+    assert.equal(off1, 'reached')
+    assert.equal(on2, 'reached', 'static_on disabled now')
+    assert.match(off2, /^blocked/, 'static_off enabled now')
+  })
 
   // ----- 7
   const authItem = await t.dispatch('tab.new', { url: at('/basic') })
