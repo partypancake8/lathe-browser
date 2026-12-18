@@ -874,7 +874,7 @@
   "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after swyr restarts.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads both back",
+  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy",
   "check": "tests/requirements-e2e.mjs: SIGN-12 a persistent cookie and localStorage survive a restart"
  },
  {
@@ -2542,9 +2542,10 @@
   "area": "Page interaction",
   "requirement": "Before a link hands off to another app (Zoom, Slack, Spotify, Maps), swyr asks \"Open in <app>?\" and names the site.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "link.openExternal passes a listed scheme (mailto, tel, sms, facetime, zoommtg, slack, spotify) to macOS right after the click (PAGE-25 proves the hand-off), with no prompt; maps: and other schemes are not on the list (urlPolicy.ts) and are refused",
-  "route": "an overlay dialog with Open and Cancel in link.openExternal for kind app; add maps: and similar schemes to PAGE_APP_SCHEMES once the prompt exists"
+  "status": "partial",
+  "evidence": "an app link with any other scheme an installed app handles (a sign-in app, maps and the like) asks in the window prompt (\"open <app>\", the site named) before the hand-off, with or without a click; Allow or Block is kept for the site and that link scheme, and a remembered Allow opens the app only after a click and the page is never navigated away (tests/app-links-e2e.mjs). The listed schemes (mailto, tel, sms, facetime, zoommtg, slack, spotify) still go to macOS straight after a click, with no prompt",
+  "route": "ask for the listed schemes too",
+  "check": "tests/app-links-e2e.mjs: 2 a script navigation to an app link asks first, naming the app"
  },
  {
   "id": "OPEN-02",

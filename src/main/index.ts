@@ -3,7 +3,8 @@ import { app, BrowserWindow, webContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { registerSchemePrivileges } from './protocol/Protocol'
-import { setupDefaultSession } from './profiles/Profiles'
+import { profileSession, regularProfiles, setupDefaultSession } from './profiles/Profiles'
+import { flushSessionCookies, sessionCookiesRestored } from './profiles/SessionCookies'
 import { installChromeIdentity } from './profiles/ChromeIdentity'
 import { Core } from './windows/WindowManager'
 import { registerIpc } from './ipc'
@@ -121,7 +122,7 @@ if (!gotLock) {
     else core?.current()?.win.focus()
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // round 3c: About panel and the dock icon in development (swyr never adds itself as a login item)
     setupAppIdentity(TEST)
     setupDefaultSession()
@@ -133,6 +134,8 @@ if (!gotLock) {
     registerUpdateCommands(core.commands, () => c0.store.notify()) // round 7: in-app updates
     registerIpc(core)
     core.menu.refresh()
+    // the session-only cookies of the last run are back before any tab loads (bounded: a launch never waits long)
+    await Promise.all(regularProfiles(core.store.state).map((p) => sessionCookiesRestored(profileSession(p))))
     core.restoreWindows()
     app.dock?.setMenu(core.menu.dockMenu()) // round 3c
     startOnboarding(core) // round 3c: first run opens swyr://onboarding
@@ -152,9 +155,15 @@ app.on('window-all-closed', () => {
   if (TEST) app.quit()
 })
 
+// the windows are remembered at the first quit request only: the quit guard asks a second time once the session
+// cookies are written, when windows may already be closing
+let windowsRemembered = false
 app.on('before-quit', () => {
   // every open window comes back at the next launch, with the space and tab it shows now
-  core?.rememberWindows()
+  if (!windowsRemembered) {
+    windowsRemembered = true
+    core?.rememberWindows()
+  }
   core?.store.flush()
 })
 
@@ -162,6 +171,8 @@ app.on('before-quit', () => {
 // whatever a page or view does: a vetoed close, or a view whose renderer was killed, would otherwise cancel or
 // stall the quit and leave swyr running
 installQuitGuard(app, {
+  // session-only cookies are written once more before any window closes or page goes (bounded); the quit then goes on
+  prepare: () => flushSessionCookies(),
   teardown: () => {
     core?.store.flush()
     let left = 0

@@ -10,6 +10,7 @@ import { Popover, PERMISSION_LABELS } from './SiteSettings'
 import { Button } from '../pages/settings/ui'
 
 function askText(p: PermissionOverlay): string {
+  if (p.app) return `open ${p.app}`
   const parts = p.permissions.map((x) => PERMISSION_LABELS[x]?.ask ?? x)
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
 }
@@ -90,6 +91,11 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           <div className="break-words text-[15px] font-bold" data-testid="permission-host">
             {prompt.host}
           </div>
+          {prompt.embeddedIn && (
+            <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
+              in a frame on {prompt.embeddedIn}
+            </div>
+          )}
           <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>
         </div>
       </div>
@@ -98,7 +104,9 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
           : prompt.incognito
             ? 'This is a private window: swyr forgets your answer when the window closes.'
-            : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
+            : prompt.app
+              ? 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
+              : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
       </div>
       <div className="flex justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">
         <Button onClick={() => answer(false)}>Block</Button>

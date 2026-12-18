@@ -6,16 +6,19 @@
 // is denied without a prompt for QUIET_AFTER_TIMEOUT_MS, so a page cannot put the question straight back up.
 // A screen sharing picker takes a Share only for itself (its promptId) and only once it has been on screen for
 // PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
-import { webContents as allWebContents, type Session, type WebContents } from 'electron'
+import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
 import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
-import { externalOpenKind } from '../security/urlPolicy'
+import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
+import { handOffAppLink } from '../commands/appLinks'
 import { hasGesture, takeGesture } from '../security/UserGesture'
-import { checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setDecision } from './SiteSettings'
+import { appLinkDecision, checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
 import { attachWebShare } from './WebShare'
+
+setNeverAppSchemes(neverAppScheme)
 
 export const PROMPT_TIMEOUT_MS = 60_000
 /** after a prompt timed out: how long the same site, asking for the same thing, is denied without a prompt */
@@ -70,7 +73,12 @@ const PAGE_NAMES: Record<string, { permission: string; media?: string }> = {
   midi: { permission: 'midi' },
   'idle-detection': { permission: 'idle-detection' },
   'window-management': { permission: 'window-management' },
-  'local-fonts': { permission: 'local-fonts' }
+  'local-fonts': { permission: 'local-fonts' },
+  // a page that calls a service on this Mac (a sign-in app's local check) reads "prompt" until the site is decided,
+  // as in Chrome, not "denied" while its request goes through
+  'local-network-access': { permission: 'local-network-access' },
+  'local-network': { permission: 'local-network' },
+  'loopback-network': { permission: 'loopback-network' }
 }
 
 /**
@@ -133,7 +141,8 @@ const LABELS: Record<SitePermission, string> = {
   localNetwork: 'connect to devices on your network',
   popups: 'open pop-ups',
   screen: 'share your screen',
-  debugger: 'control and read this tab with the debugger'
+  debugger: 'control and read this tab with the debugger',
+  apps: 'open apps on this Mac'
 }
 
 export function describePermissions(perms: SitePermission[]): string {
@@ -155,6 +164,10 @@ interface Prompt {
   /** an extension asks: its answer is kept by remember (with the extension's settings), not per site */
   extension?: { id: string; name: string; iconDataUrl?: string }
   remember?: (allow: boolean) => void
+  /** an app link: the app it opens */
+  app?: string
+  /** an app link from a frame of another site: the host of the page around it */
+  embeddedIn?: string
   /** when the prompt last appeared on screen (0: not yet) */
   shownAt: number
 }
@@ -180,7 +193,9 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
     permissions: p.perms,
     incognito: isPrivateSession(p.ses),
     ...(p.sources ? { sources: p.sources, audio: Boolean(p.audio) } : {}),
-    ...(p.extension ? { extension: p.extension, host: p.extension.name } : {})
+    ...(p.extension ? { extension: p.extension, host: p.extension.name } : {}),
+    ...(p.app ? { app: p.app } : {}),
+    ...(p.embeddedIn ? { embeddedIn: p.embeddedIn } : {})
   }
 }
 
@@ -270,8 +285,10 @@ function ask(
   origin: string,
   perms: SitePermission[],
   callback: (allow: boolean, choice?: string) => void,
-  picker?: { sources: ScreenSource[]; audio: boolean }
+  picker?: { sources: ScreenSource[]; audio: boolean },
+  opts?: { app?: string; embeddedIn?: string; remember?: (allow: boolean) => void }
 ): void {
+  const app = opts?.app
   const sender = classify(wc)
   const w = sender?.w
   // only pages in tabs ask; anything else (extension popups, hidden pages) is denied
@@ -279,7 +296,7 @@ function ask(
   // a prompt for the same thing ran out its time a moment ago
   if (quieted(ses, origin, perms)) return callback(false)
   const q = queues.get(w) ?? []
-  const same = picker ? undefined : q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perms.join())
+  const same = picker ? undefined : q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perms.join() && p.app === app)
   if (same) {
     same.callbacks.push(callback)
     return
@@ -293,7 +310,10 @@ function ask(
     callbacks: [callback],
     timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
     shownAt: 0,
-    ...(picker ? { sources: picker.sources, audio: picker.audio } : {})
+    ...(picker ? { sources: picker.sources, audio: picker.audio } : {}),
+    ...(app ? { app } : {}),
+    ...(opts?.embeddedIn ? { embeddedIn: opts.embeddedIn } : {}),
+    ...(opts?.remember ? { remember: opts.remember } : {})
   }
   prompt.timer.unref?.()
   q.push(prompt)
@@ -302,13 +322,17 @@ function ask(
     watched.add(wc)
     wc.once('destroyed', () => dropFor((p) => p.wc === wc))
     wc.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument) dropFor((p) => p.wc === wc)
+      // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
+      // page) leaves the prompt up, so the question on screen is never swapped for another one
+      if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
     })
   }
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
 
 const watched = new WeakSet<WebContents>()
+/** schemes a navigation of the page itself loads (anything else is handed to another app or refused) */
+const PAGE_LOADING_SCHEMES = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'swyr', 'chrome-extension', 'view-source', 'chrome', 'devtools'])
 
 /**
  * an extension asks to use a powerful API on a tab (the debugger API): the prompt shows in the tab's window, names the
@@ -351,7 +375,9 @@ export function askExtension(
     watched.add(wc)
     wc.once('destroyed', () => dropFor((p) => p.wc === wc))
     wc.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument) dropFor((p) => p.wc === wc)
+      // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
+      // page) leaves the prompt up, so the question on screen is never swapped for another one
+      if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
     })
   }
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
@@ -366,16 +392,65 @@ export function askScreen(wc: WebContents, ses: Session, origin: string, sources
   ask(wc, ses, origin, ['screen'], (allow, choice) => done(allow && choice ? choice : null), { sources, audio })
 }
 
+/** how soon after one hand-off the same tab may hand off the next app link (a page that loops is not a stream of launches) */
+export const APP_LINK_INTERVAL_MS = 1000
+const lastAppLink = new WeakMap<WebContents, number>()
+/** the tabs with an app link prompt up: a link asking while it is up is dropped, never queued or swapped in */
+const pendingAppLink = new WeakSet<WebContents>()
+
 /**
- * a page asked to open an app link: only from a tab, right after a click or key press in the frame that asks, and
- * only the app schemes a page may use (never an editor or System Settings link)
+ * a page asked to open an app link. The common app schemes (mail, phone, meetings...) go to macOS straight after a
+ * click or key press in the frame that asks. Any other scheme an installed app handles (a sign-in app's "open the
+ * app" step, often without a click) is asked about first in the window's prompt, "open <app>", as Chrome does.
+ * Allow or Block is remembered for the site that asks (a frame's own origin) and that link scheme only; a remembered
+ * Allow opens the app without a prompt only right after a click or key press in the page, and asks again otherwise.
+ * Allow opens exactly the link the prompt was shown for; links arriving while it is up are dropped.
+ * A frame of another site names both sites in the prompt. The page itself is never navigated away, reloaded or
+ * replaced. Never: a scheme that runs commands, mounts volumes or opens a terminal, an editor or System Settings,
+ * swyr's own or the engine's schemes, local files or scripts.
  */
-function openAppLink(core: Core, wc: WebContents | null, url: string | undefined, requestingUrl: string | undefined): void {
-  if (!wc || wc.isDestroyed() || !url || externalOpenKind(url, true) !== 'app') return
+function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: string | undefined, requestingUrl: string | undefined): void {
+  if (!wc || wc.isDestroyed() || !url) return
   const sender = classify(wc)
   if (!sender?.w || sender.role !== 'webPage') return
-  if (!takeGesture(wc, requestingUrl)) return
-  void core.commands.run('link.openExternal', { url }, sender.w).catch(() => undefined)
+  if (externalOpenKind(url, true) === 'app') {
+    if (!takeGesture(wc, requestingUrl)) return
+    void core.commands.run('link.openExternal', { url }, sender.w).catch(() => undefined)
+    return
+  }
+  const app = appForLink(url, (u) => electronApp.getApplicationNameForProtocol(u), core.test)
+  if (!app) return
+  const scheme = schemeOf(url)
+  // the site that asks is the frame's own; the page around it is read here too, never taken from the page
+  const origin = originOf(requestingUrl || wc.getURL())
+  if (!/^https?:\/\//.test(origin)) return
+  const top = originOf(wc.getURL())
+  const embeddedIn = top && top !== origin ? hostOf(top) : undefined
+  const handOff = (link: string): void => {
+    const now = Date.now()
+    if (now - (lastAppLink.get(wc) ?? 0) < APP_LINK_INTERVAL_MS) return
+    lastAppLink.set(wc, now)
+    void handOffAppLink(core, link)
+  }
+  // a prompt is up in this tab: this link is dropped (Allow there opens the link it names, nothing else)
+  if (pendingAppLink.has(wc)) return
+  const decided = appLinkDecision(core, origin, scheme, ses)
+  if (decided === 'deny') return
+  if (decided === 'allow' && takeGesture(wc, requestingUrl)) return handOff(url)
+  if (quieted(ses, origin, ['apps'])) return
+  pendingAppLink.add(wc)
+  ask(
+    wc,
+    ses,
+    origin,
+    ['apps'],
+    (allow) => {
+      pendingAppLink.delete(wc)
+      if (allow && !wc.isDestroyed()) handOff(url)
+    },
+    undefined,
+    { app, ...(embeddedIn ? { embeddedIn } : {}), remember: (allow) => setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses) }
+  )
 }
 
 /** install the prompting permission handlers on a profile session */
@@ -388,7 +463,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own
     if (permission === 'openExternal') {
-      openAppLink(core, wc, (details as { externalURL?: string }).externalURL, details.requestingUrl)
+      openAppLink(core, wc, ses, (details as { externalURL?: string }).externalURL, details.requestingUrl)
       return callback(false)
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes

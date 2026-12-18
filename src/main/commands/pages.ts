@@ -15,13 +15,13 @@ import { sitePattern, stylesFor } from '../styles/match'
 import { History, type VisitRange } from '../history/History'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { showReader } from '../reader/Reader'
-import { SITE_PERMISSIONS, decisions, originOf, setDecision } from '../sitesettings/SiteSettings'
+import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
 import { attachPermissions, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession } from '../profiles/Profiles'
 import { platformRuntime } from './platform'
 import { hostAllowed } from '../adblock/Adblock'
-import { isFile } from '../security/urlPolicy'
+import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -167,6 +167,11 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     styles: web ? stylesFor(s.styles ?? [], url, false) : [],
     zoom: wc && !wc.isDestroyed() ? wc.getZoomLevel() : 0,
     permissions: origin ? decisions(core, origin, wc?.session) : {},
+    appLinks: origin
+      ? Object.entries(appLinkDecisions(core, origin, wc?.session))
+          .map(([scheme, decision]) => ({ scheme, decision }))
+          .sort((a, b) => a.scheme.localeCompare(b.scheme))
+      : [],
     extensions: plat.extensions
       .filter((e) => e.enabled && e.profileId === profileId)
       .map((e) => ({ id: e.id, name: e.name, iconDataUrl: e.iconDataUrl }))
@@ -284,7 +289,21 @@ export function registerPageCommands(c: Commands): void {
     if (!origin) return false
     const ses = active(w).wc?.session
     for (const perm of Object.keys(decisions(core, origin, ses)) as SitePermission[]) setDecision(core, origin, perm, null, ses)
+    for (const scheme of Object.keys(appLinkDecisions(core, origin, ses))) setAppLinkDecision(core, origin, scheme, null, ses)
     return true
+  })
+  // one remembered app link answer (a site and a link scheme): change it, or forget it (value null)
+  c.register('siteSettings.setAppLink', ({ core, w }, p) => {
+    // only a web origin in its exact form and a plain scheme; an Allow for a never-handed-off scheme is refused
+    const origin = p.origin === undefined ? originOf(pageUrl(w)) : str(p.origin)
+    const scheme = str(p.scheme)
+    if (!origin || !scheme || scheme !== scheme.toLowerCase()) return false
+    if (p.value !== undefined && p.value !== null && p.value !== 'allow' && p.value !== 'deny') return false
+    if (p.value === 'allow' && neverAppScheme(scheme)) return false
+    const value = p.value === 'allow' || p.value === 'deny' ? (p.value as PermissionDecision) : null
+    const ses = active(w).wc?.session
+    if (!setAppLinkDecision(core, origin, scheme, value, ses)) return false
+    return appLinkDecisions(core, origin, ses)
   })
   // the permission prompt in the overlay: Allow or Block for the request on screen
   c.register('permission.respond', ({ w }, p) => {

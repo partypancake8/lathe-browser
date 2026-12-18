@@ -37,6 +37,17 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
   // the Mini Window is gone: its setting and the "always open this site in a mini window" link rules are dropped
   delete (out.settings as unknown as Record<string, unknown>).openExternalLinksInMiniWindow
   if (Array.isArray(out.settings.linkRules)) out.settings.linkRules = out.settings.linkRules.filter((r) => r && !(r as { mini?: unknown }).mini)
+  // app link answers were once kept per site for every scheme (never released): dropped, the site asks again per scheme
+  const perms = out.settings.sitePermissions
+  if (perms && typeof perms === 'object') {
+    for (const [origin, site] of Object.entries(perms)) {
+      if (!site || typeof site !== 'object' || !('apps' in site)) continue
+      const rest = { ...site }
+      delete (rest as Record<string, unknown>).apps
+      if (Object.keys(rest).length) perms[origin] = rest
+      else delete perms[origin]
+    }
+  }
   // spaces carried an emoji before 0.2.3; they now carry a Lucide icon name
   for (const sp of out.spaces) if (sp && typeof sp === 'object') migrateSpaceIcon(sp as unknown as Record<string, unknown>)
   if (!out.spaces.length) {

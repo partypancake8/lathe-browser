@@ -258,13 +258,15 @@ try {
     t.app.evaluate(({ session }, [part, id]) => Object.values(session.fromPartition(part).serviceWorkers.getAllRunning()).some((w) => String(w.scope).startsWith(`chrome-extension://${id}/`)), [partition, ext.id])
   // stop the service worker (as Chrome does after it idles); the next message from the panel starts it again
   await t.app.evaluate(async () => {
+    // an extension page outside a tab already has swyr's own protocol client (its Chrome identity); use that one
     const d = globalThis.__extDriver.webContents.debugger
-    d.attach('1.3')
+    const own = !d.isAttached()
+    if (own) d.attach('1.3')
     try {
       await d.sendCommand('ServiceWorker.enable')
       await d.sendCommand('ServiceWorker.stopAllWorkers')
     } finally {
-      d.detach()
+      if (own) d.detach()
     }
   })
   for (let i = 0; i < 50 && (await workerRunning()); i++) await sleep(100)

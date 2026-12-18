@@ -1,7 +1,7 @@
 // Quit path and canvas thumbnails (pure parts, no Electron): src/main/util/QuitGuard.ts, src/main/documents/BoardThumb.ts
 import assert from 'node:assert/strict'
 import zlib from 'node:zlib'
-import { installQuitGuard, QUIT_WATCHDOG_MS, QUIT_GRACE_MS } from '../src/main/util/QuitGuard.ts'
+import { installQuitGuard, QUIT_WATCHDOG_MS, QUIT_GRACE_MS, QUIT_PREPARE_MS } from '../src/main/util/QuitGuard.ts'
 import { blankBoardPng, blankBoardDataUrl, BOARD_W, BOARD_H } from '../src/main/documents/BoardThumb.ts'
 
 let n = 0
@@ -24,7 +24,7 @@ function fakeApp() {
       exit: () => calls.exit++,
       quit: () => calls.quit++
     },
-    emit: (ev) => (handlers[ev] ?? []).forEach((fn) => fn()),
+    emit: (ev, e) => (handlers[ev] ?? []).forEach((fn) => fn(e)),
     setTimer: (fn, ms) => timers.push({ fn, ms }),
     fire: (ms) => timers.filter((t) => t.ms === ms).forEach((t) => t.fn())
   }
@@ -75,6 +75,39 @@ test('quit guard: a throwing teardown still leaves the watchdog in place', () =>
   f.fire(QUIT_WATCHDOG_MS)
   assert.equal(f.calls.exit, 1)
 })
+
+// the last-moment work (session cookies written) runs before any window closes or page is torn down
+{
+  const f = fakeApp()
+  const order = []
+  let finish
+  let prevented = 0
+  installQuitGuard(f.app, { teardown: () => (order.push('teardown'), 0), setTimer: f.setTimer, prepare: () => (order.push('prepare'), new Promise((r) => (finish = r))) })
+  f.emit('before-quit', { preventDefault: () => prevented++ })
+  assert.equal(prevented, 1, 'the first quit request waits for the work')
+  assert.deepEqual(f.timers.map((t) => t.ms).sort((a, b) => a - b), [QUIT_PREPARE_MS, QUIT_WATCHDOG_MS], 'no grace period (and no teardown) while it runs')
+  assert.ok(QUIT_PREPARE_MS + QUIT_GRACE_MS < QUIT_WATCHDOG_MS)
+  finish()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(f.calls.quit, 1, 'the quit is made again once the work is done')
+  f.emit('before-quit', { preventDefault: () => prevented++ })
+  assert.equal(prevented, 1, 'the second request goes through')
+  f.fire(QUIT_PREPARE_MS)
+  assert.equal(f.calls.quit, 1, 'the time limit does not quit a second time')
+  f.fire(QUIT_GRACE_MS)
+  assert.deepEqual(order, ['prepare', 'teardown'])
+  n++
+  console.log('ok quit guard: the work before quitting finishes before the teardown, then the quit goes on')
+}
+{
+  const f = fakeApp()
+  installQuitGuard(f.app, { teardown: () => 0, setTimer: f.setTimer, prepare: () => new Promise(() => {}) })
+  f.emit('before-quit', { preventDefault: () => {} })
+  f.fire(QUIT_PREPARE_MS)
+  assert.equal(f.calls.quit, 1, 'work that never ends holds the quit up only until its time limit')
+  n++
+  console.log('ok quit guard: work that hangs is cut off at its time limit')
+}
 
 test('board thumbnail: a valid RGB PNG of the board size, big enough to be real image data', () => {
   const png = blankBoardPng()

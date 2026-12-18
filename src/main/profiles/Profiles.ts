@@ -6,6 +6,7 @@ import { handleProtocol } from '../protocol/Protocol'
 import { newId } from '../util/id'
 import { applyChromeIdentity, chromeLikeUserAgent } from './ChromeIdentity'
 import { attachUiPermissions } from '../sitesettings/PermissionPrompts'
+import { discardSessionCookies, trackSessionCookies } from './SessionCookies'
 
 export { chromeLikeUserAgent } from './ChromeIdentity'
 
@@ -38,6 +39,8 @@ export function profileSession(profile: Profile): Session {
   ses.setPermissionCheckHandler(() => false)
   sessions.set(profile.id, ses)
   profilesById.set(profile.id, profile)
+  // session-only cookies come back after a relaunch (never for a private window)
+  if (!profile.incognito) trackSessionCookies(ses)
   for (const hook of hooks) {
     try {
       hook(ses, profile)
@@ -71,6 +74,7 @@ export async function forgetProfileSession(profileId: string, clear: boolean): P
   profilesById.delete(profileId)
   if (ses && clear) {
     try {
+      await discardSessionCookies(ses)
       await ses.clearStorageData()
       await ses.clearCache()
     } catch {

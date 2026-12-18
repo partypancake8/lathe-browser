@@ -7,9 +7,15 @@
 export const QUIT_WATCHDOG_MS = 4000
 /** how long windows get to close normally (pages flush their last edits in beforeunload) before they are destroyed */
 export const QUIT_GRACE_MS = 1500
+/** how long the work that runs before windows close (opts.prepare) may take */
+export const QUIT_PREPARE_MS = 1500
+
+export interface QuitEvent {
+  preventDefault(): void
+}
 
 export interface QuitApp {
-  on(event: 'before-quit' | 'will-quit', listener: () => void): unknown
+  on(event: 'before-quit' | 'will-quit', listener: (e?: QuitEvent) => void): unknown
   exit(code?: number): void
   quit(): void
 }
@@ -24,6 +30,12 @@ export interface QuitGuardOptions {
   watchdogMs?: number
   setTimer?: (fn: () => void, ms: number) => unknown
   graceMs?: number
+  /**
+   * work that must finish while every window and page is still alive (state written at the last moment): the first
+   * quit request waits for it, at most prepareMs, and is then made again; the grace period starts only after it
+   */
+  prepare?: () => Promise<unknown>
+  prepareMs?: number
   log?: (msg: string) => void
 }
 
@@ -53,7 +65,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     // a window that vetoed its close cancelled the quit; with every window gone now, quit again
     if (requit && left > 0) app.quit()
   }
-  const start = (): void => {
+  const start = (e?: QuitEvent): void => {
     if (state.quitting) return
     state.quitting = true
     quittingNow = true
@@ -63,7 +75,29 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
       app.exit(0)
     }, ms)
     // windows close normally first (beforeunload flushes, state saves); whatever is still around then is destroyed
-    setTimer(() => teardown(true), grace)
+    const closeWindows = (): void => void setTimer(() => teardown(true), grace)
+    const prepare = opts.prepare
+    if (!prepare || !e) return closeWindows()
+    // the last-moment work runs first, with every page still there; then the quit goes on as usual
+    e.preventDefault()
+    let done = false
+    const goOn = (): void => {
+      if (done) return
+      done = true
+      closeWindows()
+      app.quit()
+    }
+    setTimer(goOn, opts.prepareMs ?? QUIT_PREPARE_MS)
+    let work: Promise<unknown>
+    try {
+      work = Promise.resolve(prepare())
+    } catch (err) {
+      work = Promise.reject(err)
+    }
+    work.then(goOn, (err: unknown) => {
+      opts.log?.(`[swyr] quit preparation failed: ${err instanceof Error ? err.message : String(err)}`)
+      goOn()
+    })
   }
   app.on('before-quit', start)
   app.on('will-quit', () => {

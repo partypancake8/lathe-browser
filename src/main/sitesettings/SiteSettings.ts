@@ -160,6 +160,71 @@ function storeDecision(core: Core, origin: string, perm: SitePermission, value: 
   })
 }
 
+// ----- app links: a remembered answer is per site and per link scheme ("always allow this site to open links of
+// this type"), never for every app at once. Regular profiles keep them in settings.appLinks, private windows in memory.
+
+export type AppLinkDecisions = Record<string, PermissionDecision>
+const privateAppLinks = new WeakMap<Session, Map<string, AppLinkDecisions>>()
+const SCHEME = /^[a-z][a-z0-9+.-]{0,63}$/
+
+/** the schemes never handed off (urlPolicy.ts, passed in by PermissionPrompts.ts so this file keeps no imports) */
+let neverAppScheme: (scheme: string) => boolean = () => true
+
+export function setNeverAppSchemes(fn: (scheme: string) => boolean): void {
+  neverAppScheme = fn
+}
+
+/** an http or https origin written exactly as the URL standard writes it (scheme, host, port; no path) */
+export function isWebOrigin(origin: unknown): origin is string {
+  if (typeof origin !== 'string' || origin.length > 2048) return false
+  try {
+    const u = new URL(origin)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin === origin
+  } catch {
+    return false
+  }
+}
+
+export function appLinkDecisions(core: Core, origin: string, ses?: Session | null): AppLinkDecisions {
+  if (ses && privateSessions.has(ses)) return privateAppLinks.get(ses)?.get(origin) ?? {}
+  return core.store.state.settings.appLinks?.[origin] ?? {}
+}
+
+export function appLinkDecision(core: Core, origin: string, scheme: string, ses?: Session | null): PermissionDecision | undefined {
+  const d = appLinkDecisions(core, origin, ses)
+  return Object.prototype.hasOwnProperty.call(d, scheme) ? d[scheme] : undefined
+}
+
+/** remember (or forget, value null) the answer for one site and one link scheme */
+export function setAppLinkDecision(core: Core, origin: string, scheme: string, value: PermissionDecision | null, ses?: Session | null): boolean {
+  if (!isWebOrigin(origin) || !SCHEME.test(scheme)) return false
+  // a scheme that is never handed off is never stored as allowed (Block and forgetting are fine)
+  if (value === 'allow' && neverAppScheme(scheme)) return false
+  const next = (cur: AppLinkDecisions | undefined): AppLinkDecisions => {
+    const site = { ...(cur ?? {}) }
+    if (value) site[scheme] = value
+    else delete site[scheme]
+    return site
+  }
+  if (ses && privateSessions.has(ses)) {
+    let map = privateAppLinks.get(ses)
+    if (!map) privateAppLinks.set(ses, (map = new Map()))
+    const site = next(map.get(origin))
+    if (Object.keys(site).length) map.set(origin, site)
+    else map.delete(origin)
+    core.store.notify()
+    return true
+  }
+  core.store.update((s) => {
+    const all = { ...(s.settings.appLinks ?? {}) }
+    const site = next(all[origin])
+    if (Object.keys(site).length) all[origin] = site
+    else delete all[origin]
+    s.settings.appLinks = all
+  })
+  return true
+}
+
 /** the remembered answer for a request: allow when every permission it needs is allowed, deny when any is blocked */
 export function remembered(site: Decisions, perms: SitePermission[]): boolean | null {
   if (perms.some((p) => site[p] === 'deny')) return false

@@ -33,12 +33,14 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { exportDocuments } from './documents' // round 3b
 import { updateRuntime } from '../updates/Updater' // round 7
-import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
+import { externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
 import { setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
+import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
+import { handOffAppLink } from './appLinks'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -101,8 +103,7 @@ function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: s
 
 /** platform runtime state; with a window, downloads are the ones that window may list */
 
-/** app links link.openExternal handed to macOS in a headless test run (nothing is opened there) */
-export const testAppLinks: string[] = []
+export { testAppLinks } from './appLinks'
 /** downloads a test run would have opened or shown in Finder (test runs open nothing) */
 export const testShellLog: Array<{ action: 'open' | 'reveal'; path: string }> = []
 
@@ -276,6 +277,8 @@ export function initPlatform(core: Core): void {
   })
   extensionsRef = extensions
   setExtensions(extensions)
+  // extension pages outside tabs name "Google Chrome" in their client hints, as web pages do
+  installExtensionPageIdentity((wc) => core.windows.some((w) => !w.closed && Boolean(w.tabs.idOf(wc))))
   const adblock = new Adblock(
     {
       enabled: () => core.store.state.settings.adblock !== false,
@@ -728,17 +731,8 @@ export function registerPlatformCommands(c: Commands): void {
     const url = str(p.url)
     const kind = externalOpenKind(url)
     if (!url || !kind) return false
-    if (kind === 'app') {
-      if (core.test) {
-        // headless test runs record the hand-off instead of opening another app
-        testAppLinks.push(cleanUrl(url))
-        return true
-      }
-      return shell.openExternal(cleanUrl(url), { activate: true }).then(
-        () => true,
-        () => false
-      )
-    }
+    // headless test runs record the hand-off instead of opening another app
+    if (kind === 'app') return handOffAppLink(core, url)
     const s = core.store.state
     const pick = (): SwyrWindow => {
       const regular = core.windows.filter((x) => !x.closed && !x.blank && !x.space().incognito)

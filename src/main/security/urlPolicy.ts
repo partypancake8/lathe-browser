@@ -111,6 +111,45 @@ export function externalOpenKind(url: unknown, fromPage = false): 'web' | 'app' 
   return (fromPage ? PAGE_APP_SCHEMES : EXTERNAL_APP_SCHEMES).includes(scheme) ? 'app' : null
 }
 
+/** schemes a page never hands to another app, whatever app claims them */
+const NEVER_APP_SCHEMES = new Set([
+  ...TRUSTED_ONLY_APP_SCHEMES,
+  'http', 'https', 'ws', 'wss', 'ftp', 'file', 'javascript', 'data', 'blob', 'about', 'filesystem', 'view-source',
+  'chrome', 'chrome-extension', 'chrome-untrusted', 'devtools', 'swyr', 'applescript', 'shortcuts', 'x-apple-helpbasic', 'help',
+  // run a script or a command, or a diagnostic or search tool known for it
+  'vbscript', 'ms-msdt', 'search-ms', 'ms-officecmd',
+  // open a terminal or a remote shell
+  'ssh', 'telnet', 'rlogin', 'x-man-page',
+  // mount a volume or connect to another machine
+  'smb', 'cifs', 'afp', 'nfs', 'vnc', 'rdp', 'webdav', 'webdavs', 'dav', 'davs',
+  // open an editor on a local path, or a pane of System Settings
+  'prefs', 'vscode-insiders', 'cursor', 'idea', 'subl', 'txmt'
+])
+/** a scheme a page may never hand to another app (an answer for it is never stored as Allow) */
+export const neverAppScheme = (scheme: string): boolean => NEVER_APP_SCHEMES.has(scheme.toLowerCase())
+
+/** test runs: the made-up schemes their app link checks use, each handled by a pretend app (nothing is opened) */
+export const TEST_APP_SCHEME = 'x-swyr-test-app'
+const TEST_APPS: Record<string, string> = { [TEST_APP_SCHEME]: 'swyr Test App', 'x-swyr-test-other': 'swyr Other App' }
+
+/**
+ * the app a page's link would open, for a scheme outside PAGE_APP_SCHEMES that an installed app handles (asked about
+ * before anything opens), or null: a scheme a page may never hand off, or one no app handles. appFor: the system's
+ * answer (app.getApplicationNameForProtocol); test runs know only the made-up test schemes.
+ */
+export function appForLink(url: unknown, appFor: (url: string) => string, test = false): string | null {
+  if (typeof url !== 'string' || url.length > 8192) return null
+  const scheme = schemeOf(url)
+  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || NEVER_APP_SCHEMES.has(scheme) || PAGE_APP_SCHEMES.includes(scheme)) return null
+  if (test) return Object.prototype.hasOwnProperty.call(TEST_APPS, scheme) ? TEST_APPS[scheme] : null
+  try {
+    const name = appFor(cleanUrl(url))
+    return name ? name.replace(/\.app$/i, '') : null
+  } catch {
+    return null
+  }
+}
+
 function sameOrigin(a: string, b: string): boolean {
   try {
     return new URL(a).origin === new URL(b).origin

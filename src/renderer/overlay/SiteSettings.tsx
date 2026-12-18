@@ -1,7 +1,7 @@
 // Site Settings popover: ad blocking, styles, zoom, permissions, site data and extensions
 // for the active site. Opened from the URL row (siteSettings.open), anchored under it.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { AppWindow, Bell, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, ShieldOff, Trash2, Type, ZoomIn } from 'lucide-react'
+import { AppWindow, Bell, ExternalLink, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, ShieldOff, Trash2, Type, ZoomIn } from 'lucide-react'
 import type { SiteInfo, SitePermission, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
 import { Favicon } from '../common/Favicon'
@@ -23,7 +23,8 @@ export const PERMISSION_LABELS: Record<SitePermission, { label: string; icon: ty
   localNetwork: { label: 'Local network', icon: Network, ask: 'connect to devices on your network' },
   popups: { label: 'Pop-ups', icon: AppWindow, ask: 'open pop-ups' },
   screen: { label: 'Screen sharing', icon: ScreenShare, ask: 'share your screen' },
-  debugger: { label: 'Debugger', icon: Bug, ask: 'control and read this tab with the debugger' }
+  debugger: { label: 'Debugger', icon: Bug, ask: 'control and read this tab with the debugger' },
+  apps: { label: 'Open apps', icon: ExternalLink, ask: 'open apps on this Mac' }
 }
 
 /** the card frame shared by the toolbar popovers, under the site controls at the right end of the toolbar */
@@ -117,7 +118,8 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   }
   const isFile = info.url.startsWith('file:')
   const zoomPct = Math.round(Math.pow(1.2, info.zoom) * 100)
-  const perms = (Object.keys(info.permissions) as SitePermission[]).filter((p) => PERMISSION_LABELS[p])
+  const perms = (Object.keys(info.permissions) as SitePermission[]).filter((p) => PERMISSION_LABELS[p] && p !== 'apps')
+  const appLinks = info.appLinks ?? []
   const blocking = info.adblockEnabled && !info.adblockAllowed
   return (
     <Popover vs={vs} label="Site Settings">
@@ -180,14 +182,14 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         <Group
           title="Permissions"
           action={
-            perms.length > 0 && (
+            perms.length + appLinks.length > 0 && (
               <button className="rounded-md px-1.5 py-0.5 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--select)]" onClick={() => run('siteSettings.resetPermissions', { origin: info.origin })}>
                 Reset all
               </button>
             )
           }
         >
-          {perms.length === 0 ? (
+          {perms.length + appLinks.length === 0 ? (
             <div className="py-1.5 text-[13px] font-medium">This site has not asked for any permissions. swyr asks you the first time it does.</div>
           ) : (
             perms.map((p) => {
@@ -205,6 +207,18 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
               )
             })
           )}
+          {appLinks.map(({ scheme, decision }) => {
+            const allowed = decision === 'allow'
+            const set = (value: 'allow' | 'deny' | null): void => run('siteSettings.setAppLink', { origin: info.origin, scheme, value })
+            return (
+              <Line key={`app:${scheme}`} icon={<ExternalLink size={16} strokeWidth={1.9} />} label={`Open ${scheme}: links`} detail={allowed ? 'Allowed after a click' : 'Blocked'}>
+                <Toggle label={allowed ? `Block ${scheme} links` : `Allow ${scheme} links`} on={allowed} onChange={(v) => set(v ? 'allow' : 'deny')} />
+                <Button onClick={() => set(null)} title="Forget this decision; the site asks again next time">
+                  Reset
+                </Button>
+              </Line>
+            )
+          })}
         </Group>
         {!isFile && (
           <Group title="This site">

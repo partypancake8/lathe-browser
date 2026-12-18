@@ -182,6 +182,10 @@ export interface PermissionOverlay {
   audio?: boolean
   /** an extension asks (the debugger API): the answer is kept with the extension, revocable in Extensions */
   extension?: { id: string; name: string; iconDataUrl?: string }
+  /** an app link: the name of the app it opens */
+  app?: string
+  /** an app link from a frame of another site: the host of the page it is embedded in (origin is the frame's) */
+  embeddedIn?: string
   seq: number
 }
 
@@ -469,6 +473,9 @@ export type SitePermission =
   | 'screen'
   // an extension attaches the debugger API to a tab (asked once per extension, kept with the extension's settings)
   | 'debugger'
+  // a page opens another app by the app's own link scheme (a sign-in app's "open the app" step): the prompt only;
+  // the answer is kept per site and per scheme in settings.appLinks
+  | 'apps'
 export type PermissionDecision = 'allow' | 'deny'
 
 /** Secure DNS (DNS over HTTPS): off, Chromium's automatic upgrade, a named provider only, or a custom template only */
@@ -477,6 +484,8 @@ export type SecureDnsChoice = 'off' | 'automatic' | 'cloudflare' | 'google' | 'q
 export interface Settings {
   /** decisions per origin, recorded when pages ask (Site Settings lists and revokes them) */
   sitePermissions?: Record<string, Partial<Record<SitePermission, PermissionDecision>>>
+  /** app links: the answer per origin and per link scheme (Site Settings lists and resets each pair) */
+  appLinks?: Record<string, Record<string, PermissionDecision>>
   /** Secure DNS; unset is Chromium's default (automatic) */
   secureDns?: SecureDnsChoice
   /** the DNS-over-HTTPS server template used when secureDns is 'custom' (https only) */
@@ -547,6 +556,8 @@ export interface SiteInfo {
   styles: Style[]
   zoom: number
   permissions: Partial<Record<SitePermission, PermissionDecision>>
+  /** the app link schemes this site was allowed or blocked to open */
+  appLinks: { scheme: string; decision: PermissionDecision }[]
   extensions: { id: string; name: string; iconDataUrl?: string }[]
 }
 
