@@ -117,6 +117,18 @@ export class Downloads {
     return this.list.find((d) => d.id === id)
   }
 
+  /** downloads the network cut: resume the ones Chromium can continue (the server keeps the file); returns how many */
+  resumeInterrupted(): number {
+    let n = 0
+    for (const d of this.list) {
+      const item = this.items.get(d.id)
+      if (d.state !== 'interrupted' || !item || item.getState() !== 'interrupted' || !item.canResume()) continue
+      item.resume()
+      n++
+    }
+    return n
+  }
+
   cancel(id: string): boolean {
     const item = this.items.get(id)
     if (!item) return false

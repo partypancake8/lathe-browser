@@ -2,7 +2,7 @@
 import { app, clipboard, shell } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Settings } from '@shared/types'
 import { nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
-import { resolveWithSettings } from '@shared/url'
+import { cleanSearchTemplate, resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { newId } from '../util/id'
 import type { CommandContext, Commands } from './Commands'
@@ -329,7 +329,12 @@ export function registerBuiltins(c: Commands): void {
     if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
     const allowed: (keyof Settings)[] = ['archiveAfter', 'searchEngine', 'appearance', 'adblock', 'pipAuto', 'shortcuts', 'siteSearch']
     core.store.update((s) => {
-      for (const key of allowed) if (key in p) (s.settings as unknown as Record<string, unknown>)[key] = p[key]
+      const st = s.settings as unknown as Record<string, unknown>
+      for (const key of allowed) {
+        if (!(key in p)) continue
+        if (key === 'searchEngine' && cleanSearchTemplate(p[key]) === null) continue
+        st[key] = p[key]
+      }
     })
     core.shortcuts.reloadBindings()
     return core.store.state.settings

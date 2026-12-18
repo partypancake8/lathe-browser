@@ -16,6 +16,7 @@ import { startOnboarding } from './onboarding/Onboarding'
 import { frontmostApp, type SourceApp } from './linkrules/SourceApp'
 import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
+import { installClientCertificates } from './security/ClientCerts'
 import { installQuitGuard } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
 import { installPageDialogs } from './dialogs/PageDialogs'
@@ -40,9 +41,14 @@ if (!app.isPackaged) {
 if (TEST && process.env.SWYR_USER_DATA) app.setPath('userData', path.resolve(process.env.SWYR_USER_DATA))
 // headless test runs keep their renderer count small: same-site pages share a process past this limit
 if (TEST) app.commandLine.appendSwitch('renderer-process-limit', process.env.SWYR_RENDERER_LIMIT || '4')
+// test runs that check camera and microphone capture use Chromium's fake capture devices, never the real ones; the
+// permission prompt still decides (this switch never grants anything by itself)
+if (TEST && process.env.SWYR_FAKE_MEDIA === '1') app.commandLine.appendSwitch('use-fake-device-for-media-stream')
 
 // round 8: every renderer sandboxed, secure web preferences and the navigation policy on every webContents
 installHardening()
+// a site that asks for a client certificate: swyr asks which one, never the first one silently (security/ClientCerts.ts)
+installClientCertificates()
 registerSchemePrivileges()
 // site compatibility: every session (created anywhere) sends Chrome's user agent and client hint brands
 installChromeIdentity()

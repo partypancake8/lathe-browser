@@ -9,7 +9,13 @@
 // open; a redirect or any other answer means a sign-in page stands in the way. The sidebar then shows a quiet
 // "Sign in to network" row that opens the sign-in page in an ordinary tab. swyr never opens a pop-up or a small
 // window for it. Test runs probe only a local server they name, never the internet.
-import { app, net, powerMonitor, type ConfigureHostResolverOptions, type WebContents } from 'electron'
+//
+// Coming back: when the Mac wakes or comes back online, tabs left on swyr's error page by a network failure load the
+// failed address again (as their Retry button does), and the listeners added with onNetworkBack run (interrupted
+// downloads resume). Certificate errors and other failures stay on their error page.
+import { app, net, powerMonitor, webContents, type ConfigureHostResolverOptions, type WebContents } from 'electron'
+import { classify } from '../security/IpcGuard'
+import { isErrorPageUrl } from '../errorpage/ErrorPage'
 import type { CaptivePortalRuntime, SecureDnsChoice, Settings } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { Commands } from '../commands/Commands'
@@ -82,6 +88,58 @@ const PORTAL_ERRORS = new Set([
   -202 // CERT_AUTHORITY_INVALID
 ])
 export const isPortalError = (code: number): boolean => PORTAL_ERRORS.has(code)
+
+/** net error codes that a working network fixes: the error page loads its address again when the network is back */
+const NETWORK_ERRORS = new Set([
+  -7, // TIMED_OUT
+  -15, // SOCKET_NOT_CONNECTED
+  -21, // NETWORK_CHANGED
+  -100, // CONNECTION_CLOSED
+  -101, // CONNECTION_RESET
+  -102, // CONNECTION_REFUSED
+  -103, // CONNECTION_ABORTED
+  -104, // CONNECTION_FAILED
+  -105, // NAME_NOT_RESOLVED
+  -106, // INTERNET_DISCONNECTED
+  -109, // ADDRESS_UNREACHABLE
+  -118, // CONNECTION_TIMED_OUT
+  -137, // NAME_RESOLUTION_FAILED
+  -324 // EMPTY_RESPONSE
+])
+export const isNetworkError = (code: number): boolean => NETWORK_ERRORS.has(code)
+
+/** the address a network error page should load again, or null (not an error page, another kind of failure) */
+export function retryTarget(errorPageUrl: string): string | null {
+  if (!isErrorPageUrl(errorPageUrl)) return null
+  try {
+    const q = new URL(errorPageUrl).searchParams
+    const failed = q.get('url') ?? ''
+    return isNetworkError(Number(q.get('code'))) && /^https?:\/\//i.test(failed) ? failed : null
+  } catch {
+    return null
+  }
+}
+
+const backListeners: Array<(reason: string) => void> = []
+/** run fn whenever the Mac wakes or comes back online */
+export function onNetworkBack(fn: (reason: string) => void): void {
+  backListeners.push(fn)
+}
+
+/** tabs on a network error page load their address again; returns how many */
+function reloadErrorTabs(): number {
+  let n = 0
+  for (const wc of webContents.getAllWebContents()) {
+    if (wc.isDestroyed()) continue
+    const target = retryTarget(wc.getURL())
+    // only swyr's error page in a tab (the internal page there), never anything else
+    if (!target || classify(wc)?.role !== 'internalPage') continue
+    n++
+    // as the page's own Retry: the error page's entry is replaced, not added to
+    void wc.executeJavaScript(`location.replace(${JSON.stringify(target)})`, true).catch(() => undefined)
+  }
+  return n
+}
 
 export type ProbeAnswer = { status: number; location?: string; body?: string } | null
 
@@ -201,6 +259,14 @@ function networkChanged(reason: string): void {
   if (!N) return
   N.dismissed = null
   void probe(reason)
+  reloadErrorTabs()
+  for (const fn of backListeners) {
+    try {
+      fn(reason)
+    } catch (err) {
+      console.error('[swyr] network back', err)
+    }
+  }
 }
 
 function watchLoads(wc: WebContents): void {

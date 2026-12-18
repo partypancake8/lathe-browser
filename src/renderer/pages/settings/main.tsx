@@ -85,6 +85,130 @@ function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template
   )
 }
 
+const CUSTOM_ENGINE = 'custom'
+const TEMPLATE_HINT = 'Use an address with %s where the search words go, like https://example.com/search?q=%s.'
+
+/** an address with %s, http or https (main checks it again in settings.set) */
+function okTemplate(t: string): boolean {
+  if (!t.includes('%s') || /\s/.test(t)) return false
+  try {
+    const u = new URL(t.replace(/%s/g, 'x'))
+    return (u.protocol === 'https:' || u.protocol === 'http:') && Boolean(u.hostname) && !u.username && !u.password
+  } catch {
+    return false
+  }
+}
+
+/** a text field that saves on Enter or when it loses focus, and says why when the address is not one */
+function TemplateField({
+  label,
+  placeholder,
+  value,
+  optional,
+  onSave,
+  onInvalid
+}: {
+  label: string
+  placeholder: string
+  value: string
+  optional?: boolean
+  onSave: (v: string) => Promise<unknown>
+  onInvalid?: () => void
+}): ReactNode {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  const save = (): void => {
+    const t = text.trim()
+    if (t === value) return
+    if (optional && !t) {
+      void onSave('')
+      return
+    }
+    if (okTemplate(t)) void onSave(t)
+    else onInvalid?.()
+  }
+  return (
+    <input
+      className={`${inputClass} w-72`}
+      placeholder={placeholder}
+      aria-label={label}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => e.key === 'Enter' && save()}
+    />
+  )
+}
+
+function SearchEngineRows({ engine, suggest }: { engine: string; suggest: string }): ReactNode {
+  const known = ENGINES.some((e) => e.url === engine)
+  const [editing, setEditing] = useState(!known)
+  const [bad, setBad] = useState(false)
+  const [badSuggest, setBadSuggest] = useState(false)
+  useEffect(() => {
+    if (!ENGINES.some((e) => e.url === engine)) setEditing(true)
+  }, [engine])
+  const custom = editing || !known
+  return (
+    <>
+      <Row setting="searchEngine" label="Search engine">
+        <select
+          className={selectClass}
+          aria-label="Search engine"
+          value={custom ? (known ? CUSTOM_ENGINE : engine) : engine}
+          onChange={(e) => {
+            const v = e.target.value
+            if (v === CUSTOM_ENGINE) return setEditing(true)
+            setEditing(false)
+            setBad(false)
+            if (v !== engine) void set({ searchEngine: v })
+          }}
+        >
+          {ENGINES.map((e) => (
+            <option key={e.url} value={e.url}>
+              {e.name}
+            </option>
+          ))}
+          <option value={known ? CUSTOM_ENGINE : engine}>Custom</option>
+        </select>
+      </Row>
+      {custom && (
+        <Row setting="searchEngineCustom" label="Custom search address" detail={bad ? TEMPLATE_HINT : 'The address of a results page, with %s where the search words go.'}>
+          <TemplateField
+            label="Custom search address"
+            placeholder="https://example.com/search?q=%s"
+            value={known ? '' : engine}
+            onSave={async (v) => {
+              setBad(false)
+              await set({ searchEngine: v })
+            }}
+            onInvalid={() => setBad(true)}
+          />
+        </Row>
+      )}
+      {!known && (
+        <Row
+          setting="searchSuggest"
+          label="Suggestions address"
+          detail={badSuggest ? TEMPLATE_HINT : 'Optional. Where swyr asks for suggestions as you type (OpenSearch JSON), with %s for the words.'}
+        >
+          <TemplateField
+            label="Suggestions address"
+            placeholder="https://example.com/suggest?q=%s"
+            value={suggest}
+            optional
+            onSave={async (v) => {
+              setBadSuggest(false)
+              await set({ searchSuggest: v })
+            }}
+            onInvalid={() => setBadSuggest(true)}
+          />
+        </Row>
+      )}
+    </>
+  )
+}
+
 const PANES = [
   { id: 'general', label: 'General', icon: Settings2 },
   { id: 'profiles', label: 'Profiles', icon: Users },
@@ -132,16 +256,7 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
             ))}
           </select>
         </Row>
-        <Row setting="searchEngine" label="Search engine">
-          <select className={selectClass} value={s.searchEngine} onChange={(e) => set({ searchEngine: e.target.value })}>
-            {ENGINES.map((e) => (
-              <option key={e.url} value={e.url}>
-                {e.name}
-              </option>
-            ))}
-            {!ENGINES.some((e) => e.url === s.searchEngine) && <option value={s.searchEngine}>Custom</option>}
-          </select>
-        </Row>
+        <SearchEngineRows engine={s.searchEngine} suggest={s.searchSuggest ?? ''} />
         <Row setting="pipAuto" label="Picture in Picture" detail="Videos keep playing in a floating window when you switch tabs.">
           <Toggle label="Picture in Picture automatically" on={s.pipAuto} onChange={(v) => set({ pipAuto: v })} />
         </Row>

@@ -3,16 +3,21 @@
 // previous request and caching answers per query for the session. Private windows get none; failures give none.
 import type { Commands } from '../commands/Commands'
 import { parseSuggestions, suggestEndpoint } from '@shared/commandbarRank'
-import { DEFAULT_SEARCH } from '@shared/url'
+import { DEFAULT_SEARCH, cleanSuggestTemplate } from '@shared/url'
+import type { Settings } from '@shared/types'
 
 const cache = new Map<string, string[]>()
 const CACHE_MAX = 500
 const inflight = new Map<number, AbortController>()
 
-/** the endpoint to ask: SWYR_SUGGEST_URL under SWYR_TEST (none at all in tests without it), else the engine's */
-function endpointFor(searchTemplate: string): string | null {
-  if (process.env.SWYR_TEST === '1') return process.env.SWYR_SUGGEST_URL || null
-  return suggestEndpoint(searchTemplate)
+/**
+ * the endpoint to ask: a built-in engine's own (SWYR_SUGGEST_URL stands in for it under SWYR_TEST; none in tests
+ * without it), else the suggestions address typed into Settings for a custom engine, else none
+ */
+export function endpointFor(settings: Pick<Settings, 'searchEngine' | 'searchSuggest'>): string | null {
+  const builtIn = suggestEndpoint(settings.searchEngine || DEFAULT_SEARCH)
+  if (builtIn) return process.env.SWYR_TEST === '1' ? process.env.SWYR_SUGGEST_URL || null : builtIn
+  return cleanSuggestTemplate(settings.searchSuggest)
 }
 
 export async function fetchSuggestions(endpoint: string, query: string, signal?: AbortSignal): Promise<string[]> {
@@ -40,7 +45,7 @@ export function registerSuggest(c: Commands): void {
   c.register('search.suggest', async ({ core, w }, p) => {
     const query = typeof p.query === 'string' ? p.query.trim().slice(0, 200) : ''
     if (!query || !w || w.incognito) return []
-    const endpoint = endpointFor(core.store.state.settings.searchEngine || DEFAULT_SEARCH)
+    const endpoint = endpointFor(core.store.state.settings)
     if (!endpoint) return []
     const winId = w.id
     inflight.get(winId)?.abort()

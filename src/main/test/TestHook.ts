@@ -6,11 +6,12 @@ import type { Rect, TestState } from '@shared/types'
 import { TAB_RADIUS } from '../views/TabViews'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { activePartition, platformRuntime, testAppLinks } from '../commands/platform'
+import { activePartition, platformRuntime, testAppLinks, testShellLog } from '../commands/platform'
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
 import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
+import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 
@@ -47,6 +48,8 @@ export interface SwyrTestHook {
   // behaviour suite, pass 2
   /** app links (mailto:, tel:...) handed to macOS so far; a test run records them and opens nothing */
   appLinks?(): string[]
+  /** downloads opened (one click in the panel) or shown in Finder so far; a test run records them and opens nothing */
+  shellLog?(): Array<{ action: 'open' | 'reveal'; path: string }>
   /** send input events to a main window's active page, shell or overlay by window id */
   sendInputIn?(windowId: number, target: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean>
   // leave question
@@ -59,6 +62,11 @@ export interface SwyrTestHook {
   webauthnAnswers?(answers: Array<number | null>): void
   /** every account choice so far: how it was decided and whether an account was used */
   webauthnLog?(): WebAuthnAccountChoice[]
+  // client certificates
+  /** answers for the next "Choose a certificate" sheets, in order (an index, or null for Cancel); none left: Cancel */
+  clientCertAnswers?(answers: Array<number | null>): void
+  /** every client certificate request so far: how it was decided and whether a certificate was sent */
+  clientCertLog?(): ClientCertChoice[]
   // trackpad swipe
   /** hand swipe messages to the main-process handler as the page at urlPrefix (gestures/SwipeNav.ts); what each did */
   swipeFeed?(urlPrefix: string, messages: unknown[]): string[]
@@ -235,6 +243,7 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   const target = (w: SwyrWindow | undefined, which: 'page' | 'shell' | 'overlay'): WebContents | undefined =>
     which === 'page' ? w?.activeContents() : which === 'shell' ? w?.shell.webContents : w?.overlay.webContents
   hook.appLinks = () => [...testAppLinks]
+  hook.shellLog = () => testShellLog.map((x) => ({ ...x }))
   hook.leaveAnswers = (answers) => {
     leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay'))
   }
@@ -243,6 +252,10 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     webauthnTest.answers.splice(0, webauthnTest.answers.length, ...answers.filter((a) => a === null || (typeof a === 'number' && Number.isInteger(a))))
   }
   hook.webauthnLog = () => webauthnTest.log.map((x) => ({ ...x }))
+  hook.clientCertAnswers = (answers) => {
+    clientCertTest.answers.splice(0, clientCertTest.answers.length, ...answers.filter((a) => a === null || (typeof a === 'number' && Number.isInteger(a))))
+  }
+  hook.clientCertLog = () => clientCertTest.log.map((x) => ({ ...x, labels: [...x.labels] }))
   hook.swipeFeed = (urlPrefix, messages) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(urlPrefix))
     return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']

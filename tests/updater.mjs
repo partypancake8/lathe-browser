@@ -92,6 +92,45 @@ try {
   assert.ok(fs.statSync(crop).size > 500, 'row crop too small')
   assert.ok(fs.statSync(full).size > 10000, 'capture too small')
 
+  // UPD-01: Settings shows the version, when swyr last checked and the result; its button and the app menu item check again
+  await t.dispatch('settings.open')
+  const settingsJs = (code) =>
+    t.app.evaluate(async ({ webContents }, c) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://settings') && !w.isLoading())
+      return wc ? wc.executeJavaScript(c, true) : null
+    }, code)
+  let updText = null
+  for (let i = 0; i < 40 && !/Last checked/.test(updText ?? ''); i++) {
+    updText = await settingsJs(`document.querySelector('[data-setting="updates"]')?.innerText ?? null`)
+    if (!/Last checked/.test(updText ?? '')) await sleep(250)
+  }
+  const current = s.update.current
+  assert.ok(updText && updText.includes(`swyr ${current}`), `UPD-01 Settings names the running version ${current}: ${updText}`)
+  assert.match(updText, /swyr 9\.9\.9 is available\./, 'UPD-01 Settings reports the result of the check')
+  assert.match(updText, /Last checked /, 'UPD-01 Settings says when swyr last checked')
+  const checked1 = (await t.state()).update.checkedAt
+  await sleep(20)
+  assert.equal(await settingsJs(`(() => { const b = [...document.querySelectorAll('[data-setting="updates"] button')].find((x) => x.innerText.includes('Check for updates')); if (!b || b.disabled) return false; b.click(); return true })()`), true, 'UPD-01 the Check for updates button')
+  const checked2 = (await t.waitFor((s) => s.update?.checkedAt > checked1 && s.update?.status === 'available', 'UPD-01 the Settings button checked again', 15000)).update.checkedAt
+  await sleep(20)
+  const menuItem = await t.app.evaluate(({ Menu }) => {
+    const find = (items) => {
+      for (const i of items) {
+        if (i.label === 'Check for Updates…') return i
+        const x = i.submenu && find(i.submenu.items)
+        if (x) return x
+      }
+      return null
+    }
+    const it = find(Menu.getApplicationMenu().items)
+    if (!it) return null
+    it.click()
+    return it.label
+  })
+  assert.equal(menuItem, 'Check for Updates…', 'UPD-01 the app menu has the same check')
+  await t.waitFor((s) => s.update?.checkedAt > checked2, 'UPD-01 the app menu item checked again', 15000)
+  console.log('UPD-01 Settings row:', JSON.stringify(updText))
+
   // release notes open the GitHub release page of the offered version in a tab
   await t.dispatch('update.openReleaseNotes')
   await t.waitFor((s) => s.items.some((i) => (i.url || '').includes('/swyr-browser/releases/tag/v9.9.9') || (i.title || '').includes('v9.9.9')), 'release notes tab', 15000)

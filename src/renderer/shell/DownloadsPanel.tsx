@@ -23,9 +23,9 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
   const pct = d.totalBytes > 0 ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0
   const done = d.state === 'completed'
   return (
-    <div className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--row-hover)]">
+    <div data-download={d.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--row-hover)]">
       <File size={16} strokeWidth={1.9} className="shrink-0" />
-      <button className="min-w-0 flex-1 text-left" disabled={!done} title={done ? 'Open' : d.filename} onClick={() => invoke('downloads.openFile', { id: d.id })}>
+      <button data-download-open="" className="min-w-0 flex-1 text-left" disabled={!done} title={done ? 'Open' : d.filename} onClick={() => invoke('downloads.openFile', { id: d.id })}>
         <div className="truncate text-[13px] font-semibold">{d.filename}</div>
         <div className="truncate text-[11px] font-medium">{status(d)}</div>
         {d.dangerous && d.state !== 'cancelled' && (

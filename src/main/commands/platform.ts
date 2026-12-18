@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, Settings, Space } from '@shared/types'
 import { resolveBindings } from '@shared/commands'
+import { cleanSearchTemplate } from '@shared/url'
 import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
 import { clampSidebar } from '../layout/Layout'
 import { defaultSettings, makeSpace } from '../state/defaults'
@@ -34,7 +35,7 @@ import { exportDocuments } from './documents' // round 3b
 import { updateRuntime } from '../updates/Updater' // round 7
 import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
-import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, startNetwork } from '../network/Network'
+import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 
@@ -101,6 +102,8 @@ function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: s
 
 /** app links link.openExternal handed to macOS in a headless test run (nothing is opened there) */
 export const testAppLinks: string[] = []
+/** downloads a test run would have opened or shown in Finder (test runs open nothing) */
+export const testShellLog: Array<{ action: 'open' | 'reveal'; path: string }> = []
 
 export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
   if (!P) {
@@ -281,6 +284,7 @@ export function initPlatform(core: Core): void {
   void adblock.loadFullLists()
   core.store.onChange(() => notifyPlatform())
   startNetwork(core, notifyPlatform) // Secure DNS and the captive portal check
+  onNetworkBack(() => P?.downloads.resumeInterrupted()) // after sleep or a lost network, cut downloads go on
 }
 
 // ----- helpers
@@ -453,7 +457,8 @@ export function registerPlatformCommands(c: Commands): void {
       'adblockAllow',
       'downloadDirectory',
       'secureDns',
-      'secureDnsTemplate'
+      'secureDnsTemplate',
+      'searchSuggest'
     ]
     core.store.update((s) => {
       const st = s.settings as unknown as Record<string, unknown>
@@ -462,6 +467,12 @@ export function registerPlatformCommands(c: Commands): void {
         let v = p[key]
         if (key === 'sidebarWidth') v = typeof v === 'number' ? clampSidebar(v) : s.settings.sidebarWidth
         if (key === 'adblockAllow') v = Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter(Boolean))] : s.settings.adblockAllow
+        // a search engine (and a custom engine's suggestions address) is an http(s) address with %s, nothing else
+        if (key === 'searchEngine' && (v = cleanSearchTemplate(v)) === null) continue
+        if (key === 'searchSuggest') {
+          if (v === '' || v === null) v = undefined
+          else if ((v = cleanSearchTemplate(v)) === null) continue
+        }
         // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
         if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
         if (key === 'secureDnsTemplate') {
@@ -609,7 +620,13 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('downloads.openFile', async ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
     if (!d || d.state !== 'completed') return false
-    if (core.test) return 'skipped in test mode'
+    // test runs record what would open instead of putting another app on screen; a file that runs code asks first
+    // in real use, so a test run never records it as opened
+    if (core.test) {
+      if (d.dangerous) return 'asks first'
+      testShellLog.push({ action: 'open', path: d.path })
+      return true
+    }
     if (d.dangerous) {
       const r = await dialog.showMessageBox({
         type: 'warning',
@@ -626,7 +643,10 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('downloads.reveal', ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
     if (!d) return false
-    if (core.test) return 'skipped in test mode'
+    if (core.test) {
+      testShellLog.push({ action: 'reveal', path: d.path })
+      return true
+    }
     shell.showItemInFolder(d.path)
     return true
   })

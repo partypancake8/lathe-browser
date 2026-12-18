@@ -16,7 +16,7 @@ export interface SettingEntry {
 const STATIC: SettingEntry[] = [
   // General
   { id: 'archiveAfter', pane: 'general', label: 'Archive Today tabs after', detail: 'Today tabs you have not opened in this long move to the Archive.', keywords: 'archive timer auto close tabs cleanup 12 hours 24 hours 7 days 30 days never' },
-  { id: 'searchEngine', pane: 'general', label: 'Search engine', keywords: 'google duckduckgo bing kagi default search query' },
+  { id: 'searchEngine', pane: 'general', label: 'Search engine', keywords: 'google duckduckgo bing kagi default search query custom engine %s suggestions autocomplete' },
   { id: 'pipAuto', pane: 'general', label: 'Picture in Picture', detail: 'Videos keep playing in a floating window when you switch tabs.', keywords: 'pip video floating player' },
   { id: 'appearance', pane: 'general', label: 'Theme', detail: 'Match system, light or dark.', keywords: 'appearance dark mode light mode color' },
   { id: 'sidebarWidth', pane: 'general', label: 'Sidebar width', detail: '200 to 400 points.', keywords: 'sidebar size wide narrow' },

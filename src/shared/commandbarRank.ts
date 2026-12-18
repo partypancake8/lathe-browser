@@ -70,6 +70,8 @@ export function suggestEndpoint(searchTemplate: string): string | null {
   if (/(^|\.)google\.[a-z.]+$/.test(host)) return 'https://suggestqueries.google.com/complete/search?client=chrome&q={query}'
   if (/(^|\.)duckduckgo\.com$/.test(host)) return 'https://ac.duckduckgo.com/ac/?type=list&q={query}'
   if (/(^|\.)bing\.com$/.test(host)) return 'https://api.bing.com/osjson.aspx?query={query}'
+  // the suggestions address Kagi's own OpenSearch description names
+  if (/(^|\.)kagi\.com$/.test(host)) return 'https://kagisuggest.com/api/autosuggest?q={query}'
   return null
 }
 

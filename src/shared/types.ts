@@ -343,6 +343,8 @@ export interface Settings {
   adblockAllow?: string[]
   /** where downloads are saved; defaults to ~/Downloads */
   downloadDirectory?: string
+  /** a custom search engine's suggestions address (OpenSearch JSON, %s for the words); used only for custom engines */
+  searchSuggest?: string
 }
 
 export interface ExtensionRuntime {

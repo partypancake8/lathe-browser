@@ -14,6 +14,29 @@ export function looksLikeUrl(input: string): boolean {
   return SCHEME_RE.test(t) || DOMAIN_RE.test(t) || HOST_PORT_RE.test(t)
 }
 
+/**
+ * a search address typed into Settings: an http or https URL with %s where the search words go, no user name or
+ * password in it; null when it is not one (script, file and other addresses are never kept)
+ */
+export function cleanSearchTemplate(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  if (!t || t.length > 2048 || /\s/.test(t) || !t.includes('%s')) return null
+  try {
+    const u = new URL(t.replace(/%s/g, 'x'))
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname || u.username || u.password) return null
+    return t
+  } catch {
+    return null
+  }
+}
+
+/** a suggestions address typed into Settings (OpenSearch JSON, %s for the words), as the {query} form main fetches */
+export function cleanSuggestTemplate(v: unknown): string | null {
+  const t = cleanSearchTemplate(v)
+  return t ? t.replace('%s', '{query}') : null
+}
+
 export function searchUrl(query: string, template = DEFAULT_SEARCH): string {
   return template.replace('%s', encodeURIComponent(query.trim()))
 }

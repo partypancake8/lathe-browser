@@ -801,9 +801,9 @@
   "area": "Sign-in and identity",
   "requirement": "Microsoft (login.microsoftonline.com) and other SSO sign-ins, including SAML POST and multi-hop redirect chains, complete.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "not proven against a real identity provider; the redirect and POST mechanics pass on local pages",
-  "check": "qa/behaviour.mjs: redirects: 302 then 301 land on the final page and the tab shows its URL"
+  "status": "done",
+  "evidence": "tests/p0-rows.mjs imitates a SAML sign-in between two sites (127.0.0.1 service, localhost identity provider): 302 to the service login, 302 to the provider, two more hops (302, 301) to its form, a POST, a \"Stay signed in?\" POST, then an auto-submitted cross-site form POST of the assertion back to the service, whose cookie is set and the tab ends on the service address; signed out of the service only, the provider session signs in again with no form. No real identity provider (Microsoft, Okta, Google Workspace) is driven by tests; the Chrome user agent and client hints they read are parity row 82",
+  "check": "tests/p0-rows.mjs: SIGN-04 a SAML sign-in through redirects, the provider form and a cross-site POST back completes and stays signed in"
  },
  {
   "id": "SIGN-05",
@@ -989,17 +989,18 @@
   "area": "Calls and devices",
   "requirement": "After Allow, a video call site gets the camera.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "the prompt and its remembered answer pass (qa behaviour); the camera entitlement and NSCameraUsageDescription are present; real capture needs the camera and the macOS privacy grant, not proven headless",
-  "check": "qa/behaviour.mjs: permission prompt: clicking Allow grants it and the answer sticks"
+  "status": "done",
+  "evidence": "tests/p0-rows.mjs: getUserMedia({ video }) raises swyr's camera prompt and after Allow the page gets one live video track (test runs use Chromium's fake capture device, SWYR_FAKE_MEDIA, never the real camera); the camera entitlement and NSCameraUsageDescription are in the app; the first real use also shows macOS's own camera consent once",
+  "check": "tests/p0-rows.mjs: DEV-01 after Allow, a call site gets a live camera track"
  },
  {
   "id": "DEV-02",
   "area": "Calls and devices",
   "requirement": "After Allow, a call site gets the microphone.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "as DEV-01: audio-input entitlement and NSMicrophoneUsageDescription present; real capture not proven headless"
+  "status": "done",
+  "evidence": "tests/p0-rows.mjs: getUserMedia({ audio }) raises the microphone prompt, after Allow the page gets one live audio track, and a later call for both gets both with no second prompt (fake capture device in test runs); audio-input entitlement and NSMicrophoneUsageDescription present",
+  "check": "tests/p0-rows.mjs: DEV-02 after Allow, a call site gets a live microphone track, and both answers stick"
  },
  {
   "id": "DEV-03",
@@ -1088,8 +1089,9 @@
   "area": "Files",
   "requirement": "A finished download opens with one click and can be shown in Finder.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "downloads.openFile and downloads.reveal exist; not proven headless because both put another app's window on screen"
+  "status": "done",
+  "evidence": "one real click on a finished download's row in the sidebar downloads panel runs downloads.openFile and the folder button runs downloads.reveal; test runs record the path they would hand to shell.openPath and shell.showItemInFolder instead of putting another app on screen (tests/p0-rows.mjs); a file that runs code asks first and is never opened by a test run",
+  "check": "tests/p0-rows.mjs: FILE-06 one click on a finished download opens it, and Show in Finder reveals it"
  },
  {
   "id": "FILE-07",
@@ -1952,9 +1954,9 @@
   "area": "Security and privacy",
   "requirement": "The bundled Chromium carries Chrome's security fixes within about two weeks, and a check fails when it falls behind.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "package.json pins Electron 45.7.0 (Chromium 156.0.8078.129, released 2026-12-09), the newest stable Electron on npm on 2026-12-15 (46 is still beta); npm test, behaviour and reliability pass on it with the same two behaviour failures main had on 45.2.3. A local job (swyr-engine-update in ~/bin, daily and at login) compares the pin with npm and gates and bumps a newer one, but nothing in the repo fails when the pin falls behind",
-  "route": "a scheduled CI job that compares package.json's electron with the newest patch of its major on npm and fails past 14 days; bump, test and release"
+  "status": "done",
+  "evidence": "package.json pins Electron 45.8.1 (released 2026-12-17), the newest stable Electron on npm; tests/engine-age.mjs (in npm test) fails when npm has had a newer stable Electron of the pinned major for more than 14 days, when the major leaves the three Electron supports, or when node_modules runs another version than the pin (the decision is checked on fixed registry data too; with no network it says so); the bump itself is swyr-engine-update (outside the repo) or by hand",
+  "check": "tests/engine-age.mjs: SEC-01 the pinned Electron is the newest patch of its major, or behind by at most 14 days"
  },
  {
   "id": "SEC-02",
@@ -2388,9 +2390,9 @@
   "area": "Network",
   "requirement": "After the Mac sleeps and wakes, or the network changes, open tabs, downloads, WebSockets and calls recover on their own.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "Chromium re-opens sockets for new requests after sleep; swyr listens to powerMonitor resume only for auto-archive (AutoArchive.ts) and has no recovery code of its own; an interrupted download has no retry (FILE-03); not proven: sleep and wake cannot be run headless",
-  "route": "Chromium covers tabs and sockets; add powerMonitor resume and net online handlers that reload tabs sitting on an error page and retry interrupted downloads (FILE-03's route)"
+  "status": "done",
+  "evidence": "Chromium re-opens sockets for new requests; when the Mac wakes (powerMonitor resume) or comes back online (net.isOnline poll), tabs on swyr's error page after a network failure load their address again as Retry does (certificate and other errors stay), and downloads the network cut resume with a range request (Downloads.resumeInterrupted, src/main/network/Network.ts onNetworkBack). tests/p0-rows.mjs: a refused connection's error tab loads once the server is up and a resume event arrives, and a download cut at 100 KB (Chromium's own retries also cut) finishes whole; real sleep and a real Wi-Fi or VPN switch are not run headless (the resume event is emitted), and WebSockets and calls reconnect through the site's own code",
+  "check": "tests/p0-rows.mjs: NET-06 after wake or reconnect, tabs on a network error page load again and an interrupted download resumes"
  },
  {
   "id": "NET-07",
@@ -2415,29 +2417,27 @@
   "area": "Search and address",
   "requirement": "A custom search engine (any address with %s) can be typed into Settings.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "settings.set keeps any template with %s (probe) and the command bar uses it, but Settings offers only the four engines and a \"Custom\" entry that appears when the stored value is none of them (settings/main.tsx); there is no field to type one",
-  "route": "a text field under the engine menu that checks for %s and writes settings.searchEngine"
+  "status": "done",
+  "evidence": "the Search engine menu has Custom, which shows a \"Custom search address\" field; an address without %s (or not http/https, or with a user name) is refused with a hint, a good one is saved and the menu reads Custom; settings.set refuses the same addresses (cleanSearchTemplate in src/shared/url.ts); the command bar then searches with it. tests/p0-rows.mjs drives the Settings page hidden",
+  "check": "tests/p0-rows.mjs: SRCH-02 a custom search engine typed into Settings is kept and the command bar searches with it"
  },
  {
   "id": "SRCH-03",
   "area": "Search and address",
   "requirement": "Suggestions appear as you type in the command bar and address field for the chosen engine.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "main fetches the engine's suggest endpoint without cookies (Suggest.ts): Google, DuckDuckGo and Bing are mapped, Kagi and custom engines give none, private windows get none; the endpoint mapping is a unit check, the network fetch itself is not exercised by a test",
-  "check": "tests/unit.mjs: suggestEndpoint('https://duckduckgo.com/?q=%s')",
-  "route": "a suggest-address field for custom engines and a Kagi mapping from its documented suggestion address; a fetch test against a local stand-in through SWYR_SUGGEST_URL"
+  "status": "done",
+  "evidence": "main fetches the engine's suggest address without cookies (Suggest.ts): Google, DuckDuckGo, Bing and Kagi (kagisuggest.com, from Kagi's OpenSearch description) are mapped; a custom engine uses the optional \"Suggestions address\" typed into Settings (OpenSearch JSON, %s); private windows get none. tests/p0-rows.mjs types into the command bar and into the address field (Cmd+L on a page) and sees the rows a local stand-in served (SWYR_SUGGEST_URL stands in for the built-in engines in test runs), then the custom engine's own address",
+  "check": "tests/p0-rows.mjs: SRCH-03 suggestions appear as you type, in the command bar and the address field, from the engine and from a custom engine"
  },
  {
   "id": "UPD-01",
   "area": "Updates",
   "requirement": "Settings shows the current version, when swyr last checked, and a Check for updates button that reports the result; the app menu has the same check.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "the Updates section shows \"swyr <version>\", the last check time and the button (settings/main.tsx) and the app menu item asks and reports (Updater.ts); tests/updater.mjs proves update.check reaches the feed and stamps checkedAt, but the rendered Settings text is read by a test only for a local build (UPD-03)",
-  "check": "tests/updater.mjs: checkedAt set",
-  "route": "read the [data-setting=\"updates\"] row in tests/updater.mjs the way qa/reliability.mjs does for the local case"
+  "status": "done",
+  "evidence": "tests/updater.mjs reads the Settings Updates row (data-setting=\"updates\"): \"swyr <version>\", the offered version's result and \"Last checked ...\"; its Check for updates button and the app menu's Check for Updates… each run a new check (checkedAt moves); the local-build text is qa/reliability.mjs",
+  "check": "tests/updater.mjs: UPD-01 the app menu has the same check"
  },
  {
   "id": "UPD-02",
@@ -2463,9 +2463,9 @@
   "area": "Certificates and smart cards",
   "requirement": "A site that asks for a client certificate gets one from the system keychain, with a choice when the Mac holds several.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "src has no select-client-certificate handler, so Electron's default applies and takes the first certificate from the store without asking (Electron docs for the app event); there is no chooser; not proven: needs a keychain identity and a server that asks",
-  "route": "app.on('select-client-certificate', (event, contents, url, list, callback)) with event.preventDefault() and a chooser dialog that calls callback(chosen)"
+  "status": "done",
+  "evidence": "src/main/security/ClientCerts.ts answers select-client-certificate with preventDefault (never Electron's silent first certificate): a native sheet on the tab's window names each certificate (subject, issuer, expiry) with Cancel, which sends none; the choice is kept per site for the session and per profile session, Cancel is not kept; only a web page in a tab, on https, is answered. tests/p0-rows.mjs emits the event with a list of three and of one (no keychain identity is added by a test run): asked and picked, remembered, Cancel sends none, the sidebar is refused",
+  "check": "tests/p0-rows.mjs: CERT-01 a client certificate request asks which certificate, remembers it per site, and Cancel sends none"
  },
  {
   "id": "CERT-02",
@@ -2474,7 +2474,7 @@
   "priority": "P0",
   "status": "partial",
   "evidence": "tokens macOS exposes through the keychain reach Chromium like any client certificate and swyr changes nothing; not proven: needs a card reader and a server that asks",
-  "route": "same chooser as CERT-01; one hand check with a token"
+  "route": "same chooser as CERT-01 (src/main/security/ClientCerts.ts) lists keychain token certificates; one hand check with a card reader and a site that asks"
  },
  {
   "id": "CERT-03",
