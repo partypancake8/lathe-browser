@@ -4,8 +4,9 @@
 // the event is swyr's: the extension's preload (extensionApiWorld.ts) replaces chrome.webRequest.onAuthRequired and
 // its answers come back through the 'webRequest.swyrAuthAnswer' handler, checked against the requests that extension
 // was really asked about.
-// - Only extensions with both permissions and a host permission for the URL are asked, one after another, each for
-//   at most AUTH_WAIT_MS; an extension without the permission never hears of it.
+// - Only extensions with both permissions and a host permission for the URL are asked, all at once; the first to give
+//   credentials (or to cancel) decides, and after AUTH_WAIT_MS in all the rest are no longer waited for. An extension
+//   without the permission never hears of it.
 // - The credentials go to the network request only, never to any page or other extension.
 // - When the server turns down credentials an extension gave, the retry is not offered to the extensions again: it
 //   goes to swyr's dialog, so a wrong password cannot loop.
@@ -109,15 +110,12 @@ export class AuthProviders {
       statusCode: authInfo.isProxy ? 407 : 401
     }
     void (async () => {
-      for (const extensionId of providers) {
-        if (wc.isDestroyed()) return callback()
-        const requestId = randomUUID()
-        const answer = authAnswerOf(await this.ask(ctx, extensionId, { ...info, requestId }))
-        if (answer.kind === 'cancel') return callback()
-        if (answer.kind === 'credentials') {
-          this.tried.set(key, Date.now())
-          return callback(answer.username, answer.password)
-        }
+      const answer = await this.askAll(ctx, providers, info)
+      if (wc.isDestroyed()) return callback()
+      if (answer.kind === 'cancel') return callback()
+      if (answer.kind === 'credentials') {
+        this.tried.set(key, Date.now())
+        return callback(answer.username, answer.password)
       }
       // nobody answered: the other 'login' listeners (swyr's dialog) get the request as it came
       details.isRequestForNavigation = navigation
@@ -136,18 +134,34 @@ export class AuthProviders {
     })()
   }
 
-  private ask(ctx: LibraryContext, extensionId: string, details: Record<string, unknown> & { requestId: string }): Promise<unknown> {
-    const key = `${extensionId}:${details.requestId}`
+  /**
+   * asks every provider at once: the first credentials or cancel (in the order they arrive) decides; when all have
+   * declined, or AUTH_WAIT_MS has passed, nobody answered. Answers that come later are dropped.
+   */
+  private askAll(ctx: LibraryContext, providers: string[], info: Record<string, unknown>): Promise<Answer> {
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(key)
-        resolve(undefined)
-      }, AUTH_WAIT_MS)
-      this.waiting.set(key, (r) => {
+      const keys: string[] = []
+      let open = providers.length
+      let settled = false
+      const finish = (a: Answer): void => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
-        resolve(r)
-      })
-      ctx.router.sendEvent(extensionId, AUTH_EVENT, details)
+        for (const k of keys) this.waiting.delete(k)
+        resolve(a)
+      }
+      const timer = setTimeout(() => finish({ kind: 'none' }), AUTH_WAIT_MS)
+      for (const extensionId of providers) {
+        const requestId = randomUUID()
+        const key = `${extensionId}:${requestId}`
+        keys.push(key)
+        this.waiting.set(key, (r) => {
+          const a = authAnswerOf(r)
+          if (a.kind !== 'none') return finish(a)
+          if (--open === 0) finish({ kind: 'none' })
+        })
+        ctx.router.sendEvent(extensionId, AUTH_EVENT, { ...info, requestId })
+      }
     })
   }
 }

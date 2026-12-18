@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
 import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRedirectAllowed, isInternalHost } from '../src/main/extensions/api/patterns.ts'
-import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
+import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSuggestTemplate, cleanSearchTemplate } from '../src/shared/url.ts'
+import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
@@ -554,6 +555,31 @@ test('favicon redirects: only to a web host that is not on this machine or the l
   ]) assert.equal(iconRedirectAllowed(u), false, u)
   assert.equal(isInternalHost('172.32.0.1'), false)
   assert.equal(isInternalHost('example.com'), false)
+})
+
+test('downloads: macOS files that run code or open an address when opened ask first', () => {
+  const kinds = ['webloc', 'inetloc', 'url', 'action', 'wflow', 'workflow', 'app', 'terminal', 'command', 'tool', 'scpt', 'scptd', 'applescript', 'jar', 'pkg', 'mpkg', 'dmg', 'prefPane', 'osax', 'fileloc', 'ftploc', 'mobileconfig', 'configprofile']
+  for (const k of kinds) {
+    assert.equal(isDangerousDownload(`thing.${k}`), true, k)
+    assert.equal(isDangerousDownload(`THING.${k.toUpperCase()}`), true, k + ' upper case')
+    assert.equal(isDangerousDownload(` thing.${k} `), true, k + ' with spaces')
+  }
+  for (const f of ['report.pdf', 'photo.png', 'notes.txt', 'archive.zip', 'song.mp3', 'page.html', 'urlnotes.txt', 'apple.pkgx']) assert.equal(isDangerousDownload(f), false, f)
+})
+
+test('custom suggestions address: https only, plain http only on this machine', () => {
+  assert.equal(cleanSuggestTemplate('https://s.example/ac?q=%s'), 'https://s.example/ac?q={query}')
+  for (const u of ['http://localhost:8080/ac?q=%s', 'http://127.0.0.1:4000/ac?q=%s', 'http://[::1]:4000/ac?q=%s']) assert.ok(cleanSuggestTemplate(u), u)
+  for (const u of ['http://s.example/ac?q=%s', 'http://192.168.1.4/ac?q=%s', 'http://127.0.0.2/ac?q=%s', 'http://localhost.example.com/ac?q=%s', 'http://app.localhost/ac?q=%s', 'javascript:%s', 'https://s.example/ac']) assert.equal(cleanSuggestTemplate(u), null, u)
+  // the search address itself may stay plain http
+  assert.equal(cleanSearchTemplate('http://s.example/find?q=%s'), 'http://s.example/find?q=%s')
+})
+
+test('internal hosts: IPv4-compatible IPv6 and the unspecified addresses', () => {
+  for (const h of ['::7f00:1', '[::7f00:1]', '::127.0.0.1', '::a00:1', '::10.0.0.1', '::c0a8:101', '::192.168.1.1', '::', '[::]', '0.0.0.0', '::0', '0:0:0:0:0:0:0:0', '::0.0.0.0', '::1']) assert.equal(isInternalHost(h), true, h)
+  for (const u of ['http://[::7f00:1]/x', 'http://[::127.0.0.1]/x', 'http://[::]/x', 'http://0.0.0.0/x', 'http://[::a00:1]/x']) assert.equal(iconRedirectAllowed(u), false, u)
+  assert.equal(isInternalHost('2606:4700::1111'), false)
+  assert.equal(isInternalHost('::5db8:d822'), false, '::93.184.216.34 is a public IPv4 written IPv4-compatible')
 })
 
 console.log(`unit: ${n} passed`)

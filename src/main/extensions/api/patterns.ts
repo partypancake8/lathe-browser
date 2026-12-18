@@ -240,8 +240,11 @@ export function isInternalHost(hostname: string): boolean {
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h)
   if (mapped) h = mapped[1]
-  // the URL parser writes a mapped address in hex (::ffff:7f00:1)
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
+  // an IPv4-compatible address (::a.b.c.d) is read as IPv4 too
+  const compat = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(h)
+  if (compat) h = compat[1]
+  // the URL parser writes a mapped (::ffff:7f00:1) or compatible (::7f00:1) address in hex
+  const mappedHex = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
   if (mappedHex) {
     const [hi, lo] = [parseInt(mappedHex[1], 16), parseInt(mappedHex[2], 16)]
     h = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
@@ -251,6 +254,8 @@ export function isInternalHost(hostname: string): boolean {
     const [a, b] = [Number(v4[1]), Number(v4[2])]
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
   }
+  // the unspecified and loopback addresses, also written out in full (0:0:0:0:0:0:0:0, ::0)
+  if (h.includes(':') && ['', '1'].includes(h.replace(/^[0:]+/, ''))) return true
   if (h.includes(':')) return h === '::' || h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h)
   // a bare number is an IPv4 address in another notation
   return /^(0x[0-9a-f]+|\d+)$/.test(h)

@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr auth test, answers at once",
+  "version": "1.0",
+  "description": "Answers HTTP auth for the realm ext-realm at once and declines every other realm (webRequestAuthProvider).",
+  "permissions": ["webRequest", "webRequestAuthProvider"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" }
+}

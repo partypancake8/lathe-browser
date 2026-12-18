@@ -113,6 +113,14 @@ const PAGE_HTML = `<!doctype html><meta charset="utf-8"><title>swyr requests</ti
 
 const dirs = new Set<string>()
 
+/**
+ * how long a profile session waits for the built-in extension's listeners. Past it (or at once when the load fails)
+ * the waiters go on, a warning is logged once, and that session stays without swyr's network blocking and client
+ * hint rewrite: no session.webRequest hook is added back (that would turn every extension's request rules off
+ * again); cosmetic hiding, which does not use the request path, stays on.
+ */
+export const READY_TIMEOUT_MS = 5000
+
 /** whether a loaded extension is this built-in one (it is never listed, saved or shown) */
 export function isRequestExtension(ext: { path: string }): boolean {
   return dirs.has(path.resolve(ext.path))
@@ -151,9 +159,15 @@ function readHeaders(v: unknown): Header[] | null {
   return out
 }
 
+export type RequestState = 'ready' | 'failed'
+
 export class RequestExtension {
-  private readonly readyWaiters = new Map<Session, Array<() => void>>()
+  private readonly readyWaiters = new Map<Session, Array<(state: RequestState) => void>>()
   private readonly readySessions = new WeakSet<Session>()
+  private readonly failedSessions = new WeakSet<Session>()
+  /** tabs to load again wait for the listeners themselves, a while past READY_TIMEOUT_MS on a slow start */
+  private readonly replayWaiters = new Map<Session, (loaded: boolean) => void>()
+  private warned = false
   private wired = false
 
   constructor(
@@ -177,19 +191,44 @@ export class RequestExtension {
     this.replayLostNavigations(ses)
     if (process.env.SWYR_DEBUG === '1') {
       const t0 = Date.now()
-      void this.whenReady(ses).then(() => console.log('[swyr:requests] listeners ready', Date.now() - t0, 'ms after the session was made'))
+      void this.whenReady(ses).then((st) => console.log('[swyr:requests] listeners', st, Date.now() - t0, 'ms after the session was made'))
     }
+    const timer = setTimeout(() => this.fail(ses, `no answer in ${READY_TIMEOUT_MS / 1000} s`), READY_TIMEOUT_MS)
+    timer.unref()
+    // a test run can make the load fail without a word (SWYR_TEST_REQUESTS_FAIL), as a broken install would
+    if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_REQUESTS_FAIL === '1') return
     // the extension preloads of the session register in the same turn (Extensions.attach); load after them
     void Promise.resolve()
       // file access: requests that file:// pages make are hidden from an extension without it
       .then(() => ses.extensions.loadExtension(this.dir, { allowFileAccess: true }))
-      .catch((err: Error) => console.warn('[swyr] request extension failed to load', err.message))
+      .catch((err: Error) => {
+        clearTimeout(timer)
+        this.fail(ses, err.message)
+        this.replayWaiters.get(ses)?.(false)
+      })
   }
 
-  /** resolves once the session's request listeners are in place */
-  whenReady(ses: Session): Promise<void> {
-    if (this.readySessions.has(ses)) return Promise.resolve()
+  /** resolves once the session's request listeners are in place ('ready'), or when they did not come ('failed') */
+  whenReady(ses: Session): Promise<RequestState> {
+    if (this.readySessions.has(ses)) return Promise.resolve('ready')
+    if (this.failedSessions.has(ses)) return Promise.resolve('failed')
     return new Promise((resolve) => this.readyWaiters.set(ses, [...(this.readyWaiters.get(ses) ?? []), resolve]))
+  }
+
+  private settle(ses: Session, state: RequestState): void {
+    const waiters = this.readyWaiters.get(ses) ?? []
+    this.readyWaiters.delete(ses)
+    for (const fn of waiters) fn(state)
+  }
+
+  private fail(ses: Session, why: string): void {
+    if (this.readySessions.has(ses) || this.failedSessions.has(ses)) return
+    this.failedSessions.add(ses)
+    if (!this.warned) {
+      this.warned = true
+      console.warn('[swyr] request extension did not start (' + why + '): network blocking is off for that profile until swyr restarts')
+    }
+    this.settle(ses, 'failed')
   }
 
   /**
@@ -207,8 +246,17 @@ export class RequestExtension {
       })
     }
     app.on('web-contents-created', track)
-    void this.whenReady(ses).then(() => {
+    void new Promise<boolean>((resolve) => {
+      const giveUp = setTimeout(() => resolve(false), READY_TIMEOUT_MS * 6)
+      giveUp.unref()
+      this.replayWaiters.set(ses, (loaded) => {
+        clearTimeout(giveUp)
+        resolve(loaded)
+      })
+    }).then((loaded) => {
+      this.replayWaiters.delete(ses)
       app.off('web-contents-created', track)
+      if (!loaded) return started.clear()
       for (const [wc, url] of started) {
         if (!wc.isDestroyed() && wc.getURL() === '' && !wc.isLoading()) void wc.loadURL(url).catch(() => undefined)
       }
@@ -219,6 +267,8 @@ export class RequestExtension {
   private wire(): void {
     if (this.wired) return
     this.wired = true
+    // test runs read a profile session's state ('ready' or 'failed') through the main process
+    if (process.env.SWYR_TEST === '1') (globalThis as { __swyrRequestState?: unknown }).__swyrRequestState = (ses: Session) => this.whenReady(ses)
     onSync(REQUESTS_CHANNEL, ['extensionPage'], (s, kind, a, b) => {
       const ses = s.wc.session
       // only this extension's own background page
@@ -243,8 +293,9 @@ export class RequestExtension {
           return this.handlers.hintHeaders(ses)
         case 'ready': {
           this.readySessions.add(ses)
-          for (const fn of this.readyWaiters.get(ses) ?? []) fn()
-          this.readyWaiters.delete(ses)
+          this.failedSessions.delete(ses)
+          this.settle(ses, 'ready')
+          this.replayWaiters.get(ses)?.(true)
           return true
         }
         default:

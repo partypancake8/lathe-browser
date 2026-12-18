@@ -119,6 +119,11 @@ function sameOrigin(a: string, b: string): boolean {
   }
 }
 
-/** downloads that run code when opened: the Downloads list warns about them and swyr never opens them by itself */
-export const DANGEROUS_DOWNLOAD = /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jar|scpt|workflow|terminal|zsh|bash|py|rb|pl)$/i
+/**
+ * downloads that run code, install something or open an address when opened (macOS scripts, installers, Automator
+ * actions, configuration profiles, Internet location files): the Downloads list warns about them and asks before
+ * opening one, and swyr never opens them by itself
+ */
+export const DANGEROUS_DOWNLOAD =
+  /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|prefpane|osax|mobileconfig|configprofile)$/i
 export const isDangerousDownload = (filename: string): boolean => DANGEROUS_DOWNLOAD.test(filename.trim())

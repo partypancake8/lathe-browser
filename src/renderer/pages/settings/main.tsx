@@ -9,6 +9,7 @@ import './settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { sortedSpaces } from '@shared/ops'
+import { cleanSuggestTemplate } from '@shared/url'
 import type { Appearance, ArchiveAfter, PlatformRuntime, SecureDnsChoice, Space, UpdateRuntime, ViewState } from '@shared/types'
 import { usePlatformPage } from './usePlatformPage'
 import { Button, Card, Row, Section, Toggle, inputClass, selectClass } from './ui'
@@ -87,6 +88,7 @@ function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template
 
 const CUSTOM_ENGINE = 'custom'
 const TEMPLATE_HINT = 'Use an address with %s where the search words go, like https://example.com/search?q=%s.'
+const SUGGEST_HINT = 'Use an https address with %s where the words go, like https://example.com/suggest?q=%s.'
 
 /** an address with %s, http or https (main checks it again in settings.set) */
 function okTemplate(t: string): boolean {
@@ -105,6 +107,7 @@ function TemplateField({
   placeholder,
   value,
   optional,
+  valid = okTemplate,
   onSave,
   onInvalid
 }: {
@@ -112,6 +115,7 @@ function TemplateField({
   placeholder: string
   value: string
   optional?: boolean
+  valid?: (t: string) => boolean
   onSave: (v: string) => Promise<unknown>
   onInvalid?: () => void
 }): ReactNode {
@@ -124,7 +128,7 @@ function TemplateField({
       void onSave('')
       return
     }
-    if (okTemplate(t)) void onSave(t)
+    if (valid(t)) void onSave(t)
     else onInvalid?.()
   }
   return (
@@ -190,13 +194,14 @@ function SearchEngineRows({ engine, suggest }: { engine: string; suggest: string
         <Row
           setting="searchSuggest"
           label="Suggestions address"
-          detail={badSuggest ? TEMPLATE_HINT : 'Optional. Where swyr asks for suggestions as you type (OpenSearch JSON), with %s for the words.'}
+          detail={badSuggest ? SUGGEST_HINT : 'Optional. Where swyr asks for suggestions as you type (OpenSearch JSON), with %s for the words.'}
         >
           <TemplateField
             label="Suggestions address"
             placeholder="https://example.com/suggest?q=%s"
             value={suggest}
             optional
+            valid={(t) => cleanSuggestTemplate(t) !== null}
             onSave={async (v) => {
               setBadSuggest(false)
               await set({ searchSuggest: v })

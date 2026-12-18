@@ -31,10 +31,21 @@ export function cleanSearchTemplate(v: unknown): string | null {
   }
 }
 
-/** a suggestions address typed into Settings (OpenSearch JSON, %s for the words), as the {query} form main fetches */
+/**
+ * a suggestions address typed into Settings (OpenSearch JSON, %s for the words), as the {query} form main fetches.
+ * main sends every typed word there in the background, so it must be https; plain http only on this machine
+ * (localhost, 127.0.0.1, [::1]). The search address itself may stay http: the person opens that one.
+ */
 export function cleanSuggestTemplate(v: unknown): string | null {
   const t = cleanSearchTemplate(v)
-  return t ? t.replace('%s', '{query}') : null
+  if (!t) return null
+  try {
+    const u = new URL(t.replace(/%s/g, 'x'))
+    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return null
+  } catch {
+    return null
+  }
+  return t.replace('%s', '{query}')
 }
 
 export function searchUrl(query: string, template = DEFAULT_SEARCH): string {

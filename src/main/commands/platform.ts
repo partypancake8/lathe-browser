@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, Settings, Space } from '@shared/types'
 import { resolveBindings } from '@shared/commands'
-import { cleanSearchTemplate } from '@shared/url'
+import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
 import { clampSidebar } from '../layout/Layout'
 import { defaultSettings, makeSpace } from '../state/defaults'
@@ -471,7 +471,8 @@ export function registerPlatformCommands(c: Commands): void {
         if (key === 'searchEngine' && (v = cleanSearchTemplate(v)) === null) continue
         if (key === 'searchSuggest') {
           if (v === '' || v === null) v = undefined
-          else if ((v = cleanSearchTemplate(v)) === null) continue
+          // https only (plain http on this machine): every typed word goes there (cleanSuggestTemplate)
+          else if (cleanSuggestTemplate(v) === null || (v = cleanSearchTemplate(v)) === null) continue
         }
         // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
         if (key === 'secureDns' && !isSecureDnsChoice(v)) continue

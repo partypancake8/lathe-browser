@@ -11,7 +11,7 @@ import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
-import { RequestExtension, type ExtRequest, type Header, type RequestHandlers } from './requestExtension'
+import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
@@ -230,9 +230,12 @@ export class Adblock {
     this.watchFrames()
   }
 
-  /** resolves once a profile session's request listeners are in place (at once for other sessions) */
-  whenReady(ses: Session): Promise<void> {
-    return ses.isPersistent() ? this.requests.whenReady(ses) : Promise.resolve()
+  /**
+   * resolves once a profile session's request listeners are in place, or with 'failed' when the built-in extension
+   * did not start in time (at once, 'ready', for other sessions: their hooks are on the session itself)
+   */
+  whenReady(ses: Session): Promise<RequestState> {
+    return ses.isPersistent() ? this.requests.whenReady(ses) : Promise.resolve('ready')
   }
 
   /** the network rules for one request: cancel, redirect (to a neutral data: URL) or nothing */

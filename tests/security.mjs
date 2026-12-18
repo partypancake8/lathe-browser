@@ -143,6 +143,33 @@ try {
     assert.ok(!p.nodeIntegration && !p.nodeIntegrationInWorker && !p.nodeIntegrationInSubFrames, 'node ' + where)
     assert.ok(p.webSecurity !== false && !p.allowRunningInsecureContent && !p.experimentalFeatures && !p.webviewTag, 'web ' + where)
   }
+  // exactly one built-in request background page per profile session, none elsewhere, and no other contents without
+  // web preferences (one Chromium made outside swyr's own checks)
+  const bySession = await t.app.evaluate(({ webContents }) => {
+    const list = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() !== 'remote')
+    const key = (w) => (w.session.isPersistent() ? w.session.storagePath : 'memory')
+    const out = {}
+    for (const w of list) {
+      const k = key(w)
+      out[k] ??= { requests: 0, bare: [] }
+      if (w.getType() === 'backgroundPage' && /^chrome-extension:\/\/[a-p]{32}\/swyr-requests\.html$/.test(w.getURL())) out[k].requests++
+      else if (w.getType() === 'backgroundPage' || !w.getLastWebPreferences()) out[k].bare.push(w.getType() + ' ' + w.getURL())
+    }
+    return out
+  })
+  // profile sessions: the persistent partitions of regular profiles (the shell's default session holds no extensions)
+  const partDirs = (await t.state()).profiles.filter((p) => !p.incognito).map((p) => (p.partition || `persist:profile-${p.id}`).replace(/^persist:/, ''))
+  const isProfile = (k) => partDirs.some((d) => path.basename(k) === d)
+  assert.ok(Object.keys(bySession).some(isProfile), 'a profile session: ' + JSON.stringify(bySession))
+  for (const [k, v] of Object.entries(bySession)) {
+    assert.equal(v.requests, isProfile(k) ? 1 : 0, 'built-in request pages in ' + k + ': ' + JSON.stringify(v))
+    assert.deepEqual(v.bare, [], 'contents without web preferences in ' + k)
+  }
+  const reqState = await t.app.evaluate(({ webContents }) => {
+    const w = webContents.getAllWebContents().find((x) => x.getType() === 'backgroundPage')
+    return globalThis.__swyrRequestState(w.session)
+  })
+  assert.equal(reqState, 'ready', 'the built-in request extension started')
 
   step('2. internal pages carry a strict CSP')
   const csp = await inTab(`fetch('swyr://settings').then((r) => r.headers.get('content-security-policy') || 'none')`)
