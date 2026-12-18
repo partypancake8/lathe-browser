@@ -12,7 +12,7 @@
     "run-test": { "suggested_key": { "default": "Ctrl+Shift+Y" }, "description": "A test command" },
     "swyr-taken": { "suggested_key": { "default": "Ctrl+J" }, "description": "Asks for a key swyr uses" },
     "copy-key": { "suggested_key": { "default": "Ctrl+C" }, "description": "Asks for the Edit menu's Copy key" },
-    "_execute_side_panel": { "suggested_key": { "default": "Alt+Shift+P" }, "description": "Open the side panel" }
+    "_execute_side_panel": { "suggested_key": { "default": "Ctrl+Shift+P", "mac": "MacCtrl+Shift+P" }, "description": "Open the side panel" }
   },
   "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_idle" }]
 }

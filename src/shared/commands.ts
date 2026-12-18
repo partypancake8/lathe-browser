@@ -488,11 +488,42 @@ export const RESERVED_APP_KEYS: ReadonlySet<string> = new Set(
   ].map((k) => normalizeAccelerator(k) as string)
 )
 
-/** whether an accelerator is a key the app keeps: a reserved key or one the app menu holds (menuKeys) */
+const ARROWS = ['left', 'right', 'up', 'down']
+/** the Emacs-style Control keys every macOS text field answers (start and end of line, kill, forward, back...) */
+const CONTROL_TEXT_KEYS = 'abdefhklnoptvy'.split('')
+/** keys named by a word in an accelerator that still type a character */
+const TYPING_KEY_NAMES = ['space', 'comma', 'period', 'minus', 'plus']
+
+/**
+ * keys that edit text or switch the input source, which an extension command must never take from the page or a text
+ * field: Command and Option with the arrows (with Shift to select), Command and Option with Delete, the Control text
+ * keys, Control with the arrows (Mission Control), Control+Space, Control+Option+Space and Control+Command+Space (input
+ * source and the character viewer), and Option with any key that types a character (Option+E, Option+Shift+-...)
+ */
+export function isTextEditingKey(norm: string): boolean {
+  const parts = norm.split('+')
+  const key = parts.pop() ?? ''
+  const mods = new Set(parts)
+  const only = (...want: string[]): boolean => mods.size === want.length && want.every((m) => mods.has(m))
+  if (ARROWS.includes(key)) {
+    if (only('cmd') || only('shift', 'cmd') || only('alt') || only('alt', 'shift') || only('ctrl')) return true
+  }
+  if (key === 'backspace' || key === 'delete') {
+    if (only('cmd') || only('alt') || only('ctrl')) return true
+  }
+  if (only('ctrl') && CONTROL_TEXT_KEYS.includes(key)) return true
+  if (key === 'space' && (only('ctrl') || only('ctrl', 'alt') || only('ctrl', 'cmd'))) return true
+  // Option, with or without Shift, and a key that types: a letter, a digit, punctuation or the space bar
+  if ((only('alt') || only('alt', 'shift')) && (key.length === 1 || TYPING_KEY_NAMES.includes(key))) return true
+  return false
+}
+
+/** whether an accelerator is a key the app keeps: a reserved key, a text-editing key or one the app menu holds (menuKeys) */
 export function isReservedAccelerator(accelerator: string, menuKeys: Iterable<string> = []): boolean {
   const norm = normalizeAccelerator(accelerator)
   if (!norm) return false
   if (RESERVED_APP_KEYS.has(norm)) return true
+  if (isTextEditingKey(norm)) return true
   for (const k of menuKeys) if (normalizeAccelerator(k) === norm) return true
   return false
 }

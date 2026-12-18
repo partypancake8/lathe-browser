@@ -1,0 +1,3 @@
+[
+  { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "/static-off-blocked", "resourceTypes": ["xmlhttprequest", "image", "main_frame", "sub_frame"] } }
+]

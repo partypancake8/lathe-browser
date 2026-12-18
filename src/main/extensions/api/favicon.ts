@@ -9,8 +9,9 @@
 // extension holds "favicon", much as a browser loads every tab's favicon). An extension's request reads that memory and
 // nothing else: the same page first, else a tab of the same site, else the default globe. It never starts a network
 // request, whatever pageUrl it names.
-import { app, nativeImage, type NativeImage, type Session, type WebContents } from 'electron'
+import { app, nativeImage, net, type NativeImage, type Session, type WebContents } from 'electron'
 import { apiHandler, isRecord, type LibraryContext } from './common'
+import { iconRedirectAllowed } from './patterns'
 
 const DEFAULT_SIZE = 16
 const MAX_SIZE = 256
@@ -66,7 +67,61 @@ function sameSite(a: string, b: string): boolean {
   }
 }
 
-/** a favicon image from its URL: a data: URL decoded, an http(s) URL read once without cookies */
+const MAX_ICON_BYTES = 2_000_000
+const ICON_TIMEOUT_MS = 15_000
+const MAX_REDIRECTS = 5
+
+/**
+ * the bytes of an http(s) icon URL, read once without cookies or credentials: reading stops (and the request is
+ * cancelled) as soon as the body passes MAX_ICON_BYTES, and a redirect is followed only to a web host that is not on
+ * this machine or the local network (iconRedirectAllowed)
+ */
+function fetchIcon(ses: Session, iconUrl: string): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    let done = false
+    let redirects = 0
+    const req = net.request({ url: iconUrl, session: ses, credentials: 'omit', useSessionCookies: false, redirect: 'manual', cache: 'default' })
+    const finish = (buf: Buffer | null): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (!buf) {
+        try {
+          req.abort()
+        } catch {
+          /* already over */
+        }
+      }
+      resolve(buf)
+    }
+    const timer = setTimeout(() => finish(null), ICON_TIMEOUT_MS)
+    req.on('redirect', (_status, _method, to) => {
+      if (++redirects > MAX_REDIRECTS || !iconRedirectAllowed(to)) return finish(null)
+      req.followRedirect()
+    })
+    req.on('response', (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) return finish(null)
+      const declared = Number([res.headers['content-length']].flat()[0])
+      if (Number.isFinite(declared) && declared > MAX_ICON_BYTES) return finish(null)
+      const parts: Buffer[] = []
+      let size = 0
+      res.on('data', (chunk: Buffer) => {
+        if (done) return
+        size += chunk.length
+        if (size > MAX_ICON_BYTES) return finish(null)
+        parts.push(chunk)
+      })
+      res.on('end', () => finish(size ? Buffer.concat(parts) : null))
+      res.on('error', () => finish(null))
+      res.on('aborted', () => finish(null))
+    })
+    req.on('error', () => finish(null))
+    req.on('abort', () => finish(null))
+    req.end()
+  })
+}
+
+/** a favicon image from its URL: a data: URL decoded, an http(s) URL read once without cookies (fetchIcon) */
 async function loadIcon(ses: Session, iconUrl: string): Promise<NativeImage | null> {
   try {
     if (/^data:image\//i.test(iconUrl)) {
@@ -74,10 +129,8 @@ async function loadIcon(ses: Session, iconUrl: string): Promise<NativeImage | nu
       return img.isEmpty() ? null : img
     }
     if (!/^https?:\/\//i.test(iconUrl)) return null
-    const res = await ses.fetch(iconUrl, { credentials: 'omit', redirect: 'follow' } as RequestInit)
-    if (!res.ok) return null
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (!buf.length || buf.length > 2_000_000) return null
+    const buf = await fetchIcon(ses, iconUrl)
+    if (!buf) return null
     const img = nativeImage.createFromBuffer(buf)
     return img.isEmpty() ? null : img
   } catch {
@@ -118,17 +171,27 @@ export class Favicons {
     return tab ? held(tab) : null
   }
 
+  /** the profile sessions installed, each once */
+  private readonly contexts = new Map<Session, LibraryContext>()
+  private watching = false
+
+  /** a tab showed its favicon: remember the icon if an extension of that tab's profile may ask for it */
+  private readonly onFavicon = (wc: WebContents, favicons: string[]): void => {
+    const ctx = this.contexts.get(wc.session)
+    // only tabs: swyr's own pages and extension pages are not read
+    if (!ctx || !ctx.store.tabs.has(wc)) return
+    const icon = favicons.find((f) => /^(https?|data):/i.test(f))
+    if (icon) this.remember(ctx.session, icon)
+  }
+
   install(ctx: LibraryContext): void {
-    const watch = (wc: WebContents): void => {
-      if (wc.session !== ctx.session) return
-      wc.on('page-favicon-updated', (_e, favicons) => {
-        // only tabs: swyr's own pages and extension pages are not read
-        if (!ctx.store.tabs.has(wc)) return
-        const icon = favicons.find((f) => /^(https?|data):/i.test(f))
-        if (icon) this.remember(ctx.session, icon)
-      })
+    if (this.contexts.has(ctx.session)) return
+    this.contexts.set(ctx.session, ctx)
+    // one app listener for every profile session, added once
+    if (!this.watching) {
+      this.watching = true
+      app.on('web-contents-created', (_e, wc) => wc.on('page-favicon-updated', (_ev, favicons) => this.onFavicon(wc, favicons)))
     }
-    app.on('web-contents-created', (_e, wc) => watch(wc))
     apiHandler(
       ctx.router,
       'swyr.favicon',

@@ -587,17 +587,17 @@ try {
   assert.deepEqual(
     cmds.all.map((c) => [c.name, c.shortcut]).sort(),
     [
-      ['_execute_side_panel', '⌥⇧P'],
+      ['_execute_side_panel', '⌃⇧P'],
       ['copy-key', ''],
       ['run-test', '⇧⌘Y'],
       ['swyr-taken', '']
     ],
     'commands.getAll reports the keys swyr gives'
   )
-  // Opt+Shift+P: _execute_side_panel opens the extension's panel for the tab
+  // Ctrl+Shift+P: _execute_side_panel opens the extension's panel for the tab
   assert.ok(!win(await t.state()).sidePanel)
   ok(await run('panelOptions', { tabId: mainTab.id }), 'panel options')
-  await keys('P', ['alt', 'shift'])
+  await keys('P', ['control', 'shift'])
   s = await t.waitFor((x) => win(x).sidePanel?.extensionId === ext.id, 'side panel from its keyboard command', 8000)
   assert.equal(await t.dispatch('sidePanel.close'), true)
   await t.waitFor((x) => !win(x).sidePanel, 'panel closed')

@@ -45,11 +45,36 @@ export interface MiscState {
 
 let nextDownloadId = 1
 
+/** a badge colour as Chrome takes it ([r, g, b, a] or a CSS colour string) as [r, g, b, a]; undefined when unreadable */
+export function badgeColorOf(c: unknown): number[] | undefined {
+  const byte = (n: unknown): number | undefined => (typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(255, Math.round(n))) : undefined)
+  if (Array.isArray(c)) {
+    const v = c.map(byte)
+    if ((v.length !== 3 && v.length !== 4) || v.some((x) => x === undefined)) return undefined
+    return v.length === 3 ? [...(v as number[]), 255] : (v as number[])
+  }
+  if (typeof c !== 'string') return undefined
+  const s = c.trim().toLowerCase()
+  const named: Record<string, number[]> = { white: [255, 255, 255, 255], black: [0, 0, 0, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255], blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0] }
+  if (named[s]) return [...named[s]]
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s)
+  if (hex) {
+    const h = hex[1].length <= 4 ? [...hex[1]].map((x) => x + x).join('') : hex[1]
+    const v = (h.match(/../g) ?? []).map((x) => parseInt(x, 16))
+    return v.length === 3 ? [...v, 255] : v
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(s)
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 255 : Math.round(Number(rgb[4]) * 255)].map((x) => Math.max(0, Math.min(255, x)))
+  return undefined
+}
+
 export class MiscApis {
   readonly state: MiscState = { notifications: [] }
   private readonly notes = new Map<string, NotificationRecord>()
   private readonly downloads = new Map<Session, Map<number, DownloadRecord>>()
   private readonly waitingDownloads = new Map<Session, Array<{ url: string; resolve: (id: number) => void }>>()
+  /** extension id -> badge text colour per tab id ('all' for every tab) */
+  private readonly badgeTextColors = new Map<string, Map<number | 'all', number[]>>()
 
   constructor(
     private readonly host: ExtensionApiHost,
@@ -72,20 +97,47 @@ export class MiscApis {
     apiHandler(r, 'notifications.getPermissionLevel', () => 'granted', 'notifications')
     this.installDownloads(ctx)
     apiHandler(r, 'identity.launchWebAuthFlow', (e, details) => this.webAuthFlow(e, ctx, details), 'identity')
+    // swyr has no browser account to sign in with: Chrome's answer when nobody is signed in, so extensions fall back to
+    // their own sign-in (most use launchWebAuthFlow)
     apiHandler(r, 'identity.getAuthToken', (e) => {
       const oauth = (e.extension.manifest as { oauth2?: unknown }).oauth2
-      return apiError(oauth ? 'OAuth2 sign-in through a browser account is not available in swyr.' : 'Invalid OAuth2 Client ID.')
+      return apiError(oauth ? 'The user is not signed in.' : 'Invalid OAuth2 Client ID.')
     }, 'identity')
     apiHandler(r, 'identity.getProfileUserInfo', () => ({ email: '', id: '' }), 'identity')
     apiHandler(r, 'identity.removeCachedAuthToken', () => undefined, 'identity')
     apiHandler(r, 'identity.clearAllCachedAuthTokens', () => undefined, 'identity')
+    // action.setBadgeTextColor / getBadgeTextColor: remembered per extension and tab (the toolbar draws badge text in
+    // its own colour)
+    apiHandler(r, 'action.swyrSetBadgeTextColor', (e, details) => this.setBadgeTextColor(e, details))
+    apiHandler(r, 'action.swyrGetBadgeTextColor', (e, details) => this.getBadgeTextColor(e, details))
     ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
+      this.badgeTextColors.delete(ext.id)
       for (const [key, n] of [...this.notes]) {
         if (n.extensionId !== ext.id) continue
         n.native?.close()
         this.notes.delete(key)
       }
     })
+  }
+
+  // ----- action badge text colour
+
+  private setBadgeTextColor(e: ApiEvent, details: unknown): undefined {
+    if (!isRecord(details)) throw new Error('Invalid badge text color.')
+    const color = details.color === null ? null : badgeColorOf(details.color)
+    if (color === undefined) throw new Error('The color specification could not be parsed.')
+    const own = this.badgeTextColors.get(e.extension.id) ?? new Map<number | 'all', number[]>()
+    this.badgeTextColors.set(e.extension.id, own)
+    const key = typeof details.tabId === 'number' ? details.tabId : 'all'
+    if (color === null) own.delete(key)
+    else own.set(key, color)
+    return undefined
+  }
+
+  private getBadgeTextColor(e: ApiEvent, details: unknown): number[] {
+    const own = this.badgeTextColors.get(e.extension.id)
+    const tabId = isRecord(details) && typeof details.tabId === 'number' ? details.tabId : undefined
+    return [...((tabId !== undefined ? own?.get(tabId) : undefined) ?? own?.get('all') ?? [255, 255, 255, 255])]
   }
 
   // ----- tabs

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gap test",
+  "version": "1.0",
+  "description": "Calls the less common chrome.* APIs a password manager or a side panel extension uses (zoom, privacy, storage access levels, static rules, HTTP auth, identity).",
+  "permissions": ["storage", "tabs", "privacy", "idle", "identity", "webRequest", "webRequestAuthProvider", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["<all_urls>"],
+  "oauth2": { "client_id": "test-client.apps.example", "scopes": ["openid"] },
+  "action": { "default_title": "swyr gap test" },
+  "background": { "service_worker": "sw.js" },
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "static_on", "enabled": true, "path": "rules_on.json" },
+      { "id": "static_off", "enabled": false, "path": "rules_off.json" }
+    ]
+  },
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_idle" }]
+}

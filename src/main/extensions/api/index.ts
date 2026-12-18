@@ -8,6 +8,7 @@
 // included (their results and events are filtered here, per extension).
 import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { ActiveTabGrants } from './activeTab'
+import { AuthProviders } from './authProvider'
 import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
 import { ExtensionCommands } from './commands'
 import { DebuggerApi } from './debugger'
@@ -15,10 +16,13 @@ import { Favicons } from './favicon'
 import type { ApiWindow, ExtensionApiHost } from './host'
 import { MiscApis, type TabAccess } from './misc'
 import { extensionMayReachPage, matchesPattern } from './patterns'
+import { PrivacyApi } from './privacy'
+import { StaticRulesets } from './rulesets'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
 import { UserActions } from './userActions'
+import { ZoomApi } from './zoom'
 
 /** the tab fields an extension reads only with "tabs", a host permission for the page, or activeTab */
 const PRIVATE_TAB_FIELDS = ['url', 'pendingUrl', 'title', 'favIconUrl'] as const
@@ -60,6 +64,10 @@ export class ExtensionApis {
   readonly userActions = new UserActions()
   readonly commands: ExtensionCommands
   readonly favicons = new Favicons()
+  readonly zoom: ZoomApi
+  readonly privacy = new PrivacyApi()
+  readonly authProviders = new AuthProviders()
+  readonly staticRulesets = new StaticRulesets()
   /** what an extension may see of a tab */
   readonly access: TabAccess
   /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
@@ -76,6 +84,7 @@ export class ExtensionApis {
       view: (ses, ext, details) => this.tabFor(ses, ext, details)
     }
     this.misc = new MiscApis(host, tabsOf, this.access, (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab)
+    this.zoom = new ZoomApi(host)
     this.commands = new ExtensionCommands((ses, extensionId, name, tab, w) => this.runCommand(ses, extensionId, name, tab, w))
   }
 
@@ -184,6 +193,10 @@ export class ExtensionApis {
     this.tabGroups.install(lib.ctx)
     this.misc.install(lib.ctx)
     this.favicons.install(lib.ctx)
+    this.zoom.install(lib.ctx)
+    this.privacy.install(lib.ctx)
+    this.authProviders.install(lib.ctx)
+    this.staticRulesets.install(lib.ctx)
     installSenderKinds(lib.ctx)
     this.guardTabs(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {

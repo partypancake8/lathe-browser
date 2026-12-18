@@ -1843,11 +1843,11 @@
  {
   "id": "EXT-07",
   "area": "Extensions",
-  "requirement": "declarativeNetRequest blockers (uBlock Origin Lite) block what they should.",
+  "requirement": "A declarativeNetRequest content blocker blocks what it should.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "declarativeNetRequest session rules are accepted and read back (the API test extension); blocking with a real blocker is not proven",
-  "route": "try uBlock Origin Lite under the test hook; if its rules do nothing, keep the built-in blocker"
+  "evidence": "session rules are accepted and read back, and the manifest's static rulesets load (getEnabledRulesets / updateEnabledRulesets); no rule blocks a request yet: swyr's own session.webRequest hooks (ad blocker, Chrome client hint headers) make Electron route requests past Chromium's extension request path; with those hooks off, session and static rules block (SWYR_DNR_PROBE=1 node tests/ext-gaps-e2e.mjs, BUGS.md 74)",
+  "route": "move the ad blocker and the client hint headers off session.webRequest (or hand requests on to the extension rules) so Chromium's declarativeNetRequest runs; then try a declarativeNetRequest content blocker under the test hook"
  },
  {
   "id": "EXT-08",
@@ -1889,8 +1889,9 @@
   "area": "Extensions",
   "requirement": "Extension keyboard shortcuts (chrome.commands) work.",
   "priority": "P2",
-  "status": "partial",
-  "evidence": "the library implements commands.getAll and onCommand; swyr does not route the keys; not proven"
+  "status": "done",
+  "evidence": "keys no swyr binding uses go to extension commands (onCommand, _execute_action, _execute_side_panel); app menu, Edit-menu, system, text-editing and input-source keys stay the app's and the page's",
+  "check": "tests/ext-apis-e2e.mjs: 12 keyboard commands"
  },
  {
   "id": "EXT-13",
@@ -1907,8 +1908,8 @@
   "requirement": "Extensions that sign in through chrome.identity (launchWebAuthFlow) work.",
   "priority": "P2",
   "status": "done",
-  "evidence": "identity.launchWebAuthFlow runs in a swyr tab (interactive) or a hidden page and returns the chromiumapp.org redirect; getAuthToken (Google accounts) is not supported",
-  "check": "tests/ext-apis-e2e.mjs: 9 identity.launchWebAuthFlow"
+  "evidence": "identity.launchWebAuthFlow opens the sign-in page in a swyr tab (interactive, no window of its own) or a hidden page and returns the chromiumapp.org redirect; getAuthToken and getProfileUserInfo answer as Chrome does with no browser account signed in, so extensions fall back",
+  "check": "tests/ext-gaps-e2e.mjs: 9 launchWebAuthFlow opens the sign-in page in a swyr tab and catches the redirect"
  },
  {
   "id": "EXT-15",

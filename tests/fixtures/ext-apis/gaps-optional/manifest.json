@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gap test with optional hosts",
+  "version": "1.0",
+  "description": "Asks for its host only as an optional permission, so it may ask for host access on a page.",
+  "permissions": [],
+  "optional_host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "sw.js" }
+}

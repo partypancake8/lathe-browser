@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gap test without permissions",
+  "version": "1.0",
+  "description": "Asks for webRequest but not webRequestAuthProvider, privacy or identity: it must not answer HTTP auth or reach those APIs.",
+  "permissions": ["storage", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" }
+}

@@ -228,3 +228,44 @@ export function safeDownloadHeaders(headers: unknown): Record<string, string> | 
   }
   return Object.keys(out).length ? out : undefined
 }
+
+/**
+ * whether a host name is on this machine or the local network: localhost and *.localhost, .local and .internal
+ * names, loopback, private, link-local, carrier-grade NAT and unspecified IPv4 addresses, and the IPv6 loopback,
+ * unspecified, unique-local and link-local ranges (with IPv4-mapped addresses read as IPv4)
+ */
+export function isInternalHost(hostname: string): boolean {
+  let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!h) return true
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h)
+  if (mapped) h = mapped[1]
+  // the URL parser writes a mapped address in hex (::ffff:7f00:1)
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
+  if (mappedHex) {
+    const [hi, lo] = [parseInt(mappedHex[1], 16), parseInt(mappedHex[2], 16)]
+    h = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+  }
+  if (h.includes(':')) return h === '::' || h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h)
+  // a bare number is an IPv4 address in another notation
+  return /^(0x[0-9a-f]+|\d+)$/.test(h)
+}
+
+/**
+ * whether swyr follows a redirect while reading a tab's favicon: only to an http(s) URL on a host that is not on this
+ * machine or the local network (the icon URL a tab names itself may be local: the tab shows that site already)
+ */
+export function iconRedirectAllowed(to: string): boolean {
+  let u: URL
+  try {
+    u = new URL(to)
+  } catch {
+    return false
+  }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && !isInternalHost(u.hostname)
+}

@@ -7,3 +7,5 @@ dist/
 *.tsbuildinfo
 qa/out/
 bugs/media/
+# Chromium writes indexed declarativeNetRequest rulesets next to a loaded unpacked extension
+tests/fixtures/ext-apis/gaps/_metadata/

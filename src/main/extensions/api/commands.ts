@@ -6,7 +6,9 @@
 //   any other name: chrome.commands.onCommand(name, tab)
 // Each counts as a user action on the extension (activeTab on the tab, one sidePanel.open). Two extensions that ask
 // for the same key: the one loaded first keeps it, as in Chrome. No extension gets a key of the app: a swyr binding,
-// an Edit-menu or system key, or any key of the app menu as built (appKeyFor). As in Chrome, a key must use Command
+// an Edit-menu or system key, any key of the app menu as built (appKeyFor), or a key that edits text or switches the
+// input source (Command or Option with the arrows or Delete, the Control text keys, Option with a key that types a
+// character, Control+Space...: isTextEditingKey in src/shared/commands.ts). As in Chrome, a key must use Command
 // (Ctrl), Control (MacCtrl) or Option (Alt), with Shift if it likes, or be a media key; a bare or Shift-only key is
 // refused.
 import type { Input, Session, WebContents } from 'electron'

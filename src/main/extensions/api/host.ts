@@ -30,6 +30,8 @@ export interface ExtensionApiHost {
   tabIndex(wc: WebContents): number
   /** the tab is pinned (or a favorite) in the sidebar */
   tabPinned(wc: WebContents): boolean
+  /** tabs' page zoom changed outside swyr's zoom commands (tabs.setZoom): the toolbar shows the new levels */
+  zoomChanged(): void
   /** runtime fields the shell shows for a tab (debugger indicator, tab group) */
   setTabRuntime(wc: WebContents, patch: Partial<Pick<TabRuntime, 'debuggedBy' | 'group'>>): void
   /** the window's side panel as the shell draws it */

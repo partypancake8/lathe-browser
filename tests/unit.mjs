@@ -1,7 +1,7 @@
 // Pure-function checks (Node strips TypeScript types natively).
 import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
-import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST } from '../src/main/extensions/api/patterns.ts'
+import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRedirectAllowed, isInternalHost } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl } from '../src/shared/url.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
@@ -498,8 +498,36 @@ test('extension keys: the Edit menu, system and app menu keys are the app\'s', (
   for (const k of ['Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+Shift+V', 'Cmd+Alt+Shift+V', 'Cmd+A', 'Cmd+Q', 'Cmd+W', 'Cmd+H', 'Cmd+Alt+H', 'Cmd+M', 'Cmd+Tab', 'Cmd+Space', 'Cmd+,', 'Command+C', 'CmdOrCtrl+V']) {
     assert.equal(isReservedAccelerator(k), true, k)
   }
-  for (const k of ['Shift+Cmd+Y', 'Alt+Shift+P', 'Ctrl+Shift+K']) assert.equal(isReservedAccelerator(k), false, k)
+  for (const k of ['Shift+Cmd+Y', 'Ctrl+Shift+P', 'Ctrl+Shift+K']) assert.equal(isReservedAccelerator(k), false, k)
   assert.equal(isReservedAccelerator('Shift+Cmd+Y', ['Cmd+Shift+Y']), true, 'a key the built menu holds')
+})
+
+test('extension keys: text-editing and input-source keys stay with the page', () => {
+  const editing = [
+    'Cmd+Left', 'Cmd+Right', 'Cmd+Up', 'Cmd+Down', 'Shift+Cmd+Left', 'Shift+Cmd+Down',
+    'Cmd+Backspace', 'Cmd+Delete', 'Alt+Left', 'Alt+Right', 'Alt+Shift+Left', 'Alt+Up', 'Alt+Backspace', 'Alt+Delete',
+    'Ctrl+A', 'Ctrl+E', 'Ctrl+K', 'Ctrl+F', 'Ctrl+B', 'Ctrl+N', 'Ctrl+P', 'Ctrl+D', 'Ctrl+H', 'Ctrl+Left', 'Ctrl+Right',
+    'Alt+E', 'Alt+O', 'Alt+3', 'Alt+Shift+-', 'Alt+Shift+P', 'Alt+,', 'Alt+Space', 'Alt+Comma',
+    'Ctrl+Space', 'Ctrl+Alt+Space', 'Ctrl+Cmd+Space'
+  ]
+  for (const k of editing) assert.equal(isReservedAccelerator(k), true, k)
+  // keys a normal extension command uses are still free
+  for (const k of ['Shift+Cmd+Y', 'Shift+Cmd+L', 'Shift+Cmd+X', 'Ctrl+Shift+P', 'Ctrl+Shift+F', 'Ctrl+Shift+Space', 'Alt+F5', 'Ctrl+Alt+P']) {
+    assert.equal(isReservedAccelerator(k), false, k)
+  }
+})
+
+test('favicon redirects: only to a web host that is not on this machine or the local network', () => {
+  for (const u of ['https://cdn.example.com/icon.png', 'http://example.org/f.ico', 'https://93.184.216.34/x.png', 'https://[2606:4700::1111]/x.png']) assert.equal(iconRedirectAllowed(u), true, u)
+  for (const u of [
+    'file:///etc/passwd', 'data:image/png;base64,AAAA', 'chrome-extension://abc/x.png', 'swyr://settings', 'javascript:alert(1)', 'ftp://example.com/x',
+    'http://localhost/x', 'http://app.localhost:3000/x', 'http://printer.local/x', 'http://127.0.0.1:8080/x', 'http://127.1.2.3/x', 'http://10.0.0.1/x',
+    'http://172.16.5.4/x', 'http://172.31.255.255/x', 'http://192.168.1.1/x', 'http://169.254.169.254/latest', 'http://100.64.0.1/x', 'http://0.0.0.0/x',
+    'http://[::1]/x', 'http://[fd00::1]/x', 'http://[fe80::1]/x', 'http://[::ffff:127.0.0.1]/x', 'http://2130706433/x', 'http://0x7f000001/x',
+    'https://user:pw@example.com/x', 'not a url'
+  ]) assert.equal(iconRedirectAllowed(u), false, u)
+  assert.equal(isInternalHost('172.32.0.1'), false)
+  assert.equal(isInternalHost('example.com'), false)
 })
 
 console.log(`unit: ${n} passed`)

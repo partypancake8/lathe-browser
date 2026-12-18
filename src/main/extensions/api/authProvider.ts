@@ -1,0 +1,153 @@
+// chrome.webRequest.onAuthRequired for extensions with the "webRequestAuthProvider" permission (and "webRequest"):
+// when a site or proxy asks for HTTP credentials, such an extension (a password manager) may answer with a user name
+// and password, cancel, or leave it to swyr's own sign-in dialog. Electron refuses blocking webRequest listeners, so
+// the event is swyr's: the extension's preload (extensionApiWorld.ts) replaces chrome.webRequest.onAuthRequired and
+// its answers come back through the 'webRequest.swyrAuthAnswer' handler, checked against the requests that extension
+// was really asked about.
+// - Only extensions with both permissions and a host permission for the URL are asked, one after another, each for
+//   at most AUTH_WAIT_MS; an extension without the permission never hears of it.
+// - The credentials go to the network request only, never to any page or other extension.
+// - When the server turns down credentials an extension gave, the retry is not offered to the extensions again: it
+//   goes to swyr's dialog, so a wrong password cannot loop.
+// - While the extensions are being asked, swyr's own dialog (dialogs/PageDialogs.ts, a later 'login' listener) is held
+//   back by marking the request as not a navigation for that one dispatch; if no extension answers, the request is
+//   handed to the other 'login' listeners exactly as it came, so the dialog appears as before.
+import { app, type AuthenticationResponseDetails, type AuthInfo, type Session, type WebContents } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext } from './common'
+import { extensionMayReachPage, matchesPattern } from './patterns'
+
+export const AUTH_EVENT = 'webRequest.swyrAuthRequired'
+const AUTH_WAIT_MS = 10_000
+/** how long credentials an extension gave count as "already tried" for the same request */
+const TRIED_MS = 30_000
+
+type LoginCallback = (username?: string, password?: string) => void
+type Answer = { kind: 'credentials'; username: string; password: string } | { kind: 'cancel' } | { kind: 'none' }
+
+/** an extension's reply to onAuthRequired, as Chrome reads it */
+export function authAnswerOf(r: unknown): Answer {
+  if (!isRecord(r)) return { kind: 'none' }
+  if (r.cancel === true) return { kind: 'cancel' }
+  const c = r.authCredentials
+  if (isRecord(c) && typeof c.username === 'string' && typeof c.password === 'string' && c.username.length <= 1024 && c.password.length <= 1024) {
+    return { kind: 'credentials', username: c.username, password: c.password }
+  }
+  return { kind: 'none' }
+}
+
+export class AuthProviders {
+  private readonly contexts = new Map<Session, LibraryContext>()
+  /** requests an extension was asked about: `${extensionId}:${requestId}` -> its answer */
+  private readonly waiting = new Map<string, (r: unknown) => void>()
+  /** requests extensions gave credentials for: key -> when */
+  private readonly tried = new Map<string, number>()
+  private installed = false
+
+  install(ctx: LibraryContext): void {
+    this.contexts.set(ctx.session, ctx)
+    apiHandler(
+      ctx.router,
+      'webRequest.swyrAuthAnswer',
+      (e, requestId, response) => {
+        const key = `${e.extension.id}:${String(requestId)}`
+        const done = this.waiting.get(key)
+        if (!done) return false
+        this.waiting.delete(key)
+        done(response)
+        return true
+      },
+      'webRequestAuthProvider'
+    )
+    if (this.installed) return
+    this.installed = true
+    // before swyr's own dialog listener, so the extensions are asked first
+    app.prependListener('login', this.onLogin)
+  }
+
+  /** the extensions that may answer a request for url in this session, in load order */
+  private providers(ctx: LibraryContext, url: string): string[] {
+    const listeners = (ctx.router as unknown as { listeners?: Map<string, Array<{ extensionId: string }>> }).listeners
+    const ids = [...new Set((listeners?.get(AUTH_EVENT) ?? []).map((l) => l.extensionId))]
+    return ids.filter((id) => {
+      const ext = ctx.session.extensions.getExtension(id)
+      if (!ext || !hasPermission(ext, 'webRequest') || !hasPermission(ext, 'webRequestAuthProvider')) return false
+      return extensionMayReachPage(url, id) && hostPermissions(ext).some((p) => matchesPattern(p, url))
+    })
+  }
+
+  private readonly onLogin = (event: Electron.Event, wc: WebContents | null, details: AuthenticationResponseDetails, authInfo: AuthInfo, callback: LoginCallback): void => {
+    if (!wc || wc.isDestroyed() || !/^https?:/i.test(details.url)) return
+    const ctx = this.contexts.get(wc.session)
+    if (!ctx) return
+    const now = Date.now()
+    for (const [k, at] of this.tried) if (now - at > TRIED_MS) this.tried.delete(k)
+    const key = `${wc.id}|${authInfo.isProxy ? 'proxy' : 'server'}|${authInfo.host}:${authInfo.port}|${authInfo.realm}|${details.url}`
+    // a retry after credentials an extension gave were turned down: this attempt is the person's
+    if (!details.firstAuthAttempt && this.tried.has(key)) return
+    const providers = this.providers(ctx, details.url)
+    if (!providers.length) return
+    event.preventDefault()
+    // hold swyr's own dialog back for this dispatch (it only answers navigations); handed over unchanged below
+    const navigation = details.isRequestForNavigation
+    details.isRequestForNavigation = false
+    setImmediate(() => (details.isRequestForNavigation = navigation))
+    const isTab = ctx.store.tabs.has(wc)
+    const info = {
+      url: details.url,
+      method: 'GET',
+      frameId: navigation ? 0 : -1,
+      parentFrameId: -1,
+      tabId: isTab ? wc.id : -1,
+      type: navigation ? 'main_frame' : 'other',
+      timeStamp: now,
+      scheme: authInfo.scheme,
+      realm: authInfo.realm,
+      challenger: { host: authInfo.host, port: authInfo.port },
+      isProxy: authInfo.isProxy,
+      statusLine: authInfo.isProxy ? 'HTTP/1.1 407 Proxy Authentication Required' : 'HTTP/1.1 401 Unauthorized',
+      statusCode: authInfo.isProxy ? 407 : 401
+    }
+    void (async () => {
+      for (const extensionId of providers) {
+        if (wc.isDestroyed()) return callback()
+        const requestId = randomUUID()
+        const answer = authAnswerOf(await this.ask(ctx, extensionId, { ...info, requestId }))
+        if (answer.kind === 'cancel') return callback()
+        if (answer.kind === 'credentials') {
+          this.tried.set(key, Date.now())
+          return callback(answer.username, answer.password)
+        }
+      }
+      // nobody answered: the other 'login' listeners (swyr's dialog) get the request as it came
+      details.isRequestForNavigation = navigation
+      let taken = false
+      const handOver = { preventDefault: () => void (taken = true) } as Electron.Event
+      for (const l of app.listeners('login') as Array<(...a: unknown[]) => void>) {
+        if (l === this.onLogin) continue
+        try {
+          l.call(app, handOver, wc, details, authInfo, callback)
+        } catch {
+          /* a failing listener leaves the request to the next */
+        }
+      }
+      // what Electron does when no listener takes a request: cancel it
+      if (!taken) callback()
+    })()
+  }
+
+  private ask(ctx: LibraryContext, extensionId: string, details: Record<string, unknown> & { requestId: string }): Promise<unknown> {
+    const key = `${extensionId}:${details.requestId}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(key)
+        resolve(undefined)
+      }, AUTH_WAIT_MS)
+      this.waiting.set(key, (r) => {
+        clearTimeout(timer)
+        resolve(r)
+      })
+      ctx.router.sendEvent(extensionId, AUTH_EVENT, details)
+    })
+  }
+}

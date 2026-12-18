@@ -299,6 +299,165 @@ export function installExtensionApis(bridge: ApiBridge): void {
       }
     })
   }
+  // tabs zoom: swyr's own page zoom (src/main/extensions/api/zoom.ts); Electron's versions misread the factor
+  set(tabs, {
+    getZoom: fn('tabs.getZoom'),
+    setZoom: fn('tabs.setZoom'),
+    getZoomSettings: fn('tabs.getZoomSettings'),
+    setZoomSettings: fn('tabs.setZoomSettings'),
+    onZoomChange: new Ev('tabs.onZoomChange'),
+    ZoomSettingsMode: { AUTOMATIC: 'automatic', MANUAL: 'manual', DISABLED: 'disabled' },
+    ZoomSettingsScope: { PER_ORIGIN: 'per-origin', PER_TAB: 'per-tab' }
+  })
+  const callbackLast = (a: unknown[]): Fn | undefined => (typeof a[a.length - 1] === 'function' ? (a[a.length - 1] as Fn) : undefined)
+  // runtime.requestUpdateCheck: swyr updates extensions itself, so there is never an update to hand over
+  set(runtime as Obj, {
+    requestUpdateCheck: (cb?: Fn) => {
+      const r = { status: 'no_update' }
+      if (typeof cb === 'function') return void Promise.resolve().then(() => cb(r))
+      return Promise.resolve(r)
+    }
+  })
+  // action badge text colour (remembered in main; Electron's version dropped it)
+  if (chrome.action) set(chrome.action as Obj, { setBadgeTextColor: fn('action.swyrSetBadgeTextColor'), getBadgeTextColor: fn('action.swyrGetBadgeTextColor') })
+  // privacy.services (src/main/extensions/api/privacy.ts): only with the "privacy" permission, as in Chrome; the
+  // library's placeholders, which never answered, are taken away from extensions without it
+  const privacy = chrome.privacy as Obj | undefined
+  if (privacy) {
+    if (perms.has('privacy')) {
+      const setting = (name: string): Obj => ({
+        get: (...a: unknown[]) => call('privacy.swyrGet', [name], callbackLast(a)),
+        set: (details: unknown, cb?: Fn) => call('privacy.swyrSet', [name, details], typeof cb === 'function' ? () => cb() : undefined),
+        clear: (...a: unknown[]) => {
+          const cb = callbackLast(a)
+          return call('privacy.swyrClear', [name], cb ? () => cb() : undefined)
+        },
+        onChange: new Ev(`privacy.services.${name}.onChange`)
+      })
+      const services = (privacy.services && typeof privacy.services === 'object' ? privacy.services : {}) as Obj
+      set(services, Object.fromEntries(['passwordSavingEnabled', 'autofillEnabled', 'autofillAddressEnabled', 'autofillCreditCardEnabled'].map((n) => [n, setting(n)])))
+      set(privacy, { services })
+    } else {
+      for (const k of Object.keys(privacy)) {
+        try {
+          delete privacy[k]
+        } catch {
+          /* fixed */
+        }
+      }
+    }
+  }
+  // webRequest.onAuthRequired for extensions with "webRequestAuthProvider" (src/main/extensions/api/authProvider.ts):
+  // Electron refuses blocking listeners, so swyr asks the extension and passes its answer back. Without the
+  // permission the native event stays, which (as in Chrome) takes no blocking listener.
+  const webRequest = chrome.webRequest as Obj | undefined
+  if (webRequest && perms.has('webRequest') && perms.has('webRequestAuthProvider')) {
+    type Listener = { cb: Fn; urls: RegExp[] | null; types: unknown[] | null; tabId: unknown; spec: unknown[] }
+    const listeners: Listener[] = []
+    const glob = (s: string): string => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
+    const patternRe = (p: string): RegExp | null => {
+      if (p === '<all_urls>') return /^(https?|wss?|ftp|file):/i
+      const m = /^(\*|https?|wss?|ftp|file):\/\/(\*|\*\.[^/*]+|[^/*]+)?(\/.*)$/i.exec(p)
+      if (!m) return null
+      const scheme = m[1] === '*' ? '(https?|wss?)' : m[1]
+      const host = !m[2] || m[2] === '*' ? '[^/]*' : m[2].startsWith('*.') ? `([^/]*\\.)?${glob(m[2].slice(2))}(:\\d+)?` : `${glob(m[2])}(:\\d+)?`
+      return new RegExp(`^${scheme}://${host}${glob(m[3])}$`, 'i')
+    }
+    const matches = (l: Listener, d: Obj): boolean => {
+      if (l.urls && !l.urls.some((re) => re.test(String(d.url)))) return false
+      if (l.types && !l.types.includes(d.type)) return false
+      if (typeof l.tabId === 'number' && l.tabId !== d.tabId) return false
+      return true
+    }
+    const dispatch = (...a: unknown[]): void => {
+      const d = (a[0] && typeof a[0] === 'object' ? a[0] : {}) as Obj
+      let open = 0
+      let answered = false
+      const answer = (r: unknown): void => {
+        if (answered) return
+        answered = true
+        void call('webRequest.swyrAuthAnswer', [d.requestId, r && typeof r === 'object' ? r : {}])?.catch(() => undefined)
+      }
+      // the first listener to cancel or give credentials decides; when every blocking listener passed, swyr asks
+      const reply = (r: unknown): void => {
+        const o = r && typeof r === 'object' ? (r as Obj) : {}
+        if (o.cancel === true || (o.authCredentials && typeof o.authCredentials === 'object')) return answer(o)
+        if (--open <= 0) answer({})
+      }
+      for (const l of listeners.filter((x) => matches(x, d))) {
+        const blocking = l.spec.includes('blocking')
+        const isAsync = l.spec.includes('asyncBlocking')
+        if (blocking || isAsync) open++
+        try {
+          if (isAsync) {
+            let once = false
+            l.cb({ ...d }, (r: unknown) => {
+              if (once) return
+              once = true
+              reply(r)
+            })
+          } else if (blocking) reply(l.cb({ ...d }))
+          else l.cb({ ...d })
+        } catch (err) {
+          g.console.error('Error in event handler for webRequest.onAuthRequired:', err)
+          if (blocking || isAsync) reply({})
+        }
+      }
+      if (open <= 0) answer({})
+    }
+    set(webRequest, {
+      onAuthRequired: {
+        addListener(cb: unknown, filter?: unknown, spec?: unknown) {
+          if (typeof cb !== 'function' || listeners.some((l) => l.cb === cb)) return
+          const f = (filter && typeof filter === 'object' ? filter : {}) as Obj
+          const urls = Array.isArray(f.urls) ? f.urls.map((u) => patternRe(String(u))).filter((re): re is RegExp => re !== null) : null
+          listeners.push({ cb: cb as Fn, urls, types: Array.isArray(f.types) ? f.types : null, tabId: f.tabId, spec: Array.isArray(spec) ? spec : [] })
+          if (listeners.length === 1) bridge.subscribe('webRequest.swyrAuthRequired', dispatch)
+        },
+        removeListener(cb: unknown) {
+          const i = listeners.findIndex((l) => l.cb === cb)
+          if (i < 0) return
+          listeners.splice(i, 1)
+          if (!listeners.length) bridge.unsubscribe('webRequest.swyrAuthRequired')
+        },
+        hasListener: (cb: unknown) => listeners.some((l) => l.cb === cb),
+        hasListeners: () => listeners.length > 0
+      }
+    })
+  }
+  // static declarativeNetRequest rulesets (src/main/extensions/api/rulesets.ts): the set the extension should have is
+  // applied through Chromium's own updateEnabledRulesets before it reads or changes its rulesets, and each change is
+  // remembered by swyr
+  const dnr = chrome.declarativeNetRequest as Obj | undefined
+  const ruleResources = (manifest as { declarative_net_request?: { rule_resources?: unknown } }).declarative_net_request?.rule_resources
+  if (dnr && Array.isArray(ruleResources) && ruleResources.length && typeof dnr.updateEnabledRulesets === 'function' && typeof dnr.getEnabledRulesets === 'function') {
+    const nativeUpdate = dnr.updateEnabledRulesets as Fn
+    const nativeGet = dnr.getEnabledRulesets as Fn
+    const ready = Promise.resolve(call('declarativeNetRequest.swyrStaticRulesets', []))
+      .then((r) => {
+        const o = (r && typeof r === 'object' ? r : {}) as Obj
+        return nativeUpdate.call(dnr, { enableRulesetIds: Array.isArray(o.enable) ? o.enable : [], disableRulesetIds: Array.isArray(o.disable) ? o.disable : [] })
+      })
+      .catch(() => undefined)
+    const after = (work: () => Promise<unknown>, cb?: Fn): Promise<unknown> | undefined => {
+      const p = ready.then(work)
+      if (typeof cb !== 'function') return p
+      p.then(
+        (r) => cb(r),
+        (err: Error) => withLastError(String(err?.message ?? err), () => cb())
+      )
+      return undefined
+    }
+    set(dnr, {
+      getEnabledRulesets: (cb?: Fn) => after(() => Promise.resolve(nativeGet.call(dnr)), cb),
+      updateEnabledRulesets: (options: unknown, cb?: Fn) =>
+        after(async () => {
+          await nativeUpdate.call(dnr, options)
+          await call('declarativeNetRequest.swyrStaticRulesetsChanged', [await nativeGet.call(dnr)])
+          return undefined
+        }, cb)
+    })
+  }
   // chrome-extension://<id>/_favicon/?pageUrl=...&size=...: Electron's extension protocol has no such path, so for an
   // extension with the "favicon" permission its own requests for its _favicon URLs (fetch, an <img> src set by
   // script, setAttribute or markup) are answered by swyr (src/main/extensions/api/favicon.ts, which checks the caller

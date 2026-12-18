@@ -5,14 +5,13 @@ import type { WebContents } from 'electron'
 import type { ExtensionSetting, TabRuntime } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import type { Commands } from '../commands/Commands'
+import type { CommandHandler, Commands } from '../commands/Commands'
 import type { ExtensionApiHost } from './api/host'
 import type { Extensions } from './Extensions'
 import { extensionApis } from './api'
 import { clampSidePanel, SIDE_PANEL_DEFAULT } from '../layout/Layout'
 import { askExtension } from '../sitesettings/PermissionPrompts'
 import { profileOf } from '../profiles/Profiles'
-import { startNavigation } from '../dialogs/PageDialogs'
 
 function itemOf(core: Core, wc: WebContents): { w: SwyrWindow; id: string } | undefined {
   for (const w of core.windows) {
@@ -48,6 +47,16 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
       const item = at ? core.store.state.items.find((i) => i.id === at.id) : undefined
       return item?.section === 'pinned' || item?.section === 'favorites'
     },
+    zoomChanged() {
+      // zoom is per site: every tab showing the same site moved with the one that changed
+      for (const w of live()) {
+        for (const [id, rt] of w.tabs.runtime) {
+          const view = w.tabs.get(id)
+          if (view && !view.webContents.isDestroyed()) rt.zoom = view.webContents.getZoomLevel()
+        }
+      }
+      core.scheduleBroadcast()
+    },
     setTabRuntime(wc, patch) {
       const at = itemOf(core, wc)
       const rt = at ? at.w.tabs.runtime.get(at.id) : undefined
@@ -63,13 +72,12 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
     },
     async openTab(w, url) {
       const win = (w as SwyrWindow | undefined) ?? core.current() ?? core.createWindow()
-      const id = (await core.commands.run('tab.new', { url: 'about:blank' }, win)) as string
-      const item = core.store.state.items.find((i) => i.id === id)
-      const view = win.tabs.get(id) ?? (item ? win.tabs.ensure(item) : undefined)
-      if (!view) return undefined
-      if (item) core.store.update(() => (item.url = url))
-      startNavigation(view.webContents, () => void view.webContents.loadURL(url).catch(() => undefined))
-      return view.webContents
+      // the tab opens on the page itself: a tab opened blank and then sent to the page could still be loading its
+      // blank page, which then cancelled the page's load (identity.launchWebAuthFlow never saw its sign-in page)
+      const id = (await core.commands.run('tab.new', { url }, win)) as string | undefined
+      const item = id ? core.store.state.items.find((i) => i.id === id) : undefined
+      const view = id ? (win.tabs.get(id) ?? (item ? win.tabs.ensure(item) : undefined)) : undefined
+      return view && !view.webContents.isDestroyed() ? view.webContents : undefined
     },
     closeTab(wc) {
       const at = itemOf(core, wc)
@@ -118,6 +126,19 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
 export function registerExtensionApiCommands(c: Commands): void {
+  // swyr's own zoom commands: extensions hear the change through tabs.onZoomChange (the commands are registered
+  // before this runs; each is wrapped, not replaced)
+  const handlers = (c as unknown as { handlers: Map<string, CommandHandler> }).handlers
+  for (const name of ['zoom.in', 'zoom.out', 'zoom.reset']) {
+    const run = handlers.get(name)
+    if (!run) continue
+    c.register(name, async (ctx, p) => {
+      extensionApis()?.zoom.sync()
+      const r = await run(ctx, p)
+      extensionApis()?.zoom.sync()
+      return r
+    })
+  }
   // the side panel header's close button
   c.register('sidePanel.close', ({ w }) => (w ? (extensionApis()?.sidePanels.closeShown(w) ?? false) : false))
   // dragging the handle between the page and the side panel: x is the pointer in window coordinates
