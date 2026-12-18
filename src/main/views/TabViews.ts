@@ -15,6 +15,7 @@ import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
+import { httpsFirstFailed } from '../network/HttpsFirst'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -509,6 +510,8 @@ export class TabViews {
     })
     // round 3c: a failed main-frame load shows swyr://error in the tab
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      // an HTTPS-first attempt that failed falls back to http (with its own page) instead
+      if (httpsFirstFailed(wc, code, desc, url, isMainFrame)) return
       showErrorPage(wc, code, desc, url, isMainFrame)
     })
   }

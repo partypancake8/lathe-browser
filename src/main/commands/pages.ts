@@ -163,6 +163,7 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     adblockEnabled: s.settings.adblock !== false,
     adblockAllowed: Boolean(bareHost && /^https?:/i.test(url) && hostAllowed(bareHost, s.settings.adblockAllow ?? [])),
     blockedCount: item ? (plat.adblockStats.perTab[item.id] ?? 0) : 0,
+    requestBlocking: profileId ? plat.requestBlocking?.[profileId] : undefined,
     styles: web ? stylesFor(s.styles ?? [], url, false) : [],
     zoom: wc && !wc.isDestroyed() ? wc.getZoomLevel() : 0,
     permissions: origin ? decisions(core, origin, wc?.session) : {},

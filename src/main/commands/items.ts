@@ -10,6 +10,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
+import { noteTyped } from '../network/HttpsFirst'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -285,6 +286,8 @@ export function registerItemCommands(c: Commands): void {
     if (!input || isCodeUrl(input)) return false
     const url = resolveWithSettings(input, core.store.state.settings).url
     if (isCodeUrl(url)) return false
+    // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
+    noteTyped(typeof p.typed === 'string' ? p.typed : input, url)
     const item = splitTarget(core, findItem(core, p, w))
     if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url }, w)
     core.store.update(() => (item.url = url))

@@ -42,3 +42,11 @@ export function errorCopy(code: number): ErrorCopy {
   }
   return { title: "swyr can't open this page", detail: (h) => `Loading ${h || 'this page'} failed.` }
 }
+
+/** why HTTPS-first's attempt failed, as the end of a sentence ("swyr tried the site over HTTPS first, and ...") */
+export function httpsFirstReason(code: number, name: string): string {
+  if (name === 'ERR_TIMED_OUT') return 'it did not answer in time'
+  if (name === 'ERR_REDIRECTED_TO_HTTP') return 'the site sent swyr back to its insecure address'
+  if (code <= -200 && code > -300) return 'its security certificate could not be verified'
+  return 'the secure connection did not work'
+}

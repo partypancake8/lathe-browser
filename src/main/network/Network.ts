@@ -114,6 +114,8 @@ export function retryTarget(errorPageUrl: string): string | null {
   try {
     const q = new URL(errorPageUrl).searchParams
     const failed = q.get('url') ?? ''
+    // HTTPS-first's "no secure connection" page waits for the person, network or not
+    if (q.get('https') === '1') return null
     return isNetworkError(Number(q.get('code'))) && /^https?:\/\//i.test(failed) ? failed : null
   } catch {
     return null
@@ -214,6 +216,23 @@ interface NetworkState {
 }
 
 let N: NetworkState | null = null
+
+/**
+ * the hosts of the network sign-in check and of a sign-in page found: HTTPS-first leaves them on http (a portal's
+ * sign-in page is often plain http and has no certificate, NET-05)
+ */
+export function captiveHosts(): string[] {
+  const out: string[] = []
+  for (const url of [N?.probeUrl ?? CAPTIVE_PROBE_URL, N?.portal?.url]) {
+    if (!url) continue
+    try {
+      out.push(new URL(url).hostname.toLowerCase())
+    } catch {
+      /* not a URL */
+    }
+  }
+  return out
+}
 
 export function captiveRuntime(): CaptivePortalRuntime | null {
   return N && N.portal && N.portal.url !== N.dismissed ? { ...N.portal } : null

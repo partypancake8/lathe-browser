@@ -1,17 +1,20 @@
-// swyr://error?code=&name=&url=: what went wrong in plain words, with Retry and Copy URL.
+// swyr://error?code=&name=&url=: what went wrong in plain words, with Retry and Copy URL. With https=1 it is
+// HTTPS-first's "no secure connection" page for an http:// address (main/network/HttpsFirst.ts): Continue to site
+// (remembered for the session) or Go back.
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Check, Copy, RotateCw, Unplug } from 'lucide-react'
+import { ArrowLeft, Check, Copy, RotateCw, ShieldAlert, Unplug } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
-import { startViewSync, useView } from '../../common/store'
+import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { errorCopy } from './messages'
+import { errorCopy, httpsFirstReason } from './messages'
 
 const params = new URLSearchParams(location.search)
 const failedUrl = params.get('url') ?? ''
 const code = Number(params.get('code') ?? '0')
 const name = params.get('name') || `Error ${code}`
+const httpsFirst = params.get('https') === '1' && /^http:\/\//i.test(failedUrl)
 
 function hostOf(url: string): string {
   try {
@@ -35,6 +38,63 @@ async function copyText(text: string): Promise<boolean> {
     el.remove()
     return ok
   }
+}
+
+/** HTTPS-first: the site has no working secure connection; the person decides whether to load it over http */
+function NotSecurePage(): ReactNode {
+  const vs = useView((s) => s.vs)
+  const space = vs ? activeSpace(vs) : undefined
+  useSpaceTheme(space, vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const [busy, setBusy] = useState(false)
+  const host = hostOf(failedUrl)
+  useEffect(() => {
+    document.title = `${host}: connection is not secure`
+  }, [host])
+  const go = async (): Promise<void> => {
+    setBusy(true)
+    await invoke('httpsFirst.continue', { url: failedUrl }).catch(() => undefined)
+    location.replace(failedUrl)
+  }
+  const back = (): void => {
+    if (history.length > 1) history.back()
+    else location.replace('swyr://newtab')
+  }
+  return (
+    <div className="flex min-h-full items-center justify-center px-6 py-12" data-https-first>
+      <div className="w-full max-w-[520px]">
+        <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--select)]">
+          <ShieldAlert size={24} strokeWidth={2} />
+        </div>
+        <h1 className="mb-2 text-[26px] font-bold leading-tight tracking-tight">This site doesn&apos;t offer a secure connection</h1>
+        <p className="mb-5 text-[15px] leading-relaxed">
+          swyr tried {host} over a secure connection (HTTPS) first, and {httpsFirstReason(code, name)}. If you continue, the page loads
+          over plain HTTP: people on your network could see or change what you send and receive there.
+        </p>
+        <div className="mb-6 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3">
+          <div className="break-all text-[13.5px] font-semibold">{failedUrl}</div>
+          <div className="mt-1 font-mono text-[12.5px]">{name}</div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            autoFocus
+            data-testid="https-first-back"
+            className="flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[14px] font-semibold text-[var(--content)] hover:brightness-110"
+            onClick={back}
+          >
+            <ArrowLeft size={15} strokeWidth={2.2} /> Go back
+          </button>
+          <button
+            data-testid="https-first-continue"
+            disabled={busy}
+            className="flex items-center gap-2 rounded-lg bg-[var(--select)] px-4 py-2 text-[14px] font-semibold hover:brightness-95"
+            onClick={() => void go()}
+          >
+            Continue to site
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function ErrorPage(): ReactNode {
@@ -88,4 +148,4 @@ function ErrorPage(): ReactNode {
 }
 
 startViewSync()
-createRoot(document.getElementById('root')!).render(<ErrorPage />)
+createRoot(document.getElementById('root')!).render(httpsFirst ? <NotSecurePage /> : <ErrorPage />)

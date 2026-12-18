@@ -47,6 +47,8 @@ export const PAGE_COMMANDS = new Set([
   'library.open',
   'space.delete',
   'space.switch',
+  // the "no secure connection" page (swyr://error with https=1): Continue to the http site
+  'httpsFirst.continue',
   ...PLATFORM_PAGE_COMMANDS, // round 2c
   ...PAGE_3A_COMMANDS, // round 3a: swyr://styles, swyr://history
   ...DOCUMENT_PAGE_COMMANDS, // round 3b

@@ -134,7 +134,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   const go = async (url: string, newTab = mode !== 'current'): Promise<void> => {
     await close()
-    await invoke(newTab ? 'tab.new' : 'tab.navigate', { url })
+    // the typed text goes along with the address it became: one typed with no scheme falls back to http in main
+    // when HTTPS fails (HTTPS-first)
+    const typed = resolved?.kind === 'url' && url === resolved.url ? q : undefined
+    await invoke(newTab ? 'tab.new' : 'tab.navigate', typed ? { url, typed } : { url })
   }
 
   const where = (i: Item): string => {

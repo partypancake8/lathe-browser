@@ -1,7 +1,7 @@
 // Site Settings popover: ad blocking, styles, zoom, permissions, site data and extensions
 // for the active site. Opened from the URL row (siteSettings.open), anchored under it.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { AppWindow, Bell, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, Trash2, Type, ZoomIn } from 'lucide-react'
+import { AppWindow, Bell, Blocks, Bug, Camera, ClipboardList, Clock, Keyboard, MapPin, Mic, Monitor, MousePointer2, Network, Paintbrush, Piano, ScreenShare, ShieldCheck, ShieldOff, Trash2, Type, ZoomIn } from 'lucide-react'
 import type { SiteInfo, SitePermission, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
 import { Favicon } from '../common/Favicon'
@@ -97,6 +97,13 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   }, [])
   // refetch after every state broadcast (toggles, zoom, recorded permissions)
   useEffect(() => refresh(), [vs, refresh])
+  // a blocker starting again answers within a few seconds; nothing else in the window changes meanwhile
+  const retrying = info?.requestBlocking === 'retrying'
+  useEffect(() => {
+    if (!retrying) return
+    const t = window.setInterval(refresh, 700)
+    return () => window.clearInterval(t)
+  }, [retrying, refresh])
   const run = (command: string, payload?: unknown): void => void invoke(command, payload).then(refresh)
 
   if (!info) return <Popover vs={vs} label="Site Settings"><div className="px-4 py-6 text-[13px]">Loading…</div></Popover>
@@ -118,17 +125,31 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
       <div className="min-h-0 overflow-y-auto">
         {!isFile && (
           <Group title="Ad blocking">
-            <Line
-              icon={<ShieldCheck size={16} strokeWidth={1.9} />}
-              label="Block ads and trackers"
-              detail={!info.adblockEnabled ? 'The ad blocker is off in Settings' : `${info.blockedCount} blocked on this page`}
-            >
-              <Toggle
-                label={blocking ? 'Allow ads on this site' : 'Block ads on this site'}
-                on={blocking}
-                onChange={(v) => (info.adblockEnabled ? run('siteSettings.setAdblock', { allow: !v }) : run('adblock.toggle', { enabled: true }))}
-              />
-            </Line>
+            {info.adblockEnabled && info.requestBlocking ? (
+              <Line
+                icon={<ShieldOff size={16} strokeWidth={1.9} />}
+                label={info.requestBlocking === 'failed' ? 'Off: failed to start' : 'Starting the blocker…'}
+                detail="Ads and trackers are not blocked in this profile"
+              >
+                {info.requestBlocking === 'failed' && (
+                  <Button onClick={() => run('adblock.retry')} data-testid="site-blocker-retry">
+                    Retry
+                  </Button>
+                )}
+              </Line>
+            ) : (
+              <Line
+                icon={<ShieldCheck size={16} strokeWidth={1.9} />}
+                label="Block ads and trackers"
+                detail={!info.adblockEnabled ? 'The ad blocker is off in Settings' : `${info.blockedCount} blocked on this page`}
+              >
+                <Toggle
+                  label={blocking ? 'Allow ads on this site' : 'Block ads on this site'}
+                  on={blocking}
+                  onChange={(v) => (info.adblockEnabled ? run('siteSettings.setAdblock', { allow: !v }) : run('adblock.toggle', { enabled: true }))}
+                />
+              </Line>
+            )}
           </Group>
         )}
         <Group

@@ -167,12 +167,17 @@ export class RequestExtension {
   private readonly failedSessions = new WeakSet<Session>()
   /** tabs to load again wait for the listeners themselves, a while past READY_TIMEOUT_MS on a slow start */
   private readonly replayWaiters = new Map<Session, (loaded: boolean) => void>()
+  /** sessions started again after a failure that have not answered yet */
+  private readonly retrying = new WeakSet<Session>()
+  private readonly attempts = new WeakMap<Session, number>()
   private warned = false
   private wired = false
 
   constructor(
     private readonly dir: string,
-    private readonly handlers: RequestHandlers
+    private readonly handlers: RequestHandlers,
+    /** the failed or retrying state of a session changed (the shell shows it) */
+    private readonly onState?: () => void
   ) {}
 
   /** write the extension (only when it changed) and load it into a session that can hold extensions */
@@ -193,10 +198,19 @@ export class RequestExtension {
       const t0 = Date.now()
       void this.whenReady(ses).then((st) => console.log('[swyr:requests] listeners', st, Date.now() - t0, 'ms after the session was made'))
     }
+    this.load(ses)
+  }
+
+  /** start (or start again) the built-in extension in a session, bounded by READY_TIMEOUT_MS */
+  private load(ses: Session): void {
     const timer = setTimeout(() => this.fail(ses, `no answer in ${READY_TIMEOUT_MS / 1000} s`), READY_TIMEOUT_MS)
     timer.unref()
-    // a test run can make the load fail without a word (SWYR_TEST_REQUESTS_FAIL), as a broken install would
-    if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_REQUESTS_FAIL === '1') return
+    // a test run can make the load fail without a word (SWYR_TEST_REQUESTS_FAIL), as a broken install would: '1'
+    // every time, 'once' only the first time in a session (a retry then starts it)
+    const failing = process.env.SWYR_TEST === '1' ? process.env.SWYR_TEST_REQUESTS_FAIL : undefined
+    const attempt = (this.attempts.get(ses) ?? 0) + 1
+    this.attempts.set(ses, attempt)
+    if (failing === '1' || (failing === 'once' && attempt === 1)) return
     // the extension preloads of the session register in the same turn (Extensions.attach); load after them
     void Promise.resolve()
       // file access: requests that file:// pages make are hidden from an extension without it
@@ -206,6 +220,41 @@ export class RequestExtension {
         this.fail(ses, err.message)
         this.replayWaiters.get(ses)?.(false)
       })
+  }
+
+  /**
+   * how the built-in extension stands in a session: 'failed' (it did not start: no network blocking there),
+   * 'retrying' (started again after a failure, no answer yet) or 'ok' (ready, or still starting the first time)
+   */
+  status(ses: Session): 'ok' | 'failed' | 'retrying' {
+    if (this.failedSessions.has(ses)) return 'failed'
+    return this.retrying.has(ses) ? 'retrying' : 'ok'
+  }
+
+  /**
+   * start the built-in extension again in a session where it failed: a copy that loaded too late is removed first,
+   * and the same bounded wait applies. Returns false when the session had not failed.
+   */
+  retry(ses: Session): boolean {
+    if (!this.failedSessions.has(ses)) return false
+    this.failedSessions.delete(ses)
+    this.retrying.add(ses)
+    this.changed()
+    try {
+      for (const ext of ses.extensions.getAllExtensions()) if (isRequestExtension(ext)) ses.extensions.removeExtension(ext.id)
+    } catch {
+      /* nothing loaded */
+    }
+    this.load(ses)
+    return true
+  }
+
+  private changed(): void {
+    try {
+      this.onState?.()
+    } catch {
+      /* the listener's own problem */
+    }
   }
 
   /** resolves once the session's request listeners are in place ('ready'), or when they did not come ('failed') */
@@ -224,6 +273,8 @@ export class RequestExtension {
   private fail(ses: Session, why: string): void {
     if (this.readySessions.has(ses) || this.failedSessions.has(ses)) return
     this.failedSessions.add(ses)
+    this.retrying.delete(ses)
+    this.changed()
     if (!this.warned) {
       this.warned = true
       console.warn('[swyr] request extension did not start (' + why + '): network blocking is off for that profile until swyr restarts')
@@ -292,9 +343,12 @@ export class RequestExtension {
         case 'hintHeaders':
           return this.handlers.hintHeaders(ses)
         case 'ready': {
+          const was = this.status(ses)
           this.readySessions.add(ses)
           this.failedSessions.delete(ses)
+          this.retrying.delete(ses)
           this.settle(ses, 'ready')
+          if (was !== 'ok') this.changed()
           this.replayWaiters.get(ses)?.(true)
           return true
         }

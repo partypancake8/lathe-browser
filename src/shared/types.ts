@@ -399,7 +399,15 @@ export interface PlatformRuntime {
   update: UpdateRuntime
   /** a network sign-in page was found (the sidebar offers to open it in a tab); null when the network is open */
   captivePortal?: CaptivePortalRuntime | null
+  /**
+   * profiles whose built-in request blocker failed to start ('failed': no network blocking there until a retry) or
+   * is starting again after that ('retrying'), by profile id; profiles that are fine are not listed
+   */
+  requestBlocking?: Record<string, RequestBlockingState>
 }
+
+/** the built-in request blocker of a profile that is not running normally */
+export type RequestBlockingState = 'failed' | 'retrying'
 
 /** local: a build installed by hand (electron-builder --dir), with no update feed; it never checks */
 export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error' | 'upToDate' | 'local'
@@ -467,6 +475,8 @@ export interface Settings {
   secureDns?: SecureDnsChoice
   /** the DNS-over-HTTPS server template used when secureDns is 'custom' (https only) */
   secureDnsTemplate?: string
+  /** HTTPS-first: http:// addresses are tried over HTTPS first (network/HttpsFirst.ts); unset is on */
+  httpsFirst?: boolean
 }
 
 /** something a page may share through getDisplayMedia: a screen or window (desktopCapturer id) or a tab */
@@ -526,6 +536,8 @@ export interface SiteInfo {
   /** ads allowed on this site (settings.adblockAllow) */
   adblockAllowed: boolean
   blockedCount: number
+  /** this profile's request blocker failed to start, or is starting again (absent when it runs) */
+  requestBlocking?: RequestBlockingState
   styles: Style[]
   zoom: number
   permissions: Partial<Record<SitePermission, PermissionDecision>>

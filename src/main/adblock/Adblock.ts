@@ -13,6 +13,7 @@ import { BUNDLED_FILTERS } from './bundled'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
+import { httpsFirstRequest } from '../network/HttpsFirst'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
 /** the cached lists are fetched again once they are a week old */
@@ -123,7 +124,7 @@ export class Adblock {
     private readonly cacheDir: string
   ) {
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
-    this.requests = new RequestExtension(path.join(cacheDir, 'requests-extension'), this.requestHandlers())
+    this.requests = new RequestExtension(path.join(cacheDir, 'requests-extension'), this.requestHandlers(), () => this.host.changed())
     try {
       this.preloadPath = createRequire(__filename).resolve('@ghostery/adblocker-electron-preload')
     } catch {
@@ -213,7 +214,7 @@ export class Adblock {
       this.requests.attach(ses)
     } else {
       ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-        callback(this.beforeRequest(details, details.webContents))
+        callback(this.beforeRequest(details, details.webContents, ses))
       })
       ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
         this.headersReceived(details, details.webContents, callback)
@@ -238,15 +239,30 @@ export class Adblock {
     return ses.isPersistent() ? this.requests.whenReady(ses) : Promise.resolve('ready')
   }
 
-  /** the network rules for one request: cancel, redirect (to a neutral data: URL) or nothing */
-  private beforeRequest(details: BlockDetails, wc: WebContents | undefined): Electron.CallbackResponse {
+  /** whether a session's network blocking failed to start ('failed'), is starting again ('retrying') or is fine */
+  requestStatus(ses: Session): 'ok' | 'failed' | 'retrying' {
+    return ses.isPersistent() && this.sessions.has(ses) ? this.requests.status(ses) : 'ok'
+  }
+
+  /** start a session's network blocking again after it failed to start */
+  retryRequests(ses: Session): boolean {
+    return ses.isPersistent() && this.sessions.has(ses) ? this.requests.retry(ses) : false
+  }
+
+  /**
+   * the network rules for one request: cancel, redirect (to a neutral data: URL) or nothing. A tab's top-level
+   * request is never blocked; HTTPS-first may send it to https:// instead (network/HttpsFirst.ts).
+   */
+  private beforeRequest(details: BlockDetails, wc: WebContents | undefined, ses: Session): Electron.CallbackResponse {
     if (details.resourceType === 'mainFrame') {
       const item = this.host.itemIdFor(details.webContentsId)
       if (item && this.stats.perTab[item]) {
         this.stats.perTab[item] = 0
         this.host.changed()
       }
-      return {}
+      const up = httpsFirstRequest(ses, details.webContentsId, details.url)
+      if (up && 'cancel' in up) return { cancel: true }
+      return up ? { redirectURL: up.redirectUrl } : {}
     }
     const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : undefined
     if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
@@ -279,8 +295,8 @@ export class Adblock {
   /** the built-in extension's requests, in the shape the session hooks get */
   private requestHandlers(): RequestHandlers {
     return {
-    beforeRequest: (_ses, d) => {
-      const r = this.beforeRequest(electronDetails(d), tabContents(d.tabId))
+    beforeRequest: (ses, d) => {
+      const r = this.beforeRequest(electronDetails(d), tabContents(d.tabId), ses)
       if (r.cancel) return { cancel: true }
       if (r.redirectURL) return { redirectUrl: r.redirectURL }
       return null

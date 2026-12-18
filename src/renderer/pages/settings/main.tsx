@@ -322,6 +322,13 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
       </Section>
 
       <Section title="Network">
+        <Row
+          setting="httpsFirst"
+          label="Use secure connections first"
+          detail="Opens http:// sites over HTTPS when they support it, and warns before loading one that does not."
+        >
+          <Toggle label="Use secure connections first" on={s.httpsFirst !== false} onChange={(v) => set({ httpsFirst: v })} />
+        </Row>
         <SecureDnsRows choice={s.secureDns ?? 'automatic'} template={s.secureDnsTemplate ?? ''} />
       </Section>
 

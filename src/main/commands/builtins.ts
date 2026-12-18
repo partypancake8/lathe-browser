@@ -17,6 +17,7 @@ import { focusedPaneId, isSplit, parentSplit, routeSplitClose } from './split'
 import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
 import { registerNetworkCommands } from '../network/Network'
+import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
 import { isCodeUrl } from '../security/urlPolicy'
 import { closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
@@ -169,6 +170,8 @@ export function registerBuiltins(c: Commands): void {
     if (input && isCodeUrl(input)) return undefined
     const url = input ? resolveWithSettings(input, s.settings).url : 'swyr://newtab'
     if (isCodeUrl(url)) return undefined
+    // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
+    noteTyped(str(p.typed) ?? input, url)
     // round 5: a blank window only has Today tabs, owned by that window
     const section = w.blank ? 'today' : ((str(p.section) as Section | undefined) ?? 'today')
     const item = makeItem(s, {
@@ -527,6 +530,7 @@ export function registerBuiltins(c: Commands): void {
   registerAppCommands(c) // round 3c: onboarding, window bounds, shortcut table, About, page commands
   registerSuggest(c) // Command Bar live search suggestions, fetched here, never from the overlay
   registerNetworkCommands(c) // Secure DNS state, the captive portal check and its sign-in tab
+  registerHttpsFirstCommands(c) // Continue on the "no secure connection" page
 
   // test mode: native menus never pop up headless, so the last one is inspectable and clickable by label
   c.register('contextMenu.last', ({ core }) => core.contextMenus.lastLabels())

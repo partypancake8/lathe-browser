@@ -1999,9 +1999,9 @@
   "area": "Security and privacy",
   "requirement": "http:// addresses are tried over HTTPS first and fall back with a warning.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "no upgrade code in src; Electron has no HTTPS-Upgrades switch",
-  "route": "webRequest onBeforeRequest rewrite to https with fallback on failure"
+  "status": "done",
+  "evidence": "a top-level http:// address on a public host, and an address typed with no scheme, is tried over https first (src/main/network/HttpsFirst.ts, on the built-in request extension's request path and the private sessions' hooks, or at the navigation itself where the blocker failed to start); a connection or certificate error, no answer within 3 s, or a redirect back to http shows swyr's 'This site doesn't offer a secure connection' page in the tab before anything loads over http, and Continue loads http and remembers the site for the session (per profile session); this machine, private and link-local addresses, single-label and reserved names (.local, .test) and ports other than 80 are never upgraded, sub-resources are untouched, private windows behave the same, and Settings > Network has the switch (on by default)",
+  "check": "tests/https-first-e2e.mjs: https-first: passed"
  },
  {
   "id": "SEC-07",
@@ -2381,9 +2381,9 @@
   "area": "Network",
   "requirement": "A portal's plain http:// sign-in page opens even when HTTPS-first is on.",
   "priority": "P0",
-  "status": "partial",
-  "evidence": "http:// loads normally today (every local page in the parity suite is plain http) and swyr has no HTTPS-first yet (SEC-06 is missing), so the portal case cannot fail now; once SEC-06 exists this combination needs its own check",
-  "route": "when building SEC-06, skip the upgrade for the portal probe host and for any host whose https attempt fails or redirects, and fall back to http with the warning SEC-06 already needs"
+  "status": "done",
+  "evidence": "HTTPS-first (SEC-06) leaves the network sign-in check host and the sign-in page a check found on http (captiveHosts in src/main/network/Network.ts), and any other portal page whose https attempt fails or redirects to http falls back with the notice; tests/https-first-e2e.mjs opens a portal's plain http sign-in page from 'Sign in to network' with HTTPS-first on, with no https attempt and no notice",
+  "check": "tests/https-first-e2e.mjs: ok portal sign-in page opens over http"
  },
  {
   "id": "NET-06",

@@ -54,6 +54,16 @@ try {
   )
   assert.equal(ad, 'reached', 'no session hook was added back')
   console.log('ok tabs load, no session.webRequest hook is added back (network blocking off for that profile)')
+
+  // the failure is shown (platform state for the toolbar sign); a Retry that fails again comes back as failed
+  assert.deepEqual((await t.dispatch('platform.state')).requestBlocking, { [profile.id]: 'failed' })
+  assert.equal(await t.dispatch('adblock.retry'), true)
+  assert.deepEqual((await t.dispatch('platform.state')).requestBlocking, { [profile.id]: 'retrying' })
+  const r0 = Date.now()
+  while (Date.now() - r0 < 12000 && (await t.dispatch('platform.state')).requestBlocking?.[profile.id] !== 'failed') await sleep(200)
+  assert.deepEqual((await t.dispatch('platform.state')).requestBlocking, { [profile.id]: 'failed' }, 'a failed retry is failed again')
+  assert.equal(await t.app.evaluate(({ session }, part) => globalThis.__swyrRequestState(session.fromPartition(part)), partition), 'failed')
+  console.log('ok the failed state is shown, and a retry that fails again is failed again')
   console.log('requests-fail: passed')
 } finally {
   await t.close()

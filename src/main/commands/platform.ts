@@ -5,7 +5,7 @@ import { app, dialog, shell, webContents, type Session, type WebContents } from 
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, Settings, Space } from '@shared/types'
+import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
 import { resolveBindings } from '@shared/commands'
 import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
@@ -37,6 +37,7 @@ import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
+import { setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -118,8 +119,20 @@ export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
     adblockLists: P.adblock.lists,
     downloadDirectory: P.downloads.directory(),
     update: updateRuntime(),
-    captivePortal: captiveRuntime()
+    captivePortal: captiveRuntime(),
+    requestBlocking: requestBlocking()
   }
+}
+
+/** profiles whose built-in request blocker failed to start or is starting again (see adblock/requestExtension.ts) */
+function requestBlocking(): Record<string, RequestBlockingState> {
+  const out: Record<string, RequestBlockingState> = {}
+  if (!P) return out
+  for (const [profileId, ses] of liveSessions()) {
+    const st = P.adblock.requestStatus(ses)
+    if (st !== 'ok') out[profileId] = st
+  }
+  return out
 }
 
 let notifyTimer: NodeJS.Timeout | null = null
@@ -284,6 +297,8 @@ export function initPlatform(core: Core): void {
   void adblock.loadFullLists()
   core.store.onChange(() => notifyPlatform())
   startNetwork(core, notifyPlatform) // Secure DNS and the captive portal check
+  startHttpsFirst(core) // http:// tried over HTTPS first, with a fallback
+  setRequestPathCheck((ses) => adblock.requestStatus(ses) === 'ok')
   onNetworkBack(() => P?.downloads.resumeInterrupted()) // after sleep or a lost network, cut downloads go on
 }
 
@@ -458,7 +473,8 @@ export function registerPlatformCommands(c: Commands): void {
       'downloadDirectory',
       'secureDns',
       'secureDnsTemplate',
-      'searchSuggest'
+      'searchSuggest',
+      'httpsFirst'
     ]
     core.store.update((s) => {
       const st = s.settings as unknown as Record<string, unknown>
@@ -476,6 +492,7 @@ export function registerPlatformCommands(c: Commands): void {
         }
         // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
         if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
+        if (key === 'httpsFirst' && typeof v !== 'boolean') continue
         if (key === 'secureDnsTemplate') {
           if (v === '' || v === null) v = undefined
           else if ((v = cleanDohTemplate(v)) === null) continue
@@ -576,6 +593,12 @@ export function registerPlatformCommands(c: Commands): void {
     const enabled = typeof p.enabled === 'boolean' ? p.enabled : !core.store.state.settings.adblock
     core.store.update((s) => (s.settings.adblock = enabled))
     return enabled
+  })
+  /** start the built-in request blocker again in a profile (the window's) where it failed to start */
+  c.register('adblock.retry', ({ core, w }, p) => {
+    if (!P) return false
+    const { ses } = sessionFor(core, str(p.profileId), w)
+    return P.adblock.retryRequests(ses)
   })
   c.register('adblock.allowSite', ({ core, w }, p) => {
     let host = str(p.host)
