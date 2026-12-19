@@ -283,18 +283,8 @@ export function initPlatform(core: Core): void {
   normalizeSettings(core)
   purgePrivate(core)
   const store = core.store
-  const flush = store.flush.bind(store)
-  store.flush = () => {
-    const s = store.state
-    if (!privateIds(s).size) return flush()
-    const saved = { profiles: s.profiles, spaces: s.spaces, items: s.items, archive: s.archive }
-    Object.assign(s, withoutPrivate(s))
-    try {
-      flush()
-    } finally {
-      Object.assign(s, saved)
-    }
-  }
+  // state.json never holds a private window's space, tabs or profile; the live state keeps them while it is written
+  store.persisted = withoutPrivate
 
   const userData = app.getPath('userData')
   let extensionsRef: Extensions | null = null

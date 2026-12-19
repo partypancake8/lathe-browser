@@ -33,7 +33,7 @@ export class Commands {
     const handler = this.handlers.get(name)
     if (!handler) throw new Error(`unknown command: ${name}`)
     const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
-    const win = w && !w.closed ? w : this.core.current()
+    const win = w && !w.gone() ? w : this.core.current()
     // a private window never makes, orders, deletes or switches to regular spaces or profiles, from any menu, key or call
     if (win?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(name)) return false
     // a private window whose own space is gone makes nothing more (it would land in a regular space); it can only close

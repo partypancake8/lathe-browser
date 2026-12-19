@@ -23,7 +23,8 @@ export class Core {
   readonly shortcuts: Shortcuts
   readonly contextMenus: ContextMenus
   readonly menu: AppMenu
-  readonly windows: SwyrWindow[] = []
+  /** every window made and not yet forgotten (onWindowClosed), a closing one included */
+  private readonly made: SwyrWindow[] = []
   readonly test = process.env.SWYR_TEST === '1'
   private focused: SwyrWindow | null = null
   /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
@@ -51,6 +52,15 @@ export class Core {
     nativeTheme.on('updated', () => this.scheduleBroadcast())
   }
 
+  /**
+   * the open windows. A window whose native window is already destroyed (it is closing: its 'closed' handler has not
+   * finished) is left out, so nothing that lists the windows (the state broadcast, the test hook's getState, menus)
+   * reads a destroyed window
+   */
+  get windows(): SwyrWindow[] {
+    return this.made.filter((w) => !w.closed && !w.win.isDestroyed())
+  }
+
   systemDark(): boolean {
     return nativeTheme.shouldUseDarkColors
   }
@@ -62,7 +72,7 @@ export class Core {
       if (saved) opts = { ...opts, bounds: saved }
     }
     const w = new SwyrWindow(this, opts)
-    this.windows.push(w)
+    this.made.push(w)
     this.focused = w
     this.scheduleBroadcast()
     return w
@@ -106,8 +116,8 @@ export class Core {
 
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */
   saveWindowBounds(w: SwyrWindow, now = false): void {
-    if (!w.closed && !appQuitting()) this.rememberWindows()
-    if (w.closed || w.incognito || w.win.isFullScreen() || w.win.isMinimized()) return
+    if (!w.gone() && !appQuitting()) this.rememberWindows()
+    if (w.gone() || w.incognito || w.win.isFullScreen() || w.win.isMinimized()) return
     const b = w.win.getBounds()
     const prev = this.store.state.settings.windowBounds
     if (prev && prev.x === b.x && prev.y === b.y && prev.width === b.width && prev.height === b.height) return
@@ -120,7 +130,7 @@ export class Core {
   }
 
   current(): SwyrWindow | undefined {
-    if (this.focused && !this.focused.closed) return this.focused
+    if (this.focused && !this.focused.gone()) return this.focused
     return this.first()
   }
 
@@ -130,8 +140,8 @@ export class Core {
   }
 
   onWindowClosed(w: SwyrWindow): void {
-    const i = this.windows.indexOf(w)
-    if (i >= 0) this.windows.splice(i, 1)
+    const i = this.made.indexOf(w)
+    if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
     // a window the person closed does not come back; windows closing because swyr quits do
     if (!appQuitting()) this.rememberWindows()
@@ -174,7 +184,14 @@ export class Core {
     this.broadcastQueued = true
     setImmediate(() => {
       this.broadcastQueued = false
-      for (const w of this.windows) w.sendState()
+      for (const w of this.windows) {
+        try {
+          w.sendState()
+        } catch (err) {
+          // a window closing meanwhile is skipped; the others still get the state
+          if (!w.gone()) console.error('[swyr] sending the state to a window failed', err)
+        }
+      }
       this.menu.refresh()
     })
   }

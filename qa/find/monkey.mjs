@@ -14,6 +14,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ensureBuilt, launch, sleep } from '../lib.mjs'
+import { tmpDir } from '../tmp.mjs'
 import { startFocusGuard } from '../focus-guard.mjs'
 import { FIXTURE_PATHS, startFixtures } from './monkey-fixtures.mjs'
 import { SKIP, actionTable, denied, pick, view } from './monkey-actions.mjs'
@@ -27,7 +28,8 @@ const opt = (name, dflt) => {
 const flag = (name) => argv.includes('--' + name)
 const OUT = path.resolve(opt('out', path.join(process.cwd(), 'qa/out/find')))
 const EVID = path.join(OUT, 'monkey')
-const PROFILES = path.resolve(opt('profiles', path.join(OUT, 'monkey-profiles')))
+// profiles go where --profiles says, and stay there (the caller's folder); with none, in temp folders removed at exit
+const PROFILES = opt('profiles', null) === null ? null : path.resolve(opt('profiles', ''))
 const SEEDS = String(opt('seed', String(Date.now() % 100000)))
   .split(',')
   .map((x) => Number(x.trim()))
@@ -591,6 +593,7 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
 }
 
 function profileDir(tag) {
+  if (!PROFILES) return tmpDir(`swyr-monkey-${tag}-`)
   fs.mkdirSync(PROFILES, { recursive: true })
   return fs.mkdtempSync(path.join(PROFILES, `${tag}-`))
 }

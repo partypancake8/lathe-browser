@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { repo, sleep, testElectron } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
+import { tmpDir } from './tmp.mjs'
 
 watchdog('perf', 35)
 
@@ -68,7 +69,7 @@ async function launch({ userData }) {
 }
 
 // warm-up launch: fills the disk cache and fetches the ad blocker lists once, as a returning user has them
-const seedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-seed-'))
+const seedDir = tmpDir('swyr-perf-seed-')
 let adblockLists = 'bundled'
 {
   const t = await launch({ userData: seedDir })
@@ -257,7 +258,7 @@ function writeHeavyState(dir) {
 }
 
 async function heavyRun(r) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-heavy-'))
+  const userData = tmpDir('swyr-perf-heavy-')
   seed(userData)
   writeHeavyState(userData)
   const t = await launch({ userData })
@@ -366,7 +367,7 @@ const RATE_PROBE = `new Promise((res) => {
  * so the window behaves like one on a screen. The control is the active tab, which must stay visible.
  */
 async function shownRun(r) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-shown-'))
+  const userData = tmpDir('swyr-perf-shown-')
   seed(userData)
   const t = await launchStdio({
     userData,
@@ -414,7 +415,7 @@ async function shownRun(r) {
 
 /** 20 tabs opened, then left alone past the unload time (SWYR_TAB_UNLOAD_MS): what the app holds afterwards */
 async function unloadRun(r) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-unload-'))
+  const userData = tmpDir('swyr-perf-unload-')
   seed(userData)
   process.env.SWYR_TAB_UNLOAD_MS = '8000'
   const t = await launch({ userData })
@@ -433,7 +434,7 @@ async function unloadRun(r) {
 }
 
 async function oneRun(run) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-'))
+  const userData = tmpDir('swyr-perf-')
   seed(userData)
   const r = {}
   const t0 = performance.now()

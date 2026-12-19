@@ -22,23 +22,44 @@ export function archiveAfterMs(v: ArchiveAfter): number | null {
 }
 
 /**
- * whether a tab is in use though nobody selected it lately: a page of it plays media, is in picture-in-picture, holds
- * the camera, microphone or screen, or holds unsaved work (an edited form, a beforeunload handler that asks to stay)
+ * the last time a tab's pages were probed for unsaved work and held some (unsavedWorkOf dispatches a beforeunload
+ * into the page, which runs the page's own handlers): such a tab counts as in use, without a new probe, for an hour
  */
-async function inUse(core: Core, item: Item): Promise<boolean> {
+const unsavedAt = new Map<string, number>()
+const PROBE_AGAIN_MS = HOUR
+
+/** a page of the tab plays media, is in picture-in-picture or holds the camera, microphone or screen (no probe) */
+function busy(core: Core, item: Item): boolean {
   for (const w of core.windows) {
-    if (w.closed) continue
-    for (const id of pagesOf(item)) {
-      if (w.media.playing.has(id) || w.media.pip.has(id) || w.media.capture.has(id)) return true
-      if (await w.tabs.unsavedWorkOf(id)) return true
-    }
+    for (const id of pagesOf(item)) if (w.media.playing.has(id) || w.media.pip.has(id) || w.media.capture.has(id)) return true
   }
   return false
 }
 
 /**
+ * whether a tab is in use though nobody selected it lately: busy, or a page of it holds unsaved work (an edited
+ * form, a beforeunload handler that asks to stay). The pages are probed only after busy said no, and a tab found
+ * holding unsaved work is not probed again for PROBE_AGAIN_MS (`now`: the time of this run)
+ */
+async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
+  if (busy(core, item)) return true
+  const at = unsavedAt.get(item.id)
+  if (at !== undefined && now >= at && now - at < PROBE_AGAIN_MS) return true
+  for (const w of core.windows) {
+    for (const id of pagesOf(item)) {
+      if (await w.tabs.unsavedWorkOf(id)) {
+        unsavedAt.set(item.id, now)
+        return true
+      }
+    }
+  }
+  unsavedAt.delete(item.id)
+  return false
+}
+
+/**
  * archive the Today tabs nobody selected for settings.archiveAfter. Nobody is asked: a tab in use (inUse) is skipped
- * and looked at again on a later run. Resolves how many were archived.
+ * and looked at again on a later run. Only tabs due on this run are looked at. Resolves how many were archived.
  */
 export async function runAutoArchive(core: Core, now = Date.now()): Promise<number> {
   const limit = archiveAfterMs(core.store.state.settings.archiveAfter)
@@ -47,8 +68,16 @@ export async function runAutoArchive(core: Core, now = Date.now()): Promise<numb
   const stale = (i: Item, shown: Set<string>): boolean =>
     i.section === 'today' && (i.kind === 'tab' || i.kind === 'split') && !i.parentId && !shown.has(i.id) && now - i.lastActiveAt > limit
   const first = active()
+  // tabs gone since they were probed are forgotten
+  const ids = new Set(core.store.state.items.map((i) => i.id))
+  for (const id of [...unsavedAt.keys()]) if (!ids.has(id)) unsavedAt.delete(id)
   const go: string[] = []
-  for (const item of core.store.state.items.filter((i) => stale(i, first))) if (!(await inUse(core, item))) go.push(item.id)
+  for (const item of core.store.state.items.filter((i) => stale(i, first))) {
+    // a tab selected, moved or closed while an earlier one was probed is no longer due
+    const live = core.store.state.items.find((i) => i.id === item.id)
+    if (!live || !stale(live, active())) continue
+    if (!(await inUse(core, live, now))) go.push(item.id)
+  }
   // the tabs as they are now: one selected, moved or closed while the pages were asked stays out of it
   const shown = active()
   const items = core.store.state.items.filter((i) => go.includes(i.id) && stale(i, shown))

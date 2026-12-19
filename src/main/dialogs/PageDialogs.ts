@@ -554,33 +554,45 @@ export async function askPagesBeforeWindowCloses(w: SwyrWindow): Promise<boolean
   }
 }
 
+/** an archive by hand is asking its pages (askPagesBeforeArchive): a second one meanwhile is refused */
+let archiveAskBusy = false
+
 /**
  * before tabs are archived by hand (Archive All Today Tabs, deleting a space): every page among them the person
  * clicked or typed in since it loaded is asked whether it may go, the way a window close asks, and none is closed
  * here; a page that asks to stay gets the Leave question on its own tab (a test run with no queued answer: Stay).
- * items: each tab's id and the ids of the pages it shows (a split's panes). Resolves the ids whose page got a Stay
- * (or a question taken down unanswered); every other tab may go.
+ * items: each tab's id and the ids of the pages it shows (a split's panes), in the order they are asked. One Stay (or
+ * a question taken down unanswered) ends it: nothing more is asked, and that tab and every tab after it stay.
+ * Resolves the ids that stay (every other tab may go), or null when another archive is still asking its pages (the
+ * person is answering that one: this one does nothing).
  */
-export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>): Promise<Set<string>> {
+export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>): Promise<Set<string> | null> {
+  if (archiveAskBusy) return null
+  archiveAskBusy = true
   const stays = new Set<string>()
   const abort = new AbortController()
-  for (const it of items) {
-    const pages: WebContents[] = []
-    for (const w of core.windows) askablePages(w, it.pages, pages)
-    for (const wc of pages) {
-      if (!closesAsking(wc)) continue
-      actedAt.set(wc, Date.now())
-      if (!(await wouldObject(wc)) || wc.isDestroyed()) continue
-      const leave = await askLeaveLater(wc, abort.signal, 'archive')
-      if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave === true, why: leave === null ? 'taken down unanswered' : 'asked before archiving', at: Date.now() })
-      if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
-      if (leave !== true) {
-        stays.add(it.id)
-        break
+  try {
+    for (let n = 0; n < items.length; n++) {
+      const it = items[n]
+      const pages: WebContents[] = []
+      for (const w of core.windows) askablePages(w, it.pages, pages)
+      for (const wc of pages) {
+        if (!closesAsking(wc)) continue
+        actedAt.set(wc, Date.now())
+        if (!(await wouldObject(wc)) || wc.isDestroyed()) continue
+        const leave = await askLeaveLater(wc, abort.signal, 'archive')
+        if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave === true, why: leave === null ? 'taken down unanswered' : 'asked before archiving', at: Date.now() })
+        if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
+        if (leave !== true) {
+          for (const rest of items.slice(n)) stays.add(rest.id)
+          return stays
+        }
       }
     }
+    return stays
+  } finally {
+    archiveAskBusy = false
   }
-  return stays
 }
 
 /**

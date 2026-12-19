@@ -129,7 +129,7 @@ export function registerSpaceCommands(c: Commands): void {
     // its pages with unsaved work are asked first, as closing them one by one would; a Stay keeps the whole space
     const asked = core.store.state.items.filter((i) => i.spaceId === target.id)
     const stays = await askPagesBeforeArchive(core, asked.map((i) => ({ id: i.id, pages: pagesOf(i) })))
-    if (stays.size) return false
+    if (!stays || stays.size) return false
     // the space as it is now (it may have changed while the pages were asked)
     const s = core.store.state
     const space = spaceById(s, target.id)

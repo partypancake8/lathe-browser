@@ -1,0 +1,560 @@
+// Windows, dialogs and archiving (BUGS.md rows 420 to 425), each checked in hidden launches with temporary profiles
+// and local pages only.
+//   W1  a private window's space stays in the live state while state.json is written (only the file leaves it out)
+//   W2  reading the state while a window closes (in its closed event, and in the same tick as the close) never throws
+//       and never lists the closing window
+//   W3  a page dialog: Escape and Cancel work at once; an Enter held down (auto-repeat) never answers it, a fresh
+//       Enter does
+//   W4  Archive All Today Tabs stops at the first Stay (nothing more asked or archived); a second Archive All or
+//       Delete Space while one is asking does nothing
+//   W5  automatic archiving probes a tab with unsaved work at most once an hour, and never probes a tab playing media
+//   W8  (in W3) a Space held down as a dialog appears never presses its button; a fresh Space does
+//   W7  a permission prompt: Escape and Block deny at once; Allow, Enter and a held Enter's auto-repeat do nothing while
+//       it is new, and Enter never allows
+//   W6  qa/tmp.mjs removes the folders it made at exit, keeps them with SWYR_TEST_KEEP=1, and removes nothing else
+// WIN2_ONLY=W3[,W4] runs only those parts; every part runs even when an earlier one failed, and the run fails at the
+// end.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('win2', 12)
+const only = (process.env.WIN2_ONLY || '').split(',').filter(Boolean)
+const want = (id) => !only.length || only.includes(id)
+const failures = []
+async function part(name, fn) {
+  const id = name.split(' ')[0]
+  if (!want(id)) return
+  console.log('win2:', name)
+  try {
+    await fn()
+    console.log('win2: PASS', name)
+  } catch (err) {
+    console.log('win2: FAIL', name, '\n  ', String(err?.stack || err).split('\n').slice(0, 8).join('\n   '))
+    failures.push(name)
+  }
+}
+
+/** a short looping tone (8 kHz, 8-bit mono) for a page that plays audio */
+function tone() {
+  const n = 16000
+  const b = Buffer.alloc(44 + n)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(8000, 24)
+  b.writeUInt32LE(8000, 28)
+  b.writeUInt16LE(1, 32)
+  b.writeUInt16LE(8, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n, 40)
+  for (let i = 0; i < n; i++) b[44 + i] = 128 + Math.round(60 * Math.sin((i / 8000) * 2 * Math.PI * 440))
+  return b
+}
+const WAV = tone()
+/** a beforeunload handler that counts how often it ran (window.__probes) and asks to stay */
+const COUNTED = `<script>window.__probes = 0; addEventListener('beforeunload', (e) => { window.__probes++; e.preventDefault(); e.returnValue = '' })</script>`
+
+const server = http.createServer((req, res) => {
+  const url = req.url || '/'
+  const name = url.replace(/[^a-z0-9]/gi, '')
+  if (url.startsWith('/tone.wav')) {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': WAV.length })
+    return res.end(WAV)
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  if (url.startsWith('/hostile'))
+    return res.end(`<!doctype html><title>Hostile</title><input id="f" style="display:block;width:300px;height:60px"><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = '' })</script>`)
+  if (url.startsWith('/counted')) return res.end(`<!doctype html><title>Counted</title>${COUNTED}`)
+  if (url.startsWith('/media')) return res.end(`<!doctype html><title>Media</title><audio id="a" src="/tone.wav" loop></audio>${COUNTED}`)
+  res.end(`<!doctype html><title>${name}</title><p>page ${name}</p>`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const PORT = server.address().port
+/** more origins for the permission prompt part (a site whose prompt was dismissed is not asked again straight away) */
+const extra = []
+for (let i = 0; i < 3; i++) {
+  const x = http.createServer((req, res) => server.emit('request', req, res))
+  await new Promise((r) => x.listen(0, '127.0.0.1', r))
+  extra.push(x)
+}
+const ORIGIN = (i) => `http://127.0.0.1:${extra[i].address().port}`
+const A = (p) => `http://127.0.0.1:${PORT}${p}`
+
+/** helpers bound to one launch */
+function bind(t) {
+  const ev = (fn, arg) => t.app.evaluate(fn, arg)
+  const h = {
+    ev,
+    find: (prefix) => ev(({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))?.id ?? null, prefix),
+    async waitContents(prefix, ms = 15000) {
+      const t0 = Date.now()
+      while (Date.now() - t0 < ms) {
+        const id = await h.find(prefix)
+        if (id) return id
+        await sleep(150)
+      }
+      throw new Error('no page for ' + prefix)
+    },
+    js: (wcId, code, gesture = true) => ev(({ webContents }, [id, c, g]) => webContents.fromId(id)?.executeJavaScript(c, g) ?? null, [wcId, code, gesture]),
+    overlayJs: (code) =>
+      ev(({ webContents }, c) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay'))
+        return wc ? wc.executeJavaScript(c, true) : null
+      }, code),
+    /** real key events into the first window's overlay, `gap` ms apart */
+    overlayKeys: (events, gap = 30) =>
+      ev(async ({ webContents }, [evs, g]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay'))
+        if (!wc) return false
+        for (const e of evs) {
+          wc.sendInputEvent(e)
+          await new Promise((r) => setTimeout(r, g))
+        }
+        return true
+      }, [events, gap]),
+    tabEval: (code) => ev((_e, c) => globalThis.__swyr.evalInActiveTab(c), code),
+    async until(fn, pred, label, ms = 10000) {
+      const t0 = Date.now()
+      let last
+      while (Date.now() - t0 < ms) {
+        last = await fn()
+        if (pred(last)) return last
+        await sleep(100)
+      }
+      throw new Error('timeout waiting for ' + label + ': ' + JSON.stringify(last)?.slice(0, 300))
+    },
+    click: (windowId, x = 100, y = 40) =>
+      ev((_e, [w, cx, cy]) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 }, { type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 }]), [windowId, x, y]),
+    /** open a tab and wait for its page title */
+    async open(url, title) {
+      const id = await t.dispatch('tab.new', { url })
+      await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === title && !s.windows[0].tabs[id]?.loading, 'page ' + title)
+      return id
+    },
+    leaveLog: () => ev(() => globalThis.__swyr.leaveLog()),
+    leaveAnswers: (a) => ev((_e, x) => globalThis.__swyr.leaveAnswers(x), a)
+  }
+  return h
+}
+
+// ===================================================================================== W1: private space while writing
+await part('W1 a private window keeps its space in the live state while state.json is written', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const priv = await t.dispatch('window.newIncognito', { url: A('/p/w1') })
+    await t.waitFor((s) => s.windows.some((w) => w.id === priv), 'the private window')
+    // every write of state.json reads the state the way the test hook (or anything else that runs meanwhile) sees it
+    await h.ev(() => {
+      const fs = process.getBuiltinModule?.('fs') ?? process.mainModule.require('fs')
+      const g = globalThis
+      g.__w1 = []
+      const original = fs.renameSync
+      g.__w1Restore = () => (fs.renameSync = original)
+      fs.renameSync = function (from, to) {
+        if (String(to).endsWith('state.json')) {
+          const s = g.__swyr.getState()
+          const spaces = new Set(s.spaces.map((x) => x.id))
+          g.__w1.push({ missing: s.windows.filter((w) => !spaces.has(w.activeSpaceId)).map((w) => w.id), privateSpaces: s.spaces.filter((x) => x.incognito).length })
+        }
+        return original.apply(this, arguments)
+      }
+    })
+    try {
+      for (let i = 0; i < 3; i++) {
+        await t.dispatch('sidebar.setWidth', { width: 240 + i * 10 })
+        await sleep(600)
+      }
+      const seen = await h.until(() => h.ev(() => globalThis.__w1), (v) => v.length >= 2, 'state.json writes')
+      for (const x of seen) {
+        assert.deepEqual(x.missing, [], 'while state.json was written a window showed a space missing from the state: ' + JSON.stringify(seen))
+        assert.equal(x.privateSpaces, 1, 'the private space was missing from the live state during a write: ' + JSON.stringify(seen))
+      }
+    } finally {
+      await h.ev(() => globalThis.__w1Restore?.())
+    }
+    // the file itself still holds nothing private
+    const file = JSON.parse(fs.readFileSync(path.join(t.userData, 'state.json'), 'utf8'))
+    assert.equal(file.spaces.filter((x) => x.incognito).length, 0, 'a private space was written to state.json')
+    assert.equal(file.profiles.filter((p) => p.incognito).length, 0, 'a private profile was written to state.json')
+    assert.ok(!file.items.some((i) => i.url?.includes('/p/w1')), 'a private tab was written to state.json')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W2: state reads while closing
+await part('W2 reading the state while a window closes never throws and never lists the closing window', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await h.ev(() => (globalThis.__w2 = []))
+    const kinds = ['window.new', 'window.newIncognito', 'window.newBlank']
+    for (let i = 0; i < 18; i++) {
+      const command = kinds[i % 3]
+      const how = i % 2 ? 'destroy' : 'close'
+      const id = await t.dispatch(command, {})
+      await t.waitFor((s) => s.windows.some((w) => w.id === id), 'window ' + id)
+      await h.ev(({ BaseWindow }, [wid, mode, label]) => {
+        const g = globalThis
+        const read = (when) => {
+          const rec = { label, when, error: null, listed: null }
+          try {
+            const s = g.__swyr.getState()
+            rec.listed = s.windows.some((w) => w.id === wid)
+          } catch (e) {
+            rec.error = String(e?.message ?? e)
+          }
+          g.__w2.push(rec)
+        }
+        const bw = BaseWindow.fromId(wid)
+        bw.prependListener('closed', () => read('in its closed event'))
+        if (mode === 'destroy') bw.destroy()
+        else bw.close()
+        read('in the same tick')
+      }, [id, how, `${command} ${how}`])
+      await t.waitFor((s) => !s.windows.some((w) => w.id === id), 'window gone ' + id)
+    }
+    const log = await h.ev(() => globalThis.__w2)
+    const thrown = log.filter((x) => x.error)
+    assert.deepEqual(thrown, [], 'a state read threw while a window closed')
+    const listedClosing = log.filter((x) => x.when === 'in its closed event' && x.listed)
+    assert.deepEqual(listedClosing, [], 'the state listed a window in its closed event')
+    assert.ok(log.filter((x) => x.when === 'in its closed event').length >= 18, 'not every closed event was seen: ' + log.length)
+    // the app still works: a state broadcast and a new window after all that
+    const s = await t.state()
+    assert.equal(s.windows.length, 1)
+    const again = await t.dispatch('window.new', {})
+    await t.waitFor((s) => s.windows.some((w) => w.id === again), 'a new window after the closes')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W3: dialog arm guard
+await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter, and a fresh Enter once armed', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  const jsDialog = (s) => (s.windows[0].overlay?.kind === 'dialog' && s.windows[0].overlay.dialog === 'jsDialog' ? s.windows[0].overlay : null)
+  const armed = () => h.overlayJs(`Boolean(document.querySelector('[role="dialog"][data-armed]'))`)
+  /** a dialog from the page; resolves once its sheet is drawn (not yet armed) */
+  const raise = async (kind, label) => {
+    await h.tabEval(`window.__r = 'pending'; setTimeout(() => { window.__r = ${kind}(${JSON.stringify(label)}) }, 0); 1`)
+    await t.waitFor((s) => jsDialog(s)?.message === label, 'the dialog ' + label, 8000)
+    await h.until(() => h.overlayJs(`Boolean(document.querySelector('[role="dialog"]'))`), Boolean, 'the sheet drawn ' + label)
+  }
+  const closed = (ms) => t.waitFor((s) => !jsDialog(s), 'the dialog closed', ms)
+  const enter = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Enter', modifiers })
+  const okButton = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK')`
+  /** a check that leaves no dialog behind, failed or not; each is reported on its own */
+  const wrong = []
+  const check = async (label, fn) => {
+    try {
+      await fn()
+    } catch (err) {
+      wrong.push(`${label}: ${String(err?.message ?? err).split('\n')[0]}`)
+    }
+    if (jsDialog(await t.state())) {
+      await h.until(armed, Boolean, 'armed').catch(() => undefined)
+      await h.overlayJs(`${okButton}?.click()`)
+      await closed(3000).catch(() => undefined)
+    }
+  }
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await h.open(A('/dlg'), 'dlg')
+    await check('Escape', async () => {
+      await raise('confirm', 'Escape early')
+      assert.equal(await armed(), false, 'the sheet was armed already: the check would prove nothing')
+      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
+      await closed(400).catch(() => {
+        throw new Error('Escape did not close a dialog that had just appeared')
+      })
+      assert.equal(await h.tabEval('window.__r'), false, 'Escape answered the confirm with OK')
+    })
+    await check('Cancel', async () => {
+      await raise('confirm', 'Cancel early')
+      assert.equal(await armed(), false, 'the sheet was armed already')
+      await h.overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Cancel').click()`)
+      await closed(400).catch(() => {
+        throw new Error('Cancel did not close a dialog that had just appeared')
+      })
+      assert.equal(await h.tabEval('window.__r'), false, 'Cancel answered the confirm with OK')
+    })
+    await check('OK waits', async () => {
+      await raise('confirm', 'OK early')
+      await h.overlayJs(`${okButton}.click()`)
+      await sleep(300)
+      assert.ok(jsDialog(await t.state()), 'OK answered a dialog that had just appeared')
+      await h.until(armed, Boolean, 'armed')
+      await h.overlayJs(`${okButton}.click()`)
+      await closed(3000)
+      assert.equal(await h.tabEval('window.__r'), true)
+    })
+    await check('held Enter', async () => {
+      // Enter held down from before the dialog: a press while the guard is up, then its auto-repeat past the guard
+      await raise('prompt', 'Held Enter')
+      await h.overlayKeys([enter(), ...Array.from({ length: 16 }, () => enter(['isAutoRepeat']))], 60)
+      assert.ok(jsDialog(await t.state()), 'a held-down Enter answered the dialog after the guard lifted')
+      assert.equal(await armed(), true, 'the guard did not lift during the held Enter')
+    })
+    await check('auto-repeat', async () => {
+      // auto-repeat alone (the press itself went to the page) once the guard is down
+      if (!jsDialog(await t.state())) await raise('prompt', 'Repeat only')
+      await h.until(armed, Boolean, 'armed')
+      await h.overlayKeys([{ type: 'keyUp', keyCode: 'Enter' }], 30)
+      await h.overlayKeys(Array.from({ length: 5 }, () => enter(['isAutoRepeat'])), 40)
+      await sleep(200)
+      assert.ok(jsDialog(await t.state()), 'an auto-repeated Enter answered the dialog')
+      // a fresh press answers it
+      await h.overlayKeys([{ type: 'keyUp', keyCode: 'Enter' }, enter(), { type: 'keyUp', keyCode: 'Enter' }], 30)
+      await closed(3000)
+      assert.notEqual(await h.tabEval('window.__r'), 'pending', 'the fresh Enter did not answer the prompt')
+      assert.notEqual(await h.tabEval('window.__r'), null, 'the fresh Enter cancelled the prompt')
+    })
+    await check('held Space', async () => {
+      // OK has focus; a Space held down from before the dialog (press while new, auto-repeat past the guard, then its
+      // keyup) does not press it; a fresh Space once armed does
+      const space = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Space', modifiers })
+      await raise('confirm', 'Held Space')
+      await h.until(() => h.overlayJs(`document.activeElement?.textContent`), (v) => v === 'OK', 'OK focused')
+      await h.overlayKeys([space(), ...Array.from({ length: 14 }, () => space(['isAutoRepeat'])), { type: 'keyUp', keyCode: 'Space' }], 60)
+      await sleep(200)
+      assert.equal(await armed(), true, 'the guard did not lift during the held Space')
+      assert.ok(jsDialog(await t.state()), 'a held-down Space answered the dialog')
+      await h.overlayKeys([space(), { type: 'keyUp', keyCode: 'Space' }], 40)
+      await closed(3000).catch(() => {
+        throw new Error('a fresh Space once armed did not press OK')
+      })
+      assert.equal(await h.tabEval('window.__r'), true)
+    })
+    assert.deepEqual(wrong, [], 'dialog checks failed')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W4: archive asks once
+await part('W4 Archive All Today Tabs stops at a Stay, and a second archive while one asks does nothing', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const win = s0.windows[0].id
+    const hostile = async (tag) => {
+      const id = await h.open(A('/hostile?' + tag), 'Hostile')
+      await sleep(400)
+      await h.click(win)
+      await sleep(200)
+      return id
+    }
+    const h1 = await hostile('w4a')
+    const h2 = await hostile('w4b')
+    const h3 = await hostile('w4c')
+    await h.open(A('/front4'), 'front4')
+    let s = await t.state()
+    const today = s.items.filter((i) => i.spaceId === s.windows[0].activeSpaceId && i.section === 'today' && !i.parentId).sort((a, b) => a.order - b.order)
+    const order = today.map((i) => i.id).filter((id) => [h1, h2, h3].includes(id))
+    // Leave for the first hostile page, Stay for the second: the third is never asked, and stays with the second
+    const log0 = (await h.leaveLog()).length
+    await h.leaveAnswers(['leave', 'stay', 'leave'])
+    await t.dispatch('tab.archiveAllToday')
+    s = await t.state()
+    const asked = (await h.leaveLog()).slice(log0).filter((x) => x.asked)
+    assert.equal(asked.length, 2, 'pages asked after a Stay: ' + JSON.stringify(asked))
+    assert.ok(!s.items.some((i) => i.id === order[0]), 'the tab answered Leave before the Stay was not archived')
+    assert.ok(s.items.some((i) => i.id === order[1]), 'the tab answered Stay was archived')
+    assert.ok(s.items.some((i) => i.id === order[2]), 'a tab after the Stay was archived')
+    // two at once: the second does nothing and nothing is asked twice
+    const log1 = (await h.leaveLog()).length
+    await h.leaveAnswers(['stay', 'stay', 'stay', 'stay'])
+    const both = await h.ev(async () => Promise.all([globalThis.__swyr.dispatch('tab.archiveAllToday'), globalThis.__swyr.dispatch('tab.archiveAllToday')]))
+    const asked2 = (await h.leaveLog()).slice(log1).filter((x) => x.asked)
+    assert.equal(asked2.length, 1, 'two Archive All at once asked: ' + JSON.stringify(asked2))
+    assert.deepEqual(both, [0, 0])
+    // Delete Space twice at once
+    const space = await t.dispatch('space.new', { name: 'Doomed' })
+    await t.waitFor((s) => s.windows[0].activeSpaceId === space, 'the new space shown')
+    await hostile('w4space')
+    const log2 = (await h.leaveLog()).length
+    await h.leaveAnswers(['stay', 'stay'])
+    const del = await h.ev(async (_e, id) => Promise.all([globalThis.__swyr.dispatch('space.delete', { id }), globalThis.__swyr.dispatch('space.delete', { id })]), space)
+    const asked3 = (await h.leaveLog()).slice(log2).filter((x) => x.asked)
+    assert.equal(asked3.length, 1, 'two Delete Space at once asked: ' + JSON.stringify(asked3))
+    assert.deepEqual(del, [false, false])
+    assert.ok((await t.state()).spaces.some((x) => x.id === space), 'the space went after a Stay')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W5: auto archive probes
+await part('W5 automatic archiving probes a tab with unsaved work at most once an hour and never one playing media', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const counted = await h.open(A('/counted?w5'), 'Counted')
+    const media = await h.open(A('/media?w5'), 'Media')
+    await h.open(A('/front5'), 'front5')
+    const countedWc = await h.waitContents(A('/counted?w5'))
+    const mediaWc = await h.waitContents(A('/media?w5'))
+    await h.js(mediaWc, 'document.getElementById("a").play().then(() => true, (e) => String(e))')
+    await t.waitFor((s) => s.windows[0].tabs[media]?.audible === true, 'the media tab plays', 10000)
+    const probes = async () => [await h.js(countedWc, 'window.__probes'), await h.js(mediaWc, 'window.__probes')]
+    const base = Date.now()
+    // not due yet: nothing is probed
+    await t.dispatch('archive.runAuto', { now: base + 3600_000 })
+    assert.deepEqual(await probes(), [0, 0], 'a tab not due to be archived was probed')
+    // due: the tab with unsaved work is probed once and kept; the media tab is kept unprobed
+    await t.dispatch('archive.runAuto', { now: base + 13 * 3600_000 })
+    assert.deepEqual(await probes(), [1, 0], 'first run')
+    // the next minutes: no new probe
+    for (let m = 1; m <= 3; m++) await t.dispatch('archive.runAuto', { now: base + 13 * 3600_000 + m * 60_000 })
+    assert.deepEqual(await probes(), [1, 0], 'a tab found holding unsaved work was probed again within the hour')
+    // an hour later: probed again
+    await t.dispatch('archive.runAuto', { now: base + 14 * 3600_000 + 120_000 })
+    assert.deepEqual(await probes(), [2, 0], 'an hour later')
+    const s = await t.state()
+    assert.ok(s.items.some((i) => i.id === counted) && s.items.some((i) => i.id === media), 'a tab in use was archived')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W7: permission prompt guard
+await part('W7 a permission prompt denies at once on Escape and Block, and Allow and Enter wait or never answer', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  const prompt = (s) => (s.windows[0].overlay?.kind === 'permission' ? s.windows[0].overlay : null)
+  const wrong = []
+  const check = async (label, fn) => {
+    try {
+      await fn()
+    } catch (err) {
+      wrong.push(`${label}: ${String(err?.message ?? err).split('\n')[0]}`)
+    }
+    if (prompt(await t.state())) {
+      await sleep(600)
+      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
+      await t.waitFor((s) => !prompt(s), 'the prompt closed', 3000).catch(() => undefined)
+    }
+  }
+  /** a notification request from a page of origin i; resolves with its tab's page once the prompt is drawn */
+  const raise = async (i) => {
+    const url = ORIGIN(i) + '/notify' + i
+    await h.open(url, 'notify' + i)
+    const wc = await h.waitContents(url)
+    await h.js(wc, `window.__perm = null; Notification.requestPermission().then((p) => (window.__perm = p)); 1`)
+    await t.waitFor((s) => prompt(s)?.permission === 'notifications', 'the prompt', 8000)
+    await h.until(() => h.overlayJs(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'Allow')`), Boolean, 'the prompt drawn')
+    return { wc, t0: Date.now() }
+  }
+  const button = (label) => h.overlayJs(`[...document.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`)
+  const enter = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Enter', modifiers })
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await check('Escape', async () => {
+      const { wc, t0 } = await raise(0)
+      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
+      assert.ok(Date.now() - t0 < 450, 'too slow to prove anything')
+      await t.waitFor((s) => !prompt(s), 'closed by Escape', 400).catch(() => {
+        throw new Error('Escape did not close a prompt that had just appeared')
+      })
+      await h.until(() => h.js(wc, 'window.__perm'), (v) => v !== null, 'the answer')
+      assert.notEqual(await h.js(wc, 'window.__perm'), 'granted')
+    })
+    await check('Allow and Enter wait', async () => {
+      const { wc } = await raise(1)
+      await button('Allow')
+      await h.overlayKeys([enter(), { type: 'keyUp', keyCode: 'Enter' }], 20)
+      await sleep(300)
+      assert.ok(prompt(await t.state()), 'Allow or Enter answered a prompt that had just appeared')
+      // a held Enter: its press while the prompt is new, then auto-repeat well past the guard
+      await h.overlayKeys([enter(), ...Array.from({ length: 14 }, () => enter(['isAutoRepeat']))], 60)
+      await sleep(200)
+      assert.ok(prompt(await t.state()), 'a held-down Enter answered the prompt')
+      assert.equal(await h.js(wc, 'window.__perm'), null, 'the page got an answer')
+      // a fresh Enter after the guard does not allow either
+      await h.overlayKeys([{ type: 'keyUp', keyCode: 'Enter' }, enter(), { type: 'keyUp', keyCode: 'Enter' }], 30)
+      await sleep(300)
+      assert.ok(prompt(await t.state()), 'Enter answered the prompt')
+    })
+    await check('Block', async () => {
+      const { wc } = await raise(2)
+      await button('Block')
+      await t.waitFor((s) => !prompt(s), 'closed by Block', 400).catch(() => {
+        throw new Error('Block did not answer a prompt that had just appeared')
+      })
+      await h.until(() => h.js(wc, 'window.__perm'), (v) => v !== null, 'the answer')
+      assert.equal(await h.js(wc, 'window.__perm'), 'denied')
+    })
+    assert.deepEqual(wrong, [], 'permission prompt checks failed')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W6: qa temp folders
+await part('W6 qa/tmp.mjs removes only the folders it made, at exit, and keeps them with SWYR_TEST_KEEP=1', async () => {
+  const root = tmpDir('swyr-win2-qatmp-')
+  const other = path.join(root, 'not-made-by-the-helper')
+  fs.mkdirSync(other)
+  const script = `import { tmpDir, dropTmpDir } from ${JSON.stringify(path.join(repo, 'qa/tmp.mjs'))}
+import fs from 'node:fs'
+const a = tmpDir('swyr-qa-a-')
+const b = tmpDir('swyr-qa-b-', process.argv[1])
+fs.writeFileSync(a + '/f', 'x')
+dropTmpDir(process.argv[2])
+console.log(JSON.stringify([a, b]))
+if (process.argv[3] === 'throw') throw new Error('a failing script')`
+  const run = (keep, mode) => {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, path.join(root, 'parent'), other, mode], { env: { ...process.env, TMPDIR: root, SWYR_TEST_KEEP: keep ? '1' : '' }, encoding: 'utf8' })
+    const line = r.stdout.trim().split('\n').pop()
+    return { made: JSON.parse(line), status: r.status }
+  }
+  const plain = run(false, 'ok')
+  assert.equal(plain.status, 0)
+  for (const d of plain.made) assert.equal(fs.existsSync(d), false, 'left behind: ' + d)
+  const failed = run(false, 'throw')
+  assert.notEqual(failed.status, 0)
+  for (const d of failed.made) assert.equal(fs.existsSync(d), false, 'left behind by a failing script: ' + d)
+  const kept = run(true, 'ok')
+  for (const d of kept.made) assert.equal(fs.existsSync(d), true, 'removed with SWYR_TEST_KEEP=1: ' + d)
+  assert.equal(fs.existsSync(other), true, 'a folder the helper did not make was removed')
+  assert.equal(fs.existsSync(path.join(root, 'parent')), true, 'the parent folder given was removed')
+  // every mkdtemp in qa/ goes through the helper, except profiles a finder makes inside the caller's --profiles folder
+  const direct = []
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (e.name !== 'out' && e.name !== 'node_modules') walk(p)
+      } else if (/\.m?js$/.test(e.name) && e.name !== 'tmp.mjs') {
+        fs.readFileSync(p, 'utf8')
+          .split('\n')
+          .forEach((l, i) => /mkdtemp/.test(l) && !/PROFILES/.test(l) && direct.push(`${path.relative(repo, p)}:${i + 1}`))
+      }
+    }
+  }
+  walk(path.join(repo, 'qa'))
+  assert.deepEqual(direct, [], 'a direct mkdtemp in qa/')
+})
+
+server.close()
+for (const x of extra) x.close()
+if (failures.length) {
+  console.log(`win2: ${failures.length} part(s) failed:\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('win2: all parts passed')

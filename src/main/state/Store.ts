@@ -196,6 +196,12 @@ export class Store {
   private failures = 0
   /** state.json could not be loaded and no copy of it could be kept: it is never overwritten */
   private writeBlocked = false
+  /**
+   * what state.json gets instead of the live state (private windows' spaces, tabs and profiles left out). It returns
+   * a copy and never changes the live state: nothing that reads the state while the file is written (another window,
+   * the test hook) may see it without them
+   */
+  persisted: ((s: PersistedState) => PersistedState) | null = null
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
@@ -330,7 +336,7 @@ export class Store {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       // compact JSON: indenting a long-used profile's state costs more time than the rest of the write and adds bytes
-      fs.writeFileSync(tmp, JSON.stringify(this.state, withoutSecrets))
+      fs.writeFileSync(tmp, JSON.stringify(this.persisted ? this.persisted(this.state) : this.state, withoutSecrets))
       fs.renameSync(tmp, this.file)
       this.dirtySince = 0
       this.failures = 0

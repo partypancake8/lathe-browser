@@ -1,10 +1,10 @@
 // Shared pieces for the QA scripts (sweep, sitecheck, reliability): launching the built app hidden on a temp
 // profile, and running JavaScript in its renderers.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { launch, repo, sleep } from '../tests/harness.mjs'
+import { tmpDir } from './tmp.mjs'
 
 export { launch, repo, sleep }
 
@@ -30,8 +30,9 @@ export function ensureBuilt() {
   if (r.status !== 0) throw new Error('build failed')
 }
 
+/** a profile folder for one run, removed when the script exits (qa/tmp.mjs) */
 export function tempProfile(tag) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `swyr-qa-${tag}-`))
+  return tmpDir(`swyr-qa-${tag}-`)
 }
 
 export function writeJson(name, data) {

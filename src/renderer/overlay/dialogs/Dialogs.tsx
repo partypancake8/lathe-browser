@@ -153,7 +153,7 @@ function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => isCommitEnter(e) && submit()} placeholder="Password" aria-label="Password" autoComplete="off" className={input} />
       </label>
       <div className="flex justify-end gap-2">
-        <button className={btn} onClick={cancel}>
+        <button className={btn} onClick={cancel} data-arm-cancel="">
           Cancel
         </button>
         <button className={primary} onClick={submit}>
@@ -204,7 +204,7 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
       )}
       <div className="flex justify-end gap-2">
         {dialog.jsKind !== 'alert' && (
-          <button className={btn} onClick={() => answer(false)}>
+          <button className={btn} onClick={() => answer(false)} data-arm-cancel="">
             Cancel
           </button>
         )}

@@ -4,8 +4,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
+import { tmpDir } from './tmp.mjs'
 
 export const html = (title, body = '', head = '') => `<!doctype html><meta charset="utf-8"><title>${title}</title>${head}<h1>${title}</h1>${body}`
 
@@ -226,7 +226,7 @@ export async function startServers() {
   // a self-signed certificate made for this run only
   let tlsServer = null
   let tlsPort = 0
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-qa-tls-'))
+  const dir = tmpDir('swyr-qa-tls-')
   const key = path.join(dir, 'key.pem')
   const cert = path.join(dir, 'cert.pem')
   const r = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' })

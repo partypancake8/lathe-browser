@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { launch, sleep } from '../tests/harness.mjs'
 import { startFocusGuard } from './focus-guard.mjs'
+import { tmpDir } from './tmp.mjs'
 
 // nothing the probe starts may take focus or put a window on screen (qa/out/focus-guard-requirements-probe.json)
 startFocusGuard('requirements-probe')
@@ -59,7 +60,7 @@ const note = (k, v) => {
 }
 
 process.env.SWYR_WARM_TABS ??= '2'
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-probe-'))
+const userData = tmpDir('swyr-probe-')
 let t = await launch({ userData })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const tabEval = (code) => ev((_e, c) => globalThis.__swyr.evalInActiveTab(c), code)
@@ -156,7 +157,7 @@ try {
   note('pdf-capture', await t.capture(path.join(path.dirname(outFile), 'probe-pdf.png')).catch((e) => 'capture error ' + e.message))
 
   // ----- a file input filled the way a picker fills it, and a file dropped on a page
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-probe-files-'))
+  const dir = tmpDir('swyr-probe-files-')
   const file = path.join(dir, 'probe-upload.txt')
   fs.writeFileSync(file, 'probe bytes')
   await open(A('/upload'))

@@ -70,6 +70,8 @@ export class SwyrWindow {
   private boundsTimer: NodeJS.Timeout | null = null
   /** the extension side panel the shell draws (set by the side panel API at layout) */
   sidePanelRuntime: SidePanelRuntime | null = null
+  /** the window's bounds when last read, for a read after its native window is gone */
+  private lastBounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
 
   constructor(
     readonly core: Core,
@@ -193,6 +195,11 @@ export class SwyrWindow {
     const initial = this.blank ? undefined : this.pickItemForSpace(space)
     if (initial) this.activate(initial.id, { focus: false })
     this.layout()
+  }
+
+  /** closed, or closing: its native window is destroyed (nothing may be read from it or sent to it) */
+  gone(): boolean {
+    return this.closed || this.win.isDestroyed()
   }
 
   /** round 3c: persist bounds shortly after the last move or resize */
@@ -321,12 +328,13 @@ export class SwyrWindow {
     this.activeSpaceId = space.id
     const pick = this.pickItemForSpace(space)
     this.activeItemId = null
-    this.win.setBackgroundColor(baseColor(space, isDark(space.theme, this.core.systemDark())))
+    if (!this.gone()) this.win.setBackgroundColor(baseColor(space, isDark(space.theme, this.core.systemDark())))
     this.activate(pick?.id ?? null)
     return true
   }
 
   focusContent(): void {
+    if (this.gone()) return
     const wc = this.activeContents()
     if (wc) wc.focus()
     else if (!this.shell.webContents.isDestroyed()) this.shell.webContents.focus()
@@ -344,7 +352,7 @@ export class SwyrWindow {
   }
 
   layout(): void {
-    if (this.closed) return
+    if (this.gone()) return
     const [width, height] = this.win.getContentSize()
     const settings = this.core.store.state.settings
     const visible = this.sidebarVisible()
@@ -394,6 +402,7 @@ export class SwyrWindow {
 
   /** the content area (the region drop zones cover), window coordinates */
   contentRect(): Rect {
+    if (this.gone()) return { x: 0, y: 0, width: 0, height: 0 }
     const [width, height] = this.win.getContentSize()
     const settings = this.core.store.state.settings
     const L = computeLayout({ width, height, sidebarVisible: this.sidebarVisible(), sidebarWidth: settings.sidebarWidth, panes: 1, overlay: 'content' })
@@ -411,7 +420,7 @@ export class SwyrWindow {
     }
     this.overlayState = { ...state, seq: ++this.overlaySeq } as OverlayState
     this.layout()
-    if (focus) this.overlay.webContents.focus()
+    if (focus && !this.overlay.webContents.isDestroyed()) this.overlay.webContents.focus()
     this.core.scheduleBroadcast()
   }
 
@@ -447,7 +456,12 @@ export class SwyrWindow {
   }
 
   runtime(): WindowRuntime {
-    const b = this.win.getBounds()
+    // a window that is closing reads as it was last seen (its native window throws on every read)
+    if (!this.gone()) {
+      const r = this.win.getBounds()
+      this.lastBounds = { x: r.x, y: r.y, width: r.width, height: r.height }
+    }
+    const b = this.lastBounds
     return {
       id: this.id,
       activeSpaceId: this.activeSpaceId,
@@ -497,7 +511,7 @@ export class SwyrWindow {
   }
 
   sendState(): void {
-    if (this.closed) return
+    if (this.gone()) return
     const vs = this.viewState()
     // every send is a structured clone of the whole state, and the archive (up to 2000 entries) is most of it in a
     // long-used profile: the sidebar never shows the archive, so it gets the state without it

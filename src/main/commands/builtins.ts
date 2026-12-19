@@ -122,12 +122,15 @@ export function pagesOf(item: Item): string[] {
 }
 
 /**
- * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, the way closing a
- * tab asks them; a tab whose page gets a Stay stays where it is and the others go. Resolves the ids archived.
+ * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, in sidebar order,
+ * the way closing a tab asks them; a Stay ends it: that tab and the ones after it stay (and are not asked), the ones
+ * before it go. Resolves the ids archived.
  */
 export async function archiveAsking(core: Core, items: Item[], reason: ArchiveReason): Promise<string[]> {
   if (!items.length) return []
   const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })))
+  // another archive is asking its pages: this one does nothing
+  if (!stays) return []
   // the tabs as they are now: one closed or moved meanwhile is not archived again
   const now = core.store.state.items
   const go = items.filter((i) => !stays.has(i.id)).map((i) => now.find((x) => x.id === i.id)).filter((i): i is Item => Boolean(i))

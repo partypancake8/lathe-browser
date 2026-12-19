@@ -7,6 +7,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { repo } from '../lib.mjs'
+import { tmpDir } from '../tmp.mjs'
 
 const require = createRequire(path.join(repo, 'package.json'))
 
@@ -375,7 +376,9 @@ export async function chromiumReference(cacheDir, scratch) {
   for (const kind of ['full', 'bare']) {
     const extDir = path.join(scratch, 'reference', kind)
     writeRefExtension(extDir, kind === 'full')
-    const ud = fs.mkdtempSync(path.join(scratch, `reference-profile-${kind}-`))
+    // a throwaway profile in the system temp folder (removed at exit); the caller's scratch folder only gets the
+    // reference extension
+    const ud = tmpDir(`swyr-ext-reference-${kind}-`)
     // the new headless mode runs extensions and shows nothing
     const ctx = await chromium.launchPersistentContext(ud, { channel: 'chromium', headless: true, args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`] })
     try {
