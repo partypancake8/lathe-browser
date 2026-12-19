@@ -11,6 +11,7 @@ import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
 import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlets.ts'
+import { hostMatches as styleHostMatches } from '../src/main/styles/match.ts'
 import vm from 'node:vm'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -525,6 +526,41 @@ test('glob match: a star matches exactly what the old .* matched, never past a l
     const text = pick(['a', 'b', '\n', '.', '\r', '\u2029'], rnd(7))
     assert.equal(globMatch(glob, text), old(glob, text), JSON.stringify([glob, text]))
   }
+})
+
+test('style host patterns: same answers as the old regex, and linear on a pattern with many stars (BUGS 620)', () => {
+  const old = (p, text) => new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i').test(text)
+  let seed = 11
+  const rnd = (k) => (seed = (seed * 1103515245 + 12345) % 2147483648) % k
+  const pick = (chars, len) => Array.from({ length: len }, () => chars[rnd(chars.length)]).join('')
+  for (let i = 0; i < 20000; i++) {
+    const glob = pick(['a', 'b', '*', '*', '.'], 1 + rnd(6))
+    const host = pick(['a', 'b', '.'], 1 + rnd(7)).replace(/^\.+|\.+$/g, '') || 'a'
+    const url = `https://${host}/`
+    let hostOk
+    try {
+      hostOk = new URL(url).hostname
+    } catch {
+      continue
+    }
+    const want = glob === '*' || old(glob, hostOk) || (glob.startsWith('*.') && hostOk === glob.slice(2))
+    if (glob.includes('*')) assert.equal(styleHostMatches(glob, url), want, JSON.stringify([glob, hostOk]))
+    assert.equal(styleHostMatches(`https://${glob}`, url), old(`https://${glob}`, `https://${hostOk}`), JSON.stringify(['origin', glob, hostOk]))
+  }
+  assert.ok(styleHostMatches('*.example.test', 'https://a.example.test/x'))
+  assert.ok(styleHostMatches('*.example.test', 'https://example.test/'))
+  assert.ok(styleHostMatches('https://*.example.test', 'https://a.example.test/x'))
+  assert.ok(!styleHostMatches('https://*.example.test', 'http://a.example.test/x'))
+  assert.ok(styleHostMatches('file://*', 'file:///tmp/a.html'))
+  // a 253 character pattern (the longest a style code may carry) against a long host of "a" labels
+  const hostile = ('*a'.repeat(126) + '*b').slice(-253)
+  const host = Array.from({ length: 50 }, () => 'aaaa').join('.')
+  const t0 = performance.now()
+  assert.equal(styleHostMatches(hostile, `https://${host}/`), false)
+  assert.equal(styleHostMatches(`https://${hostile}`, `https://${host}/`), false)
+  assert.equal(styleHostMatches('*a*a*a*a*a*a*a*a*a*a*a*a*b', `https://${host}/`), false)
+  const ms = performance.now() - t0
+  assert.ok(ms < 50, `hostile style pattern took ${Math.round(ms)} ms`)
 })
 
 test('extension keys: the Edit menu, system and app menu keys are the app\'s', () => {

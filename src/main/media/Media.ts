@@ -81,11 +81,20 @@ function framesOf(wc: WebContents): WebFrameMain[] {
   }
 }
 
-/** run a script in every frame of a page and collect what each returned */
+/** how long a frame's answer is waited for: a hung page never answers, and the media bar must not wait on it */
+const FRAME_WAIT_MS = 1500
+
+/** run a script in every frame of a page and collect what each returned (undefined: no answer in FRAME_WAIT_MS) */
 export async function inEveryFrame(wc: WebContents, code: string, userGesture = true): Promise<unknown[]> {
   if (wc.isDestroyed()) return []
   const frames = framesOf(wc)
-  return Promise.all(frames.map((f) => f.executeJavaScript(code, userGesture).catch(() => undefined)))
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), FRAME_WAIT_MS)))
+  try {
+    return await Promise.all(frames.map((f) => Promise.race([f.executeJavaScript(code, userGesture).catch(() => undefined), late])))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** recently played media this session (not saved), newest first, for the Library's Media section */
@@ -286,7 +295,10 @@ export class MediaTracker {
     const wc = this.w.tabs.get(id)?.webContents
     if (!wc || wc.isDestroyed()) return 'none'
     // media in iframes counts: pause every frame when any plays, else resume in each frame
-    const playing = (await inEveryFrame(wc, MEDIA_PLAYING, false)).some((x) => x === true)
+    const answers = await inEveryFrame(wc, MEDIA_PLAYING, false)
+    // no frame answered: the page is hung, and a play or pause sent now would land whenever it wakes up
+    if (answers.length && answers.every((x) => x === undefined)) return 'none'
+    const playing = answers.some((x) => x === true)
     if (playing) {
       await inEveryFrame(wc, MEDIA_PAUSE_MARK)
       return 'paused'
@@ -296,11 +308,12 @@ export class MediaTracker {
   }
 
   async stop(id: string): Promise<boolean> {
-    const wc = this.w.tabs.get(id)?.webContents
-    if (wc && !wc.isDestroyed()) await inEveryFrame(wc, MEDIA_PAUSE)
+    // the bar closes at once; the pause reaches the page when it answers (a hung page may never)
     this.playing.delete(id)
     if (this.current === id) this.current = null
     this.w.core.scheduleBroadcast()
+    const wc = this.w.tabs.get(id)?.webContents
+    if (wc && !wc.isDestroyed()) void inEveryFrame(wc, MEDIA_PAUSE)
     return true
   }
 }

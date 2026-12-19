@@ -17,6 +17,9 @@ const IN_PAGE_WRITE_MS = 10_000
 
 const RECORDABLE = /^(https?|file):/i
 
+/** a private window's profile id (profiles/Profiles.ts makes them "private_<id>"): its history never reaches disk */
+export const isPrivateProfileId = (id: string): boolean => id.startsWith('private_')
+
 /** a time range of visits: from inclusive, to exclusive (ms since 1970); either end may be left open */
 export interface VisitRange {
   from?: number
@@ -36,6 +39,12 @@ export class History {
 
   constructor(dir = path.join(app.getPath('userData'), 'history')) {
     this.dir = dir
+    // a private profile's history file left by an older version goes: private windows keep no history
+    try {
+      for (const f of fs.readdirSync(dir)) if (f.endsWith('.json') && isPrivateProfileId(f)) fs.rmSync(path.join(dir, f), { force: true })
+    } catch {
+      /* no history yet */
+    }
     // written when the quit starts and again once the windows have closed (a title that arrived meanwhile)
     app.on('before-quit', () => this.flush())
     app.on('will-quit', () => this.flush())
@@ -89,7 +98,7 @@ export class History {
   private knownProfiles(): string[] {
     const ids = new Set(this.lists.keys())
     try {
-      for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.json')) ids.add(f.slice(0, -5))
+      for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.json') && !isPrivateProfileId(f)) ids.add(f.slice(0, -5))
     } catch {
       /* no history yet */
     }
@@ -204,6 +213,7 @@ export class History {
 
   /** merge visits imported from another browser; returns how many were new */
   importVisits(profileId: string, visits: Visit[]): number {
+    if (isPrivateProfileId(profileId)) return 0
     const l = this.list(profileId)
     const seen = new Set(l.map((v) => v.url + '\u0000' + v.visitedAt))
     const fresh = visits.filter((v) => !seen.has(v.url + '\u0000' + v.visitedAt))
@@ -269,7 +279,7 @@ export class History {
       return
     }
     for (const id of [...this.dirty]) {
-      if (this.unreadable.has(id)) {
+      if (this.unreadable.has(id) || isPrivateProfileId(id)) {
         this.dirty.delete(id)
         continue
       }

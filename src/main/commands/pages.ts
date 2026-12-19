@@ -12,13 +12,13 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
 import { sitePattern, stylesFor } from '../styles/match'
-import { History, type VisitRange } from '../history/History'
+import { History, isPrivateProfileId, type VisitRange } from '../history/History'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
 import { attachPermissions, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
-import { onProfileSession } from '../profiles/Profiles'
+import { onProfileSession, regularProfiles } from '../profiles/Profiles'
 import { blockedOnTab, platformRuntime } from './platform'
 import { certificateExceptionFor } from '../security/CertErrors'
 import { hostAllowed } from '../adblock/Adblock'
@@ -51,6 +51,8 @@ interface Services {
 let S: Services | null = null
 /** web contents showing the Reader view */
 const readers = new WeakSet<WebContents>()
+/** main-frame navigations of each web contents so far: Reader, turned on after a wait, checks the page is the same */
+const navigations = new WeakMap<WebContents, number>()
 const PICKER_WORLD = 1032
 const STYLE_CODE_PREFIX = 'swyr-style:'
 
@@ -67,6 +69,7 @@ function start(core: Core): Services {
     styles.watch(wc)
     history.watch(wc)
     wc.on('did-navigate', () => {
+      navigations.set(wc, (navigations.get(wc) ?? 0) + 1)
       if (!readers.has(wc)) return
       readers.delete(wc)
       setReader(core, wc, false)
@@ -457,7 +460,12 @@ export function registerPageCommands(c: Commands): void {
       w.toast('Reader is available on web pages')
       return false
     }
+    const nav = navigations.get(wc) ?? 0
     const ok = await showReader(wc)
+    // test runs may hold the answer back, to navigate meanwhile
+    if (core.test && Number(process.env.SWYR_TEST_READER_WAIT_MS) > 0) await new Promise((r) => setTimeout(r, Number(process.env.SWYR_TEST_READER_WAIT_MS)))
+    // the page navigated (or went) while Reader was being made: the new page is not in Reader and keeps its styles
+    if (wc.isDestroyed() || (navigations.get(wc) ?? 0) !== nav) return false
     if (!ok) {
       w.toast('This page has no article to show in Reader')
       return false
@@ -568,7 +576,13 @@ export function registerPageCommands(c: Commands): void {
     if (!file) return { error: 'No history file was found for that browser.' }
     try {
       const { format, visits } = readBrowserHistory(file)
-      const profileId = str(p.profileId) ?? w?.space().profileId ?? core.store.state.profiles[0]?.id
+      // a private window's profile keeps nothing: history imported there goes to the first regular profile, as an
+      // import of spaces or bookmarks from a private window does
+      const s = core.store.state
+      const asked = str(p.profileId) ?? w?.space().profileId
+      const askedProfile = asked ? s.profiles.find((x) => x.id === asked) : undefined
+      const isPrivate = Boolean(askedProfile?.incognito) || Boolean(asked && isPrivateProfileId(asked))
+      const profileId = asked && !isPrivate ? asked : regularProfiles(s)[0]?.id
       if (!profileId) return { error: 'There is no profile to import into.' }
       const added = start(core).history.importVisits(profileId, visits)
       if (!core.test) w?.toast(`Imported ${added} history entries`)

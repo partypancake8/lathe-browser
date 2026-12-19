@@ -171,12 +171,14 @@ export class ContextMenus {
     // items extensions added (chrome.contextMenus), one submenu per extension under its name
     const fromExtensions = extensionsService()?.contextMenuItems(wc, params) ?? []
     if (fromExtensions.length) t.push(...fromExtensions, sep)
+    // the page may go while the menu is open (its tab closed, its process gone): then these do nothing
+    const live = (fn: () => void) => () => void (!wc.isDestroyed() && fn())
     t.push(
-      { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => startNavigation(wc, () => wc.navigationHistory.goBack()) },
-      { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => startNavigation(wc, () => wc.navigationHistory.goForward()) },
-      { label: 'Reload', click: () => startNavigation(wc, () => wc.reload()) },
+      { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: live(() => startNavigation(wc, () => wc.navigationHistory.goBack())) },
+      { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: live(() => startNavigation(wc, () => wc.navigationHistory.goForward())) },
+      { label: 'Reload', click: live(() => startNavigation(wc, () => wc.reload())) },
       sep,
-      { label: 'Inspect', click: () => wc.inspectElement(params.x, params.y) }
+      { label: 'Inspect', click: live(() => wc.inspectElement(params.x, params.y)) }
     )
     this.show(w, t)
   }

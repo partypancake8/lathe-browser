@@ -261,6 +261,7 @@ function purgePrivate(core: Core, profileId?: string): void {
   })
   for (const id of ids) {
     P?.downloads.forgetProfile(id)
+    historyService()?.forgetProfile(id)
     void forgetProfileSession(id, true)
   }
 }

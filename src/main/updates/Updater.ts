@@ -2,7 +2,8 @@
 // The packaged app checks 20 s after launch and every 2 hours, downloads the zip named in latest-mac.yml and
 // installs it on quit (or on "Restart to update"). It also checks again whenever swyr comes to the foreground and
 // the last check started more than 30 minutes ago (under SWYR_TEST, on every focus). Under SWYR_TEST only SWYR_UPDATE_FEED (a generic feed) is
-// checked, and only when a test runs update.check; SWYR_UPDATE_NO_DOWNLOAD=1 stops after "available".
+// checked, and only when a test runs update.check; SWYR_UPDATE_NO_DOWNLOAD=1 stops after "available", and
+// SWYR_UPDATE_CONFIG names the update config file a download reads.
 import { app, dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,6 +20,8 @@ const INTERVAL_MS = 2 * 60 * 60 * 1000
 const FOCUS_GAP_MS = TEST ? 0 : 30 * 60 * 1000
 /** a check that has not finished after this long is given up (test runs may shorten it: SWYR_UPDATE_CHECK_TIMEOUT_MS) */
 const CHECK_TIMEOUT_MS = (TEST && Number(process.env.SWYR_UPDATE_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.SWYR_UPDATE_CHECK_TIMEOUT_MS) : undefined) ?? 60_000
+/** a download with no progress for this long is given up (test runs may shorten it: SWYR_UPDATE_DOWNLOAD_STALL_MS) */
+const DOWNLOAD_STALL_MS = (TEST && Number(process.env.SWYR_UPDATE_DOWNLOAD_STALL_MS) > 0 ? Number(process.env.SWYR_UPDATE_DOWNLOAD_STALL_MS) : undefined) ?? 5 * 60_000
 
 /** commands the internal pages (swyr://settings) may run over IPC */
 export const UPDATE_PAGE_COMMANDS = ['update.check', 'update.install', 'update.openReleaseNotes', 'update.state']
@@ -37,6 +40,34 @@ const LOCAL_TEXT = 'Installed locally. This copy of swyr does not update itself.
 let state: Omit<UpdateRuntime, 'current'> = { status: 'idle' }
 let changed: () => void = () => undefined
 let updater: AppUpdater | null = null
+/** the running download: its cancel, and the timer that gives it up when it stops making progress */
+let download: { cancel: (() => void) | null; timer: NodeJS.Timeout | null } = { cancel: null, timer: null }
+
+function endDownloadWatch(): void {
+  if (download.timer) clearTimeout(download.timer)
+  download = { cancel: null, timer: null }
+}
+
+/**
+ * (re)start the no-progress timer of the download. A stalled download (a connection that stops sending without
+ * closing) would otherwise keep the status at "downloading", and every later check returns at once on that status:
+ * it is cancelled, the version stays on offer with an error, and the next check starts a fresh download.
+ */
+function watchDownload(u: AppUpdater): void {
+  if (download.timer) clearTimeout(download.timer)
+  download.timer = setTimeout(() => {
+    const cancel = download.cancel
+    endDownloadWatch()
+    if (state.status !== 'downloading') return
+    try {
+      cancel?.()
+    } catch {
+      /* the download is dropped below either way */
+    }
+    ;(u as unknown as { downloadPromise: unknown }).downloadPromise = null
+    set({ status: 'available', percent: undefined, error: 'The download stalled. Check again to retry.', checkedAt: Date.now() })
+  }, DOWNLOAD_STALL_MS)
+}
 
 export function updateRuntime(): UpdateRuntime {
   return { ...state, current: app.getVersion() }
@@ -68,16 +99,27 @@ function setup(): AppUpdater | null {
   if (feed) {
     u.forceDevUpdateConfig = true
     u.setFeedURL({ provider: 'generic', url: feed })
+    // the update config a download needs (its cache folder name), from a test's own file
+    if (process.env.SWYR_UPDATE_CONFIG) u.updateConfigPath = process.env.SWYR_UPDATE_CONFIG
   }
   u.on('checking-for-update', () => set({ status: 'checking', error: undefined }))
-  u.on('update-available', (info) => set({ status: u.autoDownload ? 'downloading' : 'available', version: info.version, percent: u.autoDownload ? 0 : undefined, checkedAt: Date.now() }))
+  u.on('update-available', (info) => {
+    set({ status: u.autoDownload ? 'downloading' : 'available', version: info.version, percent: u.autoDownload ? 0 : undefined, checkedAt: Date.now() })
+    if (u.autoDownload) watchDownload(u)
+  })
   u.on('update-not-available', () => set({ status: 'upToDate', version: undefined, percent: undefined, checkedAt: Date.now() }))
   u.on('download-progress', (p) => {
+    if (state.status !== 'downloading') return
+    watchDownload(u)
     const percent = Math.floor(p.percent)
     if (percent !== state.percent) set({ status: 'downloading', percent })
   })
-  u.on('update-downloaded', (info) => set({ status: 'ready', version: info.version, percent: 100 }))
+  u.on('update-downloaded', (info) => {
+    endDownloadWatch()
+    set({ status: 'ready', version: info.version, percent: 100 })
+  })
   u.on('error', (err) => {
+    endDownloadWatch()
     // an install that failed does not quit: the next quit is an ordinary one again
     clearUrgentQuit()
     // a failed download or install (Squirrel.Mac refusing the bundle) keeps the version on offer, so the
@@ -114,6 +156,9 @@ export async function checkForUpdates(opts: { background?: boolean } = {}): Prom
   const timedOut = new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), CHECK_TIMEOUT_MS)))
   try {
     const r = await Promise.race([u.checkForUpdates(), timedOut])
+    // the download this check started can be cancelled when it stalls
+    const token = r && r !== 'timeout' ? r.cancellationToken : undefined
+    if (token && (state.status as UpdateRuntime['status']) === 'downloading') download.cancel = () => token.cancel()
     if (r === 'timeout') {
       ;(u as unknown as { checkForUpdatesPromise: unknown }).checkForUpdatesPromise = null
       if ((state.status as UpdateRuntime['status']) === 'checking') {
@@ -154,9 +199,12 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
             : r.error || 'The check did not finish.'
     const buttons = r.status === 'ready' ? ['Restart to Update', 'Later'] : r.version ? ['OK', 'Release Notes'] : ['OK']
     const opts = { type: 'info' as const, message: r.status === 'error' ? 'Could not check for updates' : 'Software update', detail, buttons }
-    const res = w ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
-    if (r.status === 'ready' && res.response === 0) return core.commands.run('update.install', {}, w)
-    if (r.version && r.status !== 'ready' && res.response === 1) return core.commands.run('update.openReleaseNotes', {}, w)
+    // the window may have closed during the check (up to CHECK_TIMEOUT_MS): the message then stands on its own
+    const parent = w && !w.closed && !w.win.isDestroyed() ? w.win : null
+    const res = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)
+    const live = w && !w.closed && !w.win.isDestroyed() ? w : core.first()
+    if (r.status === 'ready' && res.response === 0) return core.commands.run('update.install', {}, live)
+    if (r.version && r.status !== 'ready' && res.response === 1) return core.commands.run('update.openReleaseNotes', {}, live)
     return r
   })
   c.register('update.install', () => {

@@ -17,6 +17,7 @@ import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 import { storeGuardState, storeInstallTest, type StoreInstallQuestion } from '../extensions/Extensions'
+import { installSecretsHook } from './SecretsHook'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -373,6 +374,7 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     return wc ? messages.map((m) => handleSwipe(wc, m)) : ['no-page']
   }
   hook.swipePrefs = (p) => setSwipePrefs(p)
+  installSecretsHook()
   const panelOf = async (windowId?: number): Promise<WebContents | undefined> => {
     const core = await ready
     const w = windowId === undefined ? core.first() : core.windows.find((x) => x.id === windowId && !x.closed)

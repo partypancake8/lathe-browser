@@ -6,7 +6,7 @@ import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type
 import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans } from '@shared/ops'
-import { SECRET_NAMES, adoptLegacySecrets } from '../secrets/Secrets'
+import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
 import { purgePrivateEntries } from './privateEntries'
 
@@ -209,12 +209,14 @@ export class Store {
    * the test hook) may see it without them
    */
   persisted: ((s: PersistedState) => PersistedState) | null = null
+  /** an older version's token that could not be encrypted: it stays in state.json, where it was, until it can be */
+  private heldSecrets: Partial<Record<SecretName, string>> = {}
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
     this.state = this.load()
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
-    adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
+    this.heldSecrets = adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
     this.scheduleWrite()
   }
 
@@ -278,8 +280,21 @@ export class Store {
   private writeFileAtomic(file: string, state: PersistedState): void {
     const tmp = file + '.tmp'
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(tmp, JSON.stringify(state, withoutSecrets))
+    fs.writeFileSync(tmp, this.serialize(state))
     fs.renameSync(tmp, file)
+  }
+
+  /**
+   * state.json's text: no secret, except an older version's token that could not be moved yet (heldSecrets), kept
+   * in settings only while it is still the one in use (a token changed or cleared since is never brought back)
+   */
+  private serialize(state: PersistedState): string {
+    const held = Object.entries(this.heldSecrets).filter(([name, v]) => secrets().get(name as SecretName) === v)
+    if (!held.length) return JSON.stringify(state, withoutSecrets)
+    const settings = { ...state.settings, ...Object.fromEntries(held) }
+    return JSON.stringify({ ...state, settings }, function (this: unknown, key: string, value: unknown) {
+      return SECRET_KEYS.has(key) && this !== settings ? undefined : value
+    })
   }
 
   /** state.json written now from a cleaned state (a failure is left to the normal write soon after) */
@@ -390,7 +405,7 @@ export class Store {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       // compact JSON: indenting a long-used profile's state costs more time than the rest of the write and adds bytes
-      fs.writeFileSync(tmp, JSON.stringify(this.persisted ? this.persisted(this.state) : this.state, withoutSecrets))
+      fs.writeFileSync(tmp, this.serialize(this.persisted ? this.persisted(this.state) : this.state))
       fs.renameSync(tmp, this.file)
       this.dirtySince = 0
       this.failures = 0

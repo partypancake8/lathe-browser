@@ -2,9 +2,32 @@
 // No Electron imports, so tests/unit-3a.mjs can load this file directly.
 import type { Style } from '@shared/types'
 
-function globToRegExp(glob: string): RegExp {
-  const esc = glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
-  return new RegExp(`^${esc}$`, 'i')
+/**
+ * a glob where * matches any run of characters, both sides already lower case. Matched without a regular expression:
+ * a pattern with many stars turned into `.*` runs backtracks in polynomial time, and a saved style's pattern is tested
+ * on every navigation, so a hostile one would stall the main process at each launch. The greedy two-pointer match
+ * (the same as the extensions' globMatch, which this file cannot import: tests load it without the bundler) takes at
+ * most O(pattern length x text length) steps.
+ */
+function globMatches(glob: string, text: string): boolean {
+  let g = 0
+  let t = 0
+  let star = -1
+  let mark = 0
+  while (t < text.length) {
+    if (g < glob.length && glob[g] === '*') {
+      star = g++
+      mark = t
+    } else if (g < glob.length && glob[g] === text[t]) {
+      g++
+      t++
+    } else if (star >= 0) {
+      g = star + 1
+      t = ++mark
+    } else return false
+  }
+  while (g < glob.length && glob[g] === '*') g++
+  return g === glob.length
 }
 
 /** `${protocol}//${host}` of a URL ("file://" for local files), or '' for URLs without an origin */
@@ -32,11 +55,11 @@ export function hostMatches(pattern: string, url: string): boolean {
     return false
   }
   if (!/^(https?|file):$/.test(u.protocol)) return false
-  if (p.includes('://')) return globToRegExp(p).test(originKey(url))
+  if (p.includes('://')) return globMatches(p, originKey(url))
   const host = u.hostname.toLowerCase()
   if (p === '*') return true
   if (!host) return false
-  if (p.includes('*')) return globToRegExp(p).test(host) || (p.startsWith('*.') && host === p.slice(2))
+  if (p.includes('*')) return globMatches(p, host) ||(p.startsWith('*.') && host === p.slice(2))
   const bare = p.replace(/^www\./, '')
   return host === bare || host.endsWith('.' + bare)
 }

@@ -13,6 +13,14 @@ export const SECRET_NAMES: readonly SecretName[] = ['githubToken']
 
 const TEST = process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_KEYCHAIN !== '1'
 const testKey = TEST ? crypto.randomBytes(32) : null
+/**
+ * test runs only: encryption fails, as it does on a Mac whose Keychain cannot be used (from the start with
+ * SWYR_TEST_SECRETS_OFF=1, or switched by the test hook)
+ */
+let testEncryptionOff = process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_SECRETS_OFF === '1'
+export function setTestEncryptionOff(off: boolean): void {
+  if (process.env.SWYR_TEST === '1') testEncryptionOff = off
+}
 
 interface SecretsFile {
   v: 1
@@ -21,6 +29,7 @@ interface SecretsFile {
 }
 
 function encrypt(plain: string): SecretsFile | null {
+  if (testEncryptionOff) return null
   if (testKey) {
     const iv = crypto.randomBytes(12)
     const c = crypto.createCipheriv('aes-256-gcm', testKey, iv)
@@ -77,30 +86,37 @@ export class Secrets {
     return Boolean(this.get(name))
   }
 
-  /** set or clear (empty or undefined) a secret, then write the encrypted file */
-  set(name: SecretName, value: string | undefined): void {
+  /** set or clear (empty or undefined) a secret, then write the encrypted file; false: it is not stored on disk */
+  set(name: SecretName, value: string | undefined): boolean {
     const values = this.load()
     if (value) values[name] = value
     else delete values[name]
-    this.write()
+    return this.write()
   }
 
-  private write(): void {
+  private write(): boolean {
     const values = this.load()
     try {
       if (!Object.keys(values).length) {
         fs.rmSync(this.file, { force: true })
-        return
+        return true
       }
       const enc = encrypt(JSON.stringify(values))
-      // without a working Keychain the secret stays in memory for this run only, never on disk in the clear
-      if (!enc) return console.warn('[swyr] safeStorage is unavailable; the token is kept in memory only')
+      if (!enc) {
+        // without a working Keychain the secrets stay in memory for this run only, never on disk in the clear; the
+        // file with the earlier values goes, so a changed or cleared token cannot come back after a restart
+        console.warn('[swyr] safeStorage is unavailable; secrets are kept in memory only')
+        fs.rmSync(this.file, { force: true })
+        return false
+      }
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       const tmp = this.file + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify(enc), { mode: 0o600 })
       fs.renameSync(tmp, this.file)
+      return true
     } catch (err) {
-      console.error('[swyr] secrets write failed', err)
+      console.error('[swyr] secrets write failed', err instanceof Error ? err.message : String(err))
+      return false
     }
   }
 }
@@ -125,16 +141,18 @@ export function cleanToken(v: unknown): string | null {
   return t
 }
 
-/** state.json from older versions kept the token in settings: move it into the encrypted store */
-export function adoptLegacySecrets(settings: Record<string, unknown>): boolean {
-  let moved = false
+/**
+ * state.json from older versions kept the token in settings: move it into the encrypted store. It always leaves the
+ * live settings (renderers never see it). Returned: the values that could not be stored (no working Keychain); they
+ * are still in use for this run, and the caller writes them back to state.json where they were, so they are not lost
+ * and move on a later launch.
+ */
+export function adoptLegacySecrets(settings: Record<string, unknown>, store: Secrets = secrets()): Partial<Record<SecretName, string>> {
+  const kept: Partial<Record<SecretName, string>> = {}
   for (const name of SECRET_NAMES) {
     const v = settings[name]
-    if (typeof v === 'string' && v) {
-      if (!secrets().has(name)) secrets().set(name, v)
-      moved = true
-    }
+    if (typeof v === 'string' && v && !store.has(name) && !store.set(name, v)) kept[name] = v
     if (name in settings) delete settings[name]
   }
-  return moved
+  return kept
 }
