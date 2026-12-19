@@ -7,7 +7,7 @@ import { PAGE_3A_COMMANDS } from './commands/pages'
 import { DOCUMENT_PAGE_COMMANDS } from './commands/documents' // round 3b
 import { APP_PAGE_COMMANDS } from './commands/app'
 import { UPDATE_PAGE_COMMANDS } from './updates/Updater'
-import { MAIN_ONLY_COMMANDS, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
+import { MAIN_ONLY_COMMANDS, classify, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
 import { isFile, isScriptUrl } from './security/urlPolicy'
 import { historyHas } from './commands/pages'
 import { startNavigation } from './dialogs/PageDialogs'
@@ -112,10 +112,15 @@ export function registerIpc(core: Core): void {
         }
       }
     }
+    let held = false
     for (const w of core.windows) {
       const id = w.tabs.idOf(wc)
-      if (id) w.media.noteGrant(id, kinds, frameHost)
+      if (!id) continue
+      w.media.noteGrant(id, kinds, frameHost)
+      held = true
     }
+    // a page outside every tab (a popup's contents that never became a tab) has no row for the mark: no device
+    return held || classify(wc)?.role === 'extensionPage'
   })
   // page preload: how many camera, microphone and screen tracks the page's main world says it holds (preload/capture.ts).
   // Only a hint for its own tab's mark, which it can make quieter but never remove (MediaTracker.pageReport)

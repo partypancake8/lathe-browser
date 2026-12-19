@@ -20,7 +20,7 @@ import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
 import { installQuitGuard } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
-import { installPageDialogs } from './dialogs/PageDialogs'
+import { askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
 
 const TEST = process.env.SWYR_TEST === '1'
@@ -166,15 +166,7 @@ app.on('window-all-closed', () => {
   if (TEST) app.quit()
 })
 
-// the windows are remembered at the first quit request only: the quit guard asks a second time once the session
-// cookies are written, when windows may already be closing
-let windowsRemembered = false
 app.on('before-quit', () => {
-  // every open window comes back at the next launch, with the space and tab it shows now
-  if (!windowsRemembered) {
-    windowsRemembered = true
-    core?.rememberWindows()
-  }
   core?.store.flush()
 })
 
@@ -182,6 +174,15 @@ app.on('before-quit', () => {
 // whatever a page or view does: a vetoed close, or a view whose renderer was killed, would otherwise cancel or
 // stall the quit and leave swyr running
 installQuitGuard(app, {
+  // pages holding unsaved work get their leave question first; a Stay calls the quit off, and swyr goes on as before
+  // (windows closed after that are forgotten one by one again, as without a quit)
+  ask: () => (core ? askPagesBeforeQuit(core) : Promise.resolve(true)),
+  // every open window comes back at the next launch, with the space and tab it shows now: written once, when the quit
+  // is really going ahead (never for a quit that was called off)
+  committed: () => {
+    core?.rememberWindows()
+    core?.store.flush()
+  },
   // session-only cookies are written once more before any window closes or page goes (bounded); the quit then goes on
   prepare: () => flushSessionCookies(),
   teardown: () => {

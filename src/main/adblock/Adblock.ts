@@ -244,10 +244,13 @@ export class Adblock {
 
   /**
    * whether a session's top-level requests pass this class now (HTTPS-first upgrades them there): 'ready'; 'starting'
-   * (a profile session whose request listeners are not in place yet, at launch or after Retry); 'failed'
+   * (a profile session whose request listeners are not in place yet, at launch or after Retry); 'failed' (they failed
+   * to start, or the session was never attached)
    */
   requestPathState(ses: Session): 'ready' | 'starting' | 'failed' {
-    if (!ses.isPersistent() || !this.sessions.has(ses)) return 'ready'
+    // a session this class never attached to has no request path at all (HTTPS-first's backup covers it)
+    if (!this.sessions.has(ses)) return 'failed'
+    if (!ses.isPersistent()) return 'ready'
     const st = this.requests.status(ses)
     if (st === 'failed') return 'failed'
     return st === 'ok' && this.requestsReady.has(ses) ? 'ready' : 'starting'

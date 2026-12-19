@@ -15,7 +15,7 @@ import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
-import { httpsFirstFailed, httpsFirstLoadUrl } from '../network/HttpsFirst'
+import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -161,7 +161,8 @@ export class TabViews {
     const saved = this.saved.get(item.id) ?? seed
     this.saved.delete(item.id)
     if (saved && saved.entries[saved.index]?.url === url) {
-      wc.navigationHistory.restore({ entries: saved.entries, index: saved.index }).catch(() => {
+      // an http entry the request path cannot upgrade yet is restored at its https address (HTTPS-first)
+      wc.navigationHistory.restore({ entries: httpsFirstRestore(wc, saved.entries, saved.index), index: saved.index }).catch(() => {
         // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
         // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
         const now = this.w.core.store.state.items.find((i) => i.id === item.id)

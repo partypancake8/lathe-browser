@@ -26,6 +26,7 @@ import { newId } from '../util/id'
 import { gestureAt, inputAt } from '../security/UserGesture'
 import { isInternalUrl } from '../protocol/Protocol'
 import { appQuitting } from '../util/QuitGuard'
+import { addressParts } from '@shared/address'
 
 interface AuthPrompt {
   id: string
@@ -232,7 +233,7 @@ function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; passw
   if (p.js) {
     jsWaiting.delete(p.wc)
     // "Don't let this page show more dialogs": only when the sheet offered it; lasts until the tab navigates
-    if (answer.suppress === true && p.js.offerSuppress && !p.wc.isDestroyed()) jsSuppressed.add(p.wc)
+    if (answer.suppress === true && p.js.offerSuppress && !p.wc.isDestroyed()) jsSuppressed.set(p.wc, siteKey(committedUrl(p.wc)))
     const ok = answer.ok === true
     try {
       p.js.reply(ok, ok && p.js.kind === 'prompt' ? (answer.text ?? '') : null)
@@ -368,6 +369,34 @@ export async function closeAsking(pages: WebContents | WebContents[] | undefined
   return 'closed'
 }
 
+/** a quit is asking its pages (askPagesBeforeQuit): in test runs a question with no queued answer is Leave then */
+let quitAsking = false
+
+/**
+ * before swyr quits: every tab page the person clicked or typed in since it loaded (Chromium lets no other page
+ * object) is closed the way a tab close is, one after the other, so one that asks to stay gets the Leave question
+ * on its own tab. A Stay calls the quit off: that page and the ones not reached yet stay exactly as they are (pages
+ * already closed by a Leave come back when their tab is shown). Resolves true when the quit may go on.
+ */
+export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
+  const pages: WebContents[] = []
+  for (const w of core.windows) {
+    if (w.closed || w.win.isDestroyed()) continue
+    for (const id of [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)]) {
+      const wc = w.tabs.get(id)?.webContents
+      if (wc && !pages.includes(wc) && closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)) pages.push(wc)
+    }
+  }
+  if (!pages.length) return true
+  quitAsking = true
+  try {
+    for (const wc of pages) if (closesAsking(wc) && (await closeOne(wc)) === 'stayed') return false
+    return true
+  } finally {
+    quitAsking = false
+  }
+}
+
 function closeOne(wc: WebContents): Promise<'closed' | 'stayed'> {
   quietCloses.delete(wc)
   cancelJsDialogs(wc)
@@ -410,8 +439,10 @@ function closeOne(wc: WebContents): Promise<'closed' | 'stayed'> {
 function askLeave(wc: WebContents, win: BaseWindow): boolean {
   const host = hostOf(committedUrl(wc))
   if (TEST || coreRef?.test) {
-    // a test run never puts a dialog on screen: the answer comes from the test's queue, and no answer is Stay
-    return leaveTest.answers.shift() === 'leave'
+    // a test run never puts a dialog on screen: the answer comes from the test's queue, and no answer is Stay (Leave
+    // while a quit asks, so a test run always ends)
+    const a = leaveTest.answers.shift()
+    return a === undefined ? quitAsking : a === 'leave'
   }
   const choice = dialog.showMessageBoxSync(win as Electron.BrowserWindow, {
     type: 'question',
@@ -626,8 +657,25 @@ function askJs(wc: WebContents, kind: JsDialogKind, message: string, defaultText
 const jsBursts = new WeakMap<WebContents, { since: number; count: number }>()
 /** how many dialogs the tab's page asked since the tab last navigated */
 const jsAsked = new WeakMap<WebContents, number>()
-/** tabs whose page the person stopped from showing dialogs, until the tab navigates */
-const jsSuppressed = new WeakSet<WebContents>()
+/**
+ * tabs whose page the person stopped from showing dialogs, with the site it was stopped for. It holds for that tab
+ * and site until the tab shows a page of another site, or the person navigates the tab through swyr (Reload, the
+ * address field, Back): a page reloading itself or going elsewhere on its own site keeps it. Closing the tab ends it.
+ */
+const jsSuppressed = new WeakMap<WebContents, string>()
+/** tabs whose main-frame navigation under way was started by the person through swyr (not by the page) */
+const personNavigation = new WeakSet<WebContents>()
+
+/** the site of a page for the stop-dialogs choice: scheme and registrable domain (with port), or the whole origin */
+function siteKey(url: string): string {
+  const parts = addressParts(url)
+  if (parts) return `${url.slice(0, url.indexOf(':'))}://${parts.site}`.toLowerCase()
+  try {
+    return new URL(url).origin
+  } catch {
+    return url
+  }
+}
 
 /** the host a frame's origin names ('' for an opaque origin such as a sandboxed frame) */
 function originHost(origin: string): string {
@@ -762,15 +810,23 @@ export function installPageDialogs(core: Core): void {
     })
     wc.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
+      if (!details.isSameDocument && PAGE_LOADING.test(details.url)) {
+        // who started the navigation that will commit next: the person through swyr, or the page (or swyr by itself)
+        if (!details.initiator && pending.get(wc)?.byPerson) personNavigation.add(wc)
+        else personNavigation.delete(wc)
+      }
       // the navigation swyr started has begun (one the page started names the frame that started it)
       if (!details.initiator) pending.delete(wc)
       if (!details.isSameDocument) mainNavigation.set(wc, sansHash(details.url))
     })
-    wc.on('did-navigate', () => {
+    wc.on('did-navigate', (_e, url) => {
       committedAt.set(wc, Date.now())
-      // a new page in the tab: it may show dialogs again, and the first one has no "show more" choice
+      // a new page in the tab: its first dialog has no "show more" choice. Stopped dialogs stay stopped on the same
+      // site unless the person navigated the tab (a page cannot undo the choice by reloading itself)
       jsAsked.delete(wc)
-      jsSuppressed.delete(wc)
+      const stopped = jsSuppressed.get(wc)
+      if (stopped !== undefined && (personNavigation.has(wc) || siteKey(url) !== stopped)) jsSuppressed.delete(wc)
+      personNavigation.delete(wc)
       pending.delete(wc)
     })
     wc.on('did-redirect-navigation', (details) => {

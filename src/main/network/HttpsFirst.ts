@@ -9,16 +9,21 @@
 // request extension in profile sessions, the session hooks in private ones; see adblock/requestExtension.ts), so no
 // plain-http request for an upgraded address leaves the machine. While a session's request path is not in place
 // (still starting at launch, or its built-in blocker failed), the upgrade is made before the navigation instead:
-// a page's own navigation to http is stopped in will-navigate and the https address loaded in its place, and the
-// addresses swyr loads itself (typed, opened, restored) are loaded as https (httpsFirstLoadUrl), so no http request
-// leaves for those either (will-navigate runs before the navigation's request is made). Only a navigation neither
-// path sees (Back, Forward or Reload to an http entry) is replaced once it has started, so its http request may
-// already have gone out. The tab's own navigation events decide success
+// a page's own navigation to http is stopped in will-navigate and the https address loaded in its place (the first
+// load of a tab a page opened, window.open or target=_blank, is one of those: it comes after the popup became a
+// tab), a server redirect to http (any host) is stopped in will-redirect before its request, and the addresses swyr
+// loads itself (typed, opened, restored from the tab's history or the last session) are loaded as https
+// (httpsFirstLoadUrl and httpsFirstRestore), so no http request leaves for those either (will-navigate and
+// will-redirect run before the request is made). A session whose request path is not known to be in place (before
+// the blocker is attached at launch, or a session it never attached to) counts as failed, so the backup covers it
+// from its first navigation. Only a navigation none of these see (Back, Forward or Reload to an http entry) is
+// replaced once it has started, so its http request may already have gone out; the http page never loads before the
+// attempt. The tab's own navigation events decide success
 // (a commit), failure (did-fail-load) and the timeout. Sub-resources and sub-frames are never touched. Never upgraded:
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
 // (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in (captive
 // portal) hosts. Settings > Network turns it off (settings.httpsFirst, on when unset).
-import { app, webContents, type Session, type WebContents } from 'electron'
+import { app, session, webContents, type Session, type WebContents } from 'electron'
 import { isInternalHost } from '../extensions/api/patterns'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
@@ -134,7 +139,9 @@ let enabled: () => boolean = () => false
  * after a failure, not in place yet); 'failed' (its built-in blocker did not start)
  */
 export type RequestPathState = 'ready' | 'starting' | 'failed'
-let requestPath: (ses: Session) => RequestPathState = () => 'ready'
+// until the platform says how to tell (it attaches the blocker at launch), no session's request path is known to be
+// in place: the backup upgrade covers navigations that start that early
+let requestPath: (ses: Session) => RequestPathState = () => 'failed'
 /** resolves once a session's request path is in place or has failed */
 let requestPathSettled: (ses: Session) => Promise<unknown> = () => Promise.resolve()
 
@@ -219,6 +226,26 @@ export function httpsFirstLoadUrl(wc: WebContents, url: string): string {
   return httpsUrl
 }
 
+/**
+ * a tab's history restored (an unloaded tab coming back, Duplicate) whose current entry is an http address the
+ * request path is not in place to upgrade: the history to restore instead, with that entry at its https address (its
+ * saved page state is for the http page and is left out), so the http request is never made. The history as given
+ * otherwise.
+ */
+export function httpsFirstRestore<E extends { url: string; pageState?: string }>(wc: WebContents, entries: E[], index: number): E[] {
+  const cur = entries[index]
+  const httpsUrl = cur ? backupUpgrade(wc, cur.url) : null
+  if (!cur || !httpsUrl) return entries
+  watchTab(wc)
+  log('upgrade', cur.url, 'restore')
+  begin(wc, wc.session, cur.url, httpsUrl)
+  const next = entries.slice()
+  const { pageState: _dropped, ...rest } = cur
+  void _dropped
+  next[index] = { ...rest, url: httpsUrl } as E
+  return next
+}
+
 /** the HTTPS attempt failed: the "no secure connection" page (or the http page, for a site already allowed) */
 function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, name: string): void {
   clear(wc)
@@ -278,11 +305,25 @@ function watchTab(wc: WebContents): void {
   // https://host sending the tab back to http://host: the notice instead of a loop (the request path also catches
   // this; here it is caught for sessions without one)
   wc.on('will-redirect', (e) => {
+    if (!e.isMainFrame || !/^http:/i.test(e.url)) return
     const a = attempts.get(wc)
-    if (!a || !e.isMainFrame || !/^http:/i.test(e.url) || hostOf(e.url) !== a.host || isAllowed(a.ses, a.host)) return
+    if (a && hostOf(e.url) === a.host) {
+      if (isAllowed(a.ses, a.host)) return
+      e.preventDefault()
+      log('redirected', e.url)
+      fallBack(wc, a, e.url, 0, 'ERR_REDIRECTED_TO_HTTP')
+      return
+    }
+    // a server sending the tab to http on another host while the request path is not in place: stopped before that
+    // request is made, and the https address is tried instead (the request path upgrades redirects itself)
+    const httpsUrl = backupUpgrade(wc, e.url)
+    if (!httpsUrl) return
     e.preventDefault()
-    log('redirected', e.url)
-    fallBack(wc, a, e.url, 0, 'ERR_REDIRECTED_TO_HTTP')
+    log('upgrade', e.url, 'redirect')
+    begin(wc, wc.session, e.url, httpsUrl)
+    setImmediate(() => {
+      if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+    })
   })
   wc.on('did-redirect-navigation', (d) => {
     const a = attempts.get(wc)
@@ -367,8 +408,10 @@ export function noteTyped(text: string | undefined, url: string): void {
 /** start HTTPS-first (once, after app ready) */
 export function startHttpsFirst(core: Core): void {
   enabled = () => core.store.state.settings.httpsFirst !== false
-  // tabs are watched from their first navigation, so a typed address is seen as it starts
+  // tabs are watched from their first navigation, so a typed address is seen as it starts; contents made before
+  // this point (early at launch) are watched too
   app.on('web-contents-created', (_e, wc) => watchTab(wc))
+  for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed()) watchTab(wc)
 }
 
 /**
@@ -395,4 +438,7 @@ export function registerHttpsFirstCommands(c: Commands): void {
   // httpsFirst.continue is not a command anyone may dispatch: only the notice page itself, through ipc.ts
   /** test runs: what HTTPS-first did */
   if (TEST) c.register('httpsFirst.testLog', () => httpsFirstLog.slice())
+  /** test runs: whether a session's request path counts as in place ('ready'), starting or failed */
+  if (TEST)
+    c.register('httpsFirst.testPathState', (_ctx, p) => (typeof p.partition === 'string' && p.partition ? requestPath(session.fromPartition(p.partition)) : null))
 }

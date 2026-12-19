@@ -20,10 +20,26 @@ export interface CaptureGrantEvent {
   isMainFrame: boolean
 }
 
-type Listener = (e: CaptureGrantEvent) => void
+/** tells the indicator; returns whether a tab (or an extension page) holds the contents, so the grant may go ahead */
+type Listener = (e: CaptureGrantEvent) => boolean
 let listener: Listener | null = null
 /** tabs whose page visit was stopped from the row: nothing more is granted until the next document */
 const closed = new WeakSet<WebContents>()
+/** per tab, a count of the documents its main frame has committed: a request belongs to the document it came from */
+const documents = new WeakMap<WebContents, number>()
+
+/** the main-frame document a tab shows now (compare it with the one a request came from) */
+export function documentOf(wc: WebContents | null | undefined): number {
+  return wc ? (documents.get(wc) ?? 0) : 0
+}
+
+/**
+ * the frame a permission request names, from Electron's details: it is the tab's own page only when isMainFrame is
+ * exactly true (anything else, missing included, counts as an embedded frame)
+ */
+export function requestFrame(details: { requestingUrl?: string; isMainFrame?: unknown }, fallbackUrl = ''): { url: string; isMainFrame: boolean } {
+  return { url: details.requestingUrl || fallbackUrl, isMainFrame: details.isMainFrame === true }
+}
 
 export function onCaptureGrant(fn: Listener): void {
   listener = fn
@@ -40,19 +56,23 @@ export function mediaKinds(permission: string, mediaTypes: readonly string[] | u
 }
 
 /**
- * a capture device is about to be handed to a frame of wc: returns the final answer (false while the tab's page visit
- * is stopped) and, when it is yes, tells the indicator. Call it with the answer that was going to be given.
+ * a capture device is about to be handed to a frame of wc: returns the final answer and, when it is yes, tells the
+ * indicator. Call it with the answer that was going to be given. No: while the tab's page visit is stopped; when the
+ * request came from a document the main frame has since left (document: documentOf at the request); when no tab
+ * holds the contents (a popup's contents never adopted into a tab has no row to show the mark on).
  */
-export function captureGrant(wc: WebContents | null | undefined, kinds: CaptureKinds, frame: { url: string; isMainFrame: boolean }, allow: boolean): boolean {
+export function captureGrant(wc: WebContents | null | undefined, kinds: CaptureKinds, frame: { url: string; isMainFrame: boolean }, allow: boolean, document?: number): boolean {
   if (!allow) return false
-  if (!wc || wc.isDestroyed()) return allow
+  if (!wc || wc.isDestroyed()) return false
   if (closed.has(wc)) return false
+  if (document !== undefined && document !== documentOf(wc)) return false
+  let held = false
   try {
-    listener?.({ wc, kinds, frameUrl: frame.url, isMainFrame: frame.isMainFrame })
+    held = listener?.({ wc, kinds, frameUrl: frame.url, isMainFrame: frame.isMainFrame }) === true
   } catch {
-    /* the indicator must never change the answer */
+    /* a failing indicator denies rather than grants without a mark */
   }
-  return true
+  return held
 }
 
 /** whether the tab's page visit was stopped from the row */
@@ -65,7 +85,8 @@ export function closeCapture(wc: WebContents): void {
   closed.add(wc)
 }
 
-/** the tab's main frame committed a new document: it may ask again */
+/** the tab's main frame committed a new document (or its page went away): it may ask again */
 export function reopenCapture(wc: WebContents): void {
   closed.delete(wc)
+  documents.set(wc, documentOf(wc) + 1)
 }

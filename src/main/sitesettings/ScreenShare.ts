@@ -19,7 +19,7 @@ import { classify } from '../security/IpcGuard'
 import { schemeOf } from '../security/urlPolicy'
 import { askScreen, screenGate } from './PermissionPrompts'
 import { decisions, originOf, setDecision } from './SiteSettings'
-import { captureGrant } from '../media/CaptureGrants'
+import { captureGrant, documentOf } from '../media/CaptureGrants'
 
 const THUMB_WIDTH = 240
 const THUMB_TIMEOUT_MS = 1500
@@ -101,10 +101,13 @@ export function attachScreenShare(core: Core, ses: Session): void {
       const wc = allWebContents.fromFrame(frame)
       const origin = originOf(frame.url) || request.securityOrigin
       if (!wc || !request.userGesture || !screenGate(core, wc, ses, origin, frame.url, true)) return deny()
+      // the document that asked: once the tab's main frame has left it, the picker's answer grants nothing
+      const document = documentOf(wc)
+      const isMainFrame = frame === wc.mainFrame || frame.parent === null
       // a stream handed over: the site is listed in Site Settings, where Block stops it
       const shared = (streams: Parameters<typeof callback>[0]): void => {
         // the tab's capture indicator hears of the stream as it is handed over (any frame, iframes included)
-        if (!captureGrant(wc, { screen: true }, { url: frame.url, isMainFrame: !frame.parent }, true)) return deny()
+        if (!captureGrant(wc, { screen: true }, { url: frame.url, isMainFrame }, true, document)) return deny()
         answer(streams)
         if (!decisions(core, origin, ses).screen) setDecision(core, origin, 'screen', 'allow', ses)
       }
@@ -119,7 +122,7 @@ export function attachScreenShare(core: Core, ses: Session): void {
           })),
           ...tabs
         ]
-        if (!sources.length || wc.isDestroyed()) return deny()
+        if (!sources.length || wc.isDestroyed() || documentOf(wc) !== document) return deny()
         askScreen(wc, ses, origin, sources, request.audioRequested, (choice) => {
           if (!choice || wc.isDestroyed() || decisions(core, origin, ses).screen === 'deny') return deny()
           if (choice.startsWith('tab:')) {

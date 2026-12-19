@@ -36,6 +36,20 @@ export interface QuitGuardOptions {
    */
   prepare?: () => Promise<unknown>
   prepareMs?: number
+  /**
+   * asked once per quit request, before anything else, while every window and page is still there (the pages that
+   * want to keep unsaved work get their leave question): false calls the quit off, and swyr goes on as if no quit
+   * had been asked for (nothing is torn down, appQuitting stays false). Only quits that come with a before-quit
+   * event are asked; a failure counts as going on.
+   */
+  ask?: () => Promise<boolean>
+  /** a quit was called off by ask */
+  cancelled?: () => void
+  /**
+   * the quit is going ahead: runs once, right as it starts, before the last-moment work and before any window closes
+   * (state that describes the windows open now, to bring them back at the next launch)
+   */
+  committed?: () => void
   log?: (msg: string) => void
 }
 
@@ -52,7 +66,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   const ms = opts.watchdogMs ?? QUIT_WATCHDOG_MS
   const setTimer = opts.setTimer ?? ((fn, t) => setTimeout(fn, t))
   const grace = opts.graceMs ?? QUIT_GRACE_MS
-  const state = { quitting: false, tornDown: false }
+  const state = { quitting: false, tornDown: false, asking: false, cleared: false }
   const teardown = (requit: boolean): void => {
     if (state.tornDown) return
     state.tornDown = true
@@ -67,6 +81,42 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   }
   const start = (e?: QuitEvent): void => {
     if (state.quitting) return
+    // the pages are asked first: until they all agree nothing is quitting (a Stay leaves swyr exactly as it was)
+    const ask = opts.ask
+    if (ask && e && !state.cleared) {
+      e.preventDefault()
+      if (state.asking) return
+      state.asking = true
+      let verdict: Promise<boolean>
+      try {
+        verdict = Promise.resolve(ask())
+      } catch (err) {
+        verdict = Promise.reject(err)
+      }
+      void verdict
+        .then(
+          (v) => v !== false,
+          (err: unknown) => {
+            opts.log?.(`[swyr] asking pages before quitting failed: ${err instanceof Error ? err.message : String(err)}`)
+            return true
+          }
+        )
+        .then((goOn) => {
+          state.asking = false
+          if (!goOn) {
+            opts.log?.('[swyr] quit called off: a page asked to stay')
+            try {
+              opts.cancelled?.()
+            } catch {
+              /* nothing to undo */
+            }
+            return
+          }
+          state.cleared = true
+          app.quit()
+        })
+      return
+    }
     state.quitting = true
     quittingNow = true
     // the watchdog is armed first, so nothing below (or anything that hangs later) can keep the process alive
@@ -74,6 +124,11 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
       opts.log?.('[swyr] quit did not finish in time; exiting')
       app.exit(0)
     }, ms)
+    try {
+      opts.committed?.()
+    } catch (err) {
+      opts.log?.(`[swyr] quit start failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
     // windows close normally first (beforeunload flushes, state saves); whatever is still around then is destroyed
     const closeWindows = (): void => void setTimer(() => teardown(true), grace)
     const prepare = opts.prepare

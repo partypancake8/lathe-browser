@@ -14,10 +14,10 @@ import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
-import { hasGesture, takeGesture } from '../security/UserGesture'
+import { gestureAt, hasGesture, takeGesture } from '../security/UserGesture'
 import { appLinkDecision, checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
 import { attachWebShare } from './WebShare'
-import { captureClosed, captureGrant, mediaKinds } from '../media/CaptureGrants'
+import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 
 setNeverAppSchemes(neverAppScheme)
@@ -172,6 +172,8 @@ interface Prompt {
   embeddedIn?: string
   /** when the prompt last appeared on screen (0: not yet) */
   shownAt: number
+  /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
+  document?: number
 }
 
 const queues = new Map<SwyrWindow, Prompt[]>()
@@ -312,6 +314,7 @@ function ask(
     callbacks: [callback],
     timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
     shownAt: 0,
+    document: documentOf(wc),
     ...(picker ? { sources: picker.sources, audio: picker.audio } : {}),
     ...(app ? { app } : {}),
     ...(opts?.embeddedIn ? { embeddedIn: opts.embeddedIn } : {}),
@@ -328,6 +331,9 @@ function ask(
       // page) leaves the prompt up, so the question on screen is never swapped for another one
       if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
     })
+    // a question the old page asked while the navigation was under way goes once the new document is in: its answer
+    // could only reach the new page (the tab's document count moved on in CaptureGrants first)
+    wc.on('did-navigate', () => dropFor((p) => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)))
   }
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
@@ -399,6 +405,35 @@ export const APP_LINK_INTERVAL_MS = 1000
 const lastAppLink = new WeakMap<WebContents, number>()
 /** the tabs with an app link prompt up: a link asking while it is up is dropped, never queued or swapped in */
 const pendingAppLink = new WeakSet<WebContents>()
+/**
+ * app link prompts the person dismissed (closed without Allow or Block) in this page visit, per tab, by origin and
+ * scheme: when the last one was dismissed and how many were. The same site and scheme asks again only after a new
+ * click or key press in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals, until the tab's main frame
+ * loads a new document.
+ */
+const dismissedAppLinks = new WeakMap<WebContents, Map<string, { at: number; count: number }>>()
+export const APP_LINK_DISMISS_LIMIT = 2
+const visitWatched = new WeakSet<WebContents>()
+
+function noteAppLinkDismissed(wc: WebContents, key: string): void {
+  let m = dismissedAppLinks.get(wc)
+  if (!m) dismissedAppLinks.set(wc, (m = new Map()))
+  const d = m.get(key)
+  m.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
+  if (visitWatched.has(wc)) return
+  visitWatched.add(wc)
+  // a new document in the tab is a new page visit: what was dismissed in the last one no longer holds
+  wc.on('did-navigate', () => dismissedAppLinks.delete(wc))
+}
+
+/** whether a dismissed prompt for this site and scheme may come back now (it uses up the click or key press) */
+function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
+  const d = dismissedAppLinks.get(wc)?.get(key)
+  if (!d) return true
+  if (d.count >= APP_LINK_DISMISS_LIMIT) return false
+  // a click or key press in the page made after the dismissal (the dismissal itself happened in swyr, not the page)
+  return gestureAt(wc) > d.at && takeGesture(wc, requestingUrl)
+}
 
 /**
  * a page asked to open an app link. The common app schemes (mail, phone, meetings...) go to macOS straight after a
@@ -429,18 +464,22 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   const top = originOf(wc.getURL())
   const embeddedIn = top && top !== origin ? hostOf(top) : undefined
   const handOff = (link: string): void => {
-    const now = Date.now()
-    if (now - (lastAppLink.get(wc) ?? 0) < APP_LINK_INTERVAL_MS) return
-    lastAppLink.set(wc, now)
+    lastAppLink.set(wc, Date.now())
     void handOffAppLink(core, link)
   }
   // a prompt is up in this tab: this link is dropped (Allow there opens the link it names, nothing else)
   if (pendingAppLink.has(wc)) return
   const decided = appLinkDecision(core, origin, scheme, ses)
   if (decided === 'deny') return
-  if (decided === 'allow' && takeGesture(wc, requestingUrl)) return handOff(url)
+  const key = `${origin} ${scheme}`
+  if (decided === 'allow' && takeGesture(wc, requestingUrl)) {
+    // a remembered Allow goes straight through, but not twice within APP_LINK_INTERVAL_MS (a page that loops is not a
+    // stream of launches): the second one asks instead of being dropped without a word
+    if (Date.now() - (lastAppLink.get(wc) ?? 0) >= APP_LINK_INTERVAL_MS) return handOff(url)
+  } else if (!mayAskAgain(wc, key, requestingUrl)) return
   if (quieted(ses, origin, ['apps'])) return
   pendingAppLink.add(wc)
+  let answered = false
   ask(
     wc,
     ses,
@@ -448,10 +487,20 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
     ['apps'],
     (allow) => {
       pendingAppLink.delete(wc)
+      // Allow opens the link the prompt named (the person said so: no interval); closing it without an answer is a
+      // dismissal, which keeps the same question down for a while
       if (allow && !wc.isDestroyed()) handOff(url)
+      else if (!allow && !answered && !wc.isDestroyed()) noteAppLinkDismissed(wc, key)
     },
     undefined,
-    { app, ...(embeddedIn ? { embeddedIn } : {}), remember: (allow) => setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses) }
+    {
+      app,
+      ...(embeddedIn ? { embeddedIn } : {}),
+      remember: (allow) => {
+        answered = true
+        setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses)
+      }
+    }
   )
 }
 
@@ -465,12 +514,15 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // a camera or microphone grant (asked, remembered or by policy) is told to the tab's capture indicator on its way
     // to the page; the answer itself is unchanged, except while the person stopped this page visit from the row
     const kinds = mediaKinds(permission, (details as { mediaTypes?: string[] }).mediaTypes)
-    const frame = { url: details.requestingUrl || '', isMainFrame: details.isMainFrame !== false }
+    const frame = requestFrame(details)
+    // the document the request came from: an answer that arrives after the main frame left it grants nothing
+    const document = documentOf(wc)
     const callback = (allow: boolean): void => {
       // screen sharing goes on to swyr's picker, which tells the indicator once a stream is handed over; the macOS
-      // picker never reports back, so with it the grant here is the only signal
-      if (permission === 'display-capture' && !useSystemPicker(core)) return answer(allow && !captureClosed(wc))
-      answer(kinds ? captureGrant(wc, kinds, frame, allow) : allow)
+      // picker never reports back (Electron does not say whether a stream was handed over or the picker cancelled),
+      // so with it the grant here is the only signal
+      if (permission === 'display-capture' && !useSystemPicker(core)) return answer(allow && !captureClosed(wc) && documentOf(wc) === document)
+      answer(kinds ? captureGrant(wc, kinds, frame, allow, document) : allow)
     }
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own

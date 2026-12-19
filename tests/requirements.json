@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "BUGS.md 29 and 30 open: these paths close pages without beforeunload"
+  "evidence": "quitting now asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window and bulk closes still close pages without asking (BUGS.md 29 and 30), and the question is the system sheet on the window, not swyr's own sheet"
  },
  {
   "id": "PAGE-19",
@@ -2000,7 +2000,7 @@
   "requirement": "http:// addresses are tried over HTTPS first and fall back with a warning.",
   "priority": "P1",
   "status": "done",
-  "evidence": "a top-level http:// address on a public host, and an address typed with no scheme, is tried over https first (src/main/network/HttpsFirst.ts, on the built-in request extension's request path and the private sessions' hooks, or at the navigation itself where the blocker failed to start); a connection or certificate error, no answer within 3 s, or a redirect back to http shows swyr's 'This site doesn't offer a secure connection' page in the tab before anything loads over http, and Continue loads http and remembers the site for the session (per profile session); this machine, private and link-local addresses, single-label and reserved names (.local, .test) and ports other than 80 are never upgraded, sub-resources are untouched, private windows behave the same, and Settings > Network has the switch (on by default)",
+  "evidence": "a top-level http:// address on a public host, and an address typed with no scheme, is tried over https first (src/main/network/HttpsFirst.ts, on the built-in request extension's request path and the private sessions' hooks, or, where the blocker is off, failed to start or was never attached, before the navigation's request: a page's own navigation, a server redirect to http on any host, a page-opened tab's first load, and addresses swyr loads or restores from a tab's history or the last session, with only Back, Forward and Reload to an http entry replaced once started; tests/notes-3.mjs 1a to 1d); a connection or certificate error, no answer within 3 s, or a redirect back to http shows swyr's 'This site doesn't offer a secure connection' page in the tab before anything loads over http, and Continue loads http and remembers the site for the session (per profile session); this machine, private and link-local addresses, single-label and reserved names (.local, .test) and ports other than 80 are never upgraded, sub-resources are untouched, private windows behave the same, and Settings > Network has the switch (on by default)",
   "check": "tests/https-first-e2e.mjs: https-first: passed"
  },
  {
