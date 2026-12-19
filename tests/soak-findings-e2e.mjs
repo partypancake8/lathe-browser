@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('soak-findings', 12)
@@ -324,7 +324,7 @@ if (['B1', 'B2', 'B3', 'B4', 'B5'].some(want)) {
 // ---------------------------------------------------------------- B2 repair at load: a profile that already has orphans
 if (want('B2')) {
   await part('B2 repair at load: an item inside a missing split or folder goes back to its space list, never dropped', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-test-'))
+    const dir = tmpDir('swyr-test-')
     // a first launch writes a normal profile; the orphans are added to its state.json
     let t = await launch({ userData: dir })
     await t.waitFor((s) => s.windows?.length === 1, 'window')
@@ -359,7 +359,7 @@ if (want('B2')) {
 // ---------------------------------------------------------------- B6 the local error log
 if (want('B6')) {
   await part('B6 a local error log: one scrubbed JSON line per event, nothing from web pages', async () => {
-    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-errlog-'))
+    const logDir = tmpDir('swyr-errlog-')
     process.env.SWYR_ERROR_LOG = '1'
     process.env.SWYR_ERROR_LOG_DIR = logDir
     const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })

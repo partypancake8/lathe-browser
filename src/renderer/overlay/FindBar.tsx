@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { invoke } from '../common/store'
+import { isCommitEnter } from '@shared/keys'
 
 interface Props {
   query: string
@@ -42,7 +43,7 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
               void invoke('find.update', { query: e.target.value })
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void invoke(e.shiftKey ? 'find.prev' : 'find.next')
+              if (isCommitEnter(e)) void invoke(e.shiftKey ? 'find.prev' : 'find.next')
               if (e.key === 'Escape') void invoke('find.close')
             }}
           />
@@ -66,7 +67,7 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
               className="h-8 min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
               onChange={(e) => setReplacement(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') run(e.shiftKey)
+                if (isCommitEnter(e)) run(e.shiftKey)
                 if (e.key === 'Escape') void invoke('find.close')
               }}
             />

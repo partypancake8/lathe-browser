@@ -69,6 +69,9 @@ export function watchSwipes(): void {
       w.setTimeout(() => send({ k: 's', dx, dy, t, ...(start ? { start } : {}), ...(e.defaultPrevented ? { prevented: true } : {}) }), 0)
       w.clearTimeout(endTimer)
       endTimer = w.setTimeout(() => {
+        // the sequence is over: the next wheel event starts a new one, even when it comes before QUIET_MS has passed
+        // (a second quick swipe), so its samples are never dropped
+        last = -Infinity
         if (!forwarding) return
         forwarding = false
         send({ k: 'e' })

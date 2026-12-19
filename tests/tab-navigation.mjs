@@ -5,9 +5,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('tab-navigation', 5)
@@ -199,7 +198,7 @@ try {
 // a profile saved by an older build, with the removed Mini Window setting and a mini-window site rule, loads without
 // them and without an error
 await check('a profile saved with the removed Mini Window setting and site rule loads without them', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-oldstate-'))
+  const dir = tmpDir('swyr-oldstate-')
   fs.writeFileSync(
     path.join(dir, 'state.json'),
     JSON.stringify({

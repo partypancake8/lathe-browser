@@ -11,6 +11,7 @@ import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { CornerUpLeft, Mic, MonitorUp, Video, Volume2, VolumeX, X } from "lucide-react";
 import type { CaptureState, Item, MenuEntry, Space, ViewState } from "@shared/types";
 import { awayFromPinned, itemTitle, rowLabel, windowSpaces } from "@shared/ops";
+import { isCommitEnter } from "@shared/keys";
 import { AddressText } from "../../common/AddressText";
 import { Favicon } from "../../common/Favicon";
 import { SEP, showMenu } from "../../common/menu";
@@ -465,6 +466,8 @@ export function TabRow({
 export function RenameInput({ item }: { item: Item }): ReactNode {
   const ref = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(itemTitle(item));
+  // what the field started with: leaving it as it was writes nothing (a tab keeps following its page title)
+  const start = useRef(itemTitle(item));
   const done = useRef(false);
   useEffect(() => {
     ref.current?.focus();
@@ -475,7 +478,7 @@ export function RenameInput({ item }: { item: Item }): ReactNode {
     done.current = true;
     void invoke(
       "tab.rename",
-      title === null
+      title === null || title.trim() === start.current.trim()
         ? { itemId: item.id, cancel: true }
         : { itemId: item.id, title },
     );
@@ -488,7 +491,7 @@ export function RenameInput({ item }: { item: Item }): ReactNode {
       onChange={(e) => setValue(e.target.value)}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") finish(value);
+        if (isCommitEnter(e)) finish(value);
         if (e.key === "Escape") finish(null);
       }}
       onMouseDown={(e) => e.stopPropagation()}

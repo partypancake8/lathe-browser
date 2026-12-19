@@ -19,10 +19,9 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { webContentMayOpen } from '../src/main/security/urlPolicy.ts'
 import * as policy from '../src/main/security/urlPolicy.ts'
@@ -75,7 +74,7 @@ await part('E2 an extension page opens only its own pages', async () => {
 })
 
 // ----- local servers
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-security-hunt-'))
+const dir = tmpDir('swyr-security-hunt-')
 function makeCert(name, names) {
   const key = path.join(dir, `${name}.key`)
   const crt = path.join(dir, `${name}.crt`)
@@ -151,7 +150,7 @@ for (const n of ['one', 'two']) fs.writeFileSync(path.join(files, `${n}.html`), 
 const FILE_ONE = 'file://' + path.join(files, 'one.html')
 const FILE_TWO = 'file://' + path.join(files, 'two.html')
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-security-hunt-profile-'))
+const userData = tmpDir('swyr-security-hunt-profile-')
 let t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

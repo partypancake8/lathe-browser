@@ -5,16 +5,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { externalOpenKind, isScriptUrl, refusedInput, webContentMayNavigate, webContentMayOpen } from '../src/main/security/urlPolicy.ts'
 import { originOf, permissionsFor, requestPolicy, remembered } from '../src/main/sitesettings/SiteSettings.ts'
 import { startsAction } from '../src/main/security/UserGesture.ts'
 import { placeholderTitle } from '../src/main/views/lazyTitle.ts'
 import { writeFileAtomic } from '../src/main/util/atomicWrite.ts'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-security-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-security-')
 fs.mkdirSync(out, { recursive: true })
 const step = (name) => console.log('step', name)
 
@@ -70,7 +69,7 @@ assert.ok(!/token|:\/\//.test(placeholderTitle('https://example.com/verify?token
 
 step('atomic write')
 {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-atomic-'))
+  const dir = tmpDir('swyr-atomic-')
   const file = path.join(dir, 'engine.bin')
   fs.writeFileSync(file, 'old')
   // the target is replaced by a rename, never written in place: a hard link to the old file keeps the old bytes

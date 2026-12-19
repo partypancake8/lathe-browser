@@ -10,6 +10,7 @@ import { SpaceBackground, activeSpace, useSpaceTheme } from '../../common/theme'
 import { favoritesFor, itemTitle } from '@shared/ops'
 import { displayUrl } from '@shared/url'
 import type { ArchiveEntry } from '@shared/types'
+import { isComposingKey } from '@shared/keys'
 import { Favicon } from '../../common/Favicon'
 
 function ago(ts: number): string {
@@ -40,6 +41,7 @@ function SearchField(): ReactNode {
         placeholder="Search or enter an address"
         aria-label="Search or enter an address"
         onKeyDown={(e) => {
+          if (isComposingKey(e)) return
           if (e.key === 'Enter' && value.trim()) {
             e.preventDefault()
             void invoke('tab.navigate', { input: value.trim() })

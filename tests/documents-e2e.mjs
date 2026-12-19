@@ -1,14 +1,13 @@
 // Headless flows for notes, canvases and Live Folders (round 3b).
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const step = (name) => console.log('step', name)
 const docsDir = path.join(t.userData, 'documents')
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-live-'))
+const tmp = tmpDir('swyr-live-')
 
 try {
   await t.waitFor((s) => s.windows?.length === 1, 'initial state')

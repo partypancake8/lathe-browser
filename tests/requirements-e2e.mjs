@@ -1,11 +1,8 @@
 // Requirement checks that need a restart, for rows of tests/requirements.json (the parity suite runs in one launch).
 // SIGN-12: a site's persistent cookie and its localStorage survive quitting and starting swyr again, so sign-ins stay.
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
-import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
 const step = (name) => console.log('requirements-e2e:', name)
 const server = http.createServer((req, res) => {
@@ -17,7 +14,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const url = (p) => `http://127.0.0.1:${server.address().port}${p}`
 process.env.SWYR_WARM_TABS ??= '2'
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-req-e2e-'))
+const userData = tmpDir('swyr-req-e2e-')
 const inTab = (t, js) => t.app.evaluate((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
 async function openAndWait(t, u) {
   await t.dispatch('tab.new', { url: u })

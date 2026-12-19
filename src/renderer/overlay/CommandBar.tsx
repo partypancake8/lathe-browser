@@ -143,14 +143,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .map((x) => x.b)
   }, [state.bookmarks, q, profileId, spacesById, win.activeSpaceId])
 
-  // round 3a: history matches for the typed query, minus pages already open as tabs
-  const [historyRows, setHistoryRows] = useState<HistoryEntry[]>([])
+  // round 3a: history matches for the typed query, minus pages already open as tabs; the rows of an earlier query
+  // are never shown for a newer one while its answer is on the way
+  const [historyRaw, setHistoryRaw] = useState<{ q: string; rows: HistoryEntry[] }>({ q: '', rows: [] })
   useEffect(() => {
     let live = true
     const t = window.setTimeout(
       () =>
         void invoke('history.query', { query: q, limit: 20 }).then((r) => {
-          if (live) setHistoryRows(q && Array.isArray(r) ? (r as HistoryEntry[]) : [])
+          if (live) setHistoryRaw({ q, rows: q && Array.isArray(r) ? (r as HistoryEntry[]) : [] })
         }),
       q ? 60 : 0
     )
@@ -159,10 +160,12 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       window.clearTimeout(t)
     }
   }, [q])
+  // open in this window's own world only: a private window's tabs never hide a regular window's history, nor the reverse
   const history = useMemo(() => {
-    const open = new Set(state.items.filter((i) => i.kind === 'tab').map((i) => i.url))
-    return historyRows.filter((h) => !open.has(h.url)).slice(0, 5)
-  }, [historyRows, state.items])
+    if (historyRaw.q !== q) return []
+    const open = new Set(state.items.filter((i) => i.kind === 'tab' && windowMayShowItem(state, win, i)).map((i) => i.url))
+    return historyRaw.rows.filter((h) => !open.has(h.url)).slice(0, 5)
+  }, [historyRaw, q, state, win])
 
   const go = async (url: string, newTab = mode !== 'current'): Promise<void> => {
     await close()

@@ -1,11 +1,10 @@
 // Headless end-to-end flows through the __swyr test hook. Captures land in SWYR_TEST_OUT.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-e2e-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-e2e-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 
@@ -222,7 +221,7 @@ try {
   assert.ok(!persisted.items.some((i) => i.id === closedPin), 'the closed pin is gone from the saved state')
 
   step('a closed pin stays gone after a restart')
-  await t.close()
+  await t.close({ keepProfile: true })
   const t2 = await launch({ userData: t.userData, log: process.env.SWYR_TEST_LOG === '1' })
   try {
     const s2 = await t2.waitFor((s) => s.windows?.length >= 1 && s.spaces.length === 2, 'relaunched')

@@ -1,6 +1,6 @@
 // The shell renders the sidebar, the toolbar above the page and the frame behind the tab views.
 import { SpaceIcon } from '../common/SpaceIcon'
-import { useCallback, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { Plus } from 'lucide-react'
 import { useView, invoke } from '../common/store'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../common/theme'
@@ -9,6 +9,7 @@ import { SplitDividers, useTabDragWatcher } from './SplitDropZones'
 import { DownloadsPanel } from './DownloadsPanel'
 import { TOOLBAR, Toolbar } from './urlrow/Toolbar'
 import { SidePanelFrame } from './SidePanelFrame'
+import { createPointerDrag } from '../common/drag'
 
 const INSET = 8
 
@@ -17,29 +18,17 @@ export function App(): ReactNode {
   // round 5: a blank window has no space, so it draws on the neutral theme
   const space = vs && !vs.window.blank ? activeSpace(vs) : undefined
   const { dark } = useSpaceTheme(space, vs?.systemDark ?? false)
-  const drag = useRef<{ raf: number; width: number } | null>(null)
+  const drag = useMemo(() => createPointerDrag<number>((width) => void invoke('sidebar.setWidth', { width })), [])
   useTabDragWatcher()
 
-  const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { raf: 0, width: e.clientX }
-  }, [])
-  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const d = drag.current
-    if (!d) return
-    d.width = e.clientX
-    if (!d.raf) {
-      d.raf = requestAnimationFrame(() => {
-        if (drag.current) {
-          drag.current.raf = 0
-          void invoke('sidebar.setWidth', { width: drag.current.width })
-        }
-      })
-    }
-  }, [])
-  const onPointerUp = useCallback(() => {
-    drag.current = null
-  }, [])
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.currentTarget.setPointerCapture(e.pointerId)
+      drag.down(e.clientX)
+    },
+    [drag]
+  )
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => drag.move(e.clientX, e.buttons), [drag])
 
   if (!vs) return <div className="h-full" />
   const visible = vs.window.sidebarVisible
@@ -62,7 +51,9 @@ export function App(): ReactNode {
             className="no-drag absolute inset-y-0 right-0 z-10 w-[6px] cursor-col-resize"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
+            onPointerUp={drag.end}
+            onPointerCancel={drag.end}
+            onLostPointerCapture={drag.end}
             onDoubleClick={() => invoke('sidebar.setWidth', { width: 260 })}
           />
         </div>

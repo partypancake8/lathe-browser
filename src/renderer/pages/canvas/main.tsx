@@ -11,6 +11,8 @@ import { ImagePlus, Link2, Shapes } from 'lucide-react'
 import '../../common/base.css'
 import './canvas.css'
 import type { CanvasDocument } from '@shared/types'
+import { isCommitEnter } from '@shared/keys'
+import { linkCardAddress } from '@shared/url'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
@@ -107,22 +109,41 @@ function imageSize(dataUrl: string): Promise<{ width: number; height: number }> 
 function LinkPopover({ onAdd, onClose }: { onAdd: (url: string, title: string) => void; onClose: () => void }): ReactNode {
   const [url, setUrl] = useState('')
   const [title, setTitle] = useState('')
+  const [bad, setBad] = useState(false)
   const ref = useRef<HTMLInputElement>(null)
   useEffect(() => ref.current?.focus(), [])
   const add = (): void => {
-    const v = url.trim()
-    if (!v) return
-    const full = /^https?:\/\//i.test(v) ? v : `https://${v}`
-    onAdd(full, title.trim() || hostOf(full))
+    if (!url.trim()) return
+    // web and mail addresses only: a script or data address is refused, a mailto: one is kept as it is
+    const full = linkCardAddress(url)
+    setBad(!full)
+    if (full) onAdd(full, title.trim() || hostOf(full) || full.replace(/^mailto:/i, ''))
   }
   const key = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Enter') add()
+    if (isCommitEnter(e)) add()
     if (e.key === 'Escape') onClose()
   }
   return (
     <div className="canvas-pop absolute right-3 top-[52px] z-20 w-[320px] rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3" role="dialog" aria-label="Add link">
       <div className="mb-2 text-[13px] font-semibold">Add a link card</div>
-      <input ref={ref} value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={key} placeholder="https://…" aria-label="Link address" className="canvas-field mb-2" />
+      <input
+        ref={ref}
+        value={url}
+        onChange={(e) => {
+          setUrl(e.target.value)
+          setBad(false)
+        }}
+        onKeyDown={key}
+        placeholder="https://…"
+        aria-label="Link address"
+        aria-invalid={bad}
+        className="canvas-field mb-2"
+      />
+      {bad && (
+        <div className="mb-2 text-[12px] font-semibold" data-link-refused>
+          Use a web address (https://…) or an email address (mailto:…).
+        </div>
+      )}
       <input value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={key} placeholder="Title (optional)" aria-label="Link title" className="canvas-field mb-3" />
       <div className="flex justify-end gap-2">
         <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={onClose}>
@@ -335,7 +356,8 @@ function CanvasPage(): ReactNode {
             }}
             onChange={(elements, appState, files) => {
               if (!sceneReady.current) setTimeout(markSceneReady, 0)
-              const sig = `${getSceneVersion(elements)}|${Object.keys(files).length}|${Math.round(appState.scrollX)}|${Math.round(appState.scrollY)}|${appState.zoom.value}|${appState.viewBackgroundColor}`
+              // everything appStateToSave keeps is in the signature, so a change to any one of them (the grid alone) is saved
+              const sig = `${getSceneVersion(elements)}|${Object.keys(files).length}|${Math.round(appState.scrollX)}|${Math.round(appState.scrollY)}|${appState.zoom.value}|${appState.viewBackgroundColor}|${appState.gridModeEnabled ? 1 : 0}`
               if (!lastSig.current) {
                 lastSig.current = sig
                 // the first change after load saves only when it converted stored skeletons

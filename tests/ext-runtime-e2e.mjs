@@ -16,9 +16,8 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('ext-runtime-e2e', 6)
@@ -35,7 +34,7 @@ const check = async (label, fn) => {
 }
 
 const FIXTURE = path.join(repo, 'tests/fixtures/ext-runtime')
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-runtime-'))
+const work = tmpDir('swyr-ext-runtime-')
 const copyTo = (from, to, patch = {}) => {
   fs.mkdirSync(to, { recursive: true })
   for (const f of fs.readdirSync(from, { withFileTypes: true })) if (f.isFile()) fs.copyFileSync(path.join(from, f.name), path.join(to, f.name))
@@ -131,7 +130,7 @@ const stopWorker = (t, part, id) =>
 
 // ----- the profile: a store extension S (this fixture, signed with a key) and a store file page extension F, both
 // unpacked where the store library keeps its installs before swyr starts, as an install the store finished
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-runtime-ud-'))
+const userData = tmpDir('swyr-ext-runtime-ud-')
 let t = await launch({ userData })
 const profileId = partitionOf(await t.waitFor((s) => s.windows?.length === 1, 'first window')).profile.id
 await t.close()

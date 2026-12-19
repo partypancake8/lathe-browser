@@ -7,15 +7,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { repo, sleep } from './harness.mjs'
+import { repo, sleep, tmpDir } from './harness.mjs'
 
 export const appPath = path.resolve(process.env.SWYR_PACKAGED_APP || path.join(repo, 'dist/mac-arm64/swyr.app'))
 export const binary = path.join(appPath, 'Contents/MacOS/swyr')
 assert.ok(fs.existsSync(binary), `no app at ${appPath}: build it first with npm run dist`)
 
-export const tempDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+export const tempDir = (prefix) => tmpDir(prefix)
 
 /** start the packaged binary headless (SWYR_TEST=1 never shows a window) in a fresh profile */
 export function start(args, env = {}) {

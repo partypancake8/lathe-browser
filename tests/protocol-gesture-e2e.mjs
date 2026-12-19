@@ -17,9 +17,8 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('protocol-gesture-e2e', 6)
@@ -35,7 +34,7 @@ async function check(label, fn) {
   }
 }
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-protocol-gesture-'))
+const work = tmpDir('swyr-protocol-gesture-')
 
 // ----- local web servers
 const hits = new Map()

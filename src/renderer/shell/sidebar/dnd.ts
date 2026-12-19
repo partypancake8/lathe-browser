@@ -127,7 +127,14 @@ export function computeDrop(s: PersistedState, space: Space, moving: Item, over:
     if (isFolder) return null
     return { drop: { type: 'move', section: 'today', parentId: null }, indicator: { overId: overDndId, position: 'inside', depth: 0 } }
   }
-  const target = s.items.find((i) => i.id === d.itemId)
+  let target = s.items.find((i) => i.id === d.itemId)
+  // a row inside a Live Folder (a page it lists): the folder decides what it holds, so a drop there goes before or
+  // after the Live Folder itself, among its own siblings
+  for (let p = target, guard = 0; p?.parentId && guard < 32; guard++) {
+    const parent = s.items.find((i) => i.id === p?.parentId)
+    if (parent?.kind === 'liveFolder') target = parent
+    p = parent
+  }
   if (!target || target.id === moving.id) return null
   if (isFolder && isWithin(s, target.id, moving.id)) return null
   if (target.section === 'favorites') {

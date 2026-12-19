@@ -5,9 +5,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
 /** hosts that got a plain http request (an https attempt at this port is no parsed request) */
 const plainHosts = []
@@ -19,7 +18,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
-const listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-blocker-retry-'))
+const listDir = tmpDir('swyr-blocker-retry-')
 const filters = path.join(listDir, 'filters.txt')
 fs.writeFileSync(filters, '/swyr-ad-banner.js\n')
 process.env.SWYR_ADBLOCK_FILTERS = filters

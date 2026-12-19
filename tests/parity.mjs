@@ -7,13 +7,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { verifyRequirements } from './requirements.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-parity-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-parity-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 const fixtures = path.join(repo, 'tests/fixtures')
@@ -1246,7 +1245,7 @@ try {
     assert.equal(imp.bookmarks, 3, JSON.stringify(imp))
     const dry = await t.dispatch('import.arc', { path: path.join(fixtures, 'sidebar-sample.json'), dryRun: true })
     assert.equal(dry.spaces, 2)
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-hist-'))
+    const dir = tmpDir('swyr-hist-')
     const make = (name, sql) => {
       const f = path.join(dir, name)
       const db = new DatabaseSync(f)
@@ -1290,7 +1289,7 @@ try {
       { folder: 'Reading List', children: ['Safari Reading Item'] }
     ])
     // the same tree from a plist plutil can turn into JSON (the first path the importer tries)
-    const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-safari-'))
+    const plainDir = tmpDir('swyr-safari-')
     const plainJson = path.join(plainDir, 'b.json')
     fs.writeFileSync(plainJson, JSON.stringify({ WebBookmarkType: 'WebBookmarkTypeList', Children: [{ WebBookmarkType: 'WebBookmarkTypeList', Title: 'BookmarksBar', Children: [{ WebBookmarkType: 'WebBookmarkTypeLeaf', URLString: 'https://safari-fixture.example/json', URIDictionary: { title: 'Safari Json Page' } }] }] }))
     const { execFileSync } = await import('node:child_process')
@@ -1375,7 +1374,7 @@ try {
     }, [url, params])
     return t.dispatch('contextMenu.last')
   }
-  const reqFiles = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-parity-files-'))
+  const reqFiles = tmpDir('swyr-parity-files-')
   const upload = path.join(reqFiles, 'parity-upload.txt')
   fs.writeFileSync(upload, 'parity bytes')
 

@@ -16,9 +16,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir as harnessTmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('core-dataloss', 14)
@@ -54,7 +53,7 @@ const server = http.createServer((req, res) => {
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
-const tmpDir = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `swyr-core-${tag}-`))
+const tmpDir = (tag) => harnessTmpDir(`swyr-core-${tag}-`)
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
 
 /** helpers bound to one launch */

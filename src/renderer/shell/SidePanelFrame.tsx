@@ -1,43 +1,25 @@
 // The frame of an extension's side panel, docked at the right of the content area: a card like the page's, with a
 // header (the extension's icon and name, and a close button) above the extension page, and a drag handle in the gap
 // between the page and the panel that sets the panel's width. The page itself is a view the main process places.
-import { useRef, type PointerEvent, type ReactNode } from 'react'
+import { useMemo, type PointerEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import type { ViewState } from '@shared/types'
 import { invoke } from '../common/store'
+import { createPointerDrag } from '../common/drag'
 
 /** height of the header strip (layout/Layout.ts SIDE_PANEL_HEADER) */
 export const SIDE_PANEL_HEADER = 36
 
 export function SidePanelFrame({ vs }: { vs: ViewState }): ReactNode {
   const panel = vs.window.sidePanel
-  const drag = useRef<{ raf: number; x: number } | null>(null)
+  const drag = useMemo(() => createPointerDrag<number>((x) => void invoke('sidePanel.resize', { x })), [])
   if (!panel) return null
   const { frame, divider } = panel
-  const send = (): void => {
-    const d = drag.current
-    if (!d || d.raf) return
-    d.raf = requestAnimationFrame(() => {
-      if (!drag.current) return
-      drag.current.raf = 0
-      void invoke('sidePanel.resize', { x: drag.current.x })
-    })
-  }
   const onDown = (e: PointerEvent<HTMLDivElement>): void => {
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { raf: 0, x: e.clientX }
+    drag.down(e.clientX)
   }
-  const onMove = (e: PointerEvent<HTMLDivElement>): void => {
-    if (!drag.current) return
-    drag.current.x = e.clientX
-    send()
-  }
-  const onUp = (): void => {
-    const d = drag.current
-    if (d?.raf) cancelAnimationFrame(d.raf)
-    drag.current = null
-    if (d) void invoke('sidePanel.resize', { x: d.x })
-  }
+  const onMove = (e: PointerEvent<HTMLDivElement>): void => drag.move(e.clientX, e.buttons)
   return (
     <>
       <div
@@ -67,7 +49,9 @@ export function SidePanelFrame({ vs }: { vs: ViewState }): ReactNode {
         style={{ left: divider.x, top: divider.y, width: divider.width, height: divider.height }}
         onPointerDown={onDown}
         onPointerMove={onMove}
-        onPointerUp={onUp}
+        onPointerUp={drag.end}
+        onPointerCancel={drag.end}
+        onLostPointerCapture={drag.end}
         onDoubleClick={() => invoke('sidePanel.resize', { width: 380 })}
       >
         <div className="rounded-full bg-[var(--fg)] opacity-0 transition-opacity group-hover:opacity-40" style={{ width: 3, height: 36 }} />

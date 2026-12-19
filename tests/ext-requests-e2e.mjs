@@ -13,9 +13,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 
 const failures = []
 const check = (label, fn) => {
@@ -69,7 +68,7 @@ const port = server.address().port
 const at = (p) => `http://127.0.0.1:${port}${p}`
 
 // the blocker's test list: one network rule, one hiding rule per site
-const listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-requests-'))
+const listDir = tmpDir('swyr-ext-requests-')
 const filters = path.join(listDir, 'filters.txt')
 fs.writeFileSync(filters, ['/swyr-ad-banner.js', "/swyr-csp-page$csp=script-src 'none'", 'localhost##.frame-only-ad', '127.0.0.1##.top-only-ad', ''].join('\n'))
 process.env.SWYR_ADBLOCK_FILTERS = filters

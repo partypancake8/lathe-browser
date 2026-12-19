@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ChevronRight, FolderSync, RefreshCw } from 'lucide-react'
 import type { Item, LiveFolderSource, MenuEntry, Space, ViewState } from '@shared/types'
 import { childrenOf, itemTitle } from '@shared/ops'
+import { isCommitEnter } from '@shared/keys'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
 import { FOCUS_RING, rowKeyDown } from './keys'
@@ -137,7 +138,7 @@ export function LiveFolderEditor({ vs, itemId }: { vs: ViewState; itemId?: strin
       onMouseDown={(e) => e.target === e.currentTarget && close()}
       onKeyDown={(e) => {
         if (e.key === 'Escape') close()
-        if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') void save()
+        if (isCommitEnter(e) && (e.target as HTMLElement).tagName === 'INPUT') void save()
       }}
     >
       <div className="w-[420px] rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5" style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22)' }} role="dialog" aria-label="Live Folder">

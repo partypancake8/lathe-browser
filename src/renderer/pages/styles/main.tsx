@@ -8,6 +8,7 @@ import '../settings/settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import type { Style } from '@shared/types'
+import { isCommitEnter } from '@shared/keys'
 import { Button, Card, Toggle, inputClass } from '../settings/ui'
 
 function describe(s: Style): string {
@@ -61,7 +62,7 @@ function Manager(): ReactNode {
           placeholder="Site, e.g. news.ycombinator.com or *.github.com"
           value={host}
           onChange={(e) => setHost(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && create()}
+          onKeyDown={(e) => isCommitEnter(e) && create()}
         />
         <Button kind="primary" disabled={!host.trim()} onClick={create}>
           <span className="flex items-center gap-1.5">

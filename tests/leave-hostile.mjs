@@ -8,9 +8,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('leave-hostile', 8)
@@ -440,7 +439,7 @@ try {
   })
 
   await check('closing a file:// tab whose page asks to stay asks too', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-leave-'))
+    const dir = tmpDir('swyr-leave-')
     const file = path.join(dir, 'draft.html')
     fs.writeFileSync(file, hostile(false))
     try {

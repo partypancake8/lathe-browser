@@ -13,6 +13,17 @@ import { errorCopy, httpsFirstReason } from './messages'
 
 const params = new URLSearchParams(location.search)
 const failedUrl = params.get('url') ?? ''
+/**
+ * the address Retry, Continue and Proceed may load: only an http, https or file address. Anything else in the query
+ * (a script address, a swyr page) is shown on the page but never loaded from it.
+ */
+const loadable = ((): string | null => {
+  try {
+    return ['http:', 'https:', 'file:'].includes(new URL(failedUrl).protocol) ? failedUrl : null
+  } catch {
+    return null
+  }
+})()
 const code = Number(params.get('code') ?? '0')
 const name = params.get('name') || `Error ${code}`
 const httpsFirst = params.get('https') === '1' && /^http:\/\//i.test(failedUrl)
@@ -62,7 +73,7 @@ function NotSecurePage(): ReactNode {
   const go = async (): Promise<void> => {
     setBusy(true)
     await invoke('httpsFirst.continue', { url: failedUrl }).catch(() => undefined)
-    location.replace(failedUrl)
+    if (loadable) location.replace(loadable)
   }
   const back = (): void => {
     if (history.length > 1) history.back()
@@ -131,7 +142,7 @@ function CertAdvanced({ host }: { host: string }): ReactNode {
     setBusy(true)
     // the certificate this page showed: main accepts Proceed for that one only
     const ok = await invoke('cert.proceed', { url: failedUrl, fingerprint: info?.fingerprint }).catch(() => false)
-    if (ok === true) location.replace(failedUrl)
+    if (ok === true && loadable) location.replace(loadable)
     else setBusy(false)
   }
   if (!open) {
@@ -185,7 +196,7 @@ function ErrorPage(): ReactNode {
     document.title = host ? `${host} is not available` : 'Page not available'
   }, [host])
   const retry = (): void => {
-    if (failedUrl) location.replace(failedUrl)
+    if (loadable) location.replace(loadable)
   }
   return (
     <div className="flex min-h-full items-center justify-center px-6 py-12">

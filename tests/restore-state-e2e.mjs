@@ -16,9 +16,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('restore-state', 12)
@@ -46,7 +45,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 port = server.address().port
 
-const tmpProfile = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `swyr-restore-${tag}-`))
+const tmpProfile = (tag) => tmpDir(`swyr-restore-${tag}-`)
 const dispatchIn = (t, id, command, payload) => t.app.evaluate((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
 
 /** a mouse click in a window's page (counts as the person acting in it, so its beforeunload may ask) */

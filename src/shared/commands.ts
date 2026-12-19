@@ -219,10 +219,6 @@ COMMANDS.push(
   { name: 'shortcuts.set', title: 'Change Shortcut' },
   { name: 'shortcuts.open', title: 'Keyboard Shortcuts', palette: true },
   { name: 'page.console', title: 'JavaScript Console', palette: true },
-  { name: 'page.viewSource', title: 'View Page Source', palette: true },
-  { name: 'page.copyUrlMarkdown', title: 'Copy URL as Markdown', palette: true },
-  { name: 'page.saveAs', title: 'Save Page As…', palette: true },
-  { name: 'page.print', title: 'Print…', palette: true },
   { name: 'page.jumpToSelection', title: 'Jump to Selection', palette: true },
   { name: 'help.reportIssue', title: 'Report an Issue', palette: true }
 )
@@ -457,8 +453,8 @@ const SYMBOLS: Record<string, string> = {
 }
 
 export function acceleratorLabel(accel: string): string {
-  const parts = accel.split('+')
-  // "Cmd++" style is not used; "Plus" names the key.
+  // "Plus" names the key; "Cmd++" (a + as the key itself) is read the same way
+  const parts = accel === '+' ? ['+'] : accel.endsWith('++') ? [...accel.slice(0, -2).split('+'), '+'] : accel.split('+')
   const order = ['⌃', '⌥', '⇧', '⌘']
   const mods: string[] = []
   let key = ''

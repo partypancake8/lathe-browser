@@ -107,6 +107,18 @@ const LOCAL_HOST = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|17
 /** an unread count like "(8,942)" or an email address: the parts of a web app's title that change or name the account */
 const VOLATILE = /\(\d[\d,.]*\+?\)|[\w.+-]+@[\w-]+\.[\w.-]+/
 
+/** common public suffixes of two parts (example.co.uk): the site's own name is the label before them */
+const TWO_PART_SUFFIXES = new Set(
+  'co.uk org.uk ac.uk gov.uk me.uk ltd.uk plc.uk net.uk com.au net.au org.au edu.au gov.au co.nz org.nz net.nz co.jp ne.jp or.jp ac.jp go.jp co.kr or.kr co.za org.za co.in net.in org.in co.il org.il co.id com.br net.br org.br com.cn net.cn org.cn com.mx org.mx com.tw org.tw com.hk org.hk com.sg org.sg com.my com.ar com.tr com.ua com.pl com.ph com.vn com.sa com.eg com.ng com.pk com.co com.pe com.es'.split(' ')
+)
+
+/** the name of the site a host belongs to, lowercase: "example" for www.example.co.uk and for example.com */
+export function siteLabel(host: string): string {
+  const parts = host.toLowerCase().replace(/^www\./, '').split('.')
+  if (parts.length >= 3 && TWO_PART_SUFFIXES.has(parts.slice(-2).join('.'))) return parts[parts.length - 3]
+  return parts.length >= 2 ? parts[parts.length - 2] : ''
+}
+
 /**
  * What a tab row shows: a name, and the host as a small second line when the name alone does not say where the tab
  * points. A name set by hand is kept as it is. A web app whose title carries an unread count or an account address
@@ -128,7 +140,7 @@ export function rowLabel(item: Item): { name: string; sub: string | null } {
   const parts = full.split(TITLE_SEP).map((p) => p.trim()).filter(Boolean)
   if (host && parts.length >= 2 && VOLATILE.test(full)) return { name: parts[parts.length - 1], sub: host }
   let name = full
-  const label = bare.replace(/^www\./, '').split('.').slice(-2, -1)[0]?.toLowerCase() ?? ''
+  const label = siteLabel(bare)
   if (label && !/^\d+$/.test(label) && parts.length >= 2) {
     const last = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
     if (last.includes(label) && last.length <= label.length + 12) name = full.slice(0, full.lastIndexOf(parts[parts.length - 1])).replace(/\s*[-|–—]\s*$/, '')
@@ -197,14 +209,25 @@ export function awayFromPinned(item: Item): boolean {
   return item.kind === 'tab' && item.section !== 'today' && Boolean(item.pinnedUrl) && !sameUrl(item.url, item.pinnedUrl)
 }
 
+/**
+ * the tabs and folders a space shows, as the Library and Delete Space count them: a split counts as one tab (not
+ * its panes), and notes, canvases, Live Folders and the pages a Live Folder lists are not tabs
+ */
 export function spaceCounts(s: PersistedState, spaceId: string): { pinned: number; today: number; folders: number } {
   let pinned = 0
   let today = 0
   let folders = 0
+  const byId = new Map(s.items.map((i) => [i.id, i]))
   for (const i of s.items) {
     if (i.spaceId !== spaceId) continue
-    if (i.kind === 'folder') folders++
-    else if (i.section === 'pinned') pinned++
+    if (i.kind === 'folder') {
+      folders++
+      continue
+    }
+    if (i.kind !== 'tab' && i.kind !== 'split') continue
+    const parent = i.parentId ? byId.get(i.parentId) : undefined
+    if (parent && (parent.kind === 'split' || parent.kind === 'liveFolder')) continue
+    if (i.section === 'pinned') pinned++
     else if (i.section === 'today') today++
   }
   return { pinned, today, folders }

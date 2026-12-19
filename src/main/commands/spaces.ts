@@ -76,6 +76,8 @@ export function registerSpaceCommands(c: Commands): void {
     // a private space keeps its in-memory profile, and a regular space never takes a private one
     const newProfile =
       !space.incognito && profileId && profileId !== space.profileId && s.profiles.some((x) => x.id === profileId && !x.incognito) ? profileId : undefined
+    // a profile that cannot be used here is refused out loud, and nothing of the edit is applied
+    if (profileId && profileId !== space.profileId && !newProfile) return { error: space.incognito ? 'A private space keeps its own profile.' : 'That profile cannot be used by this space.' }
     const reload: Item[] = []
     core.store.update((st) => {
       if (typeof p.name === 'string' && p.name.trim()) space.name = p.name.trim().slice(0, 80)

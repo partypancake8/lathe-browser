@@ -5,9 +5,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('p1-rows-c', 8)
@@ -117,9 +116,9 @@ const port2 = server2.address().port
 
 process.env.SWYR_WARM_TABS ??= '3'
 process.env.SWYR_FAKE_MEDIA = '1'
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1c-'))
-const downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1c-dl-'))
-const filesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1c-files-'))
+const userData = tmpDir('swyr-p1c-')
+const downloadsDir = tmpDir('swyr-p1c-dl-')
+const filesDir = tmpDir('swyr-p1c-files-')
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

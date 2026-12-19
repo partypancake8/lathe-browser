@@ -18,10 +18,9 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 const require = createRequire(path.join(repo, 'package.json'))
@@ -43,7 +42,7 @@ async function part(name, fn) {
   }
 }
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p0-standins-'))
+const work = tmpDir('swyr-p0-standins-')
 
 // ----- keys and extension ids (Chrome: the first 16 bytes of the SHA-256 of the public key, as letters a to p)
 const newKey = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })

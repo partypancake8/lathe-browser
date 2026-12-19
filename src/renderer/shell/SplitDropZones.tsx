@@ -1,9 +1,10 @@
 // Split View over the content area: pane frames and draggable dividers (shell), and the
 // drag-to-split edge zones (rendered in the overlay, which covers the content area during a tab drag).
-import { useEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
 import type { SplitEdge, ViewState } from '@shared/types'
 import { invoke, useView } from '../common/store'
 import { ITEM_MIME } from './sidebar/dnd'
+import { createPointerDrag } from '../common/drag'
 
 /** native (Option-) drags from the sidebar carry the item id under this type */
 export const DRAG_TYPE = ITEM_MIME
@@ -43,10 +44,13 @@ export function useTabDragWatcher(): void {
     let pointerDrag: string | null = null
     let raf = 0
     let last = { x: 0, y: 0 }
+    // whether the last position sent was over the content area (an edge may be lit there)
+    let overContent = false
     const sidebarRight = (): number => document.querySelector('[data-sidebar-root]')?.getBoundingClientRect().right ?? 0
     const begin = (itemId: string): void => {
       if (pointerDrag === itemId) return
       pointerDrag = itemId
+      overContent = false
       void invoke('split.dropZones', { show: true, baseId: pressActive })
     }
     const finish = (): void => {
@@ -74,7 +78,11 @@ export function useTabDragWatcher(): void {
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
-        if (pointerDrag && last.x > sidebarRight()) void invoke('split.dropZones', { show: true, x: last.x, y: last.y })
+        if (!pointerDrag) return
+        const over = last.x > sidebarRight()
+        // back over the sidebar: one more position (outside the content, so no edge) puts the lit edge out
+        if (over || overContent) void invoke('split.dropZones', { show: true, x: last.x, y: last.y })
+        overContent = over
       })
     }
     window.addEventListener('swyr:item-drag', onItemDrag)
@@ -103,32 +111,14 @@ export function useTabDragWatcher(): void {
 export function SplitDividers({ vs }: { vs: ViewState }): ReactNode {
   const win = vs.window
   const rects = win.paneRects ?? []
-  const drag = useRef<{ raf: number; divider: number; pos: number } | null>(null)
+  const drag = useMemo(() => createPointerDrag<{ divider: number; pos: number }>((v) => void invoke('split.setRatios', v)), [])
   if (rects.length < 2) return null
-  const send = (): void => {
-    const d = drag.current
-    if (!d || d.raf) return
-    d.raf = requestAnimationFrame(() => {
-      if (!drag.current) return
-      drag.current.raf = 0
-      void invoke('split.setRatios', { divider: drag.current.divider, pos: drag.current.pos })
-    })
-  }
   const onDown = (index: number, horizontal: boolean) => (e: PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { raf: 0, divider: index, pos: horizontal ? e.clientX : e.clientY }
+    drag.down({ divider: index, pos: horizontal ? e.clientX : e.clientY })
   }
-  const onMove = (horizontal: boolean) => (e: PointerEvent<HTMLDivElement>) => {
-    if (!drag.current) return
-    drag.current.pos = horizontal ? e.clientX : e.clientY
-    send()
-  }
-  const onUp = (): void => {
-    if (drag.current?.raf) cancelAnimationFrame(drag.current.raf)
-    const d = drag.current
-    drag.current = null
-    if (d) void invoke('split.setRatios', { divider: d.divider, pos: d.pos })
-  }
+  const onMove = (index: number, horizontal: boolean) => (e: PointerEvent<HTMLDivElement>) =>
+    drag.move({ divider: index, pos: horizontal ? e.clientX : e.clientY }, e.buttons)
   return (
     <>
       {rects.map((r, i) => (
@@ -153,8 +143,10 @@ export function SplitDividers({ vs }: { vs: ViewState }): ReactNode {
             className={`no-drag group absolute z-10 flex items-center justify-center ${horizontal ? 'cursor-col-resize' : 'cursor-row-resize'}`}
             style={{ left: d.rect.x, top: d.rect.y, width: d.rect.width, height: d.rect.height }}
             onPointerDown={onDown(d.index, horizontal)}
-            onPointerMove={onMove(horizontal)}
-            onPointerUp={onUp}
+            onPointerMove={onMove(d.index, horizontal)}
+            onPointerUp={drag.end}
+            onPointerCancel={drag.end}
+            onLostPointerCapture={drag.end}
             onDoubleClick={() => invoke('split.setRatios', { ratios: rects.map(() => 1) })}
           >
             <div

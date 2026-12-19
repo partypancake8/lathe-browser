@@ -10,6 +10,7 @@ import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { sortedSpaces } from '@shared/ops'
 import { cleanSuggestTemplate } from '@shared/url'
+import { isCommitEnter } from '@shared/keys'
 import type { Appearance, ArchiveAfter, PlatformRuntime, SecureDnsChoice, Space, UpdateRuntime, ViewState } from '@shared/types'
 import { usePlatformPage } from './usePlatformPage'
 import { Button, Card, Row, Section, Toggle, inputClass, selectClass } from './ui'
@@ -78,7 +79,7 @@ function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template
             value={text}
             onChange={(e) => setText(e.target.value)}
             onBlur={() => void save()}
-            onKeyDown={(e) => e.key === 'Enter' && void save()}
+            onKeyDown={(e) => isCommitEnter(e) && void save()}
           />
         </Row>
       )}
@@ -139,7 +140,7 @@ function TemplateField({
       value={text}
       onChange={(e) => setText(e.target.value)}
       onBlur={save}
-      onKeyDown={(e) => e.key === 'Enter' && save()}
+      onKeyDown={(e) => isCommitEnter(e) && save()}
     />
   )
 }
@@ -242,6 +243,12 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
   const [host, setHost] = useState('')
   const [width, setWidth] = useState(String(s.sidebarWidth))
   useEffect(() => setWidth(String(s.sidebarWidth)), [s.sidebarWidth])
+  // an empty or unreadable width puts the field back to the width the sidebar has; it never resets the sidebar
+  const saveWidth = (): void => {
+    const n = Number(width)
+    if (!width.trim() || !Number.isFinite(n) || n <= 0) setWidth(String(s.sidebarWidth))
+    else if (n !== s.sidebarWidth) void set({ sidebarWidth: n })
+  }
   const allow = s.adblockAllow ?? []
   const addHost = (): void => {
     const h = host.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '')
@@ -284,8 +291,8 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
             step={10}
             value={width}
             onChange={(e) => setWidth(e.target.value)}
-            onBlur={() => set({ sidebarWidth: Number(width) || 260 })}
-            onKeyDown={(e) => e.key === 'Enter' && set({ sidebarWidth: Number(width) || 260 })}
+            onBlur={saveWidth}
+            onKeyDown={(e) => isCommitEnter(e) && saveWidth()}
           />
         </Row>
       </Section>
@@ -308,7 +315,7 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
             placeholder="example.com"
             value={host}
             onChange={(e) => setHost(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && addHost()}
+            onKeyDown={(e) => isCommitEnter(e) && addHost()}
           />
           <Button onClick={addHost}>
             Allow
@@ -455,7 +462,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
                   value={editing.name}
                   onChange={(e) => setEditing({ id: pr.id, name: e.target.value })}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (isCommitEnter(e)) {
                       void invoke('profile.rename', { id: pr.id, name: editing.name })
                       setEditing(null)
                     }
@@ -502,7 +509,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
         )
       })}
       <Row setting="profileNew" label="New profile">
-        <input className={`${inputClass} w-44`} placeholder="Work" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} />
+        <input className={`${inputClass} w-44`} placeholder="Work" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => isCommitEnter(e) && create()} />
         <Button kind="primary" onClick={create}>
           Add
         </Button>
@@ -583,7 +590,9 @@ function RuleEditor(props: { spaces: Space[]; initial: RuleFields; submitLabel: 
   const { spaces, initial } = props
   const [pattern, setPattern] = useState(initial.pattern)
   const [sourceApp, setSourceApp] = useState(initial.sourceApp)
-  const [spaceId, setSpaceId] = useState(initial.spaceId)
+  const [picked, setSpaceId] = useState(initial.spaceId)
+  // a space deleted while the editor is open is never written back: the menu then shows, and saves, the first space
+  const spaceId = spaces.some((sp) => sp.id === picked) ? picked : (spaces[0]?.id ?? '')
   const submit = (): void => {
     if ((!pattern.trim() && !sourceApp.trim()) || !spaceId) return
     props.onSubmit({ pattern: pattern.trim(), sourceApp: sourceApp.trim(), spaceId })
@@ -593,7 +602,7 @@ function RuleEditor(props: { spaces: Space[]; initial: RuleFields; submitLabel: 
     }
   }
   const key = (e: KeyboardEvent): void => {
-    if (e.key === 'Enter') submit()
+    if (isCommitEnter(e)) submit()
     if (e.key === 'Escape') props.onCancel?.()
   }
   return (
@@ -643,7 +652,8 @@ function SettingsPage(): ReactNode {
   const [p] = usePlatformPage(vs)
   const [query, setQuery] = useState('')
   const [target, setTarget] = useState<{ id: string; n: number } | null>(null)
-  const results = useMemo(() => searchSettings(query, paneLabel), [query])
+  const shortcutOverrides = vs?.state.settings.shortcuts
+  const results = useMemo(() => searchSettings(query, paneLabel, shortcutOverrides), [query, shortcutOverrides])
   useEffect(() => {
     const onHash = (): void => setPane(currentPane())
     window.addEventListener('hashchange', onHash)
@@ -695,7 +705,7 @@ function SettingsPage(): ReactNode {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') setQuery('')
-              if (e.key === 'Enter' && results[0]) pick(results[0])
+              if (isCommitEnter(e) && results[0]) pick(results[0])
             }}
           />
         </label>

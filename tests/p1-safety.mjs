@@ -15,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
 import { createRequire } from 'node:module'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { styleCss } from '../src/main/styles/match.ts'
 
@@ -53,7 +53,7 @@ await part('DATA-01 a hidden-element selector can never put an at-rule or a remo
   assert.equal(css, '.ad { display: none !important; }\ndiv > p.sponsored { display: none !important; }\n[data-x="1"] { display: none !important; }')
 })
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-safety-'))
+const work = tmpDir('swyr-p1-safety-')
 
 // ----- certificates: two self-signed ones for the same names (neither is trusted by anything in the test app)
 function makeCert(name, names) {
@@ -228,8 +228,8 @@ process.env.SWYR_ADBLOCK_FILTERS = filters
 delete process.env.SWYR_TEST_TRUST_CERT
 process.env.SWYR_WARM_TABS ??= '3'
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-safety-profile-'))
-const downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-safety-dl-'))
+const userData = tmpDir('swyr-p1-safety-profile-')
+const downloadsDir = tmpDir('swyr-p1-safety-dl-')
 let t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

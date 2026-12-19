@@ -1,7 +1,7 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
 import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
-import { childrenOf, descendantsOf, isPrivateItem, isWithin, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
+import { childrenOf, descendantsOf, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
@@ -174,10 +174,16 @@ function startRename(core: Core, w: SwyrWindow, item: Item): void {
 function rename(core: Core, w: SwyrWindow | undefined, item: Item, p: Record<string, unknown>): boolean {
   if (typeof p.title === 'string') {
     const title = p.title.trim()
-    core.store.update(() => {
-      if (item.kind === 'folder') item.title = title || item.title || 'New Folder'
-      else item.customTitle = title || null
-    })
+    // a name the same as the one shown changes nothing (no write): a tab keeps following its page title. The page's
+    // own title, or an emptied field, takes a custom name away
+    const folderTitle = title || item.title || 'New Folder'
+    const custom = !title || title === (item.title ?? '').trim() || (!item.customTitle && title === itemTitle(item).trim()) ? null : title
+    const same = item.kind === 'folder' ? folderTitle === item.title : custom === (item.customTitle ?? null)
+    if (!same)
+      core.store.update(() => {
+        if (item.kind === 'folder') item.title = folderTitle
+        else item.customTitle = custom
+      })
     if (w && w.renamingItemId === item.id) w.renamingItemId = null
   } else if (p.cancel === true) {
     if (w) w.renamingItemId = null

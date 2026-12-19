@@ -4,6 +4,7 @@ import { Plus, Search, X } from 'lucide-react'
 import type { Appearance, Profile, Space, SpaceTheme } from '@shared/types'
 import { NOISE_URL, THEME_PRESETS, gradientCss, isDark } from '@shared/theme'
 import { DEFAULT_SPACE_ICON, isSpaceIcon, searchSpaceIcons } from '@shared/spaceIcons'
+import { isCommitEnter } from '@shared/keys'
 import { SpaceIcon } from '../common/SpaceIcon'
 import { invoke } from '../common/store'
 
@@ -56,7 +57,7 @@ function IconPicker({ value, onPick }: { value: string; onPick: (name: string) =
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (isCommitEnter(e)) {
               e.preventDefault()
               e.stopPropagation()
               if (list[0]) onPick(list[0])
@@ -106,6 +107,8 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
   const [noise, setNoise] = useState(space.theme.noise)
   const [appearance, setAppearance] = useState<Appearance>(space.theme.appearance)
   const [profileId, setProfileId] = useState(space.profileId)
+  // a private space keeps its own profile, and a regular space can only take a regular one (main refuses the rest)
+  const choices = space.incognito ? [] : profiles.filter((p) => !p.incognito)
   const theme: SpaceTheme = { colors, angle, noise, appearance }
 
   const save = async (): Promise<void> => {
@@ -123,7 +126,7 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
       aria-label="Edit Space"
       onKeyDown={(e) => {
         if (e.key === 'Escape') cancel()
-        if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type === 'text') void save()
+        if (isCommitEnter(e) && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type === 'text') void save()
       }}
     >
       <div className="mb-4 text-[15px] font-semibold">Edit Space</div>
@@ -211,11 +214,11 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
         ))}
       </div>
 
-      {profiles.length > 1 && (
+      {choices.length > 1 && (
         <label className="mb-4 flex items-center gap-3">
           <span className="w-14 shrink-0 text-[12px] font-semibold">Profile</span>
           <select value={profileId} onChange={(e) => setProfileId(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg bg-[var(--select)] px-2 text-[13px] outline-none" aria-label="Profile">
-            {profiles.map((p) => (
+            {choices.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>

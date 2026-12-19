@@ -21,16 +21,15 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import * as P from '../src/main/extensions/api/patterns.ts'
 
 watchdog('ext-misc-e2e', 12)
 process.env.SWYR_WARM_TABS = '8'
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-misc-'))
+const work = tmpDir('swyr-ext-misc-')
 const hostDir = path.join(work, 'hosts')
 const pidDir = path.join(work, 'pids')
 fs.mkdirSync(hostDir)

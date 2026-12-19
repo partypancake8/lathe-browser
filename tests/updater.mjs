@@ -6,11 +6,10 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-updater-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-updater-')
 fs.mkdirSync(out, { recursive: true })
 
 const fakeZip = Buffer.from('not a real zip: the test never downloads it')

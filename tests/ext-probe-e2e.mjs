@@ -10,9 +10,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 
 const dir = process.env.SWYR_EXT_PROBE_DIR
 if (!dir || !fs.existsSync(path.join(dir, 'manifest.json'))) {
@@ -20,7 +19,7 @@ if (!dir || !fs.existsSync(path.join(dir, 'manifest.json'))) {
   process.exit(0)
 }
 process.env.SWYR_WARM_TABS ??= '2'
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-probe-'))
+const work = tmpDir('swyr-ext-probe-')
 const out = process.env.SWYR_EXT_PROBE_OUT || work
 fs.mkdirSync(out, { recursive: true })
 const hostDir = path.join(work, 'no-hosts')

@@ -3,11 +3,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { DialogOverlay, ViewState } from '@shared/types'
 import { itemTitle, spaceCounts } from '@shared/ops'
+import { isCommitEnter } from '@shared/keys'
 import { Favicon } from '../../common/Favicon'
 import { invoke } from '../../common/store'
 import { LiveFolderEditor } from '../../shell/sidebar/LiveFolderRow' // round 3b
+import { useArmGuard } from '../../common/armGuard'
 
-function Card({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }): ReactNode {
+function Card({ title, children, onClose, armed }: { title: string; children: ReactNode; onClose: () => void; armed?: boolean }): ReactNode {
   return (
     <div
       className="fixed inset-0 flex items-start justify-center bg-[var(--backdrop)]"
@@ -15,7 +17,7 @@ function Card({ title, children, onClose }: { title: string; children: ReactNode
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
     >
-      <div className="w-[360px] rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5" style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22)' }} role="dialog" aria-label={title}>
+      <div className="w-[360px] rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5" style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22)' }} role="dialog" aria-label={title} data-armed={armed ? '' : undefined}>
         <div className="mb-3 text-[15px] font-semibold">{title}</div>
         {children}
       </div>
@@ -38,7 +40,8 @@ function RenameDialog({ vs, itemId }: { vs: ViewState; itemId: string }): ReactN
   const close = (): void => void invoke('overlay.close')
   if (!item) return null
   const save = async (): Promise<void> => {
-    await invoke('tab.rename', { itemId: item.id, title: value })
+    // a name left as it was is not written: the tab keeps following its page title
+    if (value.trim() !== itemTitle(item).trim()) await invoke('tab.rename', { itemId: item.id, title: value })
     close()
   }
   return (
@@ -49,7 +52,7 @@ function RenameDialog({ vs, itemId }: { vs: ViewState; itemId: string }): ReactN
           ref={ref}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void save()}
+          onKeyDown={(e) => isCommitEnter(e) && void save()}
           placeholder={item.title || 'Name'}
           aria-label="Name"
           className="min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none"
@@ -130,6 +133,8 @@ function ConfirmClearArchive({ vs }: { vs: ViewState }): ReactNode {
 
 // HTTP basic or digest auth: the site (or a proxy) asks for a user name and password
 function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
+  // a key or click meant for the page does not answer the question as it appears
+  const armed = useArmGuard(`auth ${dialog.promptId}`, { enterAfterArm: true })
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const ref = useRef<HTMLInputElement>(null)
@@ -139,13 +144,13 @@ function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
   const field = 'flex h-10 items-center rounded-lg bg-[var(--select)] px-3'
   const input = 'min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none'
   return (
-    <Card title={dialog.proxy ? `Sign in to the proxy ${dialog.host ?? ''}` : `Sign in to ${dialog.host ?? 'this site'}`} onClose={cancel}>
+    <Card title={dialog.proxy ? `Sign in to the proxy ${dialog.host ?? ''}` : `Sign in to ${dialog.host ?? 'this site'}`} onClose={cancel} armed={armed}>
       {dialog.realm && <p className="mb-3 break-words text-[12px] leading-5">{`The site says: ${dialog.realm}`}</p>}
       <label className={field + ' mb-3'}>
-        <input ref={ref} value={username} onChange={(e) => setUsername(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="User name" aria-label="User name" autoComplete="off" spellCheck={false} className={input} />
+        <input ref={ref} value={username} onChange={(e) => setUsername(e.target.value)} onKeyDown={(e) => isCommitEnter(e) && submit()} placeholder="User name" aria-label="User name" autoComplete="off" spellCheck={false} className={input} />
       </label>
       <label className={field + ' mb-4'}>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="Password" aria-label="Password" autoComplete="off" className={input} />
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => isCommitEnter(e) && submit()} placeholder="Password" aria-label="Password" autoComplete="off" className={input} />
       </label>
       <div className="flex justify-end gap-2">
         <button className={btn} onClick={cancel}>
@@ -161,6 +166,8 @@ function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
 
 // a page's own alert(), confirm() or prompt(): "<site> says", the message, and OK (Cancel for confirm and prompt)
 function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
+  // a key or click meant for the page (typing, Enter in a form) does not answer the dialog as it appears
+  const armed = useArmGuard(`js ${dialog.promptId}`, { enterAfterArm: true })
   const [text, setText] = useState(dialog.defaultText ?? '')
   const [suppress, setSuppress] = useState(false)
   const field = useRef<HTMLInputElement>(null)
@@ -175,7 +182,7 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
   const message = dialog.message ?? ''
   const title = dialog.embedded ? (dialog.host ? `An embedded page at ${dialog.host} says` : 'An embedded page on this page says') : dialog.host ? `${dialog.host} says` : 'This page says'
   return (
-    <Card title={title} onClose={() => answer(false)}>
+    <Card title={title} onClose={() => answer(false)} armed={armed}>
       {message && <p className="mb-4 max-h-[40vh] overflow-y-auto whitespace-pre-wrap break-words text-[13px] leading-5" data-js-message>{message}</p>}
       {dialog.jsKind === 'prompt' && (
         <label className="mb-4 flex h-10 items-center rounded-lg bg-[var(--select)] px-3">
@@ -183,7 +190,7 @@ function JsDialog({ dialog }: { dialog: DialogOverlay }): ReactNode {
             ref={field}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && answer(true)}
+            onKeyDown={(e) => isCommitEnter(e) && answer(true)}
             aria-label="Answer"
             className="min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none"
           />

@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } from 'lucide-react'
 import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
+import { isCommitEnter } from '@shared/keys'
 import { invoke } from '../../common/store'
 
 function EmptyCard({ id, title, body }: { id: string; title: string; body: string }): ReactNode {
@@ -184,7 +185,15 @@ export function BookmarksView({ vs }: { vs: ViewState | null }): ReactNode {
                         placeholder="Folder"
                         aria-label={`Folder for ${b.title || b.url}`}
                         defaultValue={b.folder}
-                        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                        onKeyDown={(e) => {
+                          const el = e.target as HTMLInputElement
+                          if (isCommitEnter(e)) el.blur()
+                          // Escape puts the folder back as it was and leaves the field, writing nothing
+                          if (e.key === 'Escape') {
+                            el.value = b.folder
+                            el.blur()
+                          }
+                        }}
                         onBlur={(e) => e.target.value.trim() !== b.folder && invoke('bookmark.update', { id: b.id, folder: e.target.value })}
                       />
                       <button className="icon-btn" title="Remove" aria-label={`Remove ${b.title || b.url}`} onClick={() => invoke('bookmark.remove', { id: b.id })}>

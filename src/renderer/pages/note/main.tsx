@@ -14,6 +14,7 @@ import '../../common/base.css'
 import '../page.css'
 import './note.css'
 import type { NoteDocument } from '@shared/types'
+import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
@@ -130,7 +131,7 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }): 
         value={href}
         onChange={(e) => setHref(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') apply()
+          if (isCommitEnter(e)) apply()
           if (e.key === 'Escape') onDone()
         }}
         placeholder="Paste or type a link"
@@ -229,13 +230,17 @@ function NotePage(): ReactNode {
     })
     const onUpdate = (): void => saver.run(editor.getMarkdown())
     editor.on('update', onUpdate)
-    const flush = (): void => saver.flush()
+    // the title has its own saver: both are sent before the page goes, as the canvas page does
+    const flush = (): void => {
+      saver.flush()
+      titleSaver.flush()
+    }
     window.addEventListener('beforeunload', flush)
     return () => {
       off()
       editor.off('update', onUpdate)
       window.removeEventListener('beforeunload', flush)
-      saver.flush()
+      flush()
     }
   }, [editor, saver, titleSaver])
 
@@ -274,6 +279,7 @@ function NotePage(): ReactNode {
               titleSaver.run(e.target.value)
             }}
             onKeyDown={(e) => {
+              if (isComposingKey(e)) return
               if (e.key === 'Enter' || e.key === 'ArrowDown') {
                 e.preventDefault()
                 editor?.commands.focus('start')

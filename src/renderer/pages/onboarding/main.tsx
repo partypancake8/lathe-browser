@@ -392,9 +392,16 @@ function Onboarding(): ReactNode {
   const settings = vs?.state.settings
   const ad = adblock ?? settings?.adblock ?? true
   const arch = archiveAfter ?? settings?.archiveAfter ?? '12h'
+  const [failed, setFailed] = useState(false)
   const finish = async (): Promise<void> => {
     setFinishing(true)
-    await invoke('onboarding.complete', { themeColors: chosen, adblock: ad, archiveAfter: arch, favorites: WEB_APPS.filter((a) => apps.includes(a.url)) })
+    setFailed(false)
+    // on success main turns this page into a new tab; a failed answer gives the button back with a message
+    const ok = await invoke('onboarding.complete', { themeColors: chosen, adblock: ad, archiveAfter: arch, favorites: WEB_APPS.filter((a) => apps.includes(a.url)) })
+    if (!ok) {
+      setFinishing(false)
+      setFailed(true)
+    }
   }
   return (
     <SpaceBackground space={preview} dark={isDark(theme, systemDark)} className="flex h-full flex-col items-center justify-center-safe overflow-y-auto px-6 py-8">
@@ -432,6 +439,11 @@ function Onboarding(): ReactNode {
               <span />
             )}
             <div className="flex items-center gap-2">
+              {failed && (
+                <span className="text-[13px] font-semibold" role="alert" data-onboarding-error>
+                  Setup could not be saved. Try again.
+                </span>
+              )}
               {step === 1 && <Plain onClick={() => setStep(2)}>Skip</Plain>}
               {step < STEPS.length - 1 ? (
                 <Primary onClick={() => setStep(step + 1)}>

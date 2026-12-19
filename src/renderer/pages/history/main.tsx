@@ -2,7 +2,7 @@
 // button removes that page's visits on that day. Clicking a visit opens it in a new Today tab
 // (history.visit: local files reopen too, because the main process checks the URL against history).
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Clock, FileText, Globe, Search, Trash2, X } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
@@ -12,18 +12,9 @@ import { activeSpace, useSpaceTheme } from '../../common/theme'
 import type { HistoryEntry } from '@shared/types'
 import { displayUrl } from '@shared/url'
 import { Button, Card, inputClass } from '../settings/ui'
+import { dayBounds, groupByDay, newestOnly } from './days'
 
 const DAY = 24 * 60 * 60 * 1000
-
-function dayLabel(t: number, now = Date.now()): string {
-  const d = new Date(t)
-  const start = new Date(now)
-  start.setHours(0, 0, 0, 0)
-  if (t >= start.getTime()) return 'Today'
-  if (t >= start.getTime() - DAY) return 'Yesterday'
-  const sameYear = d.getFullYear() === new Date(now).getFullYear()
-  return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
-}
 
 /** Clear History's time ranges, as Chrome offers them */
 const RANGES: Array<{ id: string; label: string; ms: number | null }> = [
@@ -34,33 +25,7 @@ const RANGES: Array<{ id: string; label: string; ms: number | null }> = [
   { id: 'all', label: 'All time', ms: null }
 ]
 
-/** the start and end of the day a visit falls in (local time), for removing one row */
-function dayBounds(t: number): { from: number; to: number } {
-  const d = new Date(t)
-  d.setHours(0, 0, 0, 0)
-  const from = d.getTime()
-  d.setDate(d.getDate() + 1)
-  return { from, to: d.getTime() }
-}
-
 const timeLabel = (t: number): string => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-
-/** one row per URL per day, newest first */
-function groupByDay(rows: HistoryEntry[]): Array<{ day: string; rows: HistoryEntry[] }> {
-  const groups: Array<{ day: string; rows: HistoryEntry[]; seen: Set<string> }> = []
-  for (const r of rows) {
-    const day = dayLabel(r.visitedAt)
-    let g = groups[groups.length - 1]
-    if (!g || g.day !== day) {
-      g = { day, rows: [], seen: new Set() }
-      groups.push(g)
-    }
-    if (g.seen.has(r.url)) continue
-    g.seen.add(r.url)
-    g.rows.push(r)
-  }
-  return groups
-}
 
 function HistoryPage(): ReactNode {
   const vs = useView((s) => s.vs)
@@ -71,11 +36,17 @@ function HistoryPage(): ReactNode {
   const [confirm, setConfirm] = useState(false)
   const [range, setRange] = useState('all')
 
-  const load = useCallback((q: string) => {
-    void invoke('history.query', { query: q, limit: 3000, dedupe: false }).then((r) => setRows(Array.isArray(r) ? (r as HistoryEntry[]) : []))
-  }, [])
+  // a slow answer to an older search never replaces the rows of a newer one
+  const load = useMemo(
+    () =>
+      newestOnly(
+        (q: string) => invoke('history.query', { query: q, limit: 3000, dedupe: false }),
+        (r) => setRows(Array.isArray(r) ? (r as HistoryEntry[]) : [])
+      ),
+    []
+  )
   useEffect(() => {
-    const t = window.setTimeout(() => load(query), query ? 120 : 0)
+    const t = window.setTimeout(() => void load(query), query ? 120 : 0)
     return () => window.clearTimeout(t)
   }, [query, load])
 

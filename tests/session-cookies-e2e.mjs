@@ -15,9 +15,8 @@ import { execFileSync } from 'node:child_process'
 import https from 'node:https'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('session-cookies-e2e', 4)
@@ -66,7 +65,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
 
 // ----- HTTPS-first: a public-looking site over a trusted test certificate
-const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-session-cookies-cert-'))
+const certDir = tmpDir('swyr-session-cookies-cert-')
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(certDir, 'k.pem'), '-out', path.join(certDir, 'c.pem'), '-days', '2', '-subj', '/CN=sso.example.com', '-addext', 'subjectAltName=DNS:sso.example.com'], { stdio: 'ignore' })
 const pem = fs.readFileSync(path.join(certDir, 'c.pem'), 'utf8')
 const secureGot = []
@@ -92,7 +91,7 @@ process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').updat
 A = `http://app.localhost:${port}`
 B = `http://127.0.0.1:${port}`
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-session-cookies-'))
+const userData = tmpDir('swyr-session-cookies-')
 const names = (header) => (header ?? '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')[0]).sort()
 
 async function open(t, url, windowId) {

@@ -12,6 +12,46 @@ const { _electron } = require('playwright')
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/*
+ * Temp folder cleanup. Every folder the harness makes with mkdtemp (launch profiles, tmpDir() folders) is
+ * removed when its app quits (profiles) and at process exit (all), also when a test fails. Only folders made
+ * here are ever removed. SWYR_TEST_KEEP=1 keeps them for debugging. When the runner sets SWYR_TEST_LEDGER,
+ * each new folder's path is appended there so tests/run.mjs can report how many were left behind.
+ */
+const keepTemp = process.env.SWYR_TEST_KEEP === '1'
+const ownedTemp = new Set()
+
+function removeOwned(dir) {
+  if (keepTemp || !ownedTemp.has(dir)) return
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    ownedTemp.delete(dir)
+  } catch (e) {
+    console.error(`[harness] could not remove ${dir}: ${e.code ?? e.message}`)
+  }
+}
+
+/** Makes a temp folder (mkdtemp under the system temp folder) that the harness removes at process exit. */
+export function tmpDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  ownedTemp.add(dir)
+  if (process.env.SWYR_TEST_LEDGER) {
+    try {
+      fs.appendFileSync(process.env.SWYR_TEST_LEDGER, dir + '\n')
+    } catch {
+      // the count is only a report; a failed write must not fail the test
+    }
+  }
+  return dir
+}
+
+process.on('exit', () => {
+  for (const dir of [...ownedTemp]) removeOwned(dir)
+})
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+  process.once(sig, () => process.exit(code)) // runs the exit cleanup above
+}
+
 /**
  * The Electron binary test runs start: a copy-on-write clone of node_modules' Electron.app whose Info.plist says
  * LSUIElement, so macOS starts it without a Dock icon and without activating it, before any of swyr's code runs
@@ -46,7 +86,7 @@ export function testElectron() {
 }
 
 export async function launch({ userData, log, onboarding = false } = {}) {
-  const dir = userData ?? fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-test-'))
+  const dir = userData ?? tmpDir('swyr-test-')
   const app = await _electron.launch({
     executablePath: testElectron(),
     args: [path.join(repo, 'out/main/index.js')],
@@ -77,7 +117,16 @@ export async function launch({ userData, log, onboarding = false } = {}) {
       }
       throw new Error('timeout waiting for ' + label)
     },
-    close: () => withTimeout(app.close(), 15000, 'close').catch(() => app.process().kill('SIGKILL'))
+    /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
+    close: async ({ keepProfile = false } = {}) => {
+      await withTimeout(app.close(), 15000, 'close').catch(async () => {
+        const proc = app.process()
+        const exited = new Promise((r) => (proc.exitCode !== null || proc.signalCode !== null ? r() : proc.once('exit', r)))
+        proc.kill('SIGKILL')
+        await Promise.race([exited, sleep(5000)])
+      })
+      if (!keepProfile && userData === undefined) removeOwned(dir)
+    }
   }
   return api
 }

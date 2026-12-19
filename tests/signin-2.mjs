@@ -22,9 +22,8 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('signin-2', 9)
@@ -60,7 +59,7 @@ const findings = {}
 
 // ===================================================================================== 1, 2, 3: one profile, relaunched
 if (wants(1) || wants(2) || wants(3)) {
-  const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-signin2-cert-'))
+  const certDir = tmpDir('swyr-signin2-cert-')
   const hosts = ['app.example.com', 'api.example.com', 'idp.example.org', 'broker.example.net']
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(certDir, 'k.pem'), '-out', path.join(certDir, 'c.pem'), '-days', '2', '-subj', `/CN=${hosts[0]}`, '-addext', `subjectAltName=${hosts.map((h) => `DNS:${h}`).join(',')}`], { stdio: 'ignore' })
   const pem = fs.readFileSync(path.join(certDir, 'c.pem'), 'utf8')
@@ -169,7 +168,7 @@ document.getElementById('d').addEventListener('click', () => {
   process.env.SWYR_TEST_HOST_RULES = 'MAP *.example.com 127.0.0.1,MAP *.example.org 127.0.0.1,MAP *.example.net 127.0.0.1'
   process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(pem).raw).digest('base64')
   process.env.SWYR_TEST_COOKIE_KEY = cookieKey.toString('hex')
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-signin2-'))
+  const userData = tmpDir('swyr-signin2-')
   const log = process.env.SWYR_TEST_LOG === '1'
 
   /** the saved copy of session-only cookies, decrypted with the test key */

@@ -2,11 +2,10 @@
 // private windows. Captures land in SWYR_TEST_OUT.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-3c-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-3c-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 const step = (name) => console.log('step', name)
@@ -195,7 +194,7 @@ try {
   const set = await t.dispatch('window.setBounds', { x: 90, y: 70, width: 1100, height: 760 })
   assert.equal(set.width, 1100)
   await sleep(600)
-  await t.close()
+  await t.close({ keepProfile: true })
   t = await launch({ userData, onboarding: true })
   s = await t.waitFor((s) => s.windows?.length === 1, 'relaunch')
   assert.equal(s.windows[0].bounds.width, 1100)

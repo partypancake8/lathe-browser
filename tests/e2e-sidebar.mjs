@@ -1,11 +1,10 @@
 // Headless sidebar flows: nested folders, drag and drop with real mouse input, inline rename, space editor, dialogs, swipe.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-sidebar-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-sidebar-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 const page = (title) => `data:text/html,<title>${title}</title><h1>${title}</h1>`

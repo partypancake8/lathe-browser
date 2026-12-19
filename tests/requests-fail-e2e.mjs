@@ -4,9 +4,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': req.url === '/page' ? 'text/html' : 'text/plain', 'access-control-allow-origin': '*' })
@@ -15,7 +14,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
-const listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-requests-fail-'))
+const listDir = tmpDir('swyr-requests-fail-')
 const filters = path.join(listDir, 'filters.txt')
 fs.writeFileSync(filters, '/swyr-ad-banner.js\n')
 process.env.SWYR_ADBLOCK_FILTERS = filters

@@ -4,12 +4,15 @@
 /** the row kinds the Command Bar renders, each row carries one as data-kind */
 export type RowKind = 'url' | 'search' | 'suggestion' | 'tab' | 'bookmark' | 'history' | 'archive' | 'command' | 'sitesearch'
 
-/** the lowercase words of a query that count for tab matching: 3 or more characters */
+/** Chinese, Japanese and Korean script: one or two characters already make a word */
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
+/** the lowercase words of a query that count for tab matching: 3 or more characters, or any word in CJK script */
 export function queryTokens(query: string): string[] {
   return query
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length >= 3)
+    .filter((t) => t.length >= 3 || (t.length > 0 && CJK.test(t)))
 }
 
 const hostOf = (url: string): string => {
@@ -66,12 +69,14 @@ export function suggestionRows(query: string, list: readonly string[], max = 6):
 
 /** the suggest endpoint (with a {query} placeholder) for a search URL template, or null when the engine has none */
 export function suggestEndpoint(searchTemplate: string): string | null {
-  const host = hostOf(searchTemplate.replace('%s', 'x'))
-  if (/(^|\.)google\.[a-z.]+$/.test(host)) return 'https://suggestqueries.google.com/complete/search?client=chrome&q={query}'
-  if (/(^|\.)duckduckgo\.com$/.test(host)) return 'https://ac.duckduckgo.com/ac/?type=list&q={query}'
-  if (/(^|\.)bing\.com$/.test(host)) return 'https://api.bing.com/osjson.aspx?query={query}'
+  // the engine's own search hosts only (with or without www.), so a look-alike host never gets them
+  const host = hostOf(searchTemplate.replace('%s', 'x')).replace(/^www\./, '')
+  // the engine's main site and its country sites (.de, .co.uk, .com.au)
+  if (/^google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host)) return 'https://suggestqueries.google.com/complete/search?client=chrome&q={query}'
+  if (host === 'duckduckgo.com') return 'https://ac.duckduckgo.com/ac/?type=list&q={query}'
+  if (host === 'bing.com') return 'https://api.bing.com/osjson.aspx?query={query}'
   // the suggestions address Kagi's own OpenSearch description names
-  if (/(^|\.)kagi\.com$/.test(host)) return 'https://kagisuggest.com/api/autosuggest?q={query}'
+  if (host === 'kagi.com') return 'https://kagisuggest.com/api/autosuggest?q={query}'
   return null
 }
 

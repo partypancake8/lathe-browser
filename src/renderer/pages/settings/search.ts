@@ -1,5 +1,5 @@
 // Settings search: one index of every setting across the panes, and the matcher behind the search box.
-import { DEFAULT_BINDINGS, acceleratorLabel, bindingTitle } from '@shared/commands'
+import { acceleratorLabel, bindingTitle, resolveBindings } from '@shared/commands'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
 
 export type PaneId = 'general' | 'profiles' | 'linkrules' | 'shortcuts' | 'extensions' | 'advanced'
@@ -53,22 +53,33 @@ const STATIC: SettingEntry[] = [
 /** the row id a shortcut binding carries in the Shortcuts pane */
 export const shortcutSettingId = (bindingId: string): string => `shortcut:${bindingId}`
 
-const SHORTCUTS: SettingEntry[] = DEFAULT_BINDINGS.map((b) => ({
-  id: shortcutSettingId(b.id),
-  pane: 'shortcuts',
-  label: bindingTitle(b),
-  detail: `Keyboard shortcut ${acceleratorLabel(b.accelerator)}`,
-  keywords: `shortcut keyboard key ${b.command}`
-}))
+/** one entry per shortcut, showing the key it has now (a changed shortcut shows its new key) */
+function shortcutEntries(overrides?: Record<string, string>): SettingEntry[] {
+  return resolveBindings(overrides).map((b) => ({
+    id: shortcutSettingId(b.id),
+    pane: 'shortcuts',
+    label: bindingTitle(b),
+    detail: `Keyboard shortcut ${acceleratorLabel(b.accelerator)}`,
+    keywords: `shortcut keyboard key ${b.command}`
+  }))
+}
 
-export const SETTINGS_INDEX: SettingEntry[] = [...STATIC, ...SHORTCUTS]
+export const SETTINGS_INDEX: SettingEntry[] = [...STATIC, ...shortcutEntries()]
+
+/** whether a row of the Shortcuts pane matches the filter text, in any letter case */
+export function shortcutMatches(b: { title: string; accelerator: string; command: string }, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  return b.title.toLowerCase().includes(q) || acceleratorLabel(b.accelerator).toLowerCase().includes(q) || b.command.toLowerCase().includes(q)
+}
 
 /** every word of the query must appear in the label, detail, keywords or pane name; label hits rank first */
-export function searchSettings(query: string, paneLabel: (id: PaneId) => string): SettingEntry[] {
+export function searchSettings(query: string, paneLabel: (id: PaneId) => string, overrides?: Record<string, string>): SettingEntry[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return []
   const scored: { e: SettingEntry; score: number; i: number }[] = []
-  SETTINGS_INDEX.forEach((e, i) => {
+  const index = overrides && Object.keys(overrides).length ? [...STATIC, ...shortcutEntries(overrides)] : SETTINGS_INDEX
+  index.forEach((e, i) => {
     const label = e.label.toLowerCase()
     const hay = `${label} ${e.detail ?? ''} ${e.keywords ?? ''} ${paneLabel(e.pane)}`.toLowerCase()
     if (!words.every((w) => hay.includes(w))) return

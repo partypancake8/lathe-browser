@@ -8,10 +8,8 @@
 //   5. navigator.share exists, needs a click in the page, and hands only text, title and a web URL to the share menu
 // Nothing is granted by any of this: the request itself still goes through the prompt (step 2).
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('permission-state', 4)
@@ -42,7 +40,7 @@ port = server.address().port
 const A = (p) => `http://127.0.0.1:${port}${p}`
 const ORIGIN = A('')
 
-const userData = fs.mkdtempSync(`${os.tmpdir()}/swyr-permission-state-`)
+const userData = tmpDir('swyr-permission-state-')
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

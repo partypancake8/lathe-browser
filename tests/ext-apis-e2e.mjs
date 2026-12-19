@@ -28,14 +28,13 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 
 process.env.SWYR_WARM_TABS ??= '2'
 const step = (s) => console.log('step', s)
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-apis-'))
+const work = tmpDir('swyr-ext-apis-')
 const hostDir = path.join(work, 'hosts')
 fs.mkdirSync(hostDir)
 // native hosts come only from this folder in the test run

@@ -3,15 +3,42 @@
 // javascript: and vbscript: are not here (typed, they are searched for); data: and file: typed in a renderer are
 // refused by the IPC guard (src/main/security/IpcGuard.ts)
 const SCHEME_RE = /^(https?|swyr|file|about|data|chrome|view-source|mailto):/i
-const DOMAIN_RE = /^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?(\/.*)?$/i
-const HOST_PORT_RE = /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/.*)?$/i
+/** a host name in ASCII (an internationalized one after punycode): dot separated labels, a letter top level or xn-- */
+const ASCII_HOST_RE = /^([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]{2,})$/i
+/** hosts that open over plain http: localhost, an IPv4 address, a bracketed IPv6 address */
+const LOCAL_HOST_RE = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])$/i
+/** typed text as host, port and the rest (path, query or fragment); no user name, no spaces */
+const TYPED_RE = /^(\[[0-9a-f:.]+\]|[^\s/?#:@\\[\]]+)(:\d{1,5})?([/?#].*)?$/iu
 
 export const DEFAULT_SEARCH = 'https://www.google.com/search?q=%s'
+
+/** the typed host in the form a URL carries (punycode for an internationalized name), or null when it is not one */
+function typedHost(host: string): { host: string; local: boolean } | null {
+  if (LOCAL_HOST_RE.test(host)) return { host: host.toLowerCase(), local: true }
+  if (ASCII_HOST_RE.test(host)) return { host, local: false }
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7f]*$/.test(host)) return null
+  try {
+    const ascii = new URL(`http://${host}/`).hostname
+    return ASCII_HOST_RE.test(ascii) ? { host: ascii, local: false } : null
+  } catch {
+    return null
+  }
+}
+
+/** a scheme-less address the person typed (example.com/x, localhost:3000, [::1]:8080), with its URL; null if not one */
+function typedAddress(t: string): string | null {
+  const m = TYPED_RE.exec(t)
+  if (!m) return null
+  const h = typedHost(m[1])
+  if (!h) return null
+  return (h.local ? 'http://' : 'https://') + h.host + (m[2] ?? '') + (m[3] ?? '')
+}
 
 export function looksLikeUrl(input: string): boolean {
   const t = input.trim()
   if (!t || /\s/.test(t)) return false
-  return SCHEME_RE.test(t) || DOMAIN_RE.test(t) || HOST_PORT_RE.test(t)
+  return SCHEME_RE.test(t) || typedAddress(t) !== null
 }
 
 /**
@@ -48,16 +75,30 @@ export function cleanSuggestTemplate(v: unknown): string | null {
   return t.replace('%s', '{query}')
 }
 
+/** the search address for the words: line breaks and runs of spaces become one space, every %s gets the words */
 export function searchUrl(query: string, template = DEFAULT_SEARCH): string {
-  return template.replace('%s', encodeURIComponent(query.trim()))
+  return template.split('%s').join(encodeURIComponent(query.replace(/\s+/g, ' ').trim()))
 }
 
 export function resolveInput(input: string, template = DEFAULT_SEARCH): string {
   const t = input.trim()
   if (!t) return 'swyr://newtab'
+  // text with a space or a line break in it is words to search for, even when it starts like an address
+  if (/\s/.test(t)) return searchUrl(t, template)
   if (SCHEME_RE.test(t)) return t
-  if (looksLikeUrl(t)) return (HOST_PORT_RE.test(t) ? 'http://' : 'https://') + t
-  return searchUrl(t, template)
+  return typedAddress(t) ?? searchUrl(t, template)
+}
+
+/**
+ * the address a link card on a canvas points to: http, https and mailto addresses as typed, a bare address with
+ * https:// in front; null for script, data, file and other addresses, which a card never holds
+ */
+export function linkCardAddress(input: string): string | null {
+  const v = input.trim()
+  if (!v || /\s/.test(v)) return null
+  if (/^https?:\/\//i.test(v) || /^mailto:[^/]/i.test(v)) return v
+  if (/^[a-z][a-z0-9+.-]*:/i.test(v) && !typedAddress(v)) return null
+  return `https://${v}`
 }
 
 export function displayUrl(url: string): string {
@@ -90,11 +131,12 @@ export function resolveWithSettings(
   settings: { searchEngine: string; siteSearch: { keyword: string; name: string; urlTemplate: string }[] }
 ): ResolvedInput {
   const t = input.trim()
-  const m = /^(\S+)\s+(.+)$/.exec(t)
+  // the words may run over more than one line (pasted text)
+  const m = /^(\S+)\s+([\s\S]+)$/.exec(t)
   if (m) {
     const site = settings.siteSearch.find((s) => s.keyword.toLowerCase() === m[1].toLowerCase())
     if (site) return { url: searchUrl(m[2], site.urlTemplate), kind: 'siteSearch', label: `Search ${site.name} for "${m[2]}"` }
   }
-  if (looksLikeUrl(t) || /^(https?|swyr|file|about):/i.test(t)) return { url: resolveInput(t), kind: 'url', label: t }
+  if (looksLikeUrl(t)) return { url: resolveInput(t), kind: 'url', label: t }
   return { url: searchUrl(t, settings.searchEngine || DEFAULT_SEARCH), kind: 'search', label: `Search for "${t}"` }
 }

@@ -16,10 +16,9 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('notes-3', 9)
@@ -54,7 +53,7 @@ const hostOnly = (h) => String(h ?? '').replace(/:\d+$/, '')
 
 // ===================================================================================== 1 HTTPS-first backup
 if (wants(1)) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-notes3-tls-'))
+  const dir = tmpDir('swyr-notes3-tls-')
   const makeCert = (name, names) => {
     const key = path.join(dir, `${name}.key`)
     const crt = path.join(dir, `${name}.crt`)
@@ -463,7 +462,7 @@ if (wants(4) || wants(6)) {
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-notes3-quit-'))
+  const userData = tmpDir('swyr-notes3-quit-')
   let t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
   const exited = (ms) =>

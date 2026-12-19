@@ -678,4 +678,400 @@ if (failedAsync) {
   console.log(`unit: ${failedAsync} failed`)
   process.exit(1)
 }
+// ===================================================================== window UI and built-in pages (bugs 360 on)
+// Each case runs on its own and a failure does not stop the others; the run fails at the end. Modules are loaded
+// here, after the hooks below: renderer helpers import '@shared/...', and the page preloads import electron (a stub).
+{
+  const { registerHooks } = await import('node:module')
+  const { pathToFileURL } = await import('node:url')
+  const pathMod = await import('node:path')
+  const srcShared = pathMod.resolve(pathMod.dirname(new URL(import.meta.url).pathname), '../src/shared')
+  globalThis.__swyrElectronStub = { sent: [], calls: [], main: [] }
+  const stub = 'data:text/javascript,' + encodeURIComponent(
+    'const s = globalThis.__swyrElectronStub;' +
+      'export const ipcRenderer = { send: (c, m) => s.sent.push([c, m]), on: () => undefined, invoke: async () => undefined };' +
+      'export const contextBridge = { executeInMainWorld: (o) => s.main.push(o), exposeInMainWorld: () => undefined };' +
+      'export default { ipcRenderer, contextBridge };'
+  )
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'electron') return { url: stub, shortCircuit: true }
+      if (specifier.startsWith('@shared/')) return { url: pathToFileURL(pathMod.join(srcShared, specifier.slice(8) + '.ts')).href, shortCircuit: true }
+      // the app's own sources import each other without the .ts the bundler adds
+      if (specifier.startsWith('.') && !pathMod.extname(specifier) && context.parentURL?.includes('/src/'))
+        return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true }
+      return next(specifier, context)
+    }
+  })
+  const load = (p) => import(p).catch((err) => ({ __error: err }))
+  const urlM = await load('../src/shared/url.ts')
+  const opsM = await load('../src/shared/ops.ts')
+  const cmdM = await load('../src/shared/commands.ts')
+  const rankM = await load('../src/shared/commandbarRank.ts')
+  const keysM = await load('../src/shared/keys.ts')
+  const dragM = await load('../src/renderer/common/drag.ts')
+  const daysM = await load('../src/renderer/pages/history/days.ts')
+  const dndM = await load('../src/renderer/shell/sidebar/dnd.ts')
+  const searchM = await load('../src/renderer/pages/settings/search.ts')
+  const fails = []
+  const hunt = async (name, fn) => {
+    try {
+      await fn()
+      n++
+      console.log('ok', name)
+    } catch (err) {
+      fails.push(name)
+      console.log('FAIL', name, '\n   ', String(err?.message ?? err).split('\n').slice(0, 6).join('\n    '))
+    }
+  }
+  const needs = (m, ...names) => {
+    if (m.__error) throw new Error('cannot load: ' + m.__error.message)
+    for (const k of names) if (typeof m[k] !== 'function') throw new Error(`no ${k}`)
+  }
+
+  await hunt('ui-31 a tab whose page keeps crashing gets its own plain message on the error page', async () => {
+    const { errorCopy } = await import('../src/renderer/pages/error/messages.ts')
+    const c = errorCopy(2)
+    assert.equal(c.title, 'This page keeps crashing')
+    assert.match(c.detail('crash.example'), /crash\.example crashed several times/)
+    assert.notEqual(errorCopy(-2).title, c.title, 'a net error of another code keeps its own wording')
+  })
+
+  await hunt('ui-03 every command is listed once, so the command bar has no duplicate rows', () => {
+    const count = {}
+    for (const c of cmdM.COMMANDS) count[c.name] = (count[c.name] ?? 0) + 1
+    assert.deepEqual(Object.entries(count).filter(([, v]) => v > 1), [])
+  })
+
+  // typed text: one table, each row tagged with the bug it checks ('' for the existing contract)
+  const G = (q) => urlM.DEFAULT_SEARCH.replace('%s', encodeURIComponent(q))
+  const idn = (h) => new URL(`http://${h}/`).hostname
+  const urlTable = [
+    ['', 'example.com', 'https://example.com'],
+    ['', 'localhost:3000', 'http://localhost:3000'],
+    ['', 'https://a.b/c', 'https://a.b/c'],
+    ['', 'how tall is a giraffe', G('how tall is a giraffe')],
+    ['', 'about:blank', 'about:blank'],
+    ['', '127.0.0.1:8080/x', 'http://127.0.0.1:8080/x'],
+    ['', 'javascript:alert(1)', G('javascript:alert(1)')],
+    ['', 'someone@example.com', G('someone@example.com')],
+    ['', 'word', G('word')],
+    ['ui-06', 'https://example.com/a b', G('https://example.com/a b')],
+    ['ui-06', 'swyr://settings please', G('swyr://settings please')],
+    ['ui-06', 'http: is not secure', G('http: is not secure')],
+    ['ui-27', 'example.com?x=1', 'https://example.com?x=1'],
+    ['ui-27', 'example.com#f', 'https://example.com#f'],
+    ['ui-27', 'example.com:8443/a?b=1#c', 'https://example.com:8443/a?b=1#c'],
+    ['ui-27', '[::1]:8080', 'http://[::1]:8080'],
+    ['ui-27', '[::1]:8080/x?y', 'http://[::1]:8080/x?y'],
+    ['ui-27', 'line one\nline two', G('line one line two')],
+    ['ui-15', 'bücher.example', 'https://' + idn('bücher.example')],
+    ['ui-15', 'пример.испытание/путь', 'https://' + idn('пример.испытание') + '/путь'],
+    ['ui-15', 'shop.xn--p1ai', 'https://shop.xn--p1ai'],
+    ['ui-15', 'münchen.example:8080', 'https://' + idn('münchen.example') + ':8080']
+  ]
+  const urlRows = (tag) => {
+    const bad = urlTable.filter(([t, input, want]) => t === tag && urlM.resolveInput(input) !== want).map(([, input, want]) => `${JSON.stringify(input)}: ${urlM.resolveInput(input)} (want ${want})`)
+    assert.deepEqual(bad, [])
+  }
+  const S = { searchEngine: 'https://search.example/?q=%s', siteSearch: [{ keyword: 'ex', name: 'Example', urlTemplate: 'https://find.example/?q=%s' }] }
+
+  await hunt('url: typed text the existing tests cover resolves as before', () => urlRows(''))
+
+  await hunt('ui-06 typed text that starts with a scheme but has spaces in it is a search', () => {
+    urlRows('ui-06')
+    assert.equal(urlM.looksLikeUrl('https://example.com/a b'), false)
+    assert.equal(urlM.resolveWithSettings('https://example.com/a b', S).kind, 'search')
+    assert.equal(urlM.resolveWithSettings('https://example.com/a b', S).url, 'https://search.example/?q=https%3A%2F%2Fexample.com%2Fa%20b')
+  })
+
+  await hunt('ui-15 internationalized host names open as addresses, in punycode', () => {
+    urlRows('ui-15')
+    assert.ok(idn('bücher.example').startsWith('xn--'))
+    // a look-alike name (a Cyrillic a) is sent and shown in punycode, never as the name it imitates
+    const look = urlM.resolveInput('exаmple.com')
+    assert.equal(look, 'https://' + idn('exаmple.com'))
+    assert.ok(urlM.displayUrl(look).startsWith('xn--'), urlM.displayUrl(look))
+  })
+
+  await hunt('ui-27 query, fragment and IPv6 addresses open; line breaks and every %s in a search', () => {
+    urlRows('ui-27')
+    assert.equal(urlM.looksLikeUrl('example.com?x=1'), true)
+    assert.equal(urlM.resolveWithSettings('example.com#f', S).kind, 'url')
+    assert.equal(urlM.resolveWithSettings('[::1]:8080', S).url, 'http://[::1]:8080')
+    assert.equal(urlM.resolveWithSettings('ex two\nlines', S).url, 'https://find.example/?q=two%20lines')
+    assert.equal(urlM.searchUrl('a b', 'https://s.example/?q=%s&also=%s'), 'https://s.example/?q=a%20b&also=a%20b')
+  })
+
+  await hunt('ui-08 a site on a two-part suffix (example.co.uk) keeps title words that only start like it', () => {
+    const it = (title, url) => ({ id: 'x', kind: 'tab', section: 'today', title, url, customTitle: null, parentId: null })
+    assert.deepEqual(opsM.rowLabel(it('Coffee guide - Cooking', 'https://www.example.co.uk/coffee')), { name: 'Coffee guide - Cooking', sub: null })
+    assert.deepEqual(opsM.rowLabel(it('Weather today - Example', 'https://www.example.co.uk/w')), { name: 'Weather today', sub: null })
+    assert.deepEqual(opsM.rowLabel(it('Docs - Example', 'https://docs.example.com.au/')), { name: 'Docs', sub: null })
+    assert.deepEqual(opsM.rowLabel(it('Docs - Project', 'https://docs.example.com/')), { name: 'Docs - Project', sub: null })
+  })
+
+  await hunt('ui-09 space counts: a split is one tab, and notes, canvases and Live Folders are not tabs', () => {
+    const base = { profileId: 'p', title: '', url: 'http://127.0.0.1/', customTitle: null, order: 0 }
+    const i = (id, kind, section, parentId = null) => ({ ...base, id, kind, section, parentId, spaceId: 's' })
+    const st = {
+      items: [
+        i('t1', 'tab', 'pinned'),
+        i('sp', 'split', 'today'),
+        i('p1', 'tab', 'today', 'sp'),
+        i('p2', 'tab', 'today', 'sp'),
+        i('n', 'note', 'today'),
+        i('c', 'canvas', 'pinned'),
+        i('lf', 'liveFolder', 'pinned'),
+        i('lf1', 'tab', 'pinned', 'lf'),
+        i('lf2', 'tab', 'pinned', 'lf'),
+        i('f', 'folder', 'pinned'),
+        i('t2', 'tab', 'pinned', 'f'),
+        i('t3', 'tab', 'today'),
+        { ...i('other', 'tab', 'today'), spaceId: 'o' }
+      ]
+    }
+    assert.deepEqual(opsM.spaceCounts(st, 's'), { pinned: 2, today: 2, folders: 1 })
+  })
+
+  await hunt('ui-14 one or two Chinese, Japanese or Korean characters still match an open tab', () => {
+    assert.deepEqual(rankM.queryTokens('東京'), ['東京'])
+    assert.deepEqual(rankM.queryTokens('서울 go'), ['서울'])
+    assert.equal(rankM.strongTabMatch('東京', '東京の天気', 'http://127.0.0.1/w'), true)
+    assert.equal(rankM.strongTabMatch('go', 'Go docs', 'https://go.example'), false, 'two Latin letters still do not count')
+  })
+
+  await hunt('ui-20 a + key shows as + (Cmd++ and Cmd+Plus alike)', () => {
+    assert.equal(cmdM.acceleratorLabel('Cmd++'), '⌘+')
+    assert.equal(cmdM.acceleratorLabel('Cmd+Shift++'), '⇧⌘+')
+    assert.equal(cmdM.acceleratorLabel('Cmd+Plus'), '⌘+')
+    assert.equal(cmdM.acceleratorLabel('Cmd+Shift+T'), '⇧⌘T')
+  })
+
+  await hunt('ui-23 search suggestions go only to the engine itself, never to a look-alike host', () => {
+    const engine = new URL(urlM.DEFAULT_SEARCH).hostname
+    const name = engine.split('.').at(-2)
+    for (const host of [`${engine}.attacker.example`, `${name}.attacker.example`, `www.${name}.evil.example`])
+      assert.equal(rankM.suggestEndpoint(urlM.DEFAULT_SEARCH.replace(engine, host)), null, host)
+    assert.notEqual(rankM.suggestEndpoint(urlM.DEFAULT_SEARCH), null, 'the engine itself')
+    assert.notEqual(rankM.suggestEndpoint(urlM.DEFAULT_SEARCH.replace(engine, engine.replace(/\.com$/, '.co.uk'))), null, 'a country site')
+  })
+
+  await hunt('ui-07 Enter that confirms an input method candidate does not commit a field', () => {
+    needs(keysM, 'isCommitEnter')
+    const { isCommitEnter } = keysM
+    assert.equal(isCommitEnter({ key: 'Enter' }), true)
+    assert.equal(isCommitEnter({ key: 'Enter', isComposing: true }), false)
+    assert.equal(isCommitEnter({ key: 'Enter', keyCode: 229 }), false)
+    assert.equal(isCommitEnter({ key: 'Enter', nativeEvent: { isComposing: true } }), false)
+    assert.equal(isCommitEnter({ key: 'Enter', nativeEvent: { keyCode: 229 } }), false)
+    assert.equal(isCommitEnter({ key: 'a' }), false)
+  })
+
+  await hunt('ui-10 a resize drag ends on cancel, lost capture or a buttonless move, with the last value sent', () => {
+    needs(dragM, 'createPointerDrag')
+    const frames = { q: [], request(fn) { this.q.push(fn); return this.q.length }, cancel(id) { this.q[id - 1] = null } }
+    const sent = []
+    const d = dragM.createPointerDrag((v) => sent.push(v), frames)
+    d.down(260)
+    d.move(270, 1)
+    d.move(280, 1)
+    assert.deepEqual(sent, [], 'at most one value a frame')
+    d.end() // pointerup before the frame: the last value still goes out
+    assert.deepEqual(sent, [280])
+    assert.equal(d.active(), false)
+    // pointercancel / lostpointercapture: the same end
+    d.down(280)
+    d.move(300, 1)
+    d.end()
+    assert.deepEqual(sent, [280, 300])
+    // a move with no button held ends the drag; later moves change nothing
+    d.down(300)
+    d.move(320, 1)
+    d.move(350, 0)
+    d.move(390, 0)
+    assert.deepEqual(sent, [280, 300, 320])
+    assert.equal(d.active(), false)
+    for (const f of frames.q) f?.()
+    assert.deepEqual(sent, [280, 300, 320], 'a stale frame sends nothing after the end')
+  })
+
+  await hunt('ui-11 a slow answer to an older history search never replaces a newer one', async () => {
+    needs(daysM, 'newestOnly')
+    const pending = []
+    const shown = []
+    const load = daysM.newestOnly((q) => new Promise((r) => pending.push([q, r])), (rows) => shown.push(rows))
+    const a = load('a')
+    const ab = load('ab')
+    pending[1][1](['ab rows'])
+    pending[0][1](['a rows'])
+    await Promise.all([a, ab])
+    assert.deepEqual(shown, [['ab rows']])
+  })
+
+  await hunt('ui-17 history days follow the calendar across a clock change, and rows are per profile', () => {
+    needs(daysM, 'dayLabel', 'groupByDay')
+    const tz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      // the day after the spring change: 23:30 two days before is not Yesterday
+      const now = new Date(2026, 2, 9, 10, 0).getTime()
+      assert.equal(daysM.dayLabel(new Date(2026, 2, 8, 0, 30).getTime(), now), 'Yesterday')
+      assert.notEqual(daysM.dayLabel(new Date(2026, 2, 7, 23, 30).getTime(), now), 'Yesterday')
+      // the day after the autumn change: 00:30 of the 25-hour day is Yesterday
+      const now2 = new Date(2026, 10, 2, 10, 0).getTime()
+      assert.equal(daysM.dayLabel(new Date(2026, 10, 1, 0, 30).getTime(), now2), 'Yesterday')
+      const v = (profileId, url, t) => ({ profileId, url, title: url, visitedAt: t })
+      const g = daysM.groupByDay([v('a', 'http://127.0.0.1/x', now - 1000), v('b', 'http://127.0.0.1/x', now - 2000), v('a', 'http://127.0.0.1/x', now - 3000)], now)
+      assert.equal(g.length, 1)
+      assert.deepEqual(g[0].rows.map((r) => r.profileId), ['a', 'b'])
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
+
+  await hunt('ui-16 a drop on a row inside a Live Folder lands next to the Live Folder', () => {
+    needs(dndM, 'computeDrop')
+    const base = { profileId: 'p', title: '', url: 'http://127.0.0.1/', customTitle: null, spaceId: 's', section: 'pinned' }
+    const i = (id, kind, order, parentId = null) => ({ ...base, id, kind, order, parentId })
+    const st = { items: [i('lf', 'liveFolder', 0), i('c1', 'tab', 0, 'lf'), i('c2', 'tab', 1, 'lf'), i('t1', 'tab', 1), i('t2', 'tab', 2)] }
+    const space = { id: 's', profileId: 'p' }
+    const moving = st.items.find((x) => x.id === 't2')
+    const r = dndM.computeDrop(st, space, moving, { data: { kind: 'item', itemId: 'c2' }, fx: 0.5, fy: 0.3 }, 'item:c2')
+    assert.ok(r)
+    assert.equal(r.drop.parentId, null, 'never inside the Live Folder')
+    assert.equal(r.drop.index, 0, 'before the Live Folder, among its own siblings')
+    const after = dndM.computeDrop(st, space, moving, { data: { kind: 'item', itemId: 'c1' }, fx: 0.5, fy: 0.8 }, 'item:c1')
+    assert.equal(after.drop.parentId, null)
+    assert.equal(after.drop.index, 1)
+  })
+
+  await hunt('ui-18 settings search shows a changed shortcut, and the shortcut filter ignores letter case', () => {
+    needs(searchM, 'searchSettings', 'shortcutMatches')
+    const label = (id) => id
+    const hit = searchM.searchSettings('new tab', label, { 'tab.new': 'Cmd+Shift+Y' }).find((e) => e.id === 'shortcut:tab.new')
+    assert.ok(hit, 'the shortcut is found')
+    assert.equal(hit.detail, 'Keyboard shortcut ⇧⌘Y')
+    const plain = searchM.searchSettings('new tab', label).find((e) => e.id === 'shortcut:tab.new')
+    assert.equal(plain.detail, 'Keyboard shortcut ⌘T')
+    const row = { title: 'Go to Tab 1', accelerator: 'Cmd+1', command: 'tab.goTo' }
+    assert.equal(searchM.shortcutMatches(row, 'goto'), true)
+    assert.equal(searchM.shortcutMatches(row, 'GOTO'), true)
+    assert.equal(searchM.shortcutMatches(row, 'nothing'), false)
+  })
+
+  await hunt('ui-22 a canvas link card keeps mailto: and refuses script addresses', () => {
+    needs(urlM, 'linkCardAddress')
+    const f = urlM.linkCardAddress
+    assert.equal(f('mailto:someone@example.com'), 'mailto:someone@example.com')
+    assert.equal(f('javascript:alert(1)'), null)
+    assert.equal(f('JavaScript://%0aalert(1)'), null)
+    assert.equal(f('data:text/html,hi'), null)
+    assert.equal(f('example.com/a'), 'https://example.com/a')
+    assert.equal(f('http://example.com'), 'http://example.com')
+    assert.equal(f('example.com:8080'), 'https://example.com:8080')
+  })
+
+  // a fake page world for the two preloads below
+  const withGlobals = async (values, fn) => {
+    const saved = {}
+    for (const k of Object.keys(values)) saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    for (const [k, v] of Object.entries(values)) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true })
+    try {
+      return await fn()
+    } finally {
+      for (const k of Object.keys(values)) {
+        if (saved[k]) Object.defineProperty(globalThis, k, saved[k])
+        else delete globalThis[k]
+      }
+    }
+  }
+
+  await hunt('ui-28 the capture mark comes back when a page returns from the back/forward cache', async () => {
+    const cap = await load('../src/preload/capture.ts')
+    needs(cap, 'watchCapture')
+    const listeners = {}
+    const track = { kind: 'video', readyState: 'live', addEventListener() {} }
+    const MediaDevices = { prototype: { getUserMedia: async () => ({ getTracks: () => [track] }), getDisplayMedia: async () => ({ getTracks: () => [] }) } }
+    const MediaStreamTrack = { prototype: { stop() {}, clone() { return this } } }
+    const toString = Function.prototype.toString
+    try {
+      await withGlobals({ MediaDevices, MediaStreamTrack, addEventListener: (type, fn) => (listeners[type] = fn) }, async () => {
+        const stub = globalThis.__swyrElectronStub
+        stub.main.length = 0
+        stub.sent.length = 0
+        cap.watchCapture()
+        const { func, args } = stub.main[0]
+        func(...args)
+        await MediaDevices.prototype.getUserMedia.call({}, { video: true })
+        const reports = () => stub.sent.filter(([c]) => c === 'swyr:capture').map(([, m]) => m.camera)
+        assert.deepEqual(reports(), [1])
+        listeners.pagehide({ persisted: true })
+        assert.deepEqual(reports(), [1, 0])
+        listeners.pageshow?.({ persisted: true })
+        assert.deepEqual(reports(), [1, 0, 1], 'the camera is still held after the page came back')
+      })
+    } finally {
+      Object.defineProperty(Function.prototype, 'toString', { value: toString, writable: true, configurable: true, enumerable: false })
+    }
+  })
+
+  await hunt('ui-29 a second quick swipe right after the first is forwarded, not dropped', async () => {
+    const sw = await load('../src/preload/swipe.ts')
+    needs(sw, 'watchSwipes')
+    let clock = 0
+    let seq = 0
+    const timers = new Map()
+    const setT = (fn, ms) => (timers.set(++seq, { due: clock + ms, fn }), seq)
+    const clearT = (id) => timers.delete(id)
+    const advance = (to) => {
+      for (;;) {
+        const next = [...timers.entries()].filter(([, x]) => x.due <= to).sort((a, b) => a[1].due - b[1].due || a[0] - b[0])[0]
+        if (!next) break
+        timers.delete(next[0])
+        clock = next[1].due
+        next[1].fn()
+      }
+      clock = to
+    }
+    let wheel = null
+    await withGlobals(
+      {
+        addEventListener: (type, fn) => type === 'wheel' && (wheel = fn),
+        getComputedStyle: () => ({}),
+        document: {},
+        setTimeout: setT,
+        clearTimeout: clearT
+      },
+      async () => {
+        const stub = globalThis.__swyrElectronStub
+        stub.sent.length = 0
+        sw.watchSwipes()
+        assert.ok(wheel, 'the wheel listener')
+        const ev = (t) => {
+          advance(t)
+          wheel({ isTrusted: true, defaultPrevented: false, deltaX: -10, deltaY: 0, deltaMode: 0, ctrlKey: false, shiftKey: false, timeStamp: t, composedPath: () => [] })
+          advance(t)
+        }
+        for (let t = 0; t <= 80; t += 8) ev(t)
+        advance(80 + 125) // the fingers lift: the sequence ends after 120 ms
+        const kinds = () => stub.sent.filter(([c]) => c === 'swyr:swipe').map(([, m]) => m.k + (m.start ? '*' : ''))
+        assert.equal(kinds().at(-1), 'e')
+        const before = kinds().length
+        // the next swipe starts 130 ms after the last sample of the first (under the 150 ms quiet gap)
+        for (let t = 210; t <= 290; t += 8) ev(t)
+        const second = kinds().slice(before)
+        assert.ok(second.length >= 10, 'the second swipe is forwarded: ' + JSON.stringify(second))
+        assert.equal(second[0], 's*', 'as a new sequence')
+      }
+    )
+  })
+
+  if (fails.length) {
+    console.log(`unit: ${fails.length} failed: ${fails.join(' | ')}`)
+    process.exit(1)
+  }
+}
+
 console.log(`unit: ${n} passed`)

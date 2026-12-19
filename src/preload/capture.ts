@@ -35,7 +35,7 @@ function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => voi
   const g = globalThis as unknown as {
     MediaDevices?: { prototype: Record<string, unknown> }
     MediaStreamTrack?: { prototype: Record<string, unknown> }
-    addEventListener(type: string, fn: () => void): void
+    addEventListener(type: string, fn: (e: { persisted?: boolean }) => void): void
   }
   const md = g.MediaDevices?.prototype
   const tp = g.MediaStreamTrack?.prototype
@@ -66,11 +66,13 @@ function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => voi
   const live = new Set<Track>()
   const kinds = new WeakMap<Track, keyof CaptureCounts>()
   let last = ''
+  // a page put away in the back/forward cache holds nothing while hidden; its tracks count again when it comes back
+  let hidden = false
   const send = (): void => {
     const c: CaptureCounts = { camera: 0, microphone: 0, screen: 0 }
     for (const t of [...live]) {
       if (t.readyState !== 'live') live.delete(t)
-      else c[kinds.get(t) ?? 'camera']++
+      else if (!hidden) c[kinds.get(t) ?? 'camera']++
     }
     const key = `${c.camera},${c.microphone},${c.screen}`
     if (key === last) return
@@ -137,8 +139,17 @@ function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => voi
     }
     send()
   })
-  g.addEventListener('pagehide', () => {
-    live.clear()
+  g.addEventListener('pagehide', (e) => {
+    hidden = true
+    // a page that is really unloading lets its tracks go; one kept for back/forward keeps them for its return
+    if (!e?.persisted) live.clear()
+    send()
+  })
+  g.addEventListener('pageshow', (e) => {
+    if (!e?.persisted) return
+    hidden = false
+    // a new page process (or a changed main side) needs the counts again, even when they match the last ones sent
+    last = ''
     send()
   })
 }

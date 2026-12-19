@@ -17,9 +17,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep, testElectron } from './harness.mjs'
+import { launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('site-compat', 20)
@@ -67,7 +66,7 @@ const A = (p) => `http://127.0.0.1:${port}${p}`
  * profile; resolves with its rows
  */
 async function sweep(urls, { env = {}, adblock = false, filters } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-site-compat-'))
+  const dir = tmpDir('swyr-site-compat-')
   const cfg = path.join(dir, 'sites.json')
   const out = path.join(dir, 'rows.json')
   fs.writeFileSync(cfg, JSON.stringify({ sites: urls.map((url, i) => ({ key: `p${i}`, kind: 'local', url })), adblock, slots: 1 }))

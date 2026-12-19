@@ -13,14 +13,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { requestPolicy, permissionsFor } from '../src/main/sitesettings/SiteSettings.ts'
 
 const step = (name) => console.log('page-parity:', name)
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-page-parity-out-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-page-parity-out-')
 fs.mkdirSync(out, { recursive: true })
 
 // ----- pure checks
@@ -129,8 +128,8 @@ const DOH = `https://127.0.0.1:${doh.address().port}/dns-query`
 
 process.env.SWYR_WARM_TABS ??= '2'
 process.env.SWYR_CAPTIVE_PROBE_URL = PROBE
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-page-parity-'))
-const downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-page-parity-dl-'))
+const userData = tmpDir('swyr-page-parity-')
+const downloadsDir = tmpDir('swyr-page-parity-dl-')
 let t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const tabEval = (js) => ev((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)

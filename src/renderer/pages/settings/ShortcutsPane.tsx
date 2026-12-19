@@ -5,7 +5,7 @@ import { acceleratorLabel } from '@shared/commands'
 import type { ShortcutEntry, ViewState } from '@shared/types'
 import { invoke } from '../../common/store'
 import { Button, Row, Section, inputClass } from './ui'
-import { shortcutSettingId } from './search'
+import { shortcutMatches, shortcutSettingId } from './search'
 
 type SetResult = { ok: true; accelerator: string } | { ok: false; error: string; conflict?: { id: string; title: string } } | null
 
@@ -35,11 +35,7 @@ export function ShortcutsPane({ vs }: { vs: ViewState }): ReactNode {
     }
   }
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return list
-    return list.filter((b) => b.title.toLowerCase().includes(q) || acceleratorLabel(b.accelerator).toLowerCase().includes(q) || b.command.includes(q))
-  }, [list, query])
+  const filtered = useMemo(() => list.filter((b) => shortcutMatches(b, query)), [list, query])
   const groups: { title: string; note?: string; rows: ShortcutEntry[] }[] = [
     { title: 'Everywhere', rows: filtered }
   ]

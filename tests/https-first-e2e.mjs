@@ -9,12 +9,11 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-https-first-'))
+const dir = tmpDir('swyr-https-first-')
 function makeCert(name, names) {
   const key = path.join(dir, `${name}.key`)
   const crt = path.join(dir, `${name}.crt`)

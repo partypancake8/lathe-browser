@@ -1,11 +1,10 @@
 // Headless flows for Split View, pinned tab navigation and media (round 2a). Captures land in SWYR_TEST_OUT.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
-const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-views-'))
+const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-views-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 

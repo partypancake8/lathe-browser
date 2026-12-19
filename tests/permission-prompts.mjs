@@ -10,10 +10,8 @@
 // The prompt time limit is shortened for the run (SWYR_PROMPT_TIMEOUT_MS, honoured in test runs only). No screen is
 // recorded: test runs never use the macOS picker or desktopCapturer.
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('permission-prompts', 4)
@@ -51,7 +49,7 @@ port = server.address().port
 const A = (p) => `http://127.0.0.1:${port}${p}`
 const ORIGIN = A('')
 
-const userData = fs.mkdtempSync(`${os.tmpdir()}/swyr-permission-prompts-`)
+const userData = tmpDir('swyr-permission-prompts-')
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

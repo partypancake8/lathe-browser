@@ -4,9 +4,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('p1-rows', 10)
@@ -67,8 +66,8 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 port = server.address().port
 
 process.env.SWYR_WARM_TABS ??= '3'
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-rows-'))
-const downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-rows-dl-'))
+const userData = tmpDir('swyr-p1-rows-')
+const downloadsDir = tmpDir('swyr-p1-rows-dl-')
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
@@ -138,6 +137,8 @@ const clip = async (want) => {
   return got
 }
 const jsDialog = (s) => (win(s).overlay?.kind === 'dialog' && win(s).overlay.dialog === 'jsDialog' ? win(s).overlay : null)
+/** a page dialog ignores clicks and keys for a moment after it appears (bug 364); wait until it takes them */
+const sheetArmed = () => until(() => overlayJs(`Boolean(document.querySelector('[role="dialog"][data-armed]'))`), (v) => v === true, 'the sheet takes input')
 /** the CDP on one page through webContents.debugger (Electron's own API, no extra process) */
 const cdp = (url, steps) =>
   ev(async ({ webContents }, [u, st]) => {
@@ -171,12 +172,14 @@ try {
     assert.match(await overlayJs(`document.querySelector('[role="dialog"]').innerText`), new RegExp(`127.0.0.1:${port} says[\\s\\S]*Your name\\?`))
     // the default is selected in the field: typing replaces it, Enter answers OK
     await until(() => overlayJs(`(() => { const i = document.querySelector('[aria-label="Answer"]'); return document.activeElement === i && i.value === 'Ada' && i.selectionEnd - i.selectionStart === 3 })()`), (v) => v === true, 'field focused with the default selected')
+    await sheetArmed()
     assert.ok(await typeIn('swyr://overlay', [{ text: 'Grace Hopper' }, ...key('Enter')]))
     await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     assert.equal(await tabEval('window.__r'), 'Grace Hopper', 'prompt() returned the text typed')
     // Cancel: null
     await sendPage(click(BTN.prompt.x, BTN.prompt.y))
     s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'prompt', 'the prompt sheet again', 8000)
+    await sheetArmed()
     await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Cancel').click()`)
     await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     assert.equal(await tabEval('window.__r'), null, 'Cancel returns null')
@@ -185,7 +188,7 @@ try {
   await part('PAGE-15 confirm() asks and returns the answer given (OK true, Cancel false), and alert() waits for OK', async () => {
     if (!(await tabEval(`location.pathname === '/dialogs'`))) await open(A('/dialogs'))
     const answer = async (label) => {
-      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}))`), (v) => v === true, label + ' button')
+      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"][data-armed] button')].find((b) => b.textContent === ${JSON.stringify(label)}))`), (v) => v === true, label + ' button')
       await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`)
       await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     }
@@ -202,6 +205,7 @@ try {
     await sendPage(click(BTN.confirm.x, BTN.confirm.y))
     await t.waitFor((s) => jsDialog(s)?.jsKind === 'confirm', 'the confirm sheet a third time', 8000)
     await until(() => overlayJs(`document.activeElement?.textContent === 'OK'`), (v) => v === true, 'OK focused')
+    await sheetArmed()
     assert.ok(await typeIn('swyr://overlay', key('Escape')))
     await t.waitFor((s) => !jsDialog(s), 'sheet closed by Escape', 5000)
     assert.equal(await tabEval('window.__r'), false, 'Escape is false')
@@ -246,7 +250,7 @@ try {
     await t.dispatch('commandbar.close')
     s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'confirm', 'the confirm after the bar closed', 8000)
     assert.equal(jsDialog(s).message, 'From a timer')
-    await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
+    await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"][data-armed] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
     await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK').click()`)
     await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     assert.equal(await tabEval('window.__r'), true)
@@ -255,7 +259,7 @@ try {
   await part('PAGE-15 from the second dialog of a page on, "Don\'t let this page show more dialogs" stops them until the tab navigates', async () => {
     await open(A('/dialogs'))
     const ok = async () => {
-      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
+      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"][data-armed] button')].find((b) => b.textContent === 'OK'))`), (v) => v === true, 'OK button')
       await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'OK').click()`)
       await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     }
@@ -268,6 +272,7 @@ try {
     s = await t.waitFor((s) => jsDialog(s)?.message === 'Two', 'the second dialog', 8000)
     assert.equal(jsDialog(s).offerSuppress, true, 'the second dialog offers it')
     assert.match(await until(() => overlayJs(`document.querySelector('[role="dialog"]')?.innerText ?? ''`), (v) => /show more dialogs/.test(v), 'the choice on the sheet'), /Don't let this page show more dialogs/)
+    await sheetArmed()
     await overlayJs(`document.querySelector('[data-js-suppress]').click(); 1`)
     await ok()
     assert.equal(await tabEval('window.__r'), true, 'the answer still counts')
@@ -301,7 +306,7 @@ try {
     const other = `http://localhost:${port}`
     await until(() => frameJs(other, 'document.readyState'), (v) => v === 'complete', 'the frames loaded')
     const answer = async (label) => {
-      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}))`), (v) => v === true, label + ' button')
+      await until(() => overlayJs(`Boolean([...document.querySelectorAll('[role="dialog"][data-armed] button')].find((b) => b.textContent === ${JSON.stringify(label)}))`), (v) => v === true, label + ' button')
       await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`)
       await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     }
@@ -314,6 +319,7 @@ try {
     assert.equal(await frameJs(same, 'window.__r'), true, 'the frame got OK')
     await frameJs(same, `setTimeout(() => { window.__p = prompt('Name?', 'Ada') }, 0); 1`)
     s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'prompt', 'the same-origin frame prompt', 8000)
+    await sheetArmed()
     assert.ok(await typeIn('swyr://overlay', [{ text: 'Grace' }, ...key('Enter')]))
     await t.waitFor((s) => !jsDialog(s), 'sheet closed', 5000)
     assert.equal(await frameJs(same, 'window.__p'), 'Grace', 'prompt() in a same-origin frame returns the text')
@@ -599,7 +605,7 @@ try {
   // ===================================================================== TAB-15
   await part('TAB-15 the History page lists visits by day, searches them, and deletes one visit, a range or everything', async () => {
     const { DatabaseSync } = await import('node:sqlite')
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-hist-'))
+    const dir = tmpDir('swyr-p1-hist-')
     const db = path.join(dir, 'History')
     const d = new DatabaseSync(db)
     const chromeUs = (ms) => (ms + 11644473600000) * 1000
@@ -688,7 +694,7 @@ try {
 }
 // ===================================================================== TAB-08 (its own profile, two launches)
 await part('TAB-08 every open window comes back after a restart with its own size, place and space', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-p1-windows-'))
+  const dir = tmpDir('swyr-p1-windows-')
   let a = await launch({ userData: dir })
   try {
     let st = await a.waitFor((s) => s.windows?.length === 1, 'started')
