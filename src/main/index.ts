@@ -1,5 +1,5 @@
 // swyr main process: lifecycle, protocol, windows, menus, test hook.
-import { app, BrowserWindow, webContents } from 'electron'
+import { app, BrowserWindow, powerMonitor, webContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { registerSchemePrivileges } from './protocol/Protocol'
@@ -18,9 +18,9 @@ import { frontmostApp, type SourceApp } from './linkrules/SourceApp'
 import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
-import { installQuitGuard } from './util/QuitGuard'
+import { installQuitGuard, quitUrgently } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
-import { askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
+import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
 
 const TEST = process.env.SWYR_TEST === '1'
@@ -155,6 +155,9 @@ if (!gotLock) {
     for (const p of pendingUrls.splice(0)) openUrl(p.url, p.source)
     if (pendingFiles.length) void openLocalFiles(core, pendingFiles.splice(0)).catch((err) => console.error('[swyr] open file failed', err))
 
+    // a system log out, restart or shut down: the quit that follows is not held up by pages asking to stay
+    powerMonitor.on('shutdown', () => quitUrgently('shutdown'))
+
     app.on('activate', () => {
       if (core && !core.windows.length && !TEST) core.createWindow()
     })
@@ -177,6 +180,8 @@ installQuitGuard(app, {
   // pages holding unsaved work get their leave question first; a Stay calls the quit off, and swyr goes on as before
   // (windows closed after that are forgotten one by one again, as without a quit)
   ask: () => (core ? askPagesBeforeQuit(core) : Promise.resolve(true)),
+  // an urgent quit (the system, an update restart) takes down a question still on screen
+  abortAsk: () => abortQuitQuestions(),
   // every open window comes back at the next launch, with the space and tab it shows now: written once, when the quit
   // is really going ahead (never for a quit that was called off)
   committed: () => {

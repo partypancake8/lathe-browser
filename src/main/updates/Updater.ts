@@ -10,6 +10,7 @@ import electronUpdater, { type AppUpdater } from 'electron-updater'
 import type { UpdateRuntime } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import { REPO_URL } from '../menu/Menu'
+import { quitUrgently } from '../util/QuitGuard'
 
 const TEST = process.env.SWYR_TEST === '1'
 const FIRST_CHECK_MS = 20_000
@@ -143,8 +144,12 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
   c.register('update.install', () => {
     if (state.status !== 'ready' || !updater) return false
     if (TEST) return 'skipped in test mode'
-    // quitAndInstall closes every window first; give the menu click time to return
-    setImmediate(() => updater?.quitAndInstall(false, true))
+    // quitAndInstall closes every window first; give the menu click time to return. The restart is not held up by
+    // pages asking to stay
+    setImmediate(() => {
+      quitUrgently('update')
+      updater?.quitAndInstall(false, true)
+    })
     return true
   })
   c.register('update.openReleaseNotes', ({ core, w }) => core.commands.run('tab.new', { url: releaseUrl() }, w))

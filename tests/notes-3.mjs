@@ -434,7 +434,9 @@ await part('4 unit: the quit guard asks first; a called-off quit commits nothing
     return e
   }
   let answer = false
-  const g = installQuitGuard(app, { teardown: () => 0, setTimer: (fn, ms) => timers.push({ fn, ms }), ask: async () => answer, committed: () => calls.committed++, cancelled: () => calls.cancelled++ })
+  // a quit asked for again within 10 s of a Stay goes ahead unasked (signin-2 checks that); this one comes later
+  let clock = 1000000
+  const g = installQuitGuard(app, { teardown: () => 0, setTimer: (fn, ms) => timers.push({ fn, ms }), ask: async () => answer, committed: () => calls.committed++, cancelled: () => calls.cancelled++, now: () => clock })
   assert.equal(emit('before-quit').prevented, true, 'the first request waits for the pages')
   await new Promise((r) => setImmediate(r))
   assert.equal(calls.cancelled, 1)
@@ -443,6 +445,7 @@ await part('4 unit: the quit guard asks first; a called-off quit commits nothing
   assert.equal(calls.committed, 0, 'nothing written for a called-off quit')
   assert.equal(timers.length, 0, 'no watchdog for a called-off quit')
   answer = true
+  clock += 60000
   emit('before-quit')
   await new Promise((r) => setImmediate(r))
   assert.equal(calls.quit, 1, 'asked again, then the quit is made again')

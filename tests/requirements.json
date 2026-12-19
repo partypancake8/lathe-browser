@@ -802,7 +802,7 @@
   "requirement": "Microsoft (login.microsoftonline.com) and other SSO sign-ins, including SAML POST and multi-hop redirect chains, complete.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/p0-rows.mjs imitates a SAML sign-in between two sites (127.0.0.1 service, localhost identity provider): 302 to the service login, 302 to the provider, two more hops (302, 301) to its form, a POST, a \"Stay signed in?\" POST, then an auto-submitted cross-site form POST of the assertion back to the service, whose cookie is set and the tab ends on the service address; signed out of the service only, the provider session signs in again with no form. No real identity provider (Microsoft, Okta, Google Workspace) is driven by tests; the Chrome user agent and client hints they read are parity row 82",
+  "evidence": "tests/p0-rows.mjs imitates a SAML sign-in between two sites (127.0.0.1 service, localhost identity provider): 302 to the service login, 302 to the provider, two more hops (302, 301) to its form, a POST, a \"Stay signed in?\" POST, then an auto-submitted cross-site form POST of the assertion back to the service, whose cookie is set and the tab ends on the service address; signed out of the service only, the provider session signs in again with no form. No real identity provider (Microsoft, Okta, Google Workspace) is driven by tests; the Chrome user agent and client hints they read are parity row 82; tests/signin-2.mjs 3b runs a redirect chain over three local sites ending in a form POST back to the app and finds the app's SameSite=None cookie sent on the POST",
   "check": "tests/p0-rows.mjs: SIGN-04 a SAML sign-in through redirects, the provider form and a cross-site POST back completes and stays signed in"
  },
  {
@@ -856,7 +856,7 @@
   "requirement": "A password manager extension installs, reaches its desktop app and fills logins on pages.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/p0-standins.mjs loads a password manager stand-in built the way password managers with a desktop app work: a content script, an inline menu frame from the extension inside the site, and a service worker holding one long-lived native messaging port (connectNative) to a local desktop app host, which Chrome-style lookup finds and starts with the extension origin; the menu lists the login the app holds for the site, one real click in it fills name and password with the input and change events sites listen for, and the site accepts the login. The passkey takeover is tests/passkeys-e2e.mjs, native messaging in the signed app tests/packaged-platform.mjs. Not driven: a real vault, its desktop app and its store install (the store path is EXT-01)",
+  "evidence": "tests/p0-standins.mjs loads a password manager stand-in built the way password managers with a desktop app work: a content script, an inline menu frame from the extension inside the site, and a service worker holding one long-lived native messaging port (connectNative) to a local desktop app host, which Chrome-style lookup finds and starts with the extension origin; the menu lists the login the app holds for the site, one real click in it fills name and password with the input and change events sites listen for, and the site accepts the login. The passkey takeover is tests/passkeys-e2e.mjs, native messaging in the signed app tests/packaged-platform.mjs. Not driven: a real vault, its desktop app and its store install (the store path is EXT-01); an extension's background service worker sends the same client hint brand list, platform hints and user agent as its pages, and its navigator.userAgentData matches (BUGS.md 171, tests/signin-2.mjs 2)",
   "check": "tests/p0-standins.mjs: SIGN-10 a password manager extension reaches its desktop app and one click in its menu fills the login"
  },
  {
@@ -874,7 +874,7 @@
   "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after swyr restarts.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy",
+  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy; tests/signin-2.mjs relaunches with a session-only partitioned cookie a third-party frame set over https and finds it sent to that frame again under the same top-level site only, with cookies set by responses to service worker requests and credentialed frame fetches back too (BUGS.md 170)",
   "check": "tests/requirements-e2e.mjs: SIGN-12 a persistent cookie and localStorage survive a restart"
  },
  {
@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "quitting now asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window and bulk closes still close pages without asking (BUGS.md 29 and 30), and the question is the system sheet on the window, not swyr's own sheet"
+  "evidence": "quitting now asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window and bulk closes still close pages without asking (BUGS.md 29 and 30), and the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out, restart or update restart is not held up by a page's question, and an unanswered question at quit holds it at most 30 s (BUGS.md 173, tests/signin-2.mjs 5)"
  },
  {
   "id": "PAGE-19",
@@ -2544,7 +2544,7 @@
   "requirement": "Before a link hands off to another app (Zoom, Slack, Spotify, Maps), swyr asks \"Open in <app>?\" and names the site.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "an app link with any other scheme an installed app handles (a sign-in app, maps and the like) asks in the window prompt (\"open <app>\", the site named) before the hand-off, with or without a click; Allow or Block is kept for the site and that link scheme, and a remembered Allow opens the app only after a click and the page is never navigated away (tests/app-links-e2e.mjs). The listed schemes (mailto, tel, sms, facetime, zoommtg, slack, spotify) still go to macOS straight after a click, with no prompt",
+  "evidence": "an app link with any other scheme an installed app handles (a sign-in app, maps and the like) asks in the window prompt (\"open <app>\", the site named) before the hand-off, with or without a click; Allow or Block is kept for the site and that link scheme, and a remembered Allow opens the app only after a click and the page is never navigated away (tests/app-links-e2e.mjs); a dismissed prompt stays down through the page's own reloads and same-site navigations (BUGS.md 172, tests/signin-2.mjs 4). The listed schemes (mailto, tel, sms, facetime, zoommtg, slack, spotify) still go to macOS straight after a click, with no prompt",
   "route": "ask for the listed schemes too",
   "check": "tests/app-links-e2e.mjs: 2 a script navigation to an app link asks first, naming the app"
  },

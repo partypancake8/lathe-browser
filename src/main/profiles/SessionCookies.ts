@@ -6,11 +6,13 @@
 // itself uses). The copy follows every change (a cookie set, changed or removed, site data cleared) after a short
 // pause, and once more as the app quits. At the next launch, before any tab of the profile loads, the cookies are set
 // back as session cookies with the attributes they had: host-only or domain, path, Secure, HttpOnly and SameSite.
-// A partitioned cookie is left out: Electron's cookie API cannot set a partition, and one restored unpartitioned
-// would follow the person across sites. Without safeStorage nothing is written or read.
-// The copy is read through the DevTools protocol of a page-less view in the profile's session (made once the app
-// runs, never at launch), the one interface that reports whether a cookie is partitioned. Cookie names and values
-// are never logged.
+// A partitioned cookie (CHIPS: set with the Partitioned attribute, as sign-in providers embedded in another site's
+// page do) comes back in its own partition, the top-level site it was set under: Electron's cookie API cannot set a
+// partition, so those few go through the DevTools protocol of a page-less view in the profile's session (made at
+// launch only when the copy holds a partitioned cookie). One that cannot be set back in its partition is dropped,
+// never set unpartitioned, where it would follow the person across sites. Without safeStorage nothing is written or
+// read. The copy is read through the same page-less view (made once the app runs), the one interface that reports
+// whether a cookie is partitioned. Cookie names and values are never logged.
 // Headless test runs (SWYR_TEST=1) never touch the Keychain: they encrypt with a key from SWYR_TEST_COOKIE_KEY (so a
 // relaunch can read the file) or a per-run key.
 // A cookie already in the store at launch (same name, domain and path) is never replaced by the copy. The copy is
@@ -110,10 +112,39 @@ const SAME_SITE: Record<string, 'strict' | 'lax' | 'no_restriction'> = { Strict:
 
 /**
  * the session.cookies.set details that set a saved cookie back as a session cookie (no expiry), or null for one that
- * cannot come back as it was (a partitioned cookie: Electron's cookie API sets no partition)
+ * cannot come back that way (a partitioned cookie: Electron's cookie API sets no partition; see restoreParams)
  */
 export function restoreDetails(c: SavedCookie): Electron.CookiesSetDetails | null {
   if (c.partitionKey) return null
+  return unpartitionedDetails(c)
+}
+
+/**
+ * the DevTools protocol Network.setCookie parameters that set a saved partitioned cookie back in its partition, as a
+ * session cookie (no expiry), or null for a cookie that is not partitioned or names no usable partition
+ */
+export function restoreParams(c: SavedCookie): Record<string, unknown> | null {
+  const pk = c.partitionKey
+  if (!pk || !/^https?:\/\/[^/\s]+$/i.test(pk.topLevelSite)) return null
+  const d = unpartitionedDetails(c)
+  const p: Record<string, unknown> = {
+    name: c.name,
+    value: c.value,
+    url: d.url,
+    path: c.path,
+    secure: c.secure,
+    httpOnly: c.httpOnly,
+    partitionKey: { topLevelSite: pk.topLevelSite, hasCrossSiteAncestor: pk.hasCrossSiteAncestor }
+  }
+  if (d.domain) p.domain = d.domain
+  if (c.sameSite && SAME_SITE[c.sameSite]) p.sameSite = c.sameSite
+  if (c.priority && /^(Low|Medium|High)$/.test(c.priority)) p.priority = c.priority
+  if (c.sourceScheme && /^(Unset|NonSecure|Secure)$/.test(c.sourceScheme)) p.sourceScheme = c.sourceScheme
+  if (c.sourcePort && c.sourcePort > 0) p.sourcePort = c.sourcePort
+  return p
+}
+
+function unpartitionedDetails(c: SavedCookie): Electron.CookiesSetDetails {
   const hostOnly = !c.domain.startsWith('.')
   const host = hostOnly ? c.domain : c.domain.slice(1)
   const secure = c.secure || c.sourceScheme === 'Secure'
@@ -208,15 +239,33 @@ class Tracker {
     } catch {
       return
     }
-    // set back through the session's cookie API (no page-less view at launch); a partitioned cookie is left out,
-    // never restored unpartitioned, and a cookie the engine refuses now is dropped
+    // set back through the session's cookie API; a partitioned cookie is never restored unpartitioned (below), and a
+    // cookie the engine refuses now is dropped
     // never over a cookie the store already holds (a persistent one written since, or one set while this ran)
     const key = (name: string, domain: string | undefined, p: string | undefined): string => `${name}\u0000${domain ?? ''}\u0000${p ?? ''}`
     const have = new Set((await this.ses.cookies.get({}).catch(() => [] as Electron.Cookie[])).map((c) => key(c.name, c.domain, c.path)))
     for (const c of list) {
-      if (have.has(key(c.name, c.domain, c.path))) continue
+      if (c.partitionKey || have.has(key(c.name, c.domain, c.path))) continue
       const d = restoreDetails(c)
       if (d) await this.ses.cookies.set(d).catch(() => undefined)
+    }
+    // partitioned cookies go back in their own partition through the protocol (the page-less view is made only now
+    // that there is one to set); the partition is part of what makes a cookie the same one
+    const parted = list.filter((c) => c.partitionKey)
+    if (!parted.length) return
+    const pkey = (c: SavedCookie): string => `${key(c.name, c.domain, c.path)}\u0000${c.partitionKey?.topLevelSite ?? ''}\u0000${c.partitionKey?.hasCrossSiteAncestor ? 1 : 0}`
+    const live = await this.send('Network.getAllCookies')
+    if (!live || !Array.isArray(live.cookies)) return
+    const haveParted = new Set(
+      (live.cookies as Array<Record<string, unknown>>)
+        .map((c) => keepCookie({ ...c, session: true }))
+        .filter((c): c is SavedCookie => c !== null && Boolean(c.partitionKey))
+        .map(pkey)
+    )
+    for (const c of parted) {
+      if (haveParted.has(pkey(c))) continue
+      const p = restoreParams(c)
+      if (p) await this.send('Network.setCookie', p)
     }
   }
 

@@ -4,7 +4,17 @@
 // that never closes) cancels the quit silently and leaves the process running with no windows.
 // No Electron import here, so the logic is unit-tested with a stand-in app (tests/unit.mjs).
 
+// A quit the system makes (log out, restart, shut down) or an update restart is urgent: the pages are not asked, and a
+// question already on screen when it comes holds the quit at most URGENT_ASK_MS longer, whatever its answer. A quit
+// asked for again within STAY_REQUIT_MS of a Stay goes ahead without asking a second time.
+
 export const QUIT_WATCHDOG_MS = 4000
+/** how long a question already on screen may hold an urgent quit */
+export const URGENT_ASK_MS = 5000
+/** a quit asked for this soon after a Stay goes ahead without asking again */
+export const STAY_REQUIT_MS = 10000
+/** how long a mark that the next quit is urgent holds (the system or the updater quits right after it) */
+export const URGENT_MARK_MS = 60000
 /** how long windows get to close normally (pages flush their last edits in beforeunload) before they are destroyed */
 export const QUIT_GRACE_MS = 1500
 /** how long the work that runs before windows close (opts.prepare) may take */
@@ -50,7 +60,25 @@ export interface QuitGuardOptions {
    * (state that describes the windows open now, to bring them back at the next launch)
    */
   committed?: () => void
+  /** an asking round is cut short (an urgent quit): whatever question it has on screen is taken down */
+  abortAsk?: () => void
+  /** the clock (tests) */
+  now?: () => number
   log?: (msg: string) => void
+}
+
+let urgentUntil = 0
+let urgentWhy = ''
+let urgentHook: (() => void) | null = null
+
+/**
+ * the quit that follows is urgent (why: 'shutdown' for a system log out, restart or shut down, 'update' for an update
+ * restart): it is not held up by the pages' questions. A round of questions under way is cut short.
+ */
+export function quitUrgently(why: string, now = Date.now()): void {
+  urgentUntil = now + URGENT_MARK_MS
+  urgentWhy = why
+  urgentHook?.()
 }
 
 let quittingNow = false
@@ -66,7 +94,41 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   const ms = opts.watchdogMs ?? QUIT_WATCHDOG_MS
   const setTimer = opts.setTimer ?? ((fn, t) => setTimeout(fn, t))
   const grace = opts.graceMs ?? QUIT_GRACE_MS
-  const state = { quitting: false, tornDown: false, asking: false, cleared: false }
+  const now = opts.now ?? Date.now
+  const state = { quitting: false, tornDown: false, asking: false, cleared: false, stayedAt: -Infinity, round: 0 }
+  const urgent = (): boolean => now() < urgentUntil
+  /** the asking round ends: go on with the quit, or call it off (Stay) */
+  const endRound = (round: number, goOn: boolean): void => {
+    if (!state.asking || state.round !== round) return
+    state.asking = false
+    if (!goOn) {
+      state.stayedAt = now()
+      opts.log?.('[swyr] quit called off: a page asked to stay')
+      try {
+        opts.cancelled?.()
+      } catch {
+        /* nothing to undo */
+      }
+      return
+    }
+    state.cleared = true
+    app.quit()
+  }
+  // an urgent quit while a question is on screen: it gets URGENT_ASK_MS, then the quit goes on whatever the answer
+  urgentHook = () => {
+    if (!state.asking) return
+    const round = state.round
+    opts.log?.(`[swyr] urgent quit (${urgentWhy}) while pages are asked`)
+    setTimer(() => {
+      if (!state.asking || state.round !== round) return
+      try {
+        opts.abortAsk?.()
+      } catch {
+        /* the question is gone either way */
+      }
+      endRound(round, true)
+    }, URGENT_ASK_MS)
+  }
   const teardown = (requit: boolean): void => {
     if (state.tornDown) return
     state.tornDown = true
@@ -83,10 +145,16 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     if (state.quitting) return
     // the pages are asked first: until they all agree nothing is quitting (a Stay leaves swyr exactly as it was)
     const ask = opts.ask
+    if (ask && e && !state.cleared && (urgent() || now() - state.stayedAt < STAY_REQUIT_MS)) {
+      // an urgent quit, or one asked for again right after a Stay: the pages are not asked (again)
+      opts.log?.(urgent() ? `[swyr] urgent quit (${urgentWhy}): pages are not asked` : '[swyr] quit asked for again after Stay: going ahead')
+      state.cleared = true
+    }
     if (ask && e && !state.cleared) {
       e.preventDefault()
       if (state.asking) return
       state.asking = true
+      const round = ++state.round
       let verdict: Promise<boolean>
       try {
         verdict = Promise.resolve(ask())
@@ -101,20 +169,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
             return true
           }
         )
-        .then((goOn) => {
-          state.asking = false
-          if (!goOn) {
-            opts.log?.('[swyr] quit called off: a page asked to stay')
-            try {
-              opts.cancelled?.()
-            } catch {
-              /* nothing to undo */
-            }
-            return
-          }
-          state.cleared = true
-          app.quit()
-        })
+        .then((goOn) => endRound(round, goOn || urgent()))
       return
     }
     state.quitting = true

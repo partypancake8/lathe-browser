@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "swyr sign-in worker test",
+  "version": "1.0",
+  "description": "A stand-in extension whose background service worker and page both call a local site.",
+  "background": { "service_worker": "sw.js" },
+  "host_permissions": ["<all_urls>"]
+}

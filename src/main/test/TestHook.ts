@@ -56,7 +56,7 @@ export interface SwyrTestHook {
   sendInputIn?(windowId: number, target: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean>
   // leave question
   /** answers for the next Leave questions, in order (replaces any left over); with none left the answer is Stay */
-  leaveAnswers?(answers: Array<'leave' | 'stay'>): void
+  leaveAnswers?(answers: Array<'leave' | 'stay' | 'none'>): void
   /** every objection of a page to an unload so far: whether the person was asked, and whether it was let through */
   leaveLog?(): Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
   // passkey account choice
@@ -263,7 +263,7 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   hook.appLinks = () => [...testAppLinks]
   hook.shellLog = () => testShellLog.map((x) => ({ ...x }))
   hook.leaveAnswers = (answers) => {
-    leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay'))
+    leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay' || a === 'none'))
   }
   hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
   hook.webauthnAnswers = (answers) => {

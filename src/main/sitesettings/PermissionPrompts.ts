@@ -19,6 +19,7 @@ import { appLinkDecision, checkPolicy, decisions, isPrivateSession, markPrivateS
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
+import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
 
 setNeverAppSchemes(neverAppScheme)
 
@@ -406,29 +407,36 @@ const lastAppLink = new WeakMap<WebContents, number>()
 /** the tabs with an app link prompt up: a link asking while it is up is dropped, never queued or swapped in */
 const pendingAppLink = new WeakSet<WebContents>()
 /**
- * app link prompts the person dismissed (closed without Allow or Block) in this page visit, per tab, by origin and
- * scheme: when the last one was dismissed and how many were. The same site and scheme asks again only after a new
- * click or key press in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals, until the tab's main frame
- * loads a new document.
+ * app link prompts the person dismissed (closed without Allow or Block) in this tab, by origin and scheme: when the
+ * last one was dismissed and how many were. The same site and scheme asks again only after a new click or key press
+ * in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals. It holds through the page's own reloads and
+ * its navigations on the same site (a page cannot clear it without the person), and ends when the person navigates
+ * the tab through swyr (Reload, the address field, Back), the tab shows another site, or the tab closes.
  */
-const dismissedAppLinks = new WeakMap<WebContents, Map<string, { at: number; count: number }>>()
+const dismissedAppLinks = new WeakMap<WebContents, { site: string; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
 const visitWatched = new WeakSet<WebContents>()
 
 function noteAppLinkDismissed(wc: WebContents, key: string): void {
   let m = dismissedAppLinks.get(wc)
-  if (!m) dismissedAppLinks.set(wc, (m = new Map()))
-  const d = m.get(key)
-  m.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
+  if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), keys: new Map() }))
+  const d = m.keys.get(key)
+  m.keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
   if (visitWatched.has(wc)) return
   visitWatched.add(wc)
-  // a new document in the tab is a new page visit: what was dismissed in the last one no longer holds
-  wc.on('did-navigate', () => dismissedAppLinks.delete(wc))
+  // a new document in the tab: what was dismissed holds unless the person navigated the tab or it shows another site
+  // (PageDialogs tells the person's navigations from the page's own; its listener runs before this one)
+  wc.on('did-navigate', (_e, url) => {
+    const held = dismissedAppLinks.get(wc)
+    if (!held) return
+    const nav = committedNavigation(wc)
+    if (!nav || nav.byPerson || siteKey(url) !== held.site) dismissedAppLinks.delete(wc)
+  })
 }
 
 /** whether a dismissed prompt for this site and scheme may come back now (it uses up the click or key press) */
 function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
-  const d = dismissedAppLinks.get(wc)?.get(key)
+  const d = dismissedAppLinks.get(wc)?.keys.get(key)
   if (!d) return true
   if (d.count >= APP_LINK_DISMISS_LIMIT) return false
   // a click or key press in the page made after the dismissal (the dismissal itself happened in swyr, not the page)

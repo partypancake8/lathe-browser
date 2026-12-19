@@ -100,7 +100,8 @@ export const CLOSE_WAIT_MS = 2000
  * Stay), and every objection is logged with what became of it
  */
 export const leaveTest = {
-  answers: [] as Array<'leave' | 'stay'>,
+  /** 'none': the question is left unanswered (until its time limit, or an urgent quit takes it down) */
+  answers: [] as Array<'leave' | 'stay' | 'none'>,
   log: [] as Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
 }
 
@@ -378,6 +379,21 @@ let quitAsking = false
  * on its own tab. A Stay calls the quit off: that page and the ones not reached yet stay exactly as they are (pages
  * already closed by a Leave come back when their tab is shown). Resolves true when the quit may go on.
  */
+/** how long a quit's Leave question may stay unanswered before the quit goes on (the page is left, as with Leave) */
+export const QUIT_QUESTION_MS = TEST && Number(process.env.SWYR_TEST_QUIT_QUESTION_MS) > 0 ? Number(process.env.SWYR_TEST_QUIT_QUESTION_MS) : 30000
+/**
+ * pages a quit is closing: their objection is not answered inside the unload (a question there holds the whole app
+ * until it is answered) but after it, in a question with a time limit that an urgent quit can take down
+ */
+const quitObjections = new WeakMap<WebContents, () => void>()
+/** the quit questions on screen now: aborting takes them down (no answer) */
+let quitAbort: AbortController | null = null
+
+/** an urgent quit (the system logs out, an update restarts swyr): the quit's question on screen is taken down */
+export function abortQuitQuestions(): void {
+  quitAbort?.abort()
+}
+
 export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
   const pages: WebContents[] = []
   for (const w of core.windows) {
@@ -389,11 +405,102 @@ export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
   }
   if (!pages.length) return true
   quitAsking = true
+  quitAbort = new AbortController()
   try {
-    for (const wc of pages) if (closesAsking(wc) && (await closeOne(wc)) === 'stayed') return false
+    for (const wc of pages) {
+      if (quitAbort.signal.aborted) return true
+      if (closesAsking(wc) && (await closeForQuit(wc, quitAbort.signal)) === 'stayed') return false
+    }
     return true
   } finally {
     quitAsking = false
+    quitAbort = null
+  }
+}
+
+/**
+ * close one page for a quit, the way a tab close is, except that the page's objection gets its question after the
+ * unload was held back: Leave (or no answer within QUIT_QUESTION_MS, or an urgent quit) closes it without asking
+ * again, Stay keeps it
+ */
+function closeForQuit(wc: WebContents, signal: AbortSignal): Promise<'closed' | 'stayed'> {
+  quietCloses.delete(wc)
+  cancelJsDialogs(wc)
+  actedAt.set(wc, Date.now())
+  return new Promise((resolve) => {
+    let done = false
+    let timer: NodeJS.Timeout | undefined
+    const finish = (how: 'closed' | 'stayed'): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      quitObjections.delete(wc)
+      wc.off('destroyed', onDestroyed)
+      resolve(how)
+    }
+    const onDestroyed = (): void => finish('closed')
+    // a page that never runs its handlers (hung, busy) does not hold the quit
+    timer = setTimeout(() => finish('closed'), CLOSE_WAIT_MS)
+    quitObjections.set(wc, () => {
+      clearTimeout(timer)
+      void askQuitLeave(wc, signal).then((leave) => {
+        if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'no answer in time' : 'asked', at: Date.now() })
+        if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
+        if (leave === false) {
+          revertItemUrl(wc)
+          return finish('stayed')
+        }
+        if (wc.isDestroyed()) return finish('closed')
+        // Leave: closed without its handlers running again
+        timer = setTimeout(() => finish('closed'), CLOSE_WAIT_MS)
+        wc.close()
+      })
+    })
+    wc.once('destroyed', onDestroyed)
+    wc.close({ waitForBeforeUnload: true })
+  })
+}
+
+/**
+ * the quit's Leave question about a page, on its tab: true for Leave, false for Stay, null when it went unanswered
+ * for QUIT_QUESTION_MS or an urgent quit took it down
+ */
+async function askQuitLeave(wc: WebContents, signal: AbortSignal): Promise<boolean | null> {
+  const owner = ownerOf(wc)
+  if (!owner || owner.win.isDestroyed() || signal.aborted) return null
+  owner.show?.()
+  const limit = new AbortController()
+  const timer = setTimeout(() => limit.abort(), QUIT_QUESTION_MS)
+  const stop = (): void => limit.abort()
+  signal.addEventListener('abort', stop, { once: true })
+  askingNow = wc
+  try {
+    if (TEST || coreRef?.test) {
+      // a test run never puts a dialog on screen: the queued answer, Leave when none is queued, or no answer
+      const a = leaveTest.answers.shift()
+      if (a !== 'none') return a !== 'stay'
+      await new Promise<void>((r) => (limit.signal.aborted ? r() : limit.signal.addEventListener('abort', () => r(), { once: true })))
+      return null
+    }
+    const host = hostOf(committedUrl(wc))
+    const r = await dialog.showMessageBox(owner.win as Electron.BrowserWindow, {
+      type: 'question',
+      buttons: ['Leave', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      message: 'Leave this page?',
+      detail: `${host || 'This page'} asks you to stay. Changes you made may not be saved.`,
+      signal: limit.signal
+    })
+    if (limit.signal.aborted) return null
+    return r.response === 0
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+    if (askingNow === wc) askingNow = null
   }
 }
 
@@ -489,6 +596,14 @@ function decide(wc: WebContents): { leave: boolean; asked: boolean; why: string 
 }
 
 function onWillPreventUnload(e: Electron.Event, wc: WebContents): void {
+  // a page a quit is closing: the unload is held back (the page stays for now) and its question follows, with a
+  // time limit, outside the unload
+  const forQuit = quitObjections.get(wc)
+  if (forQuit && !quietCloses.has(wc)) {
+    quitObjections.delete(wc)
+    forQuit()
+    return
+  }
   // a background page being closed to free memory objects: it stays (not calling preventDefault keeps the page)
   const quiet = quietCloses.get(wc)
   let verdict: { leave: boolean; asked: boolean; why: string }
@@ -665,9 +780,19 @@ const jsAsked = new WeakMap<WebContents, number>()
 const jsSuppressed = new WeakMap<WebContents, string>()
 /** tabs whose main-frame navigation under way was started by the person through swyr (not by the page) */
 const personNavigation = new WeakSet<WebContents>()
+/** the last main-frame document each tab committed: whether the person started that navigation through swyr */
+const lastCommit = new WeakMap<WebContents, { byPerson: boolean; site: string }>()
+
+/**
+ * the main-frame navigation a tab committed last (read in a did-navigate listener added after this module's): whether
+ * the person started it through swyr (Reload, the address field, Back) rather than the page, and the page's site
+ */
+export function committedNavigation(wc: WebContents): { byPerson: boolean; site: string } | undefined {
+  return lastCommit.get(wc)
+}
 
 /** the site of a page for the stop-dialogs choice: scheme and registrable domain (with port), or the whole origin */
-function siteKey(url: string): string {
+export function siteKey(url: string): string {
   const parts = addressParts(url)
   if (parts) return `${url.slice(0, url.indexOf(':'))}://${parts.site}`.toLowerCase()
   try {
@@ -824,6 +949,7 @@ export function installPageDialogs(core: Core): void {
       // a new page in the tab: its first dialog has no "show more" choice. Stopped dialogs stay stopped on the same
       // site unless the person navigated the tab (a page cannot undo the choice by reloading itself)
       jsAsked.delete(wc)
+      lastCommit.set(wc, { byPerson: personNavigation.has(wc), site: siteKey(url) })
       const stopped = jsSuppressed.get(wc)
       if (stopped !== undefined && (personNavigation.has(wc) || siteKey(url) !== stopped)) jsSuppressed.delete(wc)
       personNavigation.delete(wc)
