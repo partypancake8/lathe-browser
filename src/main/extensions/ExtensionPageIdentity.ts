@@ -45,8 +45,61 @@ export function chromeUserAgentMetadata(): Record<string, unknown> {
 const REQUESTS_PAGE = /^chrome-extension:\/\/[a-p]{32}\/swyr-requests\.html$/
 
 /**
- * install: every extension page outside a tab gets Chrome's identity. isTab: whether a webContents is one of swyr's
- * tabs (left alone).
+ * The engine's own extension hosts (an offscreen document, a Manifest V2 background page) answer a media question with
+ * a check that the extension holds the audioCapture and videoCapture permissions of packaged apps, which no Chrome
+ * extension can hold: navigator.mediaDevices.enumerateDevices() or getUserMedia() in one of them ended swyr's main
+ * process (a recorder's offscreen document does this as it starts). In those pages, in every frame and before any of
+ * their own scripts, the media calls answer as a browser that allows no devices: no devices listed, every request
+ * refused (NotAllowedError), and the call never reaches the engine.
+ */
+const HOST_MEDIA_GUARD = `(() => {
+  const refused = () => new DOMException('Permission denied', 'NotAllowedError')
+  const fix = (proto, name, fn) => {
+    if (!proto || !(name in proto)) return
+    try {
+      Object.defineProperty(proto, name, { value: fn, writable: false, configurable: false, enumerable: true })
+    } catch {}
+  }
+  const md = globalThis.MediaDevices && globalThis.MediaDevices.prototype
+  fix(md, 'enumerateDevices', function enumerateDevices() { return Promise.resolve([]) })
+  for (const name of ['getUserMedia', 'getDisplayMedia', 'getAllScreensMedia', 'selectAudioOutput']) fix(md, name, function () { return Promise.reject(refused()) })
+  const nav = globalThis.Navigator && globalThis.Navigator.prototype
+  for (const name of ['getUserMedia', 'webkitGetUserMedia']) fix(nav, name, function (_c, _ok, fail) { if (typeof fail === 'function') setTimeout(() => fail(refused())) })
+})()`
+
+/** extension hosts are contents the engine made itself (Electron reports them as 'remote' or 'backgroundPage') */
+function isExtensionHost(wc: WebContents): boolean {
+  const type = wc.getType()
+  return type === 'remote' || type === 'backgroundPage'
+}
+
+/** the media guard on an extension host page and on every frame it embeds, through the page's DevTools client */
+function guardHostMedia(wc: WebContents): void {
+  const d = wc.debugger
+  const send = (method: string, params: Record<string, unknown>, sessionId?: string): Promise<unknown> => d.sendCommand(method, params, sessionId).catch(() => undefined)
+  const guard = (sessionId?: string): Promise<unknown> =>
+    Promise.all([
+      send('Page.addScriptToEvaluateOnNewDocument', { source: HOST_MEDIA_GUARD }, sessionId),
+      send('Runtime.evaluate', { expression: HOST_MEDIA_GUARD }, sessionId),
+      // frames in other processes are held at start until they carry the guard too (frames only: a DevTools client
+      // on the extension's worker would keep it from ever going idle)
+      send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe', exclude: false }, { exclude: true }] }, sessionId)
+    ])
+  d.on('message', (_e, method, params: { sessionId?: string; targetInfo?: { type?: string } }) => {
+    if (method !== 'Target.attachedToTarget' || !params.sessionId) return
+    const sid = params.sessionId
+    if (params.targetInfo?.type !== 'iframe') {
+      void send('Runtime.runIfWaitingForDebugger', {}, sid).then(() => send('Target.detachFromTarget', { sessionId: sid }))
+      return
+    }
+    void guard(sid).finally(() => void send('Runtime.runIfWaitingForDebugger', {}, sid))
+  })
+  void guard()
+}
+
+/**
+ * install: every extension page outside a tab gets Chrome's identity, and the engine's extension hosts the media guard.
+ * isTab: whether a webContents is one of swyr's tabs (left alone).
  */
 export function installExtensionPageIdentity(isTab: (wc: WebContents) => boolean): void {
   const done = new WeakSet<WebContents>()
@@ -58,6 +111,7 @@ export function installExtensionPageIdentity(isTab: (wc: WebContents) => boolean
     } catch {
       return
     }
+    if (isExtensionHost(wc)) guardHostMedia(wc)
     void wc.debugger
       .sendCommand('Emulation.setUserAgentOverride', { userAgent: chromeLikeUserAgent(wc.getUserAgent()), userAgentMetadata: chromeUserAgentMetadata() })
       .catch(() => undefined)
@@ -75,6 +129,28 @@ export function installExtensionPageIdentity(isTab: (wc: WebContents) => boolean
 /** the page-less views that hold the service worker identity, per session and extension id */
 const workerViewsBySession = new WeakMap<Session, Map<string, WebContentsView>>()
 const workerViews = new WeakSet<WebContents>()
+/** every such view alive now, in any session */
+const liveWorkerViews = new Set<WebContentsView>()
+
+/**
+ * The views end before swyr does: one still open, its DevTools client on the extension's worker, when the app shut
+ * down ended the main process with a SIGTRAP instead of a clean exit (every quit with a Manifest V3 extension on, and
+ * every window close that quits). Each view's client lets go and its contents close as the quit begins.
+ */
+function closeWorkerViews(): void {
+  for (const view of liveWorkerViews) {
+    liveWorkerViews.delete(view)
+    const wc = view.webContents
+    if (wc.isDestroyed()) continue
+    try {
+      if (wc.debugger.isAttached()) wc.debugger.detach()
+    } catch {
+      /* already detached */
+    }
+    if (!wc.isDestroyed()) wc.close()
+  }
+}
+let quitHooked = false
 
 interface PausedRequest {
   requestId?: string
@@ -97,6 +173,10 @@ function hasServiceWorker(ext: Electron.Extension): boolean {
 /** every Manifest V3 extension of a profile session gets its service workers' identity set (idempotent per extension) */
 export function installExtensionWorkerIdentity(ses: Session): void {
   if (workerViewsBySession.has(ses)) return
+  if (!quitHooked) {
+    quitHooked = true
+    app.on('will-quit', closeWorkerViews)
+  }
   const views = new Map<string, WebContentsView>()
   workerViewsBySession.set(ses, views)
   const exts = ses.extensions
@@ -104,8 +184,10 @@ export function installExtensionWorkerIdentity(ses: Session): void {
     if (views.has(ext.id) || !/^[a-p]{32}$/.test(ext.id) || !hasServiceWorker(ext)) return
     const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } })
     views.set(ext.id, view)
+    liveWorkerViews.add(view)
     const wc = view.webContents
     workerViews.add(wc)
+    wc.once('destroyed', () => liveWorkerViews.delete(view))
     wc.setAudioMuted(true)
     const d = wc.debugger
     const ua = chromeLikeUserAgent(wc.getUserAgent())

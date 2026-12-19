@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "swyr file page test",
+  "version": "1.0",
+  "description": "A content script for local file pages: it may run there only when the person allowed file access.",
+  "content_scripts": [{ "matches": ["file:///*"], "js": ["content.js"], "run_at": "document_end" }]
+}

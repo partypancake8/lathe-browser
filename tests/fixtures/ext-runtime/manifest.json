@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "swyr runtime test",
+  "version": "1.0",
+  "description": "Asks about its own views and messages its worker from every kind of page swyr hosts.",
+  "permissions": ["sidePanel", "storage", "offscreen", "tabs"],
+  "action": { "default_title": "swyr runtime test", "default_popup": "popup.html" },
+  "options_page": "options.html",
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "sw.js" }
+}

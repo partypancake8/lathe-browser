@@ -1,6 +1,7 @@
 // Chrome extensions: electron-chrome-extensions (MIT) on every profile session, the Chrome Web Store
 // through electron-chrome-web-store (MIT), and unpacked extensions loaded from settings.
-import { app, BaseWindow, BrowserWindow, dialog, ipcMain, nativeImage, webContents, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, nativeImage, webContents, WebContentsView, type Session, type WebContents, type WebFrameMain } from 'electron'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ElectronChromeExtensions } from 'electron-chrome-extensions'
@@ -353,6 +354,139 @@ function readManifest(dir: string): Manifest | undefined {
   }
 }
 
+/** the folder as the engine names it (links resolved) */
+function realFolder(dir: string): string {
+  try {
+    return fs.realpathSync(path.resolve(dir))
+  } catch {
+    return path.resolve(dir)
+  }
+}
+
+/** the id the engine gives an extension that names its key in the manifest (every store package does) */
+function extensionIdFromKey(key: unknown): string | undefined {
+  if (typeof key !== 'string' || !key.trim()) return undefined
+  const der = Buffer.from(key, 'base64')
+  if (!der.length) return undefined
+  const hex = crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)
+  return [...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')
+}
+
+function hasServiceWorker(ext: Electron.Extension | undefined): boolean {
+  const m = (ext?.manifest ?? {}) as { manifest_version?: number; background?: { service_worker?: unknown } }
+  return m.manifest_version === 3 && typeof m.background?.service_worker === 'string'
+}
+
+/** the versions of an extension's service worker running now, oldest first */
+function workerVersions(ses: Session, id: string): number[] {
+  const all = ses.serviceWorkers.getAllRunning()
+  return Object.keys(all)
+    .map(Number)
+    .filter((v) => String(all[v]?.scope ?? '').startsWith(`chrome-extension://${id}/`))
+    .sort((a, b) => a - b)
+}
+
+/** resolves once the extension's worker registration is done or a worker newer than `after` runs, or after ms */
+function workerSettled(ses: Session, id: string, after: number, ms: number): Promise<void> {
+  const sw = ses.serviceWorkers
+  const scope = `chrome-extension://${id}/`
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer)
+      sw.off('registration-completed', onRegistered)
+      sw.off('running-status-changed', onRunning)
+      resolve()
+    }
+    const onRegistered = (_e: Electron.Event, d: { scope: string }): void => {
+      if (String(d?.scope ?? '').startsWith(scope)) done()
+    }
+    const onRunning = (d: { versionId: number; runningStatus: string }): void => {
+      if (d.runningStatus !== 'running' || !(d.versionId > after)) return
+      try {
+        if (String(sw.getInfoFromVersionID(d.versionId)?.scope ?? '').startsWith(scope)) done()
+      } catch {
+        /* gone already */
+      }
+    }
+    const timer = setTimeout(done, ms)
+    sw.on('registration-completed', onRegistered)
+    sw.on('running-status-changed', onRunning)
+  })
+}
+
+/**
+ * stops the given service worker versions, as the engine stops an idle one (its DevTools protocol, from a hidden
+ * contents of the same session that loads nothing)
+ */
+async function stopWorkerVersions(ses: Session, versions: number[]): Promise<void> {
+  if (!versions.length) return
+  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } })
+  const wc = view.webContents
+  try {
+    wc.setAudioMuted(true)
+    wc.debugger.attach('1.3')
+    await wc.debugger.sendCommand('ServiceWorker.enable')
+    for (const v of versions) await wc.debugger.sendCommand('ServiceWorker.stopWorker', { versionId: String(v) }).catch(() => undefined)
+  } catch {
+    /* nothing to stop with */
+  } finally {
+    try {
+      if (wc.debugger.isAttached()) wc.debugger.detach()
+    } catch {
+      /* already detached */
+    }
+    if (!wc.isDestroyed()) wc.close()
+  }
+}
+
+/** how long a load of an extension waits for the one before it to register its worker */
+const WORKER_SETTLE_MS = 4000
+/** how long a worker may take to stop by itself after its extension is turned off or removed */
+const WORKER_STOP_MS = 1500
+
+/**
+ * One service worker per extension. Loading an extension that is loaded already replaces it, and the engine's
+ * loadExtension returns before the new worker's registration is done: a second load of the same extension in that
+ * window (the package the store library loads at launch loaded again at once, an update, two loads back to back) left
+ * the first registration's worker running next to the new one, untracked, and every API call it made failed with "No
+ * SW". A load of an extension (by its key's id, or by folder) now waits until the load before it has registered its
+ * worker (WORKER_SETTLE_MS at most), and once a load has settled any older version of its worker still running is
+ * stopped. Loads of different extensions never wait for each other. Installed once per session, before anything loads.
+ */
+function guardLoads(ses: Session): void {
+  const exts = ses.extensions
+  const load = exts.loadExtension.bind(exts)
+  /** the settling of the last load, by extension id and by folder */
+  const busy = new Map<string, Promise<void>>()
+  exts.loadExtension = function (this: Electron.Extensions, dir: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
+    const folder = realFolder(dir)
+    const known =
+      extensionIdFromKey((readManifest(folder) as { key?: unknown } | undefined)?.key) ?? exts.getAllExtensions().find((e) => realFolder(e.path) === folder)?.id
+    const before = [busy.get(folder), known ? busy.get(known) : undefined].filter((x): x is Promise<void> => Boolean(x))
+    let after = -1
+    const loaded = Promise.all(before).then(() => {
+      after = Math.max(-1, ...(known ? workerVersions(ses, known) : []))
+      return load(dir, opts)
+    })
+    const settled = loaded.then(
+      async (ext) => {
+        if (!ext?.id || !hasServiceWorker(ext)) return
+        busy.set(ext.id, settled)
+        await workerSettled(ses, ext.id, after, WORKER_SETTLE_MS)
+        const versions = workerVersions(ses, ext.id)
+        await stopWorkerVersions(ses, versions.slice(0, -1))
+      },
+      () => undefined
+    )
+    busy.set(folder, settled)
+    if (known) busy.set(known, settled)
+    void settled.then(() => {
+      for (const [k, v] of busy) if (v === settled) busy.delete(k)
+    })
+    return loaded
+  } as typeof exts.loadExtension
+}
+
 export class Extensions {
   private readonly bySession = new Map<Session, { profile: Profile; ece: ElectronChromeExtensions; ready: Promise<void> }>()
   private readonly iconCache = new Map<string, string | undefined>()
@@ -416,6 +550,7 @@ export class Extensions {
     const exts = ses.extensions
     exts.on('extension-loaded', (_e, ext) => this.onLoaded(profile, ext))
     exts.on('extension-unloaded', () => host.changed())
+    guardLoads(ses)
     const ready = this.init(ses, profile)
     this.bySession.set(ses, { profile, ece, ready })
   }
@@ -531,37 +666,100 @@ export class Extensions {
     return ses.extensions.loadExtension(resolved, { allowFileAccess: true })
   }
 
+  /**
+   * every change to the saved extension list: the current list is read and written in one synchronous step, so a
+   * change saved while another one awaited a load or an uninstall (an update held for approval, another extension
+   * turned off) is never overwritten by an older copy of the list
+   */
+  private updateSettings(change: (list: ExtensionSetting[]) => ExtensionSetting[]): void {
+    this.host.saveSettings(change(this.host.settings()))
+  }
+
+  /** whether an extension came from the store: its saved source, else whether its files are in the store's folder */
+  private isStore(profileId: string, s: ExtensionSetting | undefined, dir: string | undefined): boolean {
+    if (s?.source) return s.source === 'store'
+    return Boolean(dir && path.resolve(dir).startsWith(path.resolve(this.host.extensionsDir(profileId)) + path.sep))
+  }
+
+  /**
+   * Chrome closes an extension's own pages when it is turned off or removed: its tabs (an options page, a welcome page
+   * it opened), its popup and its side panel (closed by the side panel layer as the extension unloads). Web tabs are
+   * never touched, nor the engine's own extension hosts (they close with the extension).
+   */
+  private closeOwnPages(ses: Session, id: string): void {
+    const origin = `chrome-extension://${id}/`
+    for (const wc of webContents.getAllWebContents()) {
+      try {
+        if (wc.isDestroyed() || wc.session !== ses || !wc.getURL().startsWith(origin)) continue
+        const type = wc.getType()
+        if (type === 'remote' || type === 'backgroundPage') continue
+        if (this.host.api.windowOfTab(wc)) {
+          this.host.closeTab(wc)
+          continue
+        }
+        // a window of its own whose page is the extension's (an action popup): never a window that only holds it
+        const win = BrowserWindow.fromWebContents(wc)
+        if (win && !win.isDestroyed() && win.webContents === wc) win.close()
+      } catch {
+        /* gone meanwhile */
+      }
+    }
+  }
+
+  /**
+   * an extension turned off or removed: its own pages close, and a worker of it still running WORKER_STOP_MS later
+   * (one held by an open port or an untracked older version) is stopped
+   */
+  private teardown(ses: Session, id: string): void {
+    this.closeOwnPages(ses, id)
+    const t0 = Date.now()
+    const poll = (): void => {
+      const left = workerVersions(ses, id)
+      if (!left.length || ses.extensions.getExtension(id)) return
+      if (Date.now() - t0 < WORKER_STOP_MS) return void setTimeout(poll, 100)
+      void stopWorkerVersions(ses, left)
+    }
+    setTimeout(poll, 100)
+  }
+
   async setEnabled(ses: Session, profileId: string, id: string, enabled: boolean): Promise<boolean> {
     await this.whenReady(ses)
-    const list = this.host.settings()
-    const s = list.find((x) => x.id === id && x.profileId === profileId)
+    const s = this.host.settings().find((x) => x.id === id && x.profileId === profileId)
     const loaded = ses.extensions.getExtension(id)
     if (!s && !loaded) return false
     if (loaded && isRequestExtension(loaded)) return false
     const path_ = s?.path ?? loaded?.path
-    if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: true })
-    if (!enabled && loaded) ses.extensions.removeExtension(id)
-    const base: ExtensionSetting = s ?? { id, path: path_, enabled, profileId, source: 'unpacked' }
-    // turning on an update that needed approval approves it (swyr://extensions names what it adds beside the button)
-    const next: ExtensionSetting = { ...base, enabled }
-    if (enabled) delete next.needsApproval
-    this.host.saveSettings([...list.filter((x) => x !== s), next])
+    // file access only for unpacked developer extensions, as on every other load path (a store extension turned off
+    // and on is loaded as the store library loads it)
+    if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: !this.isStore(profileId, s, path_) })
+    if (!enabled && loaded) {
+      ses.extensions.removeExtension(id)
+      this.teardown(ses, id)
+    }
+    this.updateSettings((list) => {
+      const cur = list.find((x) => x.id === id && x.profileId === profileId)
+      const base: ExtensionSetting = cur ?? { id, path: path_, enabled, profileId, source: 'unpacked' }
+      // turning on an update that needed approval approves it (swyr://extensions names what it adds beside the button)
+      const next: ExtensionSetting = { ...base, enabled }
+      if (enabled) delete next.needsApproval
+      return [...list.filter((x) => x !== cur), next]
+    })
     this.host.changed()
     return true
   }
 
   async remove(ses: Session, profileId: string, id: string): Promise<boolean> {
     await this.whenReady(ses)
-    const list = this.host.settings()
-    const s = list.find((x) => x.id === id && x.profileId === profileId)
+    const s = this.host.settings().find((x) => x.id === id && x.profileId === profileId)
     const loaded = ses.extensions.getExtension(id)
     if (!s && !loaded) return false
     if (loaded && isRequestExtension(loaded)) return false
     if (loaded) ses.extensions.removeExtension(id)
+    this.teardown(ses, id)
     if (s?.source === 'store' || (loaded && loaded.path.startsWith(path.resolve(this.host.extensionsDir(profileId))))) {
       await uninstallExtension(id, { session: ses, extensionsPath: this.host.extensionsDir(profileId) }).catch(() => undefined)
     }
-    this.host.saveSettings(list.filter((x) => x !== s))
+    this.updateSettings((list) => list.filter((x) => !(x.id === id && x.profileId === profileId)))
     this.host.changed()
     return true
   }
@@ -660,7 +858,10 @@ export class Extensions {
         const s = list.find((x) => x.id === h.id && x.profileId === profileId)
         const base: ExtensionSetting = s ?? { id: h.id, enabled: false, profileId, source: 'store' }
         this.host.saveSettings([...list.filter((x) => x !== s), { ...base, path: h.path, enabled: false, needsApproval: h.added }])
-        if (ses.extensions.getExtension(h.id)) ses.extensions.removeExtension(h.id)
+        if (ses.extensions.getExtension(h.id)) {
+          ses.extensions.removeExtension(h.id)
+          this.teardown(ses, h.id)
+        }
         out.push({ id: h.id, profileId, from: before.get(h.id)?.version ?? '', to: h.version, needsApproval: h.added })
       }
       for (const x of ses.extensions.getAllExtensions()) {
