@@ -49,15 +49,42 @@ function secureDnsDetail(choice: SecureDnsChoice): string {
   return 'Every lookup goes encrypted to this provider, or fails.'
 }
 
+/** why a DNS-over-HTTPS address is refused, or null; main checks it again in settings.set (network/Network.ts dohTemplateProblem) */
+function dohProblem(text: string): string | null {
+  const t = text.trim()
+  if (!t) return 'Enter an https address, like https://dns.example/dns-query.'
+  if (t.length > 2048) return 'This address is too long.'
+  if (/\s/.test(t)) return 'An address has no spaces.'
+  const dns = t.endsWith('{?dns}')
+  const base = dns ? t.slice(0, -'{?dns}'.length) : t
+  if (/[{}]/.test(base)) return 'The only variable allowed is {?dns}, at the end.'
+  let u: URL
+  try {
+    u = new URL(base)
+  } catch {
+    return 'This is not a web address. Use one like https://dns.example/dns-query.'
+  }
+  if (u.protocol !== 'https:') return 'Use an https address: DNS over HTTPS needs https.'
+  if (!u.hostname) return 'The address needs a server name.'
+  if (u.username || u.password) return 'Leave out the user name and password.'
+  if (u.hash || base.includes('#')) return 'Leave out the # part.'
+  if (dns && (u.search || base.includes('?'))) return 'With {?dns}, leave out the ? part.'
+  return null
+}
+
 function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template: string }): ReactNode {
   const [text, setText] = useState(template)
-  const [bad, setBad] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
   useEffect(() => setText(template), [template])
   const save = async (): Promise<void> => {
     const t = text.trim()
-    const ok = /^https:\/\/[^\s]+$/i.test(t)
-    setBad(!ok)
-    if (ok) await set({ secureDnsTemplate: t })
+    if (t === template) return setProblem(null)
+    const why = dohProblem(t)
+    setProblem(why)
+    if (why) return
+    // the server below stays as it was when main refuses the address
+    const saved = (await set({ secureDnsTemplate: t })) as { secureDnsTemplate?: string } | null
+    if (saved && saved.secureDnsTemplate !== t) setProblem('This address was refused.')
   }
   return (
     <>
@@ -71,7 +98,7 @@ function SecureDnsRows({ choice, template }: { choice: SecureDnsChoice; template
         </select>
       </Row>
       {choice === 'custom' && (
-        <Row label="Custom DNS server" detail={bad ? 'Use an https address, like https://dns.example/dns-query.' : 'A DNS-over-HTTPS address (RFC 8484).'}>
+        <Row label="Custom DNS server" detail={problem ? `${problem} ${template ? 'The saved server is kept.' : 'Until one is saved, lookups work as Automatic.'}` : 'A DNS-over-HTTPS address (RFC 8484).'}>
           <input
             className={`${inputClass} w-72`}
             placeholder="https://dns.example/dns-query"

@@ -12,7 +12,9 @@
 // HTTPS-first: the check page's own host stays on http. The sign-in page the check was sent to is not exempt by
 // itself (any answer can name any site): only in the tab opened from the Sign in row, and only while the portal is
 // there and the network is the same, may its failed https attempt load the http page without the notice; a site
-// whose https works is loaded over https even there.
+// whose https works is loaded over https even there. The http exemption that follows such a fallback lasts only for
+// the sign-in: it ends when the host loads over https in that tab, when the tab goes to another site, or when the
+// check finds the network open.
 //
 // Coming back: when the Mac wakes or comes back online, tabs left on swyr's error page by a network failure load the
 // failed address again (as their Retry button does), and the listeners added with onNetworkBack run (interrupted
@@ -37,18 +39,37 @@ export const DOH_PROVIDERS: Record<'cloudflare' | 'google' | 'quad9', { name: st
 
 export const isSecureDnsChoice = (v: unknown): v is SecureDnsChoice => typeof v === 'string' && (SECURE_DNS_CHOICES as readonly string[]).includes(v)
 
-/** a custom DNS-over-HTTPS template: an https URL (RFC 8484), optionally with the {?dns} variable; null when not */
-export function cleanDohTemplate(v: unknown): string | null {
-  if (typeof v !== 'string') return null
-  const t = v.trim()
-  if (!t || t.length > 2048 || /\s/.test(t)) return null
+/**
+ * why a custom DNS-over-HTTPS template is refused, or null when it is good: an https URL (RFC 8484) with a host, no
+ * user name or password and no # part, whose only variable is {?dns} at its end (with no ? part of its own). An
+ * address on this machine or the local network is allowed (a resolver run locally). The Settings page shows the
+ * same reasons next to the field (settings/main.tsx dohProblem).
+ */
+export function dohTemplateProblem(v: unknown): string | null {
+  const t = typeof v === 'string' ? v.trim() : ''
+  if (!t) return 'Enter an https address, like https://dns.example/dns-query.'
+  if (t.length > 2048) return 'This address is too long.'
+  if (/\s/.test(t)) return 'An address has no spaces.'
+  const dns = t.endsWith('{?dns}')
+  const base = dns ? t.slice(0, -'{?dns}'.length) : t
+  if (/[{}]/.test(base)) return 'The only variable allowed is {?dns}, at the end.'
+  let u: URL
   try {
-    const u = new URL(t.replace('{?dns}', ''))
-    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password || u.hash) return null
-    return t
+    u = new URL(base)
   } catch {
-    return null
+    return 'This is not a web address. Use one like https://dns.example/dns-query.'
   }
+  if (u.protocol !== 'https:') return 'Use an https address: DNS over HTTPS needs https.'
+  if (!u.hostname) return 'The address needs a server name.'
+  if (u.username || u.password) return 'Leave out the user name and password.'
+  if (u.hash || base.includes('#')) return 'Leave out the # part.'
+  if (dns && (u.search || base.includes('?'))) return 'With {?dns}, leave out the ? part.'
+  return null
+}
+
+/** a custom DNS-over-HTTPS template as dohTemplateProblem allows it (trimmed); null when refused */
+export function cleanDohTemplate(v: unknown): string | null {
+  return dohTemplateProblem(v) === null ? (v as string).trim() : null
 }
 
 /** what app.configureHostResolver gets for the settings; null leaves Chromium's default alone (never set) */
@@ -399,6 +420,20 @@ export function registerNetworkCommands(c: Commands): void {
     N.signIn = { wc, host: hostnameOf(portal.url), fellBack: false }
     wc.once('destroyed', () => {
       if (N?.signIn?.wc === wc) N.signIn = null
+    })
+    // the http exemption lasts for the sign-in only: a page of the sign-in host loaded over https in this tab (its
+    // https works now) or a page of another site ends it; the portal check finding the network open ends the whole
+    // sign-in (setPortal). Error pages commit no navigation here, so a failed attempt changes nothing.
+    wc.on('did-navigate', (_e, url) => {
+      const s = N?.signIn
+      if (!s || s.wc !== wc || !s.fellBack) return
+      let u: URL
+      try {
+        u = new URL(url)
+      } catch {
+        return
+      }
+      if (u.hostname.toLowerCase() !== s.host || u.protocol === 'https:') s.fellBack = false
     })
     await core.commands.run('tab.navigate', { itemId: id, url: portal.url }, w)
     N.dismissed = portal.url

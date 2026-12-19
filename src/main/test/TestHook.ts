@@ -48,6 +48,11 @@ export interface SwyrTestHook {
   // performance suite
   /** app.getAppMetrics() per process: pid, type, working set (KB) and cumulative CPU seconds */
   appMetrics?(): Array<{ pid: number; type: string; kb: number; cpu: number }>
+  /**
+   * every process the app reports and every page it holds, with the page's owner (a window's sidebar, overlay or tab,
+   * or nothing swyr keeps), whether a window shows it and its process; for counting helper processes against pages
+   */
+  processInventory?(): ProcessInventory
   // behaviour suite, pass 2
   /** app links (mailto:, tel:...) handed to macOS so far; a test run records them and opens nothing */
   appLinks?(): string[]
@@ -103,6 +108,26 @@ export interface SwyrTestHook {
   setDefaultBrowser?(v: boolean): void
   /** the menus renderers asked for so far (labels), newest last; a test run never pops one up */
   menuLog?(): string[][]
+}
+
+export interface ProcessInventory {
+  processes: Array<{ pid: number; type: string; name: string; serviceName: string; kb: number }>
+  contents: Array<{
+    id: number
+    type: string
+    /** http, internal, extension, devtools, blank (a page that loads nothing), other */
+    kind: string
+    /** the internal page's name (swyr://<name>), or the extension page's path; nothing for web pages */
+    page: string
+    /** win<N> shell | overlay | tab <section> (or tab no-item), win<N> closed ..., or none */
+    owner: string
+    window: number | null
+    attached: boolean
+    destroyed: boolean
+    pid: number
+    partition: string
+    debugger: boolean
+  }>
 }
 
 declare global {
@@ -252,6 +277,56 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   }
   hook.appMetrics = () =>
     app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, kb: m.memory.workingSetSize, cpu: m.cpu.cumulativeCPUUsage ?? 0 }))
+  hook.processInventory = () => {
+    const core = current()
+    const owners = new Map<number, { owner: string; window: number }>()
+    const shown = new Set<number>()
+    const made = ((core as unknown as { made?: SwyrWindow[] })?.made ?? core?.windows ?? []) as SwyrWindow[]
+    for (const w of made) {
+      const tag = `win${w.id}${w.closed || w.win.isDestroyed() ? ' closed' : ''}`
+      const own = (wc: WebContents, what: string): void => void owners.set(wc.id, { owner: `${tag} ${what}`, window: w.id })
+      own(w.shell.webContents, 'shell')
+      own(w.overlay.webContents, 'overlay')
+      for (const [id, v] of w.tabs.views) {
+        const item = core?.store.state.items.find((i) => i.id === id)
+        own(v.webContents, item ? `tab ${item.section}` : 'tab no-item')
+      }
+      if (!w.win.isDestroyed()) {
+        const walk = (v: Electron.View): void => {
+          if ('webContents' in v) shown.add((v as WebContentsView).webContents.id)
+          for (const c of v.children) walk(c)
+        }
+        walk(w.win.contentView)
+      }
+    }
+    const kindOf = (url: string): { kind: string; page: string } => {
+      if (/^https?:/.test(url)) return { kind: 'http', page: '' }
+      if (url.startsWith('swyr:')) return { kind: 'internal', page: url.replace(/^swyr:\/\/([^/?#]*).*$/, '$1') }
+      if (url.startsWith('chrome-extension:')) return { kind: 'extension', page: url.replace(/^chrome-extension:\/\/[^/]*/, '').replace(/[?#].*$/, '') }
+      if (url.startsWith('devtools:')) return { kind: 'devtools', page: '' }
+      if (!url || url === 'about:blank') return { kind: 'blank', page: '' }
+      return { kind: 'other', page: url.split(':')[0] }
+    }
+    return {
+      processes: app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, name: m.name ?? '', serviceName: m.serviceName ?? '', kb: m.memory.workingSetSize })),
+      contents: webContents.getAllWebContents().map((wc) => {
+        const destroyed = wc.isDestroyed()
+        const o = owners.get(wc.id)
+        return {
+          id: wc.id,
+          type: destroyed ? '' : wc.getType(),
+          ...(destroyed ? { kind: 'destroyed', page: '' } : kindOf(wc.getURL())),
+          owner: o?.owner ?? 'none',
+          window: o?.window ?? null,
+          attached: shown.has(wc.id),
+          destroyed,
+          pid: destroyed ? 0 : wc.getOSProcessId(),
+          partition: destroyed ? '' : partitionOf(wc.session),
+          debugger: !destroyed && wc.debugger.isAttached()
+        }
+      })
+    }
+  }
   hook.setSourceApp = (app) => setSourceAppOverride(app ? { name: app.name ?? '', bundleId: app.bundleId ?? '' } : app)
   hook.probeSourceApp = async () => {
     const t0 = Date.now()

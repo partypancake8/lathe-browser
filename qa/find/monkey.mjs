@@ -326,11 +326,20 @@ class Session {
     const r = await timed(this.t.app.evaluate(() => globalThis.__swyr.appMetrics?.() ?? []), 8000)
     const m = r.v ?? []
     const helpers = m.filter((x) => x.type !== 'Browser').length
-    // each open window has two pages of its own (sidebar and overlay) and one per loaded tab; what is left is the
-    // baseline (GPU, network, an extension page) plus anything leaked
+    // each open window has two pages of its own (sidebar and overlay) and one per loaded tab
     const s = await this.state()
     const live = (s?.windows ?? []).reduce((a, w) => a + 2 + (w.loaded?.length ?? 0), 0)
-    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers, live, unexplained: helpers - live, totalKb: m.reduce((a, x) => a + x.kb, 0) }
+    // unexplained: helper processes no open window, loaded tab or extension page holds and that are not one of the
+    // engine's own services (GPU, network, audio, storage: started on first use, the audio one at the first sound).
+    // Counted from the app's own list of pages and their processes, since helpers minus live was off both ways: a
+    // tab just loading counts as live before its process shows up, and the services were left in (BUGS row 540)
+    const inv = (await timed(this.t.app.evaluate(() => globalThis.__swyr.processInventory?.() ?? null), 8000)).v
+    let unexplained = helpers - live
+    if (inv) {
+      const held = new Set(inv.contents.filter((c) => !c.destroyed && c.pid > 0 && (c.kind === 'extension' || (c.window !== null && !c.owner.includes(' closed') && !c.owner.endsWith('no-item')))).map((c) => c.pid))
+      unexplained = inv.processes.filter((p) => p.type !== 'Browser' && p.type !== 'GPU' && p.type !== 'Utility' && !held.has(p.pid)).length
+    }
+    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers, live, unexplained, totalKb: m.reduce((a, x) => a + x.kb, 0) }
   }
   async drainErrors() {
     const r = await timed(this.t.app.evaluate(() => (globalThis.__mk ? globalThis.__mk.errors.splice(0) : [])), 8000)
@@ -412,8 +421,8 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     stats.memory.push({ start: a, end: m, actions: s.actions - a.at })
     if (a.mainKb && m.mainKb > 2 * a.mainKb) record({ kind: 'memory', key: 'main-rss', severity: 3, surface: 'memory', summary: `main process memory grew more than 2x over ${s.actions - a.at} actions in one session (${Math.round(a.mainKb / 1024)} to ${Math.round(m.mainKb / 1024)} MB)`, noReplay: true, detail: { start: a, end: m } }, ctx)
     // more windows and loaded tabs mean more processes (up to the warm cache of tabs per window): only processes no open
-    // window or loaded tab accounts for count (BUGS row 324)
-    if (a.helpers && m.unexplained > Math.max(2 * a.unexplained, a.unexplained + 3)) record({ kind: 'memory', key: 'helper-count', severity: 3, surface: 'memory', summary: `helper processes beyond open windows and loaded tabs grew over ${s.actions - a.at} actions in one session (${a.unexplained} to ${m.unexplained}; ${a.helpers} to ${m.helpers} in all)`, noReplay: true, detail: { start: a, end: m } }, ctx)
+    // window, loaded tab or extension page holds, other than the engine's services, count (BUGS rows 324 and 540)
+    if (a.helpers && m.unexplained > Math.max(2 * a.unexplained, a.unexplained + 3)) record({ kind: 'memory', key: 'helper-count', severity: 3, surface: 'memory', summary: `helper processes no open window, loaded tab or extension page holds grew over ${s.actions - a.at} actions in one session (${a.unexplained} to ${m.unexplained}; ${a.helpers} to ${m.helpers} in all)`, noReplay: true, detail: { start: a, end: m } }, ctx)
   }
 
   const c = {
