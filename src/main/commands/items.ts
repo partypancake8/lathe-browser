@@ -1,6 +1,6 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
-import type { DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
+import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
 import { childrenOf, descendantsOf, isPrivateItem, isWithin, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
@@ -462,16 +462,19 @@ export function registerItemCommands(c: Commands): void {
     return item.id
   })
 
-  c.register('archive.delete', ({ core }, p) => {
+  // delete and clear touch only the entries the window may show (the rule archive.restore applies): a private window
+  // its own closed tabs, any other window never a private one
+  c.register('archive.delete', ({ core, w }, p) => {
     const id = str(p.id)
-    if (!id || !core.store.state.archive.some((a) => a.id === id)) return false
+    if (!id || !core.store.state.archive.some((a) => a.id === id && (!w || w.mayShowItem(a.item)))) return false
     core.store.update((st) => (st.archive = st.archive.filter((a) => a.id !== id)))
     return true
   })
 
-  c.register('archive.clear', ({ core }) => {
-    const n = core.store.state.archive.length
-    core.store.update((st) => (st.archive = []))
+  c.register('archive.clear', ({ core, w }) => {
+    const mine = (a: ArchiveEntry): boolean => !w || w.mayShowItem(a.item)
+    const n = core.store.state.archive.filter(mine).length
+    core.store.update((st) => (st.archive = st.archive.filter((a) => !mine(a))))
     return n
   })
 

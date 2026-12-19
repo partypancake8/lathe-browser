@@ -488,7 +488,7 @@ try {
     await answers([])
   })
 
-  await check('closing a window with a page that objects closes it without a question and without hanging', async () => {
+  await check('closing a window with a page that objects asks once: Stay keeps the window, Leave closes it, no hanging', async () => {
     const n0 = (await log()).length
     const wid = await t.dispatch('window.new')
     const s0 = await t.waitFor((s) => s.windows.length === 2, 'two windows', 8000)
@@ -500,9 +500,15 @@ try {
     await sleep(300)
     await answers(['stay', 'stay'])
     await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.close(), second)
+    await sleep(1500)
+    assert.equal((await t.state()).windows.length, 2, 'Stay: the window stays')
+    const stayed = (await log()).slice(n0)
+    assert.equal(asked(stayed).length, 1, 'one question: ' + JSON.stringify(stayed))
+    await answers(['leave', 'stay'])
+    await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.close(), second)
     await t.waitFor((s) => s.windows.length === 1, 'back to one window', 8000)
     const got = (await log()).slice(n0)
-    assert.ok(asked(got).length <= 1, 'at most one question: ' + JSON.stringify(got))
+    assert.equal(asked(got).length, 2, 'one question per close: ' + JSON.stringify(got))
     await answers([])
   })
 } finally {

@@ -15,6 +15,8 @@ export interface DocUpdate {
   rev?: number
   /** canvas: element skeletons main added */
   add?: Record<string, unknown>[]
+  /** the page is about to go (its window closes, swyr quits): save the last edit now, then send document.flushed */
+  flush?: boolean
 }
 
 /** the main process dispatches 'doc-updated' on window when a document changes outside its page */
@@ -27,7 +29,7 @@ export function onDocUpdated(docId: string, cb: (u: DocUpdate) => void): () => v
   return () => window.removeEventListener('doc-updated', fn)
 }
 
-export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): { run: (...args: A) => void; cancel: () => void; flush: () => void } {
+export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): { run: (...args: A) => void; cancel: () => void; flush: () => void; take: () => A | null } {
   let timer: number | null = null
   let last: A | null = null
   return {
@@ -52,6 +54,14 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
       const a = last
       last = null
       if (a) fn(...a)
+    },
+    /** the arguments of the call still waiting, which no longer runs (null when none waits) */
+    take() {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = null
+      const a = last
+      last = null
+      return a
     }
   }
 }

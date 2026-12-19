@@ -25,28 +25,60 @@ export class History {
   private readonly lists = new Map<string, Visit[]>()
   private readonly dirty = new Set<string>()
   private timer: NodeJS.Timeout | null = null
+  /** profiles whose history file exists but could not be read: kept in memory only, the file is never overwritten */
+  private readonly unreadable = new Set<string>()
   readonly dir: string
 
   constructor(dir = path.join(app.getPath('userData'), 'history')) {
     this.dir = dir
+    // written when the quit starts and again once the windows have closed (a title that arrived meanwhile)
     app.on('before-quit', () => this.flush())
+    app.on('will-quit', () => this.flush())
   }
 
   private file(profileId: string): string {
     return path.join(this.dir, `${profileId.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
   }
 
+  /**
+   * a profile's visits, read from its file once. A file that does not parse is kept as <file>.corrupt-<time> before
+   * anything is written over it; a file that exists but cannot be read is never written over (the visits of this run
+   * stay in memory).
+   */
   private list(profileId: string): Visit[] {
-    let l = this.lists.get(profileId)
-    if (l) return l
+    const known = this.lists.get(profileId)
+    if (known) return known
+    const file = this.file(profileId)
+    let l: Visit[] = []
+    let text: string | null = null
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file(profileId), 'utf8'))
-      l = Array.isArray(raw) ? raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number') : []
-    } catch {
-      l = []
+      text = fs.readFileSync(file, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.error('[swyr] history file could not be read; it is left as it is', err instanceof Error ? err.message : err)
+        this.unreadable.add(profileId)
+      }
     }
-    this.lists.set(profileId, l!)
-    return l!
+    if (text !== null) {
+      let raw: unknown
+      try {
+        raw = JSON.parse(text)
+      } catch {
+        raw = undefined
+      }
+      if (Array.isArray(raw)) l = raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number')
+      else {
+        try {
+          fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`)
+          console.error('[swyr] history file did not parse; kept as .corrupt')
+        } catch (err) {
+          console.error('[swyr] history file did not parse and could not be kept; it is left as it is', err instanceof Error ? err.message : err)
+          this.unreadable.add(profileId)
+        }
+      }
+    }
+    this.lists.set(profileId, l)
+    return l
   }
 
   private knownProfiles(): string[] {
@@ -176,6 +208,10 @@ export class History {
       return
     }
     for (const id of [...this.dirty]) {
+      if (this.unreadable.has(id)) {
+        this.dirty.delete(id)
+        continue
+      }
       const file = this.file(id)
       const tmp = file + '.tmp'
       try {

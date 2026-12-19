@@ -202,6 +202,13 @@ function NotePage(): ReactNode {
   useEffect(() => {
     if (!editor) return
     const off = onDocUpdated(DOC_ID, (u) => {
+      // the page is about to go (its window closes, swyr quits): the last edit is sent now, then main is told
+      if (u.flush) {
+        saver.flush()
+        titleSaver.flush()
+        void invoke('document.flushed', { docId: DOC_ID })
+        return
+      }
       if (typeof u.markdown === 'string') {
         saver.cancel()
         rev.current = u.rev ?? rev.current
@@ -230,7 +237,7 @@ function NotePage(): ReactNode {
       window.removeEventListener('beforeunload', flush)
       saver.flush()
     }
-  }, [editor, saver])
+  }, [editor, saver, titleSaver])
 
   useEffect(() => {
     document.title = title.trim() || UNTITLED

@@ -2,8 +2,8 @@
 import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { SCHEMA_VERSION, type PersistedState } from '@shared/types'
-import { defaultSettings, defaultState } from './defaults'
+import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
+import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets } from '../secrets/Secrets'
@@ -15,24 +15,108 @@ const withoutSecrets = (key: string, value: unknown): unknown => (SECRET_KEYS.ha
 type Listener = (state: PersistedState) => void
 
 const WRITE_DELAY_MS = 250
+/** a steady stream of changes is written at the latest this long after the first change not yet on disk */
+const MAX_WRITE_DELAY_MS = 2000
+/** a failed write is tried again after this long, doubling up to RETRY_MAX_MS */
+const RETRY_FIRST_MS = 500
+const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
 
-/** upgrade an older document in place; add a case per schema bump */
-export function migrate(raw: Record<string, unknown>): PersistedState {
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+const strOr = (v: unknown, d: string): string => (typeof v === 'string' ? v : d)
+const numOr = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null)
+
+/** a saved profile, its missing fields filled in; null when it has no id */
+function cleanProfile(v: unknown, now: number): Profile | null {
+  if (!isObj(v) || !isId(v.id)) return null
+  return { ...(v as unknown as Profile), name: strOr(v.name, 'Personal'), partition: strOr(v.partition, `persist:profile-${v.id}`), createdAt: numOr(v.createdAt, now) }
+}
+
+/** a saved space, its missing fields filled in; null when it has no id or profile */
+function cleanSpace(v: unknown, index: number): Space | null {
+  if (!isObj(v) || !isId(v.id) || !isId(v.profileId)) return null
+  const fallback = makeSpace(strOr(v.name, 'Space'), v.profileId, index)
+  const theme = isObj(v.theme) && Array.isArray(v.theme.colors) ? (v.theme as unknown as Space['theme']) : fallback.theme
+  return { ...(v as unknown as Space), name: strOr(v.name, 'Space'), theme, order: numOr(v.order, index) }
+}
+
+/** a saved sidebar item, its missing fields filled in; null when it has no id, profile, kind or section */
+function cleanItem(v: unknown, now: number): Item | null {
+  if (!isObj(v) || !isId(v.id) || !isId(v.profileId) || typeof v.kind !== 'string' || typeof v.section !== 'string') return null
+  return {
+    ...(v as unknown as Item),
+    spaceId: strOrNull(v.spaceId),
+    parentId: strOrNull(v.parentId),
+    order: numOr(v.order, 0),
+    customTitle: strOrNull(v.customTitle),
+    pinnedUrl: strOrNull(v.pinnedUrl),
+    url: strOr(v.url, ''),
+    title: strOr(v.title, ''),
+    favicon: strOrNull(v.favicon),
+    createdAt: numOr(v.createdAt, now),
+    lastActiveAt: numOr(v.lastActiveAt, now)
+  }
+}
+
+/** keep the entries of a saved list that clean() accepts; counts the ones dropped */
+function cleanList<T>(v: unknown, clean: (x: unknown, i: number) => T | null, report: { dropped: number }): T[] {
+  if (!Array.isArray(v)) return []
+  const out: T[] = []
+  v.forEach((x, i) => {
+    const c = clean(x, i)
+    if (c) out.push(c)
+    else report.dropped++
+  })
+  return out
+}
+
+/**
+ * upgrade an older document in place; add a case per schema bump. Every entry is checked on its own: one that cannot
+ * be used is dropped (and counted in report.dropped) and the rest are kept. The profile ids are kept whenever they can
+ * be read, from the profiles list or, with no usable list, from the spaces and tabs that name them: a new id is a new
+ * storage partition, which would orphan every sign-in.
+ */
+export function migrate(raw: Record<string, unknown>, report: { dropped: number } = { dropped: 0 }): PersistedState {
+  if (!isObj(raw)) throw new Error('state is not an object')
   const version = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 0
   const base = defaultState()
+  const now = Date.now()
   const s = raw as Partial<PersistedState>
+  const spaces = cleanList(s.spaces, cleanSpace, report)
+  // round 5: tabs of blank windows never outlive their window
+  const items = cleanList(s.items, (x) => cleanItem(x, now), report).filter((i) => i.blankWindow === undefined)
+  let profiles = cleanList(s.profiles, (x) => cleanProfile(x, now), report)
+  if (!profiles.length) {
+    // no usable profiles list: the profiles the spaces and tabs belong to, under their own ids
+    const ids = [...new Set([...spaces.map((x) => x.profileId), ...items.map((i) => i.profileId)])]
+    profiles = ids.map((id, i) => ({ id, name: i === 0 ? 'Personal' : `Profile ${i + 1}`, partition: `persist:profile-${id}`, createdAt: now }))
+    report.dropped++
+  }
+  if (!profiles.length) profiles = base.profiles
+  const archive = cleanList(
+    s.archive,
+    (x) => {
+      if (!isObj(x) || !isId(x.id)) return null
+      const item = cleanItem(x.item, now)
+      if (!item) return null
+      const entry = { ...(x as unknown as ArchiveEntry), item, archivedAt: numOr(x.archivedAt, now), reason: (['auto', 'manual', 'closed'] as const).find((r) => r === x.reason) ?? 'closed' }
+      if (x.children !== undefined) entry.children = Array.isArray(x.children) ? x.children.map((c) => cleanItem(c, now)).filter((c): c is Item => Boolean(c)) : []
+      return entry
+    },
+    report
+  )
   const out: PersistedState = {
     schemaVersion: SCHEMA_VERSION,
-    profiles: Array.isArray(s.profiles) && s.profiles.length ? s.profiles : base.profiles,
-    spaces: Array.isArray(s.spaces) ? s.spaces : [],
-    // round 5: tabs of blank windows never outlive their window
-    items: Array.isArray(s.items) ? s.items.filter((i) => i && i.blankWindow === undefined) : [],
-    archive: Array.isArray(s.archive) ? s.archive : [],
-    settings: { ...defaultSettings(), ...(s.settings ?? {}) },
-    styles: Array.isArray(s.styles) ? s.styles : []
+    profiles,
+    spaces,
+    items,
+    archive,
+    settings: { ...defaultSettings(), ...(isObj(s.settings) ? (s.settings as Partial<PersistedState['settings']>) : {}) },
+    styles: cleanList(s.styles, (x) => (isObj(x) ? (x as unknown as PersistedState['styles'][number]) : null), report)
   }
   // saved bookmarks (added in 0.2.4): kept when well formed and pointing at a web page or a local file (a script or
   // data address written into the file by hand is dropped); the field stays absent until the first one
@@ -69,6 +153,13 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
   for (const sp of out.spaces) if (sp && typeof sp === 'object') migrateSpaceIcon(sp as unknown as Record<string, unknown>)
   // an item left inside a split or folder that no longer exists (or cannot hold it) goes back to its space's list
   out.items = out.items.filter((i) => i && typeof i === 'object' && typeof i.id === 'string')
+  // tabs whose space entry was lost get that space back, under its own id
+  for (const it of out.items) {
+    if (!it.spaceId || out.spaces.some((x) => x.id === it.spaceId)) continue
+    const space = makeSpace(out.spaces.length ? `Space ${out.spaces.length + 1}` : 'Personal', it.profileId, out.spaces.length)
+    space.id = it.spaceId
+    out.spaces.push(space)
+  }
   rehomeOrphans(out)
   if (!out.spaces.length) {
     const space = base.spaces[0]
@@ -78,12 +169,31 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
   return out
 }
 
+/**
+ * a new state for a state.json nothing could be loaded from, keeping the profile ids that can still be read in its text
+ * (their partitions hold the sign-ins); the first one gets the new state's space
+ */
+function withSalvagedProfiles(state: PersistedState, text: string): PersistedState {
+  const ids = [...new Set([...text.matchAll(/"partition"\s*:\s*"persist:profile-([A-Za-z0-9_-]{1,80})"/g)].map((m) => m[1]))]
+  if (!ids.length) return state
+  const now = Date.now()
+  state.profiles = ids.map((id, i) => ({ id, name: i === 0 ? 'Personal' : `Profile ${i + 1}`, partition: `persist:profile-${id}`, createdAt: now }))
+  for (const sp of state.spaces) sp.profileId = ids[0]
+  return state
+}
+
 export class Store {
   state: PersistedState
   readonly file: string
   private timer: NodeJS.Timeout | null = null
   private listeners = new Set<Listener>()
   private notifyQueued = false
+  /** when the oldest change not yet on disk was made (0: everything is written) */
+  private dirtySince = 0
+  /** failed writes in a row (the next try waits longer) */
+  private failures = 0
+  /** state.json could not be loaded and no copy of it could be kept: it is never overwritten */
+  private writeBlocked = false
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
@@ -93,19 +203,77 @@ export class Store {
     this.scheduleWrite()
   }
 
+  /** the copy of the last state.json that loaded cleanly, refreshed once per launch */
+  get backupFile(): string {
+    return this.file + '.backup'
+  }
+
+  /**
+   * state.json, checked entry by entry. A file that loads only after bad entries were dropped, or not at all, is kept
+   * as state.json.corrupt-<time> first. A file that cannot be used at all is replaced by the temp file a write left
+   * behind, or else the backup of the last good file; only with neither is the state a new one.
+   */
   private load(): PersistedState {
+    const parse = (text: string): { state: PersistedState; dropped: number } => {
+      const report = { dropped: 0 }
+      const state = migrate(JSON.parse(text), report)
+      return { state, dropped: report.dropped }
+    }
+    let text = ''
+    let main: { state: PersistedState; dropped: number } | null = null
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'))
-      return migrate(raw)
+      text = fs.readFileSync(this.file, 'utf8')
+      main = parse(text)
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        try {
-          fs.copyFileSync(this.file, this.file + '.corrupt-' + Date.now())
-        } catch {
-          /* ignore */
-        }
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultState()
+      console.error('[swyr] state.json could not be loaded', err instanceof Error ? err.message : err)
+    }
+    if (main && !main.dropped) {
+      this.keepBackup()
+      return main.state
+    }
+    // repaired or unusable: the file as it was is kept before anything overwrites it
+    this.keepCorrupt()
+    if (main) {
+      console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
+      return main.state
+    }
+    for (const file of [this.file + '.tmp', this.backupFile]) {
+      try {
+        const got = parse(fs.readFileSync(file, 'utf8'))
+        console.warn(`[swyr] state.json restored from ${path.basename(file)}`)
+        return got.state
+      } catch {
+        /* not usable either */
       }
-      return defaultState()
+    }
+    return withSalvagedProfiles(defaultState(), text)
+  }
+
+  private keepCorrupt(): void {
+    const copy = this.file + '.corrupt-' + Date.now()
+    try {
+      fs.copyFileSync(this.file, copy)
+      return
+    } catch {
+      /* try moving it instead */
+    }
+    try {
+      fs.renameSync(this.file, copy)
+    } catch (err) {
+      // no copy could be kept: the only copy of the file is never overwritten
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
+      console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
+    }
+  }
+
+  private keepBackup(): void {
+    const tmp = this.backupFile + '.tmp'
+    try {
+      fs.copyFileSync(this.file, tmp)
+      fs.renameSync(tmp, this.backupFile)
+    } catch (err) {
+      console.error('[swyr] state backup failed', err instanceof Error ? err.message : err)
     }
   }
 
@@ -136,9 +304,18 @@ export class Store {
     })
   }
 
+  /**
+   * write soon: WRITE_DELAY_MS after the last change, but never later than MAX_WRITE_DELAY_MS after the first change
+   * not yet written (a title that changes every moment does not hold the write back). After a failed write the retry
+   * already waiting is kept.
+   */
   private scheduleWrite(): void {
+    const now = Date.now()
+    if (!this.dirtySince) this.dirtySince = now
+    if (this.failures && this.timer) return
     if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.flush(), WRITE_DELAY_MS)
+    const wait = Math.max(0, Math.min(WRITE_DELAY_MS, this.dirtySince + MAX_WRITE_DELAY_MS - now))
+    this.timer = setTimeout(() => this.flush(), wait)
   }
 
   flush(): void {
@@ -146,14 +323,22 @@ export class Store {
       clearTimeout(this.timer)
       this.timer = null
     }
+    if (this.writeBlocked) return
     const tmp = this.file + '.tmp'
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       // compact JSON: indenting a long-used profile's state costs more time than the rest of the write and adds bytes
       fs.writeFileSync(tmp, JSON.stringify(this.state, withoutSecrets))
       fs.renameSync(tmp, this.file)
+      this.dirtySince = 0
+      this.failures = 0
     } catch (err) {
-      console.error('[swyr] state write failed', err)
+      // tried again by itself, waiting longer after each failure (a full disk, a folder that went read-only)
+      this.failures++
+      if (!this.dirtySince) this.dirtySince = Date.now()
+      const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (this.failures - 1))
+      console.error(`[swyr] state write failed (trying again in ${wait} ms)`, err instanceof Error ? err.message : err)
+      this.timer = setTimeout(() => this.flush(), wait)
     }
   }
 }

@@ -13,7 +13,10 @@ import type { Core } from './WindowManager'
 import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
-import { forgetDialogs, onDialogOverlayClosed, onTabSelected } from '../dialogs/PageDialogs'
+import { askPagesBeforeWindowCloses, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
+import { appQuitting } from '../util/QuitGuard'
+import { documents } from '../documents/DocumentStore'
+import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 
@@ -56,6 +59,12 @@ export class SwyrWindow {
   readonly incognito: boolean
   /** a private window's own space: the only space it ever shows */
   readonly privateSpaceId: string | null
+  /** a private window's own in-memory profile (its notes and canvases belong to it) */
+  readonly privateProfileId: string | null
+  /** the pages agreed (or had nothing to ask): the next close goes ahead */
+  private closeCleared = false
+  /** the pages are being asked before the window closes */
+  private closeAsking = false
   // round 5
   readonly blank: boolean
   private boundsTimer: NodeJS.Timeout | null = null
@@ -71,6 +80,7 @@ export class SwyrWindow {
     this.activeSpaceId = space.id
     this.incognito = space.incognito === true
     this.privateSpaceId = this.incognito ? space.id : null
+    this.privateProfileId = this.incognito ? space.profileId : null
     this.blank = opts.blank === true && !this.incognito
     const dark = this.blank ? core.systemDark() : isDark(space.theme, core.systemDark())
     const bg = this.blank ? baseColor(undefined, dark) : baseColor(space, dark)
@@ -133,8 +143,35 @@ export class SwyrWindow {
     this.win.on('swipe', (_e, direction) => {
       if (direction === 'left' || direction === 'right') threeFingerSwipe(this, direction)
     })
+    // closing the window (its close button, Close Window): its pages are asked first, the way closing a tab asks them,
+    // and note and canvas pages save their last edit; a Stay keeps the window. A quit asked the pages already.
+    this.win.on('close', (e) => {
+      if (this.closeCleared || appQuitting()) return
+      const asking = pagesToAskBeforeWindowCloses(this)
+      const docPages = [...this.tabs.views.values()].some((v) => !v.webContents.isDestroyed() && /^swyr:\/\/(note|canvas)\//.test(v.webContents.getURL()))
+      if (!asking.length && !docPages) return
+      e.preventDefault()
+      if (this.closeAsking) return
+      this.closeAsking = true
+      void (async () => {
+        let goOn = true
+        try {
+          if (asking.length) goOn = await askPagesBeforeWindowCloses(this)
+          if (goOn) await flushDocumentPages(core, [this])
+        } catch (err) {
+          console.error('[swyr] asking pages before the window closes failed', err)
+        } finally {
+          this.closeAsking = false
+        }
+        if (!goOn || this.closed || this.win.isDestroyed()) return
+        this.closeCleared = true
+        this.win.close()
+      })()
+    })
     this.win.on('closed', () => {
       this.closed = true
+      // a private window's notes and canvases go with it (they were never written)
+      if (this.privateProfileId) documents().forgetOwner(this.privateProfileId)
       extensionApis()?.sidePanels.forgetWindow(this.id)
       forgetPermissionPrompts(this)
       forgetDialogs(this)
@@ -439,7 +476,10 @@ export class SwyrWindow {
   }
 
   viewState(): ViewState {
-    return { state: this.core.store.state, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }
+    const state = this.core.store.state
+    // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
+    const archive = state.archive.filter((a) => this.mayShowItem(a.item))
+    return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }
   }
 
   sendState(): void {

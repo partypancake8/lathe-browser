@@ -506,7 +506,9 @@ if (wants(4) || wants(6)) {
       assert.equal(after.length, 1, 'asked once: ' + JSON.stringify(after))
       assert.equal(after[0].leave, false)
       assert.equal((await t.state()).windows.length, 2, 'both windows are still open')
-      // the windows are tracked as before the quit: closing one is remembered at once
+      // the windows are tracked as before the quit: closing one is remembered at once (closing the window asks its
+      // page again, as closing its tab would: Leave)
+      await ev(() => globalThis.__swyr.leaveAnswers(['leave']))
       await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.close(), second)
       await t.waitFor((s) => s.windows.length === 1, 'the second window closed', 8000)
       await until(() => t.state(), (st) => (st.settings.windows ?? []).length === 1, 'one window remembered', 5000)

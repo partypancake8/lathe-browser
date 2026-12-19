@@ -14,7 +14,7 @@ import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, noteHung, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, noteHung, pageBeingAsked, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -518,6 +518,8 @@ export class TabViews {
     wc.setWindowOpenHandler(({ url, disposition, referrer }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
+      // nor from a beforeunload handler swyr runs to ask the page whether it may go (as inside a real unload)
+      if (pageBeingAsked(wc)) return { action: 'deny' }
       // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
       // and only from the frame the person acted in or one of its ancestors (see UserGesture); a site the person
       // allowed pop-ups on (from the blocked pop-ups menu or Site Settings) opens them without one. A blocked one is

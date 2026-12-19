@@ -23,6 +23,8 @@ import { installQuitGuard, quitUrgently } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
+import { flushDocumentPages } from './commands/documents'
+import { documents } from './documents/DocumentStore'
 import { installErrorLog } from './util/errorLog'
 
 const TEST = process.env.SWYR_TEST === '1'
@@ -197,11 +199,15 @@ installQuitGuard(app, {
   committed: () => {
     core?.rememberWindows()
     core?.store.flush()
+    // from here on a note or canvas change is written the moment it arrives: the process may end any time
+    documents().setQuitting()
   },
-  // session-only cookies are written once more before any window closes or page goes (bounded); the quit then goes on
-  prepare: () => flushSessionCookies(),
+  // session-only cookies are written once more before any window closes or page goes, and every note and canvas
+  // page saves the edit it has not sent yet (both bounded); the quit then goes on
+  prepare: () => Promise.all([flushSessionCookies(), core ? flushDocumentPages(core) : undefined]),
   teardown: () => {
     core?.store.flush()
+    documents().flush()
     let left = 0
     for (const win of BrowserWindow.getAllWindows()) {
       if (win.isDestroyed()) continue
@@ -209,6 +215,9 @@ installQuitGuard(app, {
       win.destroy()
     }
     for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed()) wc.close()
+    // and once more after the windows went: whatever their pages sent while closing
+    core?.store.flush()
+    documents().flush()
     return left
   },
   log: (msg) => console.warn(msg)

@@ -34,6 +34,7 @@ export const DOCUMENT_PAGE_COMMANDS = [
   'documents.list',
   'documents.delete',
   'document.open',
+  'document.flushed',
   'library.media',
   'library.mediaRecent',
   'media.toggle',
@@ -55,6 +56,18 @@ function itemsFor(s: PersistedState, docId: string): Item[] {
   return s.items.filter((i) => docIdFromUrl(i.url)?.id === docId)
 }
 
+/**
+ * whether a window may see or change a document: a private window's notes and canvases are seen only by that window
+ * (any other window, and a later private one, never learns of them)
+ */
+function mayUse(w: SwyrWindow | undefined, docId: string): boolean {
+  const store = documents()
+  if (!store.isEphemeral(docId)) return true
+  const owner = store.ownerOf(docId)
+  if (!owner || !w || !w.incognito || w.closed) return false
+  return w.privateProfileId === owner
+}
+
 /** the document a payload names: docId, or itemId (or id) of a note or canvas item, or the active item */
 function docOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined, kind?: 'note' | 'canvas'): SwyrDocument | undefined {
   let id = str(p.docId)
@@ -63,7 +76,7 @@ function docOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined
     const item = core.store.state.items.find((i) => i.id === itemId)
     id = docIdFromUrl(item?.url)?.id
   }
-  if (!id || !isDocId(id)) return undefined
+  if (!id || !isDocId(id) || !mayUse(w, id)) return undefined
   const doc = documents().get(id)
   return doc && (!kind || doc.kind === kind) ? doc : undefined
 }
@@ -116,7 +129,7 @@ function createDocItem(core: Core, w: SwyrWindow | undefined, kind: 'note' | 'ca
   const id = newId(kind)
   // round 8: notes and canvases made in a private window live in memory only and are never written to disk
   const priv = space.incognito === true || s.profiles.some((x) => x.id === space.profileId && x.incognito)
-  if (priv) documents().markEphemeral(id)
+  if (priv) documents().markEphemeral(id, space.profileId)
   const doc: SwyrDocument =
     kind === 'note'
       ? { id, kind: 'note', title, markdown: typeof p.markdown === 'string' ? p.markdown : '', updatedAt: 0 }
@@ -275,6 +288,59 @@ export function exportDocuments(): { folder: string; documents: SwyrDocument[] }
   return { folder: store.dir, documents: store.list().filter((d) => !store.isEphemeral(d.id)) }
 }
 
+// ----- the pages' last edits
+
+/** pages asked to save at once (flushDocumentPages), by document id: each answer ends one wait */
+const flushWaits = new Map<string, Array<() => void>>()
+
+/**
+ * every note and canvas page in these windows (all windows when none are named) saves its last edit now, before the
+ * pages go away (a window closing, swyr quitting): the pages save only a moment after each edit, and a page that is
+ * closed takes an edit it has not sent yet with it. Resolves once every page answered, or after waitMs.
+ */
+export function flushDocumentPages(core: Core, windows: SwyrWindow[] = core.windows, waitMs = 1000): Promise<void> {
+  const pages: Array<{ wc: WebContents; docId: string; kind: 'note' | 'canvas' }> = []
+  for (const w of windows) {
+    if (w.closed) continue
+    for (const [, v] of w.tabs.views) {
+      const wc = v.webContents
+      const doc = wc.isDestroyed() ? null : docIdFromUrl(wc.getURL())
+      if (doc && !wc.isLoading()) pages.push({ wc, docId: doc.id, kind: doc.kind })
+    }
+  }
+  if (!pages.length) return Promise.resolve()
+  return new Promise((resolve) => {
+    let left = pages.length
+    const mine: Array<{ docId: string; fn: () => void }> = []
+    const done = (): void => {
+      clearTimeout(timer)
+      for (const { docId, fn } of mine) {
+        const list = (flushWaits.get(docId) ?? []).filter((x) => x !== fn)
+        if (list.length) flushWaits.set(docId, list)
+        else flushWaits.delete(docId)
+      }
+      mine.length = 0
+      resolve()
+    }
+    const timer = setTimeout(done, waitMs)
+    for (const p of pages) {
+      let answered = false
+      const fn = (): void => {
+        if (answered) return
+        answered = true
+        if (--left === 0) done()
+      }
+      mine.push({ docId: p.docId, fn })
+      flushWaits.set(p.docId, [...(flushWaits.get(p.docId) ?? []), fn])
+      try {
+        p.wc.send('swyr:doc-updated', { docId: p.docId, kind: p.kind, flush: true })
+      } catch {
+        fn()
+      }
+    }
+  })
+}
+
 // ----- live folders
 
 function startAutoRefresh(c: Commands): void {
@@ -396,11 +462,11 @@ export function registerDocumentCommands(c: Commands): void {
   })
 
   // ----- documents (Library)
-  c.register('documents.list', ({ core }, p) => {
+  c.register('documents.list', ({ core, w }, p) => {
     const kind = str(p.kind)
     return documents()
       .list()
-      .filter((d) => !kind || d.kind === kind)
+      .filter((d) => (!kind || d.kind === kind) && mayUse(w, d.id))
       .map((d) => summarize(core, d))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   })
@@ -431,6 +497,16 @@ export function registerDocumentCommands(c: Commands): void {
     revs.delete(doc.id)
     pendingCanvas.delete(doc.id)
     return documents().remove(doc.id)
+  })
+
+  /** a page saved its last edit when asked to (flushDocumentPages); its save arrived before this answer */
+  c.register('document.flushed', (_ctx, p) => {
+    const id = str(p.docId)
+    const list = id ? flushWaits.get(id) : undefined
+    const next = list?.shift()
+    if (list && !list.length && id) flushWaits.delete(id)
+    if (next) setImmediate(next)
+    return Boolean(next)
   })
 
   c.register('library.media', ({ core }) => mediaEntries(core))

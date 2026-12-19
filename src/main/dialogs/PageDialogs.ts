@@ -373,18 +373,6 @@ export async function closeAsking(pages: WebContents | WebContents[] | undefined
 /** a quit is asking its pages (askPagesBeforeQuit): in test runs a question with no queued answer is Leave then */
 let quitAsking = false
 
-/**
- * before swyr quits: every tab page the person clicked or typed in since it loaded (Chromium lets no other page
- * object) is closed the way a tab close is, one after the other, so one that asks to stay gets the Leave question
- * on its own tab. A Stay calls the quit off: that page and the ones not reached yet stay exactly as they are (pages
- * already closed by a Leave come back when their tab is shown). Resolves true when the quit may go on.
- */
-/**
- * pages a quit is closing: their objection is not answered inside the unload (a question there holds the whole app
- * until it is answered) but after it, in a sheet on the tab's window that waits for an answer as long as it takes
- * (the person may have quit and walked away from unsaved work); only an urgent quit takes it down
- */
-const quitObjections = new WeakMap<WebContents, () => void>()
 /** the quit questions on screen now: aborting takes them down (no answer) */
 let quitAbort: AbortController | null = null
 
@@ -393,78 +381,185 @@ export function abortQuitQuestions(): void {
   quitAbort?.abort()
 }
 
+/**
+ * pages swyr is asking whether they may go (wouldObject): the unload this starts is never let through, and an
+ * objection that arrives meanwhile is never put to the person (the asking round does that, once)
+ */
+const probing = new WeakSet<WebContents>()
+/** a page swyr is asking (wouldObject) opens no windows: its handlers run as inside a real unload */
+export const pageBeingAsked = (wc: WebContents): boolean => probing.has(wc)
+/** the isolated world the main frame's check runs in (out of the page's reach) */
+const UNLOAD_CHECK_WORLD = 1071
+/** where the check's navigation points: never reached (always held back), and refused for web pages anyway */
+const UNLOAD_CHECK_URL = 'swyr://unload-check/'
+
+/**
+ * run in the main frame's isolated world: a navigation away, started and held back at once, which makes the engine
+ * run the page's real beforeunload handlers (a trusted event, exactly as for a link the person clicked). A listener
+ * added last records whether the page's own handlers asked to stay (preventDefault, a returnValue, a string returned
+ * from onbeforeunload), then holds the navigation back itself, so the page never unloads; it is removed right after.
+ * Answers true or false, or null when the listener did not run (a handler stopped the event).
+ */
+const MAIN_FRAME_CHECK = `(() => {
+  let verdict = null
+  const last = (e) => {
+    verdict = e.defaultPrevented === true || (typeof e.returnValue === 'string' && e.returnValue !== '')
+    e.preventDefault()
+    e.returnValue = 'swyr'
+  }
+  addEventListener('beforeunload', last)
+  try { location.href = ${JSON.stringify(UNLOAD_CHECK_URL)} } catch {} finally { removeEventListener('beforeunload', last) }
+  return verdict
+})()`
+
+/**
+ * run in a frame inside the page (the engine runs no beforeunload in other frames for the check above), and in the
+ * main frame when the engine ran none: the frame's handlers on an event of swyr's own, and whether one asks to stay
+ */
+const SUBFRAME_CHECK = `(() => { try { const e = document.createEvent('BeforeUnloadEvent'); e.initEvent('beforeunload', false, true); window.dispatchEvent(e); return e.defaultPrevented === true || (typeof e.returnValue === 'string' && e.returnValue !== '') } catch { return false } })()`
+
+/**
+ * whether a page would ask to stay if it were closed now, found without closing it or unloading anything (Chrome
+ * asks every tab before it quits the same way, and closes none until all agreed). The main frame's real beforeunload
+ * handlers run through a navigation that is always held back; frames inside it are asked on an event of swyr's own.
+ * The engine itself refuses navigations, windows and dialogs from inside beforeunload; a navigation the page starts
+ * by itself just after (a timer set in its handler) is refused until the person acts in it again, for 500 ms when it
+ * does not object. A page that does not answer within waitMs does not hold anything up, and nothing stays switched
+ * on after an error or a time out (finally).
+ */
+async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS): Promise<boolean> {
+  if (wc.isDestroyed()) return false
+  cancelJsDialogs(wc)
+  probing.add(wc)
+  const mark = { at: Date.now(), byPerson: false }
+  pending.set(wc, mark)
+  let timer: NodeJS.Timeout | undefined
+  let objects = false
+  const preventedBefore = preventedUnloads.get(wc) ?? 0
+  try {
+    const within = <T>(p: Promise<T>, fallback: T): Promise<T> =>
+      Promise.race([p.catch(() => fallback), new Promise<T>((r) => (timer = setTimeout(() => r(fallback), waitMs)))])
+    const main = await within(wc.executeJavaScriptInIsolatedWorld(UNLOAD_CHECK_WORLD, [{ code: MAIN_FRAME_CHECK }], false) as Promise<unknown>, false)
+    clearTimeout(timer)
+    // the listener did not run (a handler stopped the event): the engine's own answer counts, an objection only if
+    // the page's handlers asked to stay before it (the held-back unload then came from them)
+    objects = main === true || (main === null && (preventedUnloads.get(wc) ?? 0) > preventedBefore)
+    // no beforeunload ran at all: the engine refused the navigation (a page that navigated itself too often is
+    // held back for a while), so the main frame is asked on an event of swyr's own like the frames inside it
+    const unchecked = main !== true && main !== false && !objects
+    if (!objects && !wc.isDestroyed()) {
+      let frames: WebFrameMain[] = []
+      try {
+        frames = wc.mainFrame.framesInSubtree.filter((f) => unchecked || f !== wc.mainFrame)
+      } catch {
+        frames = []
+      }
+      if (frames.length) {
+        const answers = frames.map((f) => {
+          try {
+            return f.executeJavaScript(SUBFRAME_CHECK).then((v) => v === true, () => false)
+          } catch {
+            return Promise.resolve(false)
+          }
+        })
+        objects = await within(
+          new Promise<boolean>((resolve) => {
+            let left = answers.length
+            for (const a of answers) void a.then((v) => (v ? resolve(true) : --left === 0 && resolve(false)))
+          }),
+          false
+        )
+      }
+    }
+  } finally {
+    clearTimeout(timer)
+    probing.delete(wc)
+    if (!objects) setTimeout(() => (pending.get(wc) === mark ? void pending.delete(wc) : undefined), 500)
+  }
+  return objects
+}
+
+/** the pages of a window that may ask before they go: every tab page the person clicked or typed in since it loaded */
+function askablePages(w: SwyrWindow, ids: Iterable<string>, into: WebContents[] = []): WebContents[] {
+  if (w.closed || w.win.isDestroyed()) return into
+  for (const id of ids) {
+    const wc = w.tabs.get(id)?.webContents
+    if (wc && !into.includes(wc) && closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)) into.push(wc)
+  }
+  return into
+}
+
+/**
+ * ask pages one after the other whether they may go, closing none of them: a page whose handlers ask to stay gets the
+ * Leave question on its own tab. Resolves true when every page may go (no objection, or Leave), false at the first
+ * Stay; nothing has been closed either way. why: 'quit' (with no queued test answer: Leave) or 'window' (Stay).
+ */
+async function askPages(pages: WebContents[], signal: AbortSignal, why: 'quit' | 'window'): Promise<boolean> {
+  for (const wc of pages) {
+    if (signal.aborted) return true
+    if (!closesAsking(wc)) continue
+    actedAt.set(wc, Date.now())
+    if (!(await wouldObject(wc))) continue
+    if (signal.aborted || wc.isDestroyed()) continue
+    const leave = await askLeaveLater(wc, signal, why)
+    if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'taken down unanswered' : `asked before the ${why === 'quit' ? 'quit' : 'window closes'}`, at: Date.now() })
+    if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
+    if (leave === false) return false
+  }
+  return true
+}
+
+/**
+ * before swyr quits: every tab page the person clicked or typed in since it loaded (Chromium lets no other page
+ * object) is asked whether it may go, one after the other, and none is closed: a page that asks to stay gets the
+ * Leave question on its own tab, in a sheet that waits for an answer as long as it takes (the person may have quit
+ * and walked away from unsaved work); only an urgent quit takes it down. A Stay calls the quit off and every page
+ * stays exactly as it is, with what was typed in it. Resolves true when the quit may go on; the pages are closed
+ * with their windows once the quit is certain.
+ */
 export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
   const pages: WebContents[] = []
-  for (const w of core.windows) {
-    if (w.closed || w.win.isDestroyed()) continue
-    for (const id of [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)]) {
-      const wc = w.tabs.get(id)?.webContents
-      if (wc && !pages.includes(wc) && closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)) pages.push(wc)
-    }
-  }
+  for (const w of core.windows) askablePages(w, [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)], pages)
   if (!pages.length) return true
   quitAsking = true
   quitAbort = new AbortController()
   try {
-    for (const wc of pages) {
-      if (quitAbort.signal.aborted) return true
-      if (closesAsking(wc) && (await closeForQuit(wc, quitAbort.signal)) === 'stayed') return false
-    }
-    return true
+    return await askPages(pages, quitAbort.signal, 'quit')
   } finally {
     quitAsking = false
     quitAbort = null
   }
 }
 
-/**
- * close one page for a quit, the way a tab close is, except that the page's objection gets its question after the
- * unload was held back: Leave (or an urgent quit taking the question down) closes it without asking
- * again, Stay keeps it
- */
-function closeForQuit(wc: WebContents, signal: AbortSignal): Promise<'closed' | 'stayed'> {
-  quietCloses.delete(wc)
-  cancelJsDialogs(wc)
-  actedAt.set(wc, Date.now())
-  return new Promise((resolve) => {
-    let done = false
-    let timer: NodeJS.Timeout | undefined
-    const finish = (how: 'closed' | 'stayed'): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      quitObjections.delete(wc)
-      wc.off('destroyed', onDestroyed)
-      resolve(how)
-    }
-    const onDestroyed = (): void => finish('closed')
-    // a page that never runs its handlers (hung, busy) does not hold the quit
-    timer = setTimeout(() => finish('closed'), CLOSE_WAIT_MS)
-    quitObjections.set(wc, () => {
-      clearTimeout(timer)
-      void askQuitLeave(wc, signal).then((leave) => {
-        if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'taken down unanswered' : 'asked', at: Date.now() })
-        if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
-        if (leave === false) {
-          revertItemUrl(wc)
-          return finish('stayed')
-        }
-        if (wc.isDestroyed()) return finish('closed')
-        // Leave: closed without its handlers running again
-        timer = setTimeout(() => finish('closed'), CLOSE_WAIT_MS)
-        wc.close()
-      })
-    })
-    wc.once('destroyed', onDestroyed)
-    wc.close({ waitForBeforeUnload: true })
-  })
+/** the pages of a window that get asked before it closes (none: the window closes at once) */
+export function pagesToAskBeforeWindowCloses(w: SwyrWindow): WebContents[] {
+  return askablePages(w, [...(w.activeItemId ? [w.activeItemId] : []), ...w.tabs.mru, ...w.tabs.views.keys()])
 }
 
 /**
- * the quit's Leave question about a page, on its tab: true for Leave, false for Stay, null when an urgent quit took
- * it down unanswered. An ordinary quit has no time limit here: the question waits for the person.
+ * before a window closes (its close button, Close Window, Cmd+W on an empty window): its pages are asked the way a
+ * tab close asks, none is closed until all agreed. Resolves true when the window may close, false at a Stay (the
+ * window and every page in it stay as they are).
  */
-async function askQuitLeave(wc: WebContents, signal: AbortSignal): Promise<boolean | null> {
+export async function askPagesBeforeWindowCloses(w: SwyrWindow): Promise<boolean> {
+  const pages = pagesToAskBeforeWindowCloses(w)
+  if (!pages.length) return true
+  const abort = new AbortController()
+  const onGone = (): void => abort.abort()
+  w.win.once('closed', onGone)
+  try {
+    return await askPages(pages, abort.signal, 'window')
+  } finally {
+    if (!w.win.isDestroyed()) w.win.off('closed', onGone)
+  }
+}
+
+/**
+ * the Leave question about a page, on its tab, asked outside any unload (the page stays as it is meanwhile): true
+ * for Leave, false for Stay, null when it was taken down unanswered (an urgent quit, the window gone). It has no
+ * time limit: the question waits for the person.
+ */
+async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' | 'window'): Promise<boolean | null> {
   const owner = ownerOf(wc)
   if (!owner || owner.win.isDestroyed() || signal.aborted) return null
   owner.show?.()
@@ -474,9 +569,11 @@ async function askQuitLeave(wc: WebContents, signal: AbortSignal): Promise<boole
   askingNow = wc
   try {
     if (TEST || coreRef?.test) {
-      // a test run never puts a dialog on screen: the queued answer, Leave when none is queued, or no answer
+      // a test run never puts a dialog on screen: the queued answer, or no answer ('none', until taken down); with
+      // nothing queued a quit goes on (Leave) and a window close stays, as a tab close does
       const a = leaveTest.answers.shift()
-      if (a !== 'none') return a !== 'stay'
+      if (a === undefined) return why === 'quit'
+      if (a !== 'none') return a === 'leave'
       await new Promise<void>((r) => (limit.signal.aborted ? r() : limit.signal.addEventListener('abort', () => r(), { once: true })))
       return null
     }
@@ -592,15 +689,13 @@ function decide(wc: WebContents): { leave: boolean; asked: boolean; why: string 
   }
 }
 
+/** how many unloads each page held back, counted as they come (wouldObject reads it) */
+const preventedUnloads = new WeakMap<WebContents, number>()
+
 function onWillPreventUnload(e: Electron.Event, wc: WebContents): void {
-  // a page a quit is closing: the unload is held back (the page stays for now) and its question follows, with a
-  // time limit, outside the unload
-  const forQuit = quitObjections.get(wc)
-  if (forQuit && !quietCloses.has(wc)) {
-    quitObjections.delete(wc)
-    forQuit()
-    return
-  }
+  preventedUnloads.set(wc, (preventedUnloads.get(wc) ?? 0) + 1)
+  // swyr is asking the page whether it may go (wouldObject): the unload stays held back and nobody is asked here
+  if (probing.has(wc)) return
   // a background page being closed to free memory objects: it stays (not calling preventDefault keeps the page)
   const quiet = quietCloses.get(wc)
   let verdict: { leave: boolean; asked: boolean; why: string }
@@ -745,7 +840,7 @@ const JS_DIALOG_BURST = 30
 function askJs(wc: WebContents, kind: JsDialogKind, message: string, defaultText: string, from: { host: string; embedded: boolean; native?: boolean }): Promise<{ ok: boolean; text: string | null }> {
   return new Promise((resolve) => {
     const w = windowOf(wc)
-    if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || jsSuppressed.has(wc) || appQuitting()) return resolve({ ok: false, text: null })
+    if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || jsSuppressed.has(wc) || probing.has(wc) || appQuitting()) return resolve({ ok: false, text: null })
     const burst = jsBursts.get(wc)
     const acted = inputAt(wc)
     if (burst && burst.since >= acted && burst.count >= JS_DIALOG_BURST) return resolve({ ok: false, text: null })
@@ -917,6 +1012,11 @@ export function installPageDialogs(core: Core): void {
     takeFrameDialogs(wc)
     wc.on('will-prevent-unload', (e) => onWillPreventUnload(e, wc))
     wc.on('will-navigate', (e) => {
+      // the navigation wouldObject starts to run the page's beforeunload is never let through
+      if (e.url.startsWith(UNLOAD_CHECK_URL)) {
+        e.preventDefault()
+        return
+      }
       if (!e.isMainFrame) return
       // a navigation the page starts by itself while one swyr started is still waiting (on the page's beforeunload
       // handlers, or a Leave answer) does not take its place, unless the person clicked or typed in the page since

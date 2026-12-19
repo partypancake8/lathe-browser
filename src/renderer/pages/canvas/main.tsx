@@ -55,6 +55,11 @@ async function thumbnailOf(elements: readonly ExcalidrawElement[], appState: App
   }
 }
 
+/** the part of the board's view state a canvas keeps */
+function appStateToSave(appState: AppState): Record<string, unknown> {
+  return { viewBackgroundColor: appState.viewBackgroundColor, scrollX: appState.scrollX, scrollY: appState.scrollY, zoom: appState.zoom, gridModeEnabled: appState.gridModeEnabled }
+}
+
 /** text is measured when it is converted, so wait (briefly) for the board's handwriting font first */
 function fontsReady(): Promise<unknown> {
   const wait = new Promise((r) => setTimeout(r, 1500))
@@ -150,14 +155,25 @@ function CanvasPage(): ReactNode {
     () =>
       debounce((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
         setStatus('saving')
-        const subset = { viewBackgroundColor: appState.viewBackgroundColor, scrollX: appState.scrollX, scrollY: appState.scrollY, zoom: appState.zoom, gridModeEnabled: appState.gridModeEnabled }
         void thumbnailOf(elements, appState, files)
-          .then((thumbnail) => invoke('canvas.save', { docId: DOC_ID, elements, appState: subset, files, ...(thumbnail ? { thumbnail } : {}) }))
+          .then((thumbnail) => invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, ...(thumbnail ? { thumbnail } : {}) }))
           .then(() => setStatus('saved'))
       }, SAVE_MS),
     []
   )
   const titleSaver = useMemo(() => debounce((t: string) => void invoke('canvas.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300), [])
+  /**
+   * the change still waiting is saved at once, without a new thumbnail (making one takes a moment the page may not
+   * have: it is closing); the save with the thumbnail follows if the page is still there
+   */
+  const saveNow = useCallback(() => {
+    titleSaver.flush()
+    const waiting = saver.take()
+    if (!waiting) return
+    const [elements, appState, files] = waiting
+    void invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files })
+    saver.run(elements, appState, files)
+  }, [saver, titleSaver])
 
   /**
    * add elements (skeletons) to the running board and save; until the board has loaded its stored scene they wait
@@ -192,6 +208,12 @@ function CanvasPage(): ReactNode {
 
   useEffect(() => {
     const off = onDocUpdated(DOC_ID, (u) => {
+      // the page is about to go (its window closes, swyr quits): the last change is sent now, then main is told
+      if (u.flush) {
+        saveNow()
+        void invoke('document.flushed', { docId: DOC_ID })
+        return
+      }
       if (u.kind !== 'canvas') return
       if (Array.isArray(u.add)) addSkeletons(u.add.map((s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'swyrSkeleton'))))
       if (typeof u.title === 'string') setTitle(u.title)
@@ -201,14 +223,14 @@ function CanvasPage(): ReactNode {
       setDoc(cd)
       if (cd) setTitle(cd.title)
     })
-    const flush = (): void => saver.flush()
+    const flush = (): void => saveNow()
     window.addEventListener('beforeunload', flush)
     return () => {
       off()
       window.removeEventListener('beforeunload', flush)
-      saver.flush()
+      saveNow()
     }
-  }, [addSkeletons, saver])
+  }, [addSkeletons, saveNow])
 
   useEffect(() => {
     document.title = title.trim() || UNTITLED
