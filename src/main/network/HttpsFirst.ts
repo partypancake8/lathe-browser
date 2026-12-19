@@ -21,14 +21,15 @@
 // attempt. The tab's own navigation events decide success
 // (a commit), failure (did-fail-load) and the timeout. Sub-resources and sub-frames are never touched. Never upgraded:
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
-// (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in (captive
-// portal) hosts. Settings > Network turns it off (settings.httpsFirst, on when unset).
+// (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in check's own
+// host; a portal's sign-in page is tried too, and in the tab opened from the Sign in row only, a failed attempt loads
+// the http page without the notice (Network.ts). Settings > Network turns it off (settings.httpsFirst, on when unset).
 import { app, session, webContents, type Session, type WebContents } from 'electron'
 import { isInternalHost } from '../extensions/api/patterns'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
 import { ERROR_PAGE, isErrorPageUrl } from '../errorpage/ErrorPage'
-import { captiveHosts } from './Network'
+import { captiveExempt, captiveFallBack } from './Network'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
 
@@ -209,7 +210,7 @@ function backupUpgrade(wc: WebContents, url: string): string | null {
   if (!/^http:/i.test(url) || !enabled() || wc.isDestroyed() || requestPath(wc.session) === 'ready' || !isTab(wc)) return null
   const httpsUrl = httpsUpgradeOf(url)
   const host = hostOf(url)
-  if (!httpsUrl || isAllowed(wc.session, host) || captiveHosts().includes(host)) return null
+  if (!httpsUrl || isAllowed(wc.session, host) || captiveExempt(wc, host)) return null
   return httpsUrl
 }
 
@@ -249,7 +250,7 @@ export function httpsFirstRestore<E extends { url: string; pageState?: string }>
 /** the HTTPS attempt failed: the "no secure connection" page (or the http page, for a site already allowed) */
 function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, name: string): void {
   clear(wc)
-  const direct = isAllowed(a.ses, hostOf(httpUrl))
+  const direct = isAllowed(a.ses, hostOf(httpUrl)) || captiveFallBack(wc, hostOf(httpUrl))
   const target = direct ? httpUrl : interstitialUrl(httpUrl, code, name)
   log(direct ? 'http' : 'interstitial', httpUrl, name)
   setImmediate(() => {
@@ -298,7 +299,7 @@ function watchTab(wc: WebContents): void {
     typed.delete(d.url)
     if (Date.now() - at > TYPED_MS || !enabled() || !isTab(wc)) return
     const httpUrl = httpFallbackOf(d.url)
-    if (!httpUrl || !mayUpgradeHost(hostOf(d.url)) || captiveHosts().includes(hostOf(d.url))) return
+    if (!httpUrl || !mayUpgradeHost(hostOf(d.url)) || captiveExempt(wc, hostOf(d.url))) return
     log('typed', d.url)
     begin(wc, wc.session, httpUrl, d.url)
   })
@@ -356,7 +357,7 @@ export function httpsFirstRequest(ses: Session, webContentsId: number | undefine
   const httpsUrl = httpsUpgradeOf(url)
   if (!httpsUrl) return null
   const host = hostOf(url)
-  if (isAllowed(ses, host) || captiveHosts().includes(host)) return null
+  if (isAllowed(ses, host) || captiveExempt(wc, host)) return null
   watchTab(wc)
   const a = attempts.get(wc)
   if (a && a.host === host) {

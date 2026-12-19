@@ -3,20 +3,37 @@
 // When a site asks for a certificate, Chromium lists the identities the macOS keychain offers for it (smart card and
 // token certificates included, through the keychain) and Electron emits select-client-certificate. Left alone,
 // Electron sends the first one without asking. swyr asks instead, as Chrome does: a native sheet on the tab's window
-// names each certificate (who it is for, who issued it, when it expires) with Cancel, which sends none. The answer
-// is kept for that site for the rest of the session (per profile session, so a private window asks again); a Cancel
-// is not kept, so the next visit asks again. Only a web page in a tab is answered; anything else gets no certificate.
+// names the host that asks and the site the tab shows, lists each certificate (who it is for, who issued it, when it
+// expires) and has Cancel, which sends none; Cancel is also what Enter, Space and Escape answer. The answer is kept
+// for that host for the rest of the session (per profile session, so a private window asks again); a Cancel is not
+// kept, so the next visit asks again. Only a web page in a tab is answered, and only for the site the tab shows or is
+// navigating to: a request for another site (a frame or a sub-resource of another site) gets no certificate. A
+// background tab's request waits until the person goes to that tab; the sheet never appears over another tab.
 import { app, dialog, type BaseWindow, type Certificate, type Session, type WebContents } from 'electron'
+import { addressParts } from '@shared/address'
 import { classify } from './IpcGuard'
+import { originOf as pageOrigin } from '../sitesettings/SiteSettings'
+import type { SwyrWindow } from '../windows/SwyrWindow'
+
+/** the native sheet's options (test runs record them instead of showing the sheet) */
+export interface ClientCertSheet {
+  buttons: string[]
+  defaultId: number
+  cancelId: number
+  message: string
+  detail: string
+}
 
 export interface ClientCertChoice {
   host: string
   certificates: number
-  /** asked (the person chose or cancelled), remembered (this site's earlier answer), refused (not a tab, no list) */
+  /** asked (the person chose or cancelled), remembered (this host's earlier answer), refused (not a tab, another site, no list) */
   how: 'asked' | 'remembered' | 'refused'
   picked: boolean
   labels: string[]
   why?: string
+  /** the sheet that asked */
+  sheet?: ClientCertSheet
 }
 
 /** test runs (SWYR_TEST=1) never show the sheet: each question takes the next answer (an index, or null for Cancel) */
@@ -26,7 +43,13 @@ export const clientCertTest = {
 }
 
 const TEST = process.env.SWYR_TEST === '1'
+/** per profile session: host (with port) to the fingerprint chosen for it */
 const remembered = new WeakMap<Session, Map<string, string>>()
+/** the main-frame address each tab is navigating to, until it commits */
+const navigating = new WeakMap<WebContents, string>()
+/** requests from background tabs, waiting for their tab to come to the front */
+const waiting: Array<{ wc: WebContents; w: SwyrWindow; go: () => void; drop: () => void }> = []
+const watchedStores = new WeakSet<object>()
 let installed = false
 
 const hidden = (c: number): boolean => c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
@@ -46,36 +69,87 @@ export function certificateLabel(c: Pick<Certificate, 'subjectName' | 'issuerNam
   return [who, by && `issued by ${by}`, until && `expires ${until}`].filter(Boolean).join(', ')
 }
 
+/** an https or wss origin, the only ones a certificate is sent to */
 function originOf(url: string): string | null {
-  try {
-    const u = new URL(url)
-    return u.protocol === 'https:' || u.protocol === 'wss:' ? u.origin : null
-  } catch {
-    return null
+  const o = pageOrigin(url)
+  return /^(https|wss):\/\//.test(o) ? o : null
+}
+
+/** the registrable site of an address (no scheme, no port), or '' */
+function siteOf(url: string): string {
+  const parts = addressParts(url.replace(/^wss:/i, 'https:'))
+  return parts ? parts.site.replace(/:\d+$/, '').toLowerCase() : ''
+}
+
+/** the tab is in front in its window: the selected tab, or a pane of the split on screen */
+function inFront(w: SwyrWindow, wc: WebContents): boolean {
+  if (w.closed || wc.isDestroyed()) return false
+  const id = w.tabs.idOf(wc)
+  return Boolean(id) && (w.focusedItemId() === id || w.activeItemId === id || w.tabs.visible().includes(id as string))
+}
+
+/** the sheet for a host: Cancel is the default answer and the Escape answer */
+export function certificateSheet(host: string, tabSite: string, labels: string[]): ClientCertSheet {
+  return {
+    buttons: [...labels, 'Cancel'],
+    defaultId: labels.length,
+    cancelId: labels.length,
+    message: 'Choose a certificate',
+    detail: `${host} asks for a certificate to identify you, from the tab showing ${tabSite}. Cancel sends none.`
   }
 }
 
-async function ask(win: BaseWindow, host: string, labels: string[]): Promise<number | null> {
+async function ask(win: BaseWindow, sheet: ClientCertSheet, count: number): Promise<number | null> {
   if (TEST) {
     const a = clientCertTest.answers.shift()
-    return typeof a === 'number' && a >= 0 && a < labels.length ? a : null
+    return typeof a === 'number' && a >= 0 && a < count ? a : null
   }
-  const { response } = await dialog.showMessageBox(win as Electron.BrowserWindow, {
-    type: 'question',
-    buttons: [...labels, 'Cancel'],
-    defaultId: 0,
-    cancelId: labels.length,
-    noLink: true,
-    message: 'Choose a certificate',
-    detail: `${host} asks for a certificate to identify you. Cancel sends none.`
+  const { response } = await dialog.showMessageBox(win as Electron.BrowserWindow, { type: 'question', noLink: true, ...sheet })
+  return response >= 0 && response < count ? response : null
+}
+
+/** the tabs changed: requests whose tab came to the front are asked now */
+function runWaiting(): void {
+  for (const item of [...waiting]) {
+    if (item.wc.isDestroyed() || item.w.closed) {
+      waiting.splice(waiting.indexOf(item), 1)
+      item.drop()
+    } else if (inFront(item.w, item.wc)) {
+      waiting.splice(waiting.indexOf(item), 1)
+      item.go()
+    }
+  }
+}
+
+/** hold a background tab's request until that tab is in front (or answer none once it closes) */
+function waitForTab(w: SwyrWindow, wc: WebContents, go: () => void, drop: () => void): void {
+  waiting.push({ wc, w, go, drop })
+  const store = w.core.store
+  if (!watchedStores.has(store)) {
+    watchedStores.add(store)
+    store.onChange(() => runWaiting())
+  }
+  wc.once('destroyed', () => runWaiting())
+}
+
+function watchNavigation(wc: WebContents): void {
+  wc.on('did-start-navigation', (d) => {
+    if (d.isMainFrame && !d.isSameDocument) navigating.set(wc, d.url)
   })
-  return response >= 0 && response < labels.length ? response : null
+  wc.on('did-redirect-navigation', (d) => {
+    if (d.isMainFrame) navigating.set(wc, d.url)
+  })
+  wc.on('did-navigate', () => navigating.delete(wc))
+  wc.on('did-fail-load', (_e, _code, _desc, _url, isMainFrame) => {
+    if (isMainFrame) navigating.delete(wc)
+  })
 }
 
 /** answer select-client-certificate for every session (once, at start) */
 export function installClientCertificates(): void {
   if (installed) return
   installed = true
+  app.on('web-contents-created', (_e, wc) => watchNavigation(wc))
   app.on('select-client-certificate', (event, contents: WebContents | null, url: string, list: Certificate[], callback: (c?: Certificate) => void) => {
     // never Electron's default (the first certificate, silently)
     event.preventDefault()
@@ -94,8 +168,14 @@ export function installClientCertificates(): void {
     }
     try {
       const s = contents && !contents.isDestroyed() ? classify(contents) : null
-      const win = s && s.role === 'webPage' && s.w && !s.w.closed && !s.w.win.isDestroyed() ? s.w.win : null
-      const why = !win ? 'not a tab' : !origin ? 'origin' : !certs.length ? 'no certificates' : ''
+      const w = s && s.role === 'webPage' && s.w && !s.w.closed && !s.w.win.isDestroyed() ? s.w : null
+      // the site the tab shows, or the one its main frame is on its way to (the request of that navigation comes
+      // before it commits)
+      const shown = contents && !contents.isDestroyed() ? contents.getURL() : ''
+      const going = contents ? (navigating.get(contents) ?? '') : ''
+      const site = siteOf(url)
+      const tabSite = siteOf(going) === site && site ? site : siteOf(shown)
+      const why = !w ? 'not a tab' : !origin ? 'origin' : !certs.length ? 'no certificates' : !site || site !== tabSite ? 'another site' : ''
       if (why) {
         record({ how: 'refused', picked: false, why })
         return answer()
@@ -103,24 +183,44 @@ export function installClientCertificates(): void {
       const ses = contents!.session
       let mine = remembered.get(ses)
       if (!mine) remembered.set(ses, (mine = new Map()))
-      const kept = mine.get(origin!)
+      const kept = mine.get(host)
       const keptCert = kept ? certs.find((c) => c.fingerprint === kept) : undefined
       if (keptCert) {
         record({ how: 'remembered', picked: true })
         return answer(keptCert)
       }
-      void ask(win!, host, labels).then(
-        (i) => {
-          const chosen = i === null ? undefined : certs[i]
-          if (chosen) mine!.set(origin!, chosen.fingerprint)
-          record({ how: 'asked', picked: Boolean(chosen) })
-          answer(chosen)
-        },
-        () => {
-          record({ how: 'asked', picked: false, why: 'sheet failed' })
-          answer()
+      const tabHost = (() => {
+        try {
+          return new URL(going && siteOf(going) === site ? going : shown).host || tabSite
+        } catch {
+          return tabSite
         }
-      )
+      })()
+      const sheet = certificateSheet(host, tabHost, labels)
+      const go = (): void => {
+        if (answered) return
+        if (contents!.isDestroyed() || w!.closed || w!.win.isDestroyed()) {
+          record({ how: 'refused', picked: false, why: 'not a tab' })
+          return answer()
+        }
+        void ask(w!.win, sheet, labels.length).then(
+          (i) => {
+            const chosen = i === null ? undefined : certs[i]
+            if (chosen) mine!.set(host, chosen.fingerprint)
+            record({ how: 'asked', picked: Boolean(chosen), sheet })
+            answer(chosen)
+          },
+          () => {
+            record({ how: 'asked', picked: false, why: 'sheet failed', sheet })
+            answer()
+          }
+        )
+      }
+      if (inFront(w!, contents!)) return go()
+      waitForTab(w!, contents!, go, () => {
+        record({ how: 'refused', picked: false, why: 'tab closed' })
+        answer()
+      })
     } catch {
       record({ how: 'refused', picked: false, why: 'error' })
       answer()

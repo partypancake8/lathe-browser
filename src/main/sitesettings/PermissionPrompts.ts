@@ -6,16 +6,21 @@
 // is denied without a prompt for QUIET_AFTER_TIMEOUT_MS, so a page cannot put the question straight back up.
 // A screen sharing picker takes a Share only for itself (its promptId) and only once it has been on screen for
 // PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
+// A prompt is on screen only while the tab that asked is in front in its window: a background tab's question waits
+// for the person to go to that tab (its time limit starts then), and goes away when that tab navigates or closes.
+// A local file's answer is never stored for "file://" (every local file): it holds for that tab's document of that
+// exact file only.
 import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
 import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
+import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
 import { gestureAt, hasGesture, takeGesture } from '../security/UserGesture'
-import { appLinkDecision, checkPolicy, decisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
+import { appLinkDecision, checkPolicy, decisions, dropFileDecisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
@@ -160,7 +165,8 @@ interface Prompt {
   origin: string
   perms: SitePermission[]
   callbacks: Array<(allow: boolean, choice?: string) => void>
-  timer: NodeJS.Timeout
+  /** the time limit, started when the prompt first appears on screen */
+  timer?: NodeJS.Timeout
   /** a screen sharing picker: what the page may share, and whether it asked for audio */
   sources?: ScreenSource[]
   audio?: boolean
@@ -175,6 +181,8 @@ interface Prompt {
   shownAt: number
   /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
   document?: number
+  /** a local file asks: its path, shown in place of a site */
+  file?: string
 }
 
 const queues = new Map<SwyrWindow, Prompt[]>()
@@ -193,7 +201,8 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
     kind: 'permission',
     promptId: p.id,
     origin: p.origin,
-    host: hostOf(p.origin),
+    host: p.file ? p.file.slice(p.file.lastIndexOf('/') + 1) || p.file : hostOf(p.origin),
+    ...(p.file ? { file: p.file } : {}),
     permission: p.perms[0],
     permissions: p.perms,
     incognito: isPrivateSession(p.ses),
@@ -204,12 +213,45 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
   }
 }
 
+/** the tab is in front in its window: the selected tab, or a pane of the split on screen */
+function inFront(w: SwyrWindow, wc: WebContents): boolean {
+  if (w.closed || wc.isDestroyed()) return false
+  const id = w.tabs.idOf(wc)
+  return Boolean(id) && (w.focusedItemId() === id || w.activeItemId === id || w.tabs.visible().includes(id as string))
+}
+
+/** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
 function show(w: SwyrWindow): void {
-  const head = queues.get(w)?.[0]
+  const head = queues.get(w)?.find((p) => inFront(w, p.wc))
   if (!head || w.closed) return
   if (w.overlayState?.kind === 'permission' && w.overlayState.promptId === head.id) return
   head.shownAt = Date.now()
+  if (!head.timer) {
+    head.timer = setTimeout(() => timedOut(w, head), promptTimeoutMs())
+    head.timer.unref?.()
+  }
   w.openOverlay(overlayFor(head))
+}
+
+/** a prompt taken off screen because its tab went to the background: it waits, unanswered */
+let parking: string | null = null
+
+/** the window's tabs changed: a prompt whose tab left the front waits; one whose tab came to the front appears */
+function refresh(w: SwyrWindow): void {
+  const q = queues.get(w)
+  if (!q?.length || w.closed) return
+  const o = w.overlayState
+  if (o?.kind === 'permission') {
+    const current = q.find((p) => p.id === o.promptId)
+    if (!current || inFront(w, current.wc)) return
+    parking = current.id
+    try {
+      w.closeOverlay(false)
+    } finally {
+      parking = null
+    }
+  }
+  if (!w.overlayState || w.overlayState.kind === 'toast') show(w)
 }
 
 /**
@@ -250,7 +292,9 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
 export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: string, remember = true, choice?: string): boolean {
   if (!w) return false
   const q = queues.get(w)
-  const prompt = promptId ? q?.find((p) => p.id === promptId) : q?.[0]
+  // with no promptId: the prompt on screen
+  const onScreen = w.overlayState?.kind === 'permission' ? w.overlayState.promptId : undefined
+  const prompt = q?.find((p) => p.id === (promptId ?? onScreen))
   if (!prompt) return false
   if (allow && prompt.sources) {
     if (!prompt.sources.some((src) => src.id === choice)) return false
@@ -266,7 +310,7 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
 export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?: string } | null): void {
   const q = queues.get(w)
   if (!q?.length) return
-  if (closed?.kind === 'permission') {
+  if (closed?.kind === 'permission' && closed.promptId !== parking) {
     const prompt = q.find((p) => p.id === closed.promptId)
     if (prompt) return settle(w, prompt, false, false)
   }
@@ -291,7 +335,7 @@ function ask(
   perms: SitePermission[],
   callback: (allow: boolean, choice?: string) => void,
   picker?: { sources: ScreenSource[]; audio: boolean },
-  opts?: { app?: string; embeddedIn?: string; remember?: (allow: boolean) => void }
+  opts?: { app?: string; embeddedIn?: string; remember?: (allow: boolean) => void; file?: string }
 ): void {
   const app = opts?.app
   const sender = classify(wc)
@@ -313,15 +357,14 @@ function ask(
     origin,
     perms,
     callbacks: [callback],
-    timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
     shownAt: 0,
     document: documentOf(wc),
     ...(picker ? { sources: picker.sources, audio: picker.audio } : {}),
     ...(app ? { app } : {}),
     ...(opts?.embeddedIn ? { embeddedIn: opts.embeddedIn } : {}),
-    ...(opts?.remember ? { remember: opts.remember } : {})
+    ...(opts?.remember ? { remember: opts.remember } : {}),
+    ...(opts?.file ? { file: opts.file } : {})
   }
-  prompt.timer.unref?.()
   q.push(prompt)
   queues.set(w, q)
   if (!watched.has(wc)) {
@@ -372,12 +415,10 @@ export function askExtension(
     origin,
     perms: [perm],
     callbacks: [callback],
-    timer: setTimeout(() => timedOut(w, prompt), promptTimeoutMs()),
     shownAt: 0,
     extension,
     remember
   }
-  prompt.timer.unref?.()
   q.push(prompt)
   queues.set(w, q)
   if (!watched.has(wc)) {
@@ -512,11 +553,48 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   )
 }
 
+/** a local file's answers: per tab, for one document of one file only; never stored */
+const fileAnswers = new WeakMap<WebContents, { document: number | undefined; file: string; site: Partial<Record<SitePermission, PermissionDecision>> }>()
+
+/** the path of a file: URL (no query or fragment), or '' */
+function filePathOf(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'file:' ? decodeURIComponent(u.pathname) : ''
+  } catch {
+    return ''
+  }
+}
+
+function fileDecisions(wc: WebContents, file: string): Partial<Record<SitePermission, PermissionDecision>> {
+  const a = fileAnswers.get(wc)
+  return a && a.file === file && a.document === documentOf(wc) ? a.site : {}
+}
+
+function setFileDecisions(wc: WebContents, file: string, perms: SitePermission[], value: PermissionDecision): void {
+  if (wc.isDestroyed()) return
+  const site = { ...fileDecisions(wc, file) }
+  for (const p of perms) site[p] = value
+  fileAnswers.set(wc, { document: documentOf(wc), file, site })
+}
+
+let tabChangesWired = false
+/** prompts follow their tabs (store changes come after every tab switch); grants once stored for every file go */
+function wireTabChanges(core: Core): void {
+  if (tabChangesWired) return
+  tabChangesWired = true
+  dropFileDecisions(core)
+  core.store.onChange(() => {
+    for (const w of [...queues.keys()]) refresh(w)
+  })
+}
+
 /** install the prompting permission handlers on a profile session */
 export function attachPermissions(core: Core, ses: Session, incognito: boolean): void {
   coreRef = core
   if (incognito) markPrivateSession(ses)
   wirePageState(core)
+  wireTabChanges(core)
   attachWebShare()
   ses.setPermissionRequestHandler((wc, permission, answer, details) => {
     // a camera or microphone grant (asked, remembered or by policy) is told to the tab's capture indicator on its way
@@ -551,6 +629,15 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
+    if (origin === 'file://') {
+      // a local file: only this tab's answer for this document of this exact file, never one for every file
+      if (!wc || wc.isDestroyed()) return callback(false)
+      const file = filePathOf(details.requestingUrl || wc.getURL())
+      if (!file) return callback(false)
+      const known = remembered(fileDecisions(wc, file), perms)
+      if (known !== null) return callback(known)
+      return ask(wc, ses, origin, perms, callback, undefined, { file, remember: (allow) => setFileDecisions(wc, file, perms, allow ? 'allow' : 'deny') })
+    }
     const known = remembered(decisions(core, origin, ses), perms)
     if (known !== null) return callback(known)
     if (!wc || wc.isDestroyed()) return callback(false)

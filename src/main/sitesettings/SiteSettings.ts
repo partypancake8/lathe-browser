@@ -97,11 +97,19 @@ export function requestPolicy(permission: string, origin: string, mediaTypes?: s
   return 'ask'
 }
 
+/**
+ * the origin a permission is decided for: scheme://host for swyr's own pages and extension pages (the URL standard
+ * gives every URL of those schemes the same opaque origin "null"), 'file://' for local files, the URL's origin for
+ * web pages, and '' for anything without one (data:, about:, an opaque origin). The same rule as originOf in
+ * security/urlPolicy.ts (both files load without imports in the unit tests; tests/security-hunt-e2e.mjs holds them
+ * to the same answers).
+ */
 export function originOf(url: string | undefined): string {
   if (!url) return ''
   try {
     const u = new URL(url)
     if (u.protocol === 'file:') return 'file://'
+    if (u.protocol === 'swyr:' || u.protocol === 'chrome-extension:') return u.host ? `${u.protocol}//${u.host.toLowerCase()}` : ''
     return u.origin === 'null' ? '' : u.origin
   } catch {
     return ''
@@ -120,7 +128,14 @@ export function markPrivateSession(ses: Session): void {
 
 export const isPrivateSession = (ses: Session | undefined | null): boolean => Boolean(ses && privateSessions.has(ses))
 
+/**
+ * every local file shares the origin 'file://': a decision kept for it would hold for every local or downloaded
+ * file, so none is kept (PermissionPrompts.ts keeps a file's answer for that one document instead)
+ */
+const FILE_ORIGIN = 'file://'
+
 export function decisions(core: Core, origin: string, ses?: Session | null): Decisions {
+  if (origin === FILE_ORIGIN) return {}
   if (ses && privateSessions.has(ses)) return privateDecisions.get(ses)?.get(origin) ?? {}
   return core.store.state.settings.sitePermissions?.[origin] ?? {}
 }
@@ -138,6 +153,7 @@ export function setDecision(core: Core, origin: string, perm: SitePermission, va
 }
 
 function storeDecision(core: Core, origin: string, perm: SitePermission, value: PermissionDecision | null, ses?: Session | null): void {
+  if (origin === FILE_ORIGIN) return
   if (ses && privateSessions.has(ses)) {
     let map = privateDecisions.get(ses)
     if (!map) privateDecisions.set(ses, (map = new Map()))
@@ -156,6 +172,16 @@ function storeDecision(core: Core, origin: string, perm: SitePermission, value: 
     else delete site[perm]
     if (Object.keys(site).length) all[origin] = site
     else delete all[origin]
+    s.settings.sitePermissions = all
+  })
+}
+
+/** decisions stored for every local file at once (by earlier versions) are dropped */
+export function dropFileDecisions(core: Core): void {
+  if (!core.store.state.settings.sitePermissions?.[FILE_ORIGIN]) return
+  core.store.update((s) => {
+    const all = { ...(s.settings.sitePermissions ?? {}) }
+    delete all[FILE_ORIGIN]
     s.settings.sitePermissions = all
   })
 }

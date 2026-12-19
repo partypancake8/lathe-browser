@@ -2,7 +2,7 @@
 // Public-looking names (*.example.com) point at 127.0.0.1 inside the test app only (SWYR_TEST_HOST_RULES), a local
 // http and https server stand in for ports 80 and 443 (SWYR_TEST_HTTPS_FIRST_PORTS), and the https server's test
 // certificate is trusted by its fingerprint (SWYR_TEST_TRUST_CERT); a second certificate it serves for
-// certbad.example.com is not, so that site has a certificate error.
+// certbad.example.com and the portal's portal.example.com is not, so those sites have a certificate error.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -51,7 +51,7 @@ const secure = https.createServer(
   {
     key: good.key,
     cert: good.cert,
-    SNICallback: (name, cb) => cb(null, tls.createSecureContext(name === 'certbad.example.com' ? { key: bad.key, cert: bad.cert } : { key: good.key, cert: good.cert }))
+    SNICallback: (name, cb) => cb(null, tls.createSecureContext(name === 'certbad.example.com' || name === 'portal.example.com' ? { key: bad.key, cert: bad.cert } : { key: good.key, cert: good.cert }))
   },
   (req, res) => {
     const host = hostOnly(req.headers.host)
@@ -182,7 +182,7 @@ try {
   assert.ok(!log.some((e) => /127\.0\.0\.1|intranet|printer\.local/.test(e.url)), JSON.stringify(log))
   console.log('ok internal hosts and sub-resources untouched')
 
-  step('NET-05: a network sign-in page on plain http opens without an https attempt or a notice')
+  step('NET-05: a network sign-in page on plain http (no working https) opens from the Sign in row without a notice')
   assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: `http://127.0.0.1:${HP}/probe` }), 'portal')
   await t.dispatch('network.captiveSignIn')
   await waitPage((p) => p.url === `http://portal.example.com:${HP}/login` && p.title === 'plain portal.example.com', 'the portal page over http')

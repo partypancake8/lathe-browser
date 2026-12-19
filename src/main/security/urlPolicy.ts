@@ -150,12 +150,27 @@ export function appForLink(url: unknown, appFor: (url: string) => string, test =
   }
 }
 
-function sameOrigin(a: string, b: string): boolean {
+/**
+ * a URL's origin as swyr reads it: scheme://host for swyr's own pages and extension pages (the URL standard gives
+ * every URL of those schemes the same opaque origin "null"), 'file://' for local files, the URL's origin for web
+ * pages, '' for anything without one. The same rule as originOf in sitesettings/SiteSettings.ts.
+ */
+export function originOf(url: string | undefined): string {
+  if (!url) return ''
   try {
-    return new URL(a).origin === new URL(b).origin
+    const u = new URL(url)
+    if (u.protocol === 'file:') return 'file://'
+    if (u.protocol === 'swyr:' || u.protocol === 'chrome-extension:') return u.host ? `${u.protocol}//${u.host.toLowerCase()}` : ''
+    return u.origin === 'null' ? '' : u.origin
   } catch {
-    return false
+    return ''
   }
+}
+
+/** two URLs of the same origin; a URL without one matches nothing */
+function sameOrigin(a: string, b: string): boolean {
+  const o = originOf(a)
+  return o !== '' && o === originOf(b)
 }
 
 /**

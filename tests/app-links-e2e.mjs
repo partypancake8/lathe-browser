@@ -250,7 +250,10 @@ try {
     assert.ok(neverBlock && neverBlock.ssh === 'deny', JSON.stringify(neverBlock))
   })
 
-  // ----- 8 a frame of another site: the prompt names both, the answer is the frame's site's
+  // ----- 8 a frame of another site: the prompt names both, the answer is the frame's site's (in the first site's
+  // tab, brought to the front: a background tab's prompt waits for its tab)
+  await t.dispatch('tab.activate', { id: (await t.state()).items.find((i) => i.url?.startsWith(page))?.id })
+  await sleep(300)
   await t.dispatch('siteSettings.setAppLink', { origin: B, scheme: 'x-swyr-test-other', value: null }).catch((e) => console.log('setAppLink failed', e.message.split('\n')[0]))
   await pageJs(page, `document.body.insertAdjacentHTML('beforeend', '<iframe src="${B}/xframe"></iframe>')`)
   s = await t.waitFor((st) => prompt(st), 'the prompt for a frame of another site', 5000).catch(() => t.state())

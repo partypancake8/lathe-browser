@@ -2,7 +2,9 @@
 // (permission.respond) and swyr remembers the answer for the site; Escape or a click outside closes it and denies
 // this one request without remembering anything. A screen sharing request is a picker instead: the screens, windows
 // and tabs the page may share, with Share and Cancel (Cancel, Escape or a click outside refuses the request).
-import { useState, type ReactNode } from 'react'
+// Every prompt ignores clicks and key presses for ARM_MS after it appears or changes (one meant for the page cannot
+// answer it), and Enter never answers it.
+import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { AppWindow, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
 import type { PermissionOverlay, ScreenSource, ViewState } from '@shared/types'
 import { invoke } from '../common/store'
@@ -13,6 +15,27 @@ function askText(p: PermissionOverlay): string {
   if (p.app) return `open ${p.app}`
   const parts = p.permissions.map((x) => PERMISSION_LABELS[x]?.ask ?? x)
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
+}
+
+/** how long a prompt that just appeared or changed ignores clicks and key presses */
+const ARM_MS = 500
+const GUARDED = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keypress', 'keyup'] as const
+
+/** while the prompt `key` names is new, no click or key press reaches it; Enter reaches it never */
+function useArmGuard(key: string): void {
+  useLayoutEffect(() => {
+    const armedAt = performance.now() + ARM_MS
+    const guard = (e: Event): void => {
+      const enter = e instanceof KeyboardEvent && (e.key === 'Enter' || e.key === 'NumpadEnter')
+      if (!enter && performance.now() >= armedAt) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    for (const type of GUARDED) window.addEventListener(type, guard, true)
+    return () => {
+      for (const type of GUARDED) window.removeEventListener(type, guard, true)
+    }
+  }, [key])
 }
 
 const KIND_LABEL: Record<ScreenSource['kind'], string> = { screen: 'Entire screen', window: 'Window', tab: 'Tab' }
@@ -76,6 +99,7 @@ function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: Permissi
 }
 
 export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: PermissionOverlay }): ReactNode {
+  useArmGuard(`${prompt.promptId} ${prompt.seq}`)
   if (prompt.sources) return <ScreenPicker vs={vs} prompt={prompt} sources={prompt.sources} />
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
   const meta = PERMISSION_LABELS[prompt.permission]
@@ -104,7 +128,9 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
           : prompt.incognito
             ? 'This is a private window: swyr forgets your answer when the window closes.'
-            : prompt.app
+            : prompt.file
+              ? 'swyr asks again the next time this file opens.'
+              : prompt.app
               ? 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
               : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
       </div>

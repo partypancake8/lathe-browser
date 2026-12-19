@@ -219,6 +219,8 @@ export interface PermissionOverlay {
   app?: string
   /** an app link from a frame of another site: the host of the page it is embedded in (origin is the frame's) */
   embeddedIn?: string
+  /** a local file asks (host is its name): the answer holds for this visit of this file only */
+  file?: string
   seq: number
 }
 

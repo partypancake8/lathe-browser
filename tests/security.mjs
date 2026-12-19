@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { launch, sleep } from './harness.mjs'
 import { externalOpenKind, isScriptUrl, refusedInput, webContentMayNavigate, webContentMayOpen } from '../src/main/security/urlPolicy.ts'
-import { permissionsFor, requestPolicy, remembered } from '../src/main/sitesettings/SiteSettings.ts'
+import { originOf, permissionsFor, requestPolicy, remembered } from '../src/main/sitesettings/SiteSettings.ts'
 import { startsAction } from '../src/main/security/UserGesture.ts'
 import { placeholderTitle } from '../src/main/views/lazyTitle.ts'
 import { writeFileAtomic } from '../src/main/util/atomicWrite.ts'
@@ -88,9 +88,9 @@ step('atomic write')
 step('permission policy')
 assert.deepEqual(permissionsFor('midiSysex'), ['midi'])
 assert.equal(requestPolicy('notifications', 'https://a.test'), 'ask')
-assert.equal(requestPolicy('media', 'swyr://note', ['audio']), 'allow')
-assert.equal(requestPolicy('notifications', 'swyr://settings'), 'allow')
-assert.equal(requestPolicy('geolocation', 'swyr://settings'), 'deny')
+assert.equal(requestPolicy('media', originOf('swyr://note/'), ['audio']), 'allow')
+assert.equal(requestPolicy('notifications', originOf('swyr://settings/')), 'allow')
+assert.equal(requestPolicy('geolocation', originOf('swyr://settings/')), 'deny')
 assert.equal(requestPolicy('openExternal', 'https://a.test'), 'deny')
 assert.equal(requestPolicy('fullscreen', 'https://a.test'), 'allow')
 assert.equal(requestPolicy('hid', 'https://a.test'), 'deny')

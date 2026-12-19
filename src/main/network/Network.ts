@@ -9,6 +9,10 @@
 // open; a redirect or any other answer means a sign-in page stands in the way. The sidebar then shows a quiet
 // "Sign in to network" row that opens the sign-in page in an ordinary tab. swyr never opens a pop-up or a small
 // window for it. Test runs probe only a local server they name, never the internet.
+// HTTPS-first: the check page's own host stays on http. The sign-in page the check was sent to is not exempt by
+// itself (any answer can name any site): only in the tab opened from the Sign in row, and only while the portal is
+// there and the network is the same, may its failed https attempt load the http page without the notice; a site
+// whose https works is loaded over https even there.
 //
 // Coming back: when the Mac wakes or comes back online, tabs left on swyr's error page by a network failure load the
 // failed address again (as their Retry button does), and the listeners added with onNetworkBack run (interrupted
@@ -213,25 +217,48 @@ interface NetworkState {
   recheck: NodeJS.Timeout | null
   appliedDns: ConfigureHostResolverOptions | null
   dnsKey: string
+  /** the tab the person opened from the Sign in row, and the sign-in page's host */
+  signIn: { wc: WebContents; host: string; fellBack: boolean } | null
 }
 
 let N: NetworkState | null = null
 
-/**
- * the hosts of the network sign-in check and of a sign-in page found: HTTPS-first leaves them on http (a portal's
- * sign-in page is often plain http and has no certificate, NET-05)
- */
-export function captiveHosts(): string[] {
-  const out: string[] = []
-  for (const url of [N?.probeUrl ?? CAPTIVE_PROBE_URL, N?.portal?.url]) {
-    if (!url) continue
-    try {
-      out.push(new URL(url).hostname.toLowerCase())
-    } catch {
-      /* not a URL */
-    }
+const hostnameOf = (url: string | null | undefined): string => {
+  try {
+    return url ? new URL(url).hostname.toLowerCase() : ''
+  } catch {
+    return ''
   }
-  return out
+}
+
+/** the sign-in tab, while the portal it was opened for is still there */
+function signInFor(wc: WebContents | null | undefined, host: string): NonNullable<NetworkState['signIn']> | null {
+  const s = N?.signIn
+  if (!s || !wc || s.wc !== wc || wc.isDestroyed() || !N?.portal || hostOfPortal() !== s.host) return null
+  return host.toLowerCase() === s.host ? s : null
+}
+
+const hostOfPortal = (): string => hostnameOf(N?.portal?.url)
+
+/**
+ * whether HTTPS-first leaves an http address of this host alone in this tab: the network sign-in check's own host,
+ * and the sign-in page in the tab opened from the Sign in row once its https attempt failed there (NET-05)
+ */
+export function captiveExempt(wc: WebContents | null | undefined, host: string): boolean {
+  const h = host.toLowerCase()
+  if (h && h === hostnameOf(N?.probeUrl ?? CAPTIVE_PROBE_URL)) return true
+  return Boolean(signInFor(wc, h)?.fellBack)
+}
+
+/**
+ * an https attempt failed: true when it is the sign-in page in the tab opened from the Sign in row, which then loads
+ * the http page without the notice (a portal's sign-in page is often plain http with no certificate)
+ */
+export function captiveFallBack(wc: WebContents | null | undefined, host: string): boolean {
+  const s = signInFor(wc, host)
+  if (!s) return false
+  s.fellBack = true
+  return true
 }
 
 export function captiveRuntime(): CaptivePortalRuntime | null {
@@ -242,7 +269,10 @@ function setPortal(found: CaptivePortalRuntime | null): void {
   if (!N) return
   const before = JSON.stringify(captiveRuntime())
   N.portal = found
-  if (!found) N.dismissed = null
+  if (!found) {
+    N.dismissed = null
+    N.signIn = null
+  }
   if (N.recheck) clearTimeout(N.recheck)
   N.recheck = null
   if (found) {
@@ -277,6 +307,7 @@ export function probe(_reason: string): Promise<string> {
 function networkChanged(reason: string): void {
   if (!N) return
   N.dismissed = null
+  N.signIn = null
   void probe(reason)
   reloadErrorTabs()
   for (const fn of backListeners) {
@@ -328,7 +359,8 @@ export function startNetwork(core: Core, notify: () => void): void {
     running: null,
     recheck: null,
     appliedDns: null,
-    dnsKey: ''
+    dnsKey: '',
+    signIn: null
   }
   applyDns()
   core.store.onChange(() => applyDns())
@@ -360,9 +392,17 @@ export function registerNetworkCommands(c: Commands): void {
   c.register('network.captiveSignIn', async ({ core, w }) => {
     const portal = N?.portal
     if (!portal || !w) return null
-    const id = await core.commands.run('tab.new', { url: portal.url }, w)
-    if (N) N.dismissed = portal.url
-    N?.notify()
+    // the tab is known before the sign-in page loads in it: only that tab may skip the notice for it
+    const id = await core.commands.run('tab.new', { url: 'about:blank' }, w)
+    const wc = typeof id === 'string' ? w.tabs.get(id)?.webContents : undefined
+    if (!N || !wc || wc.isDestroyed()) return id
+    N.signIn = { wc, host: hostnameOf(portal.url), fellBack: false }
+    wc.once('destroyed', () => {
+      if (N?.signIn?.wc === wc) N.signIn = null
+    })
+    await core.commands.run('tab.navigate', { itemId: id, url: portal.url }, w)
+    N.dismissed = portal.url
+    N.notify()
     return id
   })
   c.register('network.captiveDismiss', () => {
