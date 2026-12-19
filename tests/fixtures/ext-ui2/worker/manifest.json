@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "swyr ext-ui2 popup",
+  "version": "1.0",
+  "description": "Test extension: sets itself up in runtime.onInstalled, answers its popup about the tab in front, checks runtime.lastError in callbacks, hears runtime.onStartup.",
+  "background": { "service_worker": "sw.js" },
+  "permissions": ["tabs"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "action": { "default_popup": "popup.html" }
+}

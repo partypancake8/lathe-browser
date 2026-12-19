@@ -10,10 +10,11 @@ import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, Web
 import { ActionApi } from './action'
 import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
-import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
+import { API_ERROR_KEY, apiError, apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
 import { ExtensionCommands } from './commands'
 import { DebuggerApi } from './debugger'
 import { ExtensionInfo } from './extensionInfo'
+import { InstalledEvents } from './installed'
 import { Favicons } from './favicon'
 import type { ApiWindow, ExtensionApiHost } from './host'
 import { MiscApis, type TabAccess } from './misc'
@@ -45,6 +46,23 @@ const TAB_EVENTS: Record<string, { tab?: number; window?: number; changeInfo?: n
 
 /** library handlers whose results carry tab details */
 const TAB_RESULTS = ['tabs.get', 'tabs.getCurrent', 'tabs.getAllInWindow', 'tabs.create', 'tabs.update', 'windows.get', 'windows.getCurrent', 'windows.getLastFocused', 'windows.getAll', 'windows.create', 'windows.update']
+
+/**
+ * library handlers that take tab ids, and the ids a call names (none: the call is about the tab in front). An id that
+ * is no live tab of the caller's profile fails as in Chrome ("No tab with id: N."), never answers { id: -1 } or does
+ * nothing; a private window's tab is in another session's list, so it is reported exactly like an unknown id
+ */
+const TAB_ID_CALLS: Record<string, (args: unknown[]) => unknown[]> = {
+  'tabs.get': (a) => [a[0]],
+  'tabs.update': (a) => (typeof a[0] === 'number' ? [a[0]] : []),
+  'tabs.reload': (a) => (typeof a[0] === 'number' ? [a[0]] : []),
+  'tabs.goBack': (a) => (typeof a[0] === 'number' ? [a[0]] : []),
+  'tabs.goForward': (a) => (typeof a[0] === 'number' ? [a[0]] : []),
+  'tabs.remove': (a) => (Array.isArray(a[0]) ? a[0] : [a[0]])
+}
+
+/** library window getters and the argument that holds their query options ({ populate }) */
+const WINDOW_QUERIES: Record<string, number> = { 'windows.get': 1, 'windows.getCurrent': 0, 'windows.getLastFocused': 0, 'windows.getAll': 0 }
 
 interface LibraryInternals {
   ctx: LibraryContext
@@ -78,6 +96,8 @@ export class ExtensionApis {
   readonly tabsExtra: TabsExtra
   /** extension.isAllowedFileSchemeAccess / isAllowedIncognitoAccess, fontSettings.getFontList */
   readonly extensionInfo = new ExtensionInfo()
+  /** runtime.onInstalled, which the engine never fires */
+  readonly installed = new InstalledEvents()
   /** what an extension may see of a tab */
   readonly access: TabAccess
   /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
@@ -124,6 +144,24 @@ export class ExtensionApis {
     return { ...details, tabs: details.tabs.map((t) => (isRecord(t) ? this.tabFor(ses, ext, t) : t)) }
   }
 
+  /** window details (one or a list) with the tabs each window has now, in tab order */
+  private populated(ses: Session, r: unknown): unknown {
+    const lib = this.internals.get(ses)
+    if (!lib) return r
+    const store = lib.ctx.store
+    // the same details and the same tabs as tabs.query({ windowId }) (MiscApis.details: index, pinned and title fresh)
+    const one = (w: unknown): unknown => {
+      if (!isRecord(w) || typeof w.id !== 'number' || w.id < 0) return w
+      const tabs = [...store.tabs]
+        .filter((tab) => !tab.isDestroyed() && this.host.windowOfTab(tab))
+        .map((tab) => this.misc.details(lib.ctx, tab))
+        .filter((t) => t.windowId === w.id)
+        .sort((a, b) => Number(a.index) - Number(b.index))
+      return { ...w, tabs }
+    }
+    return Array.isArray(r) ? r.map(one) : one(r)
+  }
+
   /** a result of a tabs or windows call, filtered for the extension that made it */
   private resultFor(ses: Session, ext: Electron.Extension | undefined, name: string, r: unknown): unknown {
     if (!ext) return r
@@ -139,11 +177,31 @@ export class ExtensionApis {
   private guardTabs(ctx: LibraryContext): void {
     const ses = ctx.session
     const router = ctx.router as Router & { handlers?: Map<string, { callback: (e: { extension?: Electron.Extension }, ...a: unknown[]) => unknown }>; listeners?: Map<string, Array<{ extensionId: string }>> }
+    for (const [name, idsOf] of Object.entries(TAB_ID_CALLS)) {
+      const h = router.handlers?.get(name)
+      if (!h) continue
+      const orig = h.callback
+      h.callback = (event, ...args) => {
+        for (const id of idsOf(args)) {
+          const wc = typeof id === 'number' ? ctx.store.getTabById(id) : undefined
+          if (!wc || wc.isDestroyed()) return apiError(`No tab with id: ${String(id)}.`)
+        }
+        return orig(event, ...args)
+      }
+    }
     for (const name of TAB_RESULTS) {
       const h = router.handlers?.get(name)
       if (!h) continue
       const orig = h.callback
-      h.callback = async (event, ...args) => this.resultFor(ses, event.extension, name, await orig(event, ...args))
+      const query = WINDOW_QUERIES[name]
+      h.callback = async (event, ...args) => {
+        let r = await orig(event, ...args)
+        if (isRecord(r) && API_ERROR_KEY in r) return r
+        // populate: the library keeps each window's tab list from the moment it first described the window (empty
+        // for a window whose tabs came later), so a worker that asked for the tab in front of the window got none
+        if (query !== undefined && isRecord(args[query]) && args[query].populate === true) r = this.populated(ses, r)
+        return this.resultFor(ses, event.extension, name, r)
+      }
     }
     const send = router.sendEvent.bind(router)
     router.sendEvent = (target: string | undefined, eventName: string, ...args: unknown[]): void => {
@@ -215,6 +273,7 @@ export class ExtensionApis {
     this.action.install(lib.ctx)
     this.tabsExtra.install(lib.ctx)
     this.extensionInfo.install(lib.ctx)
+    this.installed.install(lib.ctx)
     installSenderKinds(lib.ctx)
     installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host })
     this.guardTabs(lib.ctx)

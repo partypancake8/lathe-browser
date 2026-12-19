@@ -21,8 +21,8 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ensureBuilt, launch, sleep } from '../lib.mjs'
 import {
-  AD_URLS, ARTICLE_PAGE, Cdp, DESKTOP_NAMESPACES, LOGIN_PAGE, NESTED, SURFACE_JS, cdpEval, chromiumReference, fetchCrx, gatesFor, localized,
-  presenceJs, scanRefs, unpackCrx
+  AD_URLS, ARTICLE_PAGE, Cdp, DESKTOP_NAMESPACES, LOGIN_PAGE, NESTED, SURFACE_JS, cdpEval, chromiumReference, closedItself, fetchCrx, gatesFor,
+  localized, pageMetricsJs, presenceJs, scanRefs, unpackCrx
 } from './extensions-lib.mjs'
 
 // ----- options
@@ -81,11 +81,13 @@ const FIX = `http://127.0.0.1:${fixtures.address().port}`
 
 async function installProbe(t) {
   await t.app.evaluate(({ app, webContents }) => {
-    const p = (globalThis.__extFinder = { console: [], gone: [], loads: [], created: [], childGone: [] })
+    const p = (globalThis.__extFinder = { console: [], gone: [], loads: [], created: [], destroyed: [], childGone: [] })
     const levels = ['verbose', 'info', 'warning', 'error']
     const watch = (wc) => {
       const url = () => (wc.isDestroyed() ? '' : wc.getURL())
       p.created.push({ id: wc.id, type: wc.getType(), at: Date.now(), url: url() })
+      const id = wc.id
+      wc.once('destroyed', () => p.destroyed.push({ wc: id, at: Date.now() }))
       wc.on('console-message', (ev, lvl, msg, line, src) => {
         const level = ev?.level ?? (typeof lvl === 'number' ? levels[lvl] : 'info')
         if (level !== 'error' && level !== 'warning') return
@@ -487,14 +489,7 @@ async function runOne(entry, ctx) {
         await cdp.send('Runtime.enable', {}, sessionId)
         await cdp.send('Log.enable', {}, sessionId).catch(() => undefined)
         await sleep(600)
-        const r = await cdpEval(
-          cdp,
-          sessionId,
-          `(async () => ({ title: document.title, text: (document.body?.innerText ?? '').trim().length, elements: document.querySelectorAll('*').length, frameText: [...document.querySelectorAll('iframe')].reduce((n, f) => { try { return n + (f.contentDocument?.body?.innerText ?? '').trim().length } catch { return n } }, 0), frames: document.querySelectorAll('iframe').length, shadowRoots: [...document.querySelectorAll('*')].filter((e) => e.shadowRoot).length, canvases: document.querySelectorAll('canvas, svg, img, video').length, mutations: window.__mutations ?? null,
-            width: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0), height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0),
-            viewport: [innerWidth, innerHeight], ready: document.readyState ${extra} }))()`,
-          15000
-        )
+        const r = await cdpEval(cdp, sessionId, pageMetricsJs(extra), 15000)
         return { url: tg.url, contexts, errors, page: r.value ?? null, evalError: r.error ?? null }
       } finally {
         off()
@@ -680,12 +675,18 @@ async function runOne(entry, ctx) {
       const popupPath = now && typeof now.value === 'string' ? now.value.replace(/^chrome-extension:\/\/[a-p]{32}\//, '') : (rec.manifest.popup ?? '')
       const before = (await shownPanel())?.extensionId ?? null
       const popupsBefore = new Set((await popupWindows()).map((w) => w.id))
+      const clickedAt = Date.now()
       const opened = await t.dispatch('extensions.openPopup', { id }).catch((e) => ({ error: e.message }))
       rec.ui.actionClick = opened
       await sleep(800)
       const panelNow = await shownPanel()
+      // a panel that opened on the click and closed itself within the wait (it sent the person to a tab of its own)
+      const panelClosed = rec.manifest.sidePanel ? closedItself(await probe(t), extOrigin + String(rec.manifest.sidePanel).replace(/^\//, ''), clickedAt) : null
       if (panelNow?.extensionId === id && before !== id) {
         rec.ui.actionOpens = 'side panel'
+      } else if (panelClosed) {
+        rec.ui.actionOpens = 'side panel'
+        rec.ui.sidePanel = { how: 'action', closedItself: true, path: rec.manifest.sidePanel, ...panelClosed }
       } else if (popupPath) {
         rec.ui.actionOpens = 'popup'
         // whichever page of the extension the click opened in a window of its own (a popup set for this tab may
@@ -708,7 +709,7 @@ async function runOne(entry, ctx) {
     }
     // the side panel: through the action when it opens on click; else as a person would pick it, which is one
     // sidePanel.open call after a click on the extension's button (the popup closed again)
-    if (rec.manifest.sidePanel || rec.ui.actionOpens === 'side panel') {
+    if ((rec.manifest.sidePanel || rec.ui.actionOpens === 'side panel') && !rec.ui.sidePanel?.closedItself) {
       let shown = await shownPanel()
       let how = rec.ui.actionOpens === 'side panel' ? 'action' : ''
       if (shown?.extensionId !== id && bgKind !== 'none') {

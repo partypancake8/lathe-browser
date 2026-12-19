@@ -312,6 +312,39 @@ export const SURFACE_JS = `(() => {
 })()`
 
 /** an expression: which of the given dotted names exist on chrome in this context */
+/**
+ * What an extension page shows, evaluated in the page: text, elements, frames, shadow roots and pictures. A shadow
+ * root counts whether it is open or closed (chrome.dom.openOrClosedShadowRoot, in extension pages), and so does its
+ * text: a page that draws everything inside a closed shadow root on body is not empty. extra: more fields, as
+ * ", key: expression".
+ */
+export const pageMetricsJs = (extra = '') => `(async () => {
+  const roots = []
+  for (const e of document.querySelectorAll('*')) {
+    let r = e.shadowRoot
+    if (!r) try { r = globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) ?? null } catch { r = null }
+    if (r) roots.push(r)
+  }
+  const shadowText = roots.reduce((n, r) => n + [...r.children].reduce((m, c) => m + (c.innerText ?? '').trim().length, 0), 0)
+  return { title: document.title, text: (document.body?.innerText ?? '').trim().length + shadowText, shadowText, elements: document.querySelectorAll('*').length, frameText: [...document.querySelectorAll('iframe')].reduce((n, f) => { try { return n + (f.contentDocument?.body?.innerText ?? '').trim().length } catch { return n } }, 0), frames: document.querySelectorAll('iframe').length, shadowRoots: roots.length, canvases: document.querySelectorAll('canvas, svg, img, video').length, mutations: window.__mutations ?? null,
+    width: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0), height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0),
+    viewport: [innerWidth, innerHeight], ready: document.readyState ${extra} }
+})()`
+
+/**
+ * An extension page that loaded after `since` (its URL starts with urlPrefix) in contents that are gone again: a page
+ * that closed itself (window.close() once it opened a tab of its own, say). From the main-process probe's loads and
+ * destroyed lists; null when there was none.
+ */
+export function closedItself(probe, urlPrefix, since) {
+  for (const load of probe?.loads ?? []) {
+    if (!load.ok || load.at < since || !String(load.url).startsWith(urlPrefix)) continue
+    const gone = (probe.destroyed ?? []).find((d) => d.wc === load.wc && d.at >= load.at)
+    if (gone) return { url: load.url, loadedAt: load.at, closedAt: gone.at }
+  }
+  return null
+}
+
 export const presenceJs = (names) => `(() => {
   const out = {}
   for (const n of ${JSON.stringify(names)}) {

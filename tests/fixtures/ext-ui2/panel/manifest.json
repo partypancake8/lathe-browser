@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "swyr ext-ui2 panel",
+  "version": "1.0",
+  "description": "Test extension: its toolbar button opens its side panel, which sends the person to a tab of its own and closes itself.",
+  "background": { "service_worker": "sw.js" },
+  "permissions": ["sidePanel"],
+  "side_panel": { "default_path": "panel.html" },
+  "action": {}
+}

@@ -551,7 +551,7 @@ export class Extensions {
       console.warn('[swyr] extension preload failed', (err as Error).message)
     }
     const exts = ses.extensions
-    exts.on('extension-loaded', (_e, ext) => this.onLoaded(profile, ext))
+    exts.on('extension-loaded', (_e, ext) => this.onLoaded(ses, profile, ext))
     exts.on('extension-unloaded', () => host.changed())
     guardLoads(ses)
     const ready = this.init(ses, profile)
@@ -583,6 +583,16 @@ export class Extensions {
   }
 
   private async init(ses: Session, profile: Profile): Promise<void> {
+    // every extension loaded until the end of this setup is one the profile starts with (runtime.onStartup)
+    this.apis.installed.setStarting(ses, true)
+    try {
+      await this.initLoads(ses, profile)
+    } finally {
+      this.apis.installed.setStarting(ses, false)
+    }
+  }
+
+  private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
@@ -639,7 +649,7 @@ export class Extensions {
     this.host.changed()
   }
 
-  private onLoaded(profile: Profile, ext: Electron.Extension): void {
+  private onLoaded(ses: Session, profile: Profile, ext: Electron.Extension): void {
     // swyr's own request handling (src/main/adblock/requestExtension.ts) is never listed or saved
     if (isRequestExtension(ext)) return
     if (profile.incognito) return this.host.changed()
@@ -647,8 +657,12 @@ export class Extensions {
     const storeDir = path.resolve(this.host.extensionsDir(profile.id))
     const source: 'store' | 'unpacked' = path.resolve(ext.path).startsWith(storeDir + path.sep) ? 'store' : 'unpacked'
     const existing = list.find((x) => x.id === ext.id && x.profileId === profile.id)
-    if (!existing) this.host.saveSettings([...list, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source }])
-    else if (existing.path !== ext.path || !existing.enabled) this.host.saveSettings(list.map((x) => (x === existing ? { ...x, path: ext.path, enabled: true, source } : x)))
+    // runtime.onInstalled: a first load in this profile is an install, another version than the saved one an update
+    // (also across a restart); runtime.onStartup: an extension the profile loads as it starts
+    this.apis.installed.loaded(ses, ext, !existing, existing?.version)
+    const version = ext.version
+    if (!existing) this.host.saveSettings([...list, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source, version }])
+    else if (existing.path !== ext.path || !existing.enabled || existing.version !== version) this.host.saveSettings(list.map((x) => (x === existing ? { ...x, path: ext.path, enabled: true, source, version } : x)))
     this.iconCache.delete(ext.id)
     this.host.changed()
   }

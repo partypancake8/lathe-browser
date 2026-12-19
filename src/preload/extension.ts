@@ -25,12 +25,15 @@ function patchNativeMessaging(): void {
       }
     }
   }
+  // the error shows for the callback only; what was there before (the engine's lastError) is put back after it
   const withLastError = (message: string, fn: () => void): void => {
+    const before = Object.getOwnPropertyDescriptor(rt, 'lastError')
     Object.defineProperty(rt, 'lastError', { value: { message }, configurable: true, writable: true, enumerable: true })
     try {
       fn()
     } finally {
-      Object.defineProperty(rt, 'lastError', { value: undefined, configurable: true, writable: true, enumerable: true })
+      if (before) Object.defineProperty(rt, 'lastError', before)
+      else delete rt.lastError
     }
   }
   const errOf = (r: unknown): string | undefined => (r && typeof r === 'object' && typeof (r as Record<string, unknown>)[ERR] === 'string' ? ((r as Record<string, unknown>)[ERR] as string) : undefined)

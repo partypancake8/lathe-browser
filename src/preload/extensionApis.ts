@@ -4,16 +4,20 @@
 // that are missing or wrong. The library freezes the chrome object at its end, so a frozen chrome means the second
 // run. One file for both runs: sandboxed preloads cannot load shared chunks.
 import { contextBridge } from 'electron'
-import { installExtensionApis, keepNativeHeadersReceived, makeBridge } from './extensionApiWorld'
+import { installExtensionApis, keepNativeHeadersReceived, keepNativeLastError, makeBridge } from './extensionApiWorld'
 
 const isWorker = process.type === 'service-worker'
 const href = String((globalThis as unknown as { location?: { href?: string } }).location?.href ?? '')
 if (isWorker || href.startsWith('chrome-extension://')) {
   try {
     contextBridge.executeInMainWorld({ func: keepNativeHeadersReceived })
+    contextBridge.executeInMainWorld({ func: keepNativeLastError })
     contextBridge.executeInMainWorld({ func: installExtensionApis, args: [makeBridge()] })
   } catch {
     // pages without context isolation (Manifest V2 background pages) share this preload's world
-    if (!process.contextIsolated) keepNativeHeadersReceived()
+    if (!process.contextIsolated) {
+      keepNativeHeadersReceived()
+      keepNativeLastError()
+    }
   }
 }

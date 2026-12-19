@@ -77,8 +77,11 @@ export function installExtensionApis(bridge: ApiBridge): void {
   const perms = new Set([...(Array.isArray(manifest.permissions) ? manifest.permissions : []), ...(Array.isArray(manifest.optional_permissions) ? manifest.optional_permissions : [])])
   const ERR = '__swyrApiError'
   const clean = (m: unknown): string => String(m).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  // the error shows for the callback only; what was there before (the engine's lastError, keepNativeLastError) is
+  // put back after it
   const withLastError = (message: string, fn: () => void): void => {
     const rt = (g.chrome as Obj).runtime as Obj
+    const before = Object.getOwnPropertyDescriptor(rt, 'lastError')
     try {
       Object.defineProperty(rt, 'lastError', { value: { message }, configurable: true, writable: true, enumerable: true })
     } catch {
@@ -88,7 +91,8 @@ export function installExtensionApis(bridge: ApiBridge): void {
       fn()
     } finally {
       try {
-        Object.defineProperty(rt, 'lastError', { value: undefined, configurable: true, writable: true, enumerable: true })
+        if (before) Object.defineProperty(rt, 'lastError', before)
+        else delete rt.lastError
       } catch {
         /* see above */
       }
@@ -371,9 +375,18 @@ export function installExtensionApis(bridge: ApiBridge): void {
     })
   }
   if (perms.has('contextMenus')) set(chrome.contextMenus as Obj | undefined, { update: fn('contextMenus.update') })
-  // calls main gates by permission and host (src/main/extensions/api/libraryGates.ts): their refusals reject here, where
-  // the library's own functions resolved them to undefined
-  set(tabs, { insertCSS: fn('tabs.insertCSS'), create: fn('tabs.create'), update: fn('tabs.update') })
+  // calls main gates by permission and host (src/main/extensions/api/libraryGates.ts) or refuses for a tab id that is no
+  // tab (api/index.ts): their refusals reject here, where the library's own functions resolved them to undefined
+  set(tabs, {
+    insertCSS: fn('tabs.insertCSS'),
+    create: fn('tabs.create'),
+    update: fn('tabs.update'),
+    get: fn('tabs.get'),
+    remove: fn('tabs.remove'),
+    reload: fn('tabs.reload'),
+    goBack: fn('tabs.goBack'),
+    goForward: fn('tabs.goForward')
+  })
   set(chrome.windows as Obj | undefined, { create: fn('windows.create') })
   set(chrome.permissions as Obj | undefined, { contains: fn('permissions.contains'), getAll: fn('permissions.getAll'), remove: fn('permissions.remove'), request: fn('permissions.request') })
   set(chrome.cookies as Obj | undefined, Object.fromEntries(['get', 'getAll', 'set', 'remove', 'getAllCookieStores'].map((n) => [n, fn(`cookies.${n}`)])))
@@ -698,6 +711,47 @@ export function installExtensionApis(bridge: ApiBridge): void {
   }
 
   const rt = chrome.runtime as Obj
+  // runtime.onInstalled and runtime.onStartup: the engine fires neither (src/main/extensions/api/installed.ts). The
+  // first listener asks main once for the event (main answers only the service worker or background page, once); the
+  // answer comes after the script that added the listener has run, and every listener added by then hears it.
+  const swyrFired = (ev: Obj | undefined, channel: string, name: string, argsOf: (answer: unknown) => unknown[] | null): void => {
+    if (!ev || typeof ev.addListener !== 'function' || typeof ev.removeListener !== 'function') return
+    const add = ev.addListener as Fn
+    const remove = ev.removeListener as Fn
+    const heard: Fn[] = []
+    let asked = false
+    set(ev, {
+      addListener: (cb: unknown, ...rest: unknown[]) => {
+        const r = add.call(ev, cb, ...rest)
+        if (typeof cb === 'function' && !heard.includes(cb as Fn)) heard.push(cb as Fn)
+        if (!asked) {
+          asked = true
+          call(channel, [])?.then(
+            (answer) => {
+              const args = argsOf(answer)
+              if (!args) return
+              for (const l of [...heard]) {
+                try {
+                  l(...args)
+                } catch (err) {
+                  g.console.error(`Error in event handler for ${name}:`, err)
+                }
+              }
+            },
+            () => undefined
+          )
+        }
+        return r
+      },
+      removeListener: (cb: unknown) => {
+        const i = heard.indexOf(cb as Fn)
+        if (i >= 0) heard.splice(i, 1)
+        return remove.call(ev, cb)
+      }
+    })
+  }
+  swyrFired(rt.onInstalled as Obj | undefined, 'runtime.swyrInstalledEvent', 'runtime.onInstalled', (d) => (d && typeof d === 'object' ? [d] : null))
+  swyrFired(rt.onStartup as Obj | undefined, 'runtime.swyrStartupEvent', 'runtime.onStartup', (d) => (d === true ? [] : null))
   // sender.tab: Electron gives every sender a tab, Chrome only real tabs. A message or port from a side panel, popup
   // or other extension view (or a frame inside one) arrives without one, as in Chrome, so the extension's own checks
   // on where a message came from hold. Tab ids found to be real tabs are remembered.
@@ -782,6 +836,39 @@ export function installExtensionApis(bridge: ApiBridge): void {
         return p
       }
     })
+  }
+}
+
+/**
+ * chrome.runtime.lastError as Chromium sets it. The extensions library's preload replaces chrome.runtime with a copy of
+ * the engine's object, and the engine sets lastError on its own object only: a callback of runtime.sendMessage,
+ * tabs.sendMessage or any other engine call that checked chrome.runtime.lastError read nothing, took a failed call
+ * for an answer, and the engine then logged "Unchecked runtime.lastError" anyway. The run before the library keeps the
+ * engine's runtime aside (on the chrome object, not enumerable); the run after it makes the copy's lastError read the
+ * engine's, which also marks it checked. Self-contained: it runs in the extension's main world.
+ */
+export function keepNativeLastError(): void {
+  type Obj = Record<string, unknown>
+  const chrome = (globalThis as unknown as { chrome?: Obj }).chrome
+  const KEY = '__swyrNativeRuntime'
+  if (!chrome) return
+  if (!Object.isFrozen(chrome)) {
+    const runtime = chrome.runtime
+    if (!runtime || chrome[KEY]) return
+    try {
+      Object.defineProperty(chrome, KEY, { value: runtime, enumerable: false, configurable: false, writable: false })
+    } catch {
+      /* not extensible */
+    }
+    return
+  }
+  const native = chrome[KEY] as Obj | undefined
+  const runtime = chrome.runtime as Obj | undefined
+  if (!native || !runtime || runtime === native) return
+  try {
+    Object.defineProperty(runtime, 'lastError', { get: () => native.lastError, set: () => undefined, enumerable: true, configurable: true })
+  } catch {
+    /* frozen */
   }
 }
 

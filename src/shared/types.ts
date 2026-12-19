@@ -385,6 +385,8 @@ export interface ExtensionSetting {
   enabled: boolean
   profileId: string
   source?: 'unpacked' | 'store'
+  /** the version last loaded (runtime.onInstalled reason "update" when another one loads, also after a restart) */
+  version?: string
 }
 
 export interface Settings {
