@@ -113,6 +113,9 @@ export function addToSplit(
 
   let splitId = ''
   core.store.update((st) => {
+    // the split and its panes belong where the base tab does: a blank window's own list, or the space's (a split
+    // without that mark in a blank window showed in the regular sidebar and lost its blank pane at the next launch)
+    const owner = current ? current.blankWindow : active.section === 'favorites' ? (w.blank ? w.id : undefined) : active.blankWindow
     const fresh = (url: string, from?: Item): Item => {
       const it = makeItem(st, {
         url,
@@ -122,16 +125,18 @@ export function addToSplit(
         title: from?.title ?? '',
         favicon: from?.favicon ?? null
       })
+      if (owner !== undefined) it.blankWindow = owner
       st.items.push(it)
       return it
     }
-    // favorites stay favorites: their page joins the split as a copy
+    // favorites stay favorites, and a tab of another list (a blank window's, or the space's when this split is a
+    // blank window's) stays in it: their page joins the split as a copy
     let pane = target
     if (!pane) {
       const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url : 'swyr://newtab'
       pane = fresh(isCodeUrl(url) ? 'swyr://newtab' : url)
     }
-    else if (pane.section === 'favorites') pane = fresh(pane.url, pane)
+    else if (pane.section === 'favorites' || pane.blankWindow !== owner) pane = fresh(pane.url, pane)
 
     let split = current
     if (!split) {
@@ -150,6 +155,7 @@ export function addToSplit(
         parentId: base.parentId
       })
       split = { ...made, id: newId('split'), kind: 'split', order: base.order, panes: { itemIds: [base.id], layout: opts.layout ?? 'horizontal', ratios: [1], focused: 0 } } as SplitItem
+      if (owner !== undefined) split.blankWindow = owner
       st.items.push(split)
       base.parentId = split.id
       base.order = 0
@@ -225,9 +231,9 @@ export function reconcileSplits(core: Core): void {
   for (const split of s.items.filter(isSplit)) {
     const ids = split.panes.itemIds.filter((id) => {
       const it = itemById(s, id)
-      return it && it.parentId === split.id && it.kind === 'tab'
+      return it && it.parentId === split.id && it.kind === 'tab' && it.blankWindow === split.blankWindow
     })
-    for (const it of s.items) if (it.parentId === split.id && it.kind === 'tab' && !ids.includes(it.id) && ids.length < MAX_PANES) ids.push(it.id)
+    for (const it of s.items) if (it.parentId === split.id && it.kind === 'tab' && it.blankWindow === split.blankWindow && !ids.includes(it.id) && ids.length < MAX_PANES) ids.push(it.id)
     if (ids.length !== split.panes.itemIds.length || ids.some((id, i) => id !== split.panes.itemIds[i])) {
       split.panes.itemIds = ids
       split.panes.ratios = normalizeRatios(ids.length)

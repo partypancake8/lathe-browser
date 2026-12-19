@@ -240,6 +240,8 @@ export function spaceCounts(s: PersistedState, spaceId: string): { pinned: numbe
 function parentValid(byId: Map<string, Item>, item: Item): boolean {
   const parent = item.parentId ? byId.get(item.parentId) : undefined
   if (!parent) return false
+  // a blank window's tab and the space's lists never share a split or folder: one goes when the window closes
+  if (parent.blankWindow !== item.blankWindow) return false
   if (parent.kind === 'split') return item.kind === 'tab'
   if (!isContainer(parent)) return false
   const seen = new Set([item.id])

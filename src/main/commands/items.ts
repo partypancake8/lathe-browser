@@ -111,6 +111,10 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
       else item.pinnedUrl = item.pinnedUrl ?? item.url
     }
     if (oldProfile !== space.profileId && item.kind === 'tab') reload.add(item.id)
+    // a blank window has no Pinned or Favorites: a tab of its own moved there joins the space for good (it was shown
+    // in the regular Favorites and then lost with its window)
+    const keepBlank = section === 'today' ? item.blankWindow : undefined
+    if (keepBlank === undefined) delete item.blankWindow
     if (item.kind === 'split') {
       // split panes mirror their split's section, space and profile
       for (const pane of childrenOf(st, item.id)) {
@@ -122,6 +126,7 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
         pane.section = section
         pane.spaceId = item.spaceId
         pane.profileId = space.profileId
+        if (keepBlank === undefined) delete pane.blankWindow
         if (pane.kind === 'tab') pane.pinnedUrl = section === 'today' ? null : (pane.pinnedUrl ?? pane.url)
       }
     }
