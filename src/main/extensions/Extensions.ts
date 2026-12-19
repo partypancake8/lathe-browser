@@ -907,6 +907,8 @@ export class Extensions {
   openPopup(tab: WebContents, id: string, anchor: Anchor): boolean {
     const e = this.entry(tab.session)
     if (!e || !tab.session.extensions.getExtension(id)) return false
+    // a button the extension disabled (action.disable) for this tab or every tab takes no clicks
+    if (!this.apis.action.isEnabled(tab.session, id, tab.id)) return false
     // a click on the extension's button grants it activeTab on this tab, and one call that needs a user action
     this.apis.activeTab.grant(tab, id)
     this.apis.userActions.grant(tab.session, id)
@@ -959,8 +961,9 @@ export class Extensions {
           profileId,
           hasAction: Boolean(action),
           actionTitle: action ? (titles.get(ext.id)?.title ?? localize(ext, manifest, action.default_title) ?? ext.name) : undefined,
-          iconDataUrl: this.iconCache.get(ext.id),
+          iconDataUrl: this.apis.action.iconFor(ses, ext.id) ?? this.iconCache.get(ext.id),
           description: localize(ext, manifest, manifest.description),
+          ...(this.apis.action.globallyDisabled(ses, ext.id) ? { actionDisabled: true } : {}),
           source: setting?.source ?? 'unpacked',
           ...(this.optionsUrl(ses, ext.id) ? { hasOptions: true } : {}),
           ...(setting?.debugger ? { debugger: setting.debugger } : {})

@@ -7,11 +7,13 @@
 // every tabs and windows call and for the tabs, windows, action, context menu and command events, library ones
 // included (their results and events are filtered here, per extension).
 import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, WebContents } from 'electron'
+import { ActionApi } from './action'
 import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
 import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
 import { ExtensionCommands } from './commands'
 import { DebuggerApi } from './debugger'
+import { ExtensionInfo } from './extensionInfo'
 import { Favicons } from './favicon'
 import type { ApiWindow, ExtensionApiHost } from './host'
 import { MiscApis, type TabAccess } from './misc'
@@ -22,6 +24,7 @@ import { installLibraryGates } from './libraryGates'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
+import { TabsExtra } from './tabsExtra'
 import { UserActions } from './userActions'
 import { ZoomApi } from './zoom'
 
@@ -69,6 +72,12 @@ export class ExtensionApis {
   readonly privacy = new PrivacyApi()
   readonly authProviders = new AuthProviders()
   readonly staticRulesets = new StaticRulesets()
+  /** action setIcon with pixels, enable / disable / isEnabled (the toolbar reads them) */
+  readonly action: ActionApi
+  /** tabs.move, highlight and detectLanguage */
+  readonly tabsExtra: TabsExtra
+  /** extension.isAllowedFileSchemeAccess / isAllowedIncognitoAccess, fontSettings.getFontList */
+  readonly extensionInfo = new ExtensionInfo()
   /** what an extension may see of a tab */
   readonly access: TabAccess
   /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
@@ -86,6 +95,8 @@ export class ExtensionApis {
     }
     this.misc = new MiscApis(host, tabsOf, this.access, (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab)
     this.zoom = new ZoomApi(host)
+    this.action = new ActionApi(host)
+    this.tabsExtra = new TabsExtra(host, this.misc, this.access, tabsOf)
     this.commands = new ExtensionCommands((ses, extensionId, name, tab, w) => this.runCommand(ses, extensionId, name, tab, w))
   }
 
@@ -198,6 +209,9 @@ export class ExtensionApis {
     this.privacy.install(lib.ctx)
     this.authProviders.install(lib.ctx)
     this.staticRulesets.install(lib.ctx)
+    this.action.install(lib.ctx)
+    this.tabsExtra.install(lib.ctx)
+    this.extensionInfo.install(lib.ctx)
     installSenderKinds(lib.ctx)
     installLibraryGates(lib.ctx, this.activeTab)
     this.guardTabs(lib.ctx)

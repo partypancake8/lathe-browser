@@ -1,0 +1,136 @@
+// chrome.tabs functions the extensions library does not have: move, highlight and detectLanguage. None needs the "tabs"
+// permission (as in Chrome); every tab and window they reach is one of the caller's own profile, never a private
+// window's, and what they hand back about a tab goes through TabAccess like every other tabs result.
+//  - move: swyr's tab order is the sidebar's (favorites, pinned with their folders, today), the order tabs.query and
+//    Tab.index use. A tab keeps its section and folder: the index is clamped to the run of tabs it shares them with
+//    (ExtensionApiHost.moveTab). A window id must be the tab's own window; a private window or another profile's
+//    window is refused with Chrome's errors, and another window of the same profile with an error saying swyr cannot
+//    (a tab's page lives in one window).
+//  - highlight: swyr has one highlighted tab per window, the active one, so highlighting activates the first tab named.
+//  - detectLanguage: what the page declares (its lang attribute, else a content-language meta), as BCP 47, else "und";
+//    read in an isolated world, never on swyr's own pages or other non-web pages.
+import type { WebContents } from 'electron'
+import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type Router, type TabsInternals } from './common'
+import type { ApiWindow, ExtensionApiHost } from './host'
+import type { MiscApis, TabAccess } from './misc'
+
+const WINDOW_ID_CURRENT = -2
+/** the isolated world detectLanguage reads the page from */
+const LANGUAGE_WORLD = 1207
+
+/** a language tag as a page wrote it, in BCP 47 case (fr-ca -> fr-CA), or 'und' */
+export function languageTag(raw: unknown): string {
+  if (typeof raw !== 'string') return 'und'
+  const first = raw.split(',')[0].trim().replace(/_/g, '-')
+  if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(first)) return 'und'
+  return first
+    .split('-')
+    .map((p, i) => (i === 0 ? p.toLowerCase() : p.length === 2 ? p.toUpperCase() : p.length === 4 ? p[0].toUpperCase() + p.slice(1).toLowerCase() : p.toLowerCase()))
+    .join('-')
+}
+
+const READ_LANGUAGE = `(() => {
+  const lang = document.documentElement ? document.documentElement.getAttribute('lang') || '' : ''
+  const meta = [...document.querySelectorAll('meta[http-equiv]')].find((m) => m.httpEquiv.toLowerCase() === 'content-language')
+  return [lang, meta ? meta.content || '' : '']
+})()`
+
+export class TabsExtra {
+  constructor(
+    private readonly host: ExtensionApiHost,
+    private readonly misc: MiscApis,
+    private readonly access: TabAccess,
+    private readonly tabsOf: (ses: Electron.Session) => TabsInternals | undefined
+  ) {}
+
+  install(ctx: LibraryContext): void {
+    const r = ctx.router
+    apiHandler(r, 'tabs.move', (e, ids, props) => this.move(e, ctx, ids, props))
+    apiHandler(r, 'tabs.highlight', (e, info) => this.highlight(e, ctx, info))
+    apiHandler(r, 'tabs.detectLanguage', (e, tabId) => this.detectLanguage(e, ctx, tabId))
+  }
+
+  /** a tab of this profile by id, in a window of swyr */
+  private tab(ctx: LibraryContext, id: unknown): { wc: WebContents; w: ApiWindow } {
+    const wc = typeof id === 'number' ? ctx.store.getTabById(id) : undefined
+    const w = wc && !wc.isDestroyed() ? this.host.windowOfTab(wc) : undefined
+    if (!wc || !w) throw new Error(`No tab with id: ${String(id)}.`)
+    return { wc, w }
+  }
+
+  /** a window of this profile, not a private one: the caller's current window when none is named */
+  private window(e: ApiEvent, ctx: LibraryContext, id: unknown): ApiWindow {
+    const want = id === undefined || id === null || id === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e) : id
+    const w = typeof want === 'number' ? this.host.windowById(want) : undefined
+    if (!w || w.incognito || !this.host.windowShowsProfileOf(w, ctx.session)) throw new Error(`No window with id: ${String(id ?? WINDOW_ID_CURRENT)}.`)
+    return w
+  }
+
+  private view(e: ApiEvent, ctx: LibraryContext, wc: WebContents): Record<string, unknown> {
+    return this.access.view(ctx.session, e.extension, this.misc.details(ctx, wc))
+  }
+
+  private move(e: ApiEvent, ctx: LibraryContext, ids: unknown, props: unknown): unknown {
+    const list = Array.isArray(ids) ? ids : [ids]
+    if (!list.length || !list.every((x) => Number.isInteger(x))) throw new Error("Error in invocation of tabs.move: 'tabIds' must be a tab id or a list of tab ids.")
+    if (!isRecord(props) || typeof props.index !== 'number' || !Number.isInteger(props.index) || props.index < -1) throw new Error("Error in invocation of tabs.move: 'moveProperties.index' must be an integer of -1 or more.")
+    const tabs = list.map((id) => this.tab(ctx, id))
+    if (props.windowId !== undefined && props.windowId !== null) {
+      const want = props.windowId === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e) : props.windowId
+      const target = typeof want === 'number' ? this.host.windowById(want) : undefined
+      if (!target) throw new Error(`No window with id: ${String(props.windowId)}.`)
+      if (target.incognito) throw new Error('Tabs can only be moved to and from normal windows.')
+      if (!this.host.windowShowsProfileOf(target, ctx.session)) throw new Error('Tabs can only be moved between windows in the same profile.')
+      if (tabs.some((t) => t.w.id !== target.id)) throw new Error('Tabs cannot be moved to another window in swyr: a tab stays in the window it was opened in.')
+    }
+    let index = props.index
+    for (const { wc, w } of tabs) {
+      const r = this.host.moveTab(wc, index)
+      if (typeof r === 'string') throw new Error(r)
+      if (r.from !== r.to) ctx.router.broadcastEvent('tabs.onMoved', wc.id, { windowId: w.id, fromIndex: r.from, toIndex: r.to })
+      // the next tab goes right after this one
+      if (index >= 0) index = r.to + 1
+    }
+    // the library keeps each tab's details (index included) until something changes them: every tab of the profile is
+    // read again, so tabs.get and the events after this see the new order
+    const lib = this.tabsOf(ctx.session)
+    for (const wc of ctx.store.tabs) if (!wc.isDestroyed()) lib?.onUpdated(wc.id)
+    const fresh = tabs.map(({ wc }) => this.view(e, ctx, wc))
+    return Array.isArray(ids) ? fresh : fresh[0]
+  }
+
+  private async highlight(e: ApiEvent, ctx: LibraryContext, info: unknown): Promise<unknown> {
+    if (!isRecord(info)) throw new Error("Error in invocation of tabs.highlight: 'highlightInfo' is required.")
+    const w = this.window(e, ctx, info.windowId)
+    const indices = Array.isArray(info.tabs) ? info.tabs : [info.tabs]
+    if (!indices.length || !indices.every((x) => Number.isInteger(x))) throw new Error("Error in invocation of tabs.highlight: 'highlightInfo.tabs' must be a tab index or a list of them.")
+    const tabs = (indices as number[]).map((i) => {
+      const wc = this.host.tabAt(w, i)
+      if (!wc || wc.session !== ctx.session) throw new Error(`No tab at index: ${i}.`)
+      return wc
+    })
+    this.host.activateTab(tabs[0])
+    // swyr highlights one tab per window, the active one
+    ctx.router.broadcastEvent('tabs.onHighlighted', { windowId: w.id, tabIds: [tabs[0].id] })
+    const get = (ctx.router as Router & { handlers?: Map<string, { callback: (ev: ApiEvent, ...a: unknown[]) => unknown }> }).handlers?.get('windows.get')
+    const win = get ? await get.callback(e, w.id, { populate: true }) : undefined
+    return isRecord(win) ? win : { id: w.id, focused: false, incognito: false, type: 'normal', state: 'normal', alwaysOnTop: false }
+  }
+
+  private async detectLanguage(e: ApiEvent, ctx: LibraryContext, tabId: unknown): Promise<string> {
+    let wc: WebContents | undefined
+    if (tabId === undefined || tabId === null) {
+      const w = this.window(e, ctx, undefined)
+      wc = w.activeContents()
+      if (!wc || wc.session !== ctx.session) throw new Error('No active tab in the current window.')
+    } else wc = this.tab(ctx, tabId).wc
+    const url = wc.getURL()
+    if (!/^(https?|file):/i.test(url)) return 'und'
+    const read = wc.executeJavaScriptInIsolatedWorld(LANGUAGE_WORLD, [{ code: READ_LANGUAGE }]) as Promise<unknown>
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
+    const got = await Promise.race([read.catch(() => null), timeout])
+    const [lang, meta] = Array.isArray(got) ? got : ['', '']
+    const fromLang = languageTag(lang)
+    return fromLang !== 'und' ? fromLang : languageTag(meta)
+  }
+}

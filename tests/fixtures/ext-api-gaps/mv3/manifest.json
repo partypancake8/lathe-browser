@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "swyr api gaps",
+  "version": "1.0",
+  "description": "Calls tabs, action, extension, commands, omnibox, privacy and fontSettings functions from its worker and pages.",
+  "permissions": ["fontSettings", "privacy"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_title": "api gaps" },
+  "omnibox": { "keyword": "gaps" },
+  "web_accessible_resources": [{ "resources": ["driver.html", "steps.js"], "matches": ["http://127.0.0.1/*"] }],
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Ctrl+Shift+8" } },
+    "no-key": { "description": "A command with no key" },
+    "platform-keys": { "description": "Keys per platform", "suggested_key": { "default": "Ctrl+Shift+9", "mac": "MacCtrl+Shift+9" } }
+  }
+}

@@ -228,6 +228,60 @@ export function installExtensionApis(bridge: ApiBridge): void {
         AccountStatus: { SYNC: 'SYNC', ANY: 'ANY' }
       })
     }
+    // Manifest V2 pages: reading the engine's deprecated extension.sendRequest, onRequest or onRequestExternal throws,
+    // and the library's setup reads every property of chrome.extension, so it stopped half way (no browserAction,
+    // runtime, storage, tabs or windows functions of its own, chrome never frozen, so none of the fixes below ran
+    // either). The library gets a copy without the properties that throw.
+    const nativeExtension = chrome.extension as Obj | undefined
+    if (nativeExtension) {
+      let throws = false
+      const copy: Obj = {}
+      for (const k of Object.getOwnPropertyNames(nativeExtension)) {
+        try {
+          const v = nativeExtension[k]
+          copy[k] = typeof v === 'function' ? (v as Fn).bind(nativeExtension) : v
+        } catch {
+          throws = true
+        }
+      }
+      if (throws) {
+        try {
+          Object.defineProperty(chrome, 'extension', { value: copy, enumerable: true, configurable: true, writable: true })
+        } catch {
+          /* not replaceable */
+        }
+      }
+    }
+    // chrome.omnibox for an extension with a keyword: swyr's address bar does not hand keywords to extensions yet, so
+    // the events never fire, but an extension that sets them up at start runs (it threw before)
+    const omnibox = (manifest as { omnibox?: { keyword?: unknown } }).omnibox
+    if (omnibox && typeof omnibox.keyword === 'string') {
+      const DESCRIPTION_MISSING =
+        "Error in invocation of omnibox.setDefaultSuggestion(omnibox.DefaultSuggestResult suggestion, optional function callback): Error at parameter 'suggestion': Missing required property 'description'."
+      define(chrome, 'omnibox', {
+        setDefaultSuggestion: (suggestion: unknown, cb?: Fn) => {
+          const okay = !!suggestion && typeof suggestion === 'object' && typeof (suggestion as Obj).description === 'string'
+          if (!okay) {
+            if (typeof cb === 'function') return void Promise.resolve().then(() => withLastError(DESCRIPTION_MISSING, () => cb()))
+            return Promise.reject(new Error(DESCRIPTION_MISSING))
+          }
+          if (typeof cb === 'function') return void Promise.resolve().then(() => cb())
+          return Promise.resolve()
+        },
+        onInputStarted: new Ev('omnibox.onInputStarted'),
+        onInputChanged: new Ev('omnibox.onInputChanged'),
+        onInputEntered: new Ev('omnibox.onInputEntered'),
+        onInputCancelled: new Ev('omnibox.onInputCancelled'),
+        onDeleteSuggestion: new Ev('omnibox.onDeleteSuggestion'),
+        OnInputEnteredDisposition: { CURRENT_TAB: 'currentTab', NEW_FOREGROUND_TAB: 'newForegroundTab', NEW_BACKGROUND_TAB: 'newBackgroundTab' },
+        DescriptionStyleType: { URL: 'url', MATCH: 'match', DIM: 'dim' }
+      })
+    }
+    if (perms.has('fontSettings')) {
+      const existing = chrome.fontSettings as Obj | undefined
+      if (existing) set(existing, { getFontList: fn('fontSettings.getFontList') })
+      else define(chrome, 'fontSettings', { getFontList: fn('fontSettings.getFontList') })
+    }
     const tabs = chrome.tabs as Obj | undefined
     if (tabs) {
       define(tabs, 'group', fn('tabs.group'))
@@ -244,6 +298,77 @@ export function installExtensionApis(bridge: ApiBridge): void {
   // ----- late: fixes to the library's functions
   const tabs = chrome.tabs as Obj | undefined
   set(tabs, { query: fn('tabs.query'), captureVisibleTab: fn('tabs.captureVisibleTab'), discard: fn('tabs.discard'), group: fn('tabs.group'), ungroup: fn('tabs.ungroup') })
+  // tabs.move, highlight and detectLanguage (src/main/extensions/api/tabsExtra.ts), with the events they fire
+  set(tabs, {
+    move: fn('tabs.move'),
+    highlight: fn('tabs.highlight'),
+    detectLanguage: fn('tabs.detectLanguage'),
+    onMoved: new Ev('tabs.onMoved'),
+    onHighlighted: new Ev('tabs.onHighlighted')
+  })
+  // action / browserAction (src/main/extensions/api/action.ts): setIcon with pixels as well as paths, enable and
+  // disable that the toolbar honours, isEnabled; the pixels go as width, height and bytes, and only when the size is
+  // one the main process takes (it checks again)
+  const pixels = (x: unknown): unknown => {
+    if (!x || typeof x !== 'object') return x
+    const o = x as { width?: unknown; height?: unknown; data?: unknown }
+    const w = Number(o.width)
+    const h = Number(o.height)
+    if (!(w >= 1 && w <= 128 && h >= 1 && h <= 128)) return { width: o.width, height: o.height }
+    const d = o.data as { length?: unknown } | undefined
+    const bytes = d && typeof d === 'object' && d.length === w * h * 4 ? Uint8Array.from(d as ArrayLike<number>) : new Uint8Array(0)
+    return { width: w, height: h, data: bytes }
+  }
+  const iconDetails = (details: unknown): unknown => {
+    if (!details || typeof details !== 'object') return details
+    const d = { ...(details as Obj) }
+    const img = d.imageData
+    if (img && typeof img === 'object') {
+      d.imageData = 'width' in (img as Obj) ? pixels(img) : Object.fromEntries(Object.entries(img as Obj).slice(0, 16).map(([k, v]) => [k, pixels(v)]))
+    }
+    return d
+  }
+  for (const ns of ['action', 'browserAction']) {
+    const a = chrome[ns] as Obj | undefined
+    if (!a) continue
+    set(a, {
+      setIcon: fn('action.swyrSetIcon', (args) => [iconDetails(args[0])]),
+      enable: fn('action.swyrEnable'),
+      disable: fn('action.swyrDisable')
+    })
+    if (ns === 'action') {
+      // swyr shows every extension's button on the toolbar and has no setting to hide one, so this never fires
+      set(a, { isEnabled: fn('action.swyrIsEnabled'), onUserSettingsChanged: new Ev('action.onUserSettingsChanged') })
+    }
+  }
+  // extension.isAllowedFileSchemeAccess / isAllowedIncognitoAccess: the real answers (src/main/extensions/api/extensionInfo.ts)
+  const extension = chrome.extension as Obj | undefined
+  if (extension) {
+    set(extension, {
+      isAllowedFileSchemeAccess: fn('extension.swyrIsAllowedFileSchemeAccess'),
+      isAllowedIncognitoAccess: fn('extension.swyrIsAllowedIncognitoAccess')
+    })
+    // getBackgroundPage: the engine's own for an event or background page; null without one (a service worker), as in
+    // Chrome, where the engine gave undefined
+    const bg = (manifest as { background?: { page?: unknown; scripts?: unknown } }).background
+    if (!bg || (typeof bg.page !== 'string' && !Array.isArray(bg.scripts))) set(extension, { getBackgroundPage: () => null })
+  }
+  // runtime.getBackgroundPage: the engine's answer, with its error reaching a callback as runtime.lastError (the
+  // engine set it on its own runtime object, which extensions no longer see)
+  const nativeGetBackgroundPage = (runtime as Obj).getBackgroundPage as Fn | undefined
+  if (typeof nativeGetBackgroundPage === 'function') {
+    set(runtime as Obj, {
+      getBackgroundPage(cb?: Fn) {
+        const p = Promise.resolve().then(() => nativeGetBackgroundPage.call(runtime))
+        if (typeof cb !== 'function') return p
+        p.then(
+          (r) => cb(r),
+          (err: Error) => withLastError(String(err?.message ?? err), () => cb())
+        )
+        return undefined
+      }
+    })
+  }
   if (perms.has('contextMenus')) set(chrome.contextMenus as Obj | undefined, { update: fn('contextMenus.update') })
   // calls main gates by permission and host (src/main/extensions/api/libraryGates.ts): their refusals reject here, where
   // the library's own functions resolved them to undefined
@@ -342,7 +467,20 @@ export function installExtensionApis(bridge: ApiBridge): void {
       })
       const services = (privacy.services && typeof privacy.services === 'object' ? privacy.services : {}) as Obj
       set(services, Object.fromEntries(['passwordSavingEnabled', 'autofillEnabled', 'autofillAddressEnabled', 'autofillCreditCardEnabled'].map((n) => [n, setting(n)])))
-      set(privacy, { services })
+      // settings of features swyr does not have: off, not controllable, set and clear refused (main says so)
+      const fixed = (full: string): Obj => ({
+        get: (...a: unknown[]) => call('privacy.swyrGet', [full], callbackLast(a)),
+        set: (_details: unknown, cb?: Fn) => call('privacy.swyrSet', [full, _details], typeof cb === 'function' ? () => cb() : undefined),
+        clear: (...a: unknown[]) => {
+          const cb = callbackLast(a)
+          return call('privacy.swyrClear', [full], cb ? () => cb() : undefined)
+        },
+        onChange: new Ev(`privacy.${full}.onChange`)
+      })
+      set(services, { alternateErrorPagesEnabled: fixed('services.alternateErrorPagesEnabled') })
+      const websites = (privacy.websites && typeof privacy.websites === 'object' ? privacy.websites : {}) as Obj
+      set(websites, Object.fromEntries(['adMeasurementEnabled', 'fledgeEnabled', 'topicsEnabled'].map((n) => [n, fixed(`websites.${n}`)])))
+      set(privacy, { services, websites })
     } else {
       for (const k of Object.keys(privacy)) {
         try {

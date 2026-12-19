@@ -413,6 +413,8 @@ export interface ExtensionRuntime {
   hasOptions?: boolean
   /** a store update asks for more than the version the person installed: off until approved, with what it adds */
   needsApproval?: string[]
+  /** the extension disabled its toolbar button for every tab (action.disable); a tab of its own may still enable it */
+  actionDisabled?: boolean
 }
 
 export type DownloadStateName = 'progressing' | 'completed' | 'cancelled' | 'interrupted'
@@ -794,4 +796,9 @@ export interface TabRuntime {
   certException?: boolean
   /** the extension tab group this tab is in */
   group?: { id: number; title: string; color: string }
+  /**
+   * extension toolbar buttons set for this tab alone (action.enable / disable and setIcon with a tabId), by extension
+   * id: they win over the extension's global state while the tab is in front
+   */
+  extensionActions?: Record<string, { enabled?: boolean; iconDataUrl?: string }>
 }

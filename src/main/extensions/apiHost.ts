@@ -2,7 +2,7 @@
 // the Extensions page use for it: closing and resizing the side panel, stopping an extension's debugger on a tab,
 // revoking an extension's debugger permission.
 import type { WebContents } from 'electron'
-import type { ExtensionSetting, TabRuntime } from '@shared/types'
+import type { ExtensionSetting, Item, TabRuntime } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import type { CommandHandler, Commands } from '../commands/Commands'
@@ -46,6 +46,57 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
       const at = itemOf(core, wc)
       const item = at ? core.store.state.items.find((i) => i.id === at.id) : undefined
       return item?.section === 'pinned' || item?.section === 'favorites'
+    },
+    moveTab(wc, index) {
+      const at = itemOf(core, wc)
+      const s = core.store.state
+      const item = at ? s.items.find((i) => i.id === at.id) : undefined
+      if (!at || !item) return `No tab with id: ${wc.id}.`
+      const flat = at.w.order().filter((i) => i.kind === 'tab')
+      const from = flat.findIndex((i) => i.id === item.id)
+      // a pane of a split view or a tab in a closed folder has no place of its own in the tab order
+      if (from < 0) return `Tab ${wc.id} cannot be moved: it is inside a split view or a closed folder.`
+      const parent = item.parentId ?? null
+      const together = (i: Item): boolean =>
+        i.id !== item.id &&
+        i.section === item.section &&
+        (i.parentId ?? null) === parent &&
+        i.blankWindow === item.blankWindow &&
+        (item.section === 'favorites' ? i.profileId === item.profileId : i.spaceId === item.spaceId)
+      const rest = flat.filter((i) => i.id !== item.id)
+      const group = rest.filter(together)
+      // the tabs before the wanted index that share the section and folder: the tab goes after them
+      const pos = index < 0 ? group.length : group.filter((i) => rest.indexOf(i) < index).length
+      const siblings = s.items.filter(together).sort((a, b) => a.order - b.order)
+      const anchor = group[pos]
+      const at2 = anchor ? siblings.indexOf(anchor) : -1
+      core.store.update(() => {
+        siblings.splice(at2 < 0 ? siblings.length : at2, 0, item)
+        siblings.forEach((it, i) => (it.order = i))
+      })
+      core.scheduleBroadcast()
+      const to = at.w
+        .order()
+        .filter((i) => i.kind === 'tab')
+        .findIndex((i) => i.id === item.id)
+      return { from, to }
+    },
+    tabAt(w, index) {
+      const sw = w as SwyrWindow
+      const item = Number.isInteger(index) && index >= 0 ? sw.order().filter((i) => i.kind === 'tab')[index] : undefined
+      if (!item) return undefined
+      const view = sw.tabs.get(item.id) ?? sw.tabs.ensure(item)
+      return view.webContents.isDestroyed() ? undefined : view.webContents
+    },
+    activateTab(wc) {
+      const at = itemOf(core, wc)
+      if (!at) return false
+      at.w.activate(at.id, { focus: false })
+      return true
+    },
+    windowShowsProfileOf(w, ses) {
+      const profile = profileOf(ses)
+      return Boolean(profile) && !w.incognito && (w as SwyrWindow).space().profileId === profile!.id
     },
     zoomChanged() {
       // zoom is per site: every tab showing the same site moved with the one that changed

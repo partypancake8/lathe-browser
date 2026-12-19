@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "swyr api gaps mv2",
+  "version": "1.0",
+  "description": "An event page extension with a browser action: getBackgroundPage, browserAction enable, disable and setIcon.",
+  "background": { "page": "bg.html", "persistent": false },
+  "browser_action": { "default_title": "api gaps mv2" },
+  "commands": {
+    "_execute_browser_action": { "suggested_key": { "default": "Ctrl+Shift+7" } }
+  }
+}

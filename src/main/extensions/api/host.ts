@@ -32,8 +32,20 @@ export interface ExtensionApiHost {
   tabPinned(wc: WebContents): boolean
   /** tabs' page zoom changed outside swyr's zoom commands (tabs.setZoom): the toolbar shows the new levels */
   zoomChanged(): void
-  /** runtime fields the shell shows for a tab (debugger indicator, tab group) */
-  setTabRuntime(wc: WebContents, patch: Partial<Pick<TabRuntime, 'debuggedBy' | 'group'>>): void
+  /** runtime fields the shell shows for a tab (debugger indicator, tab group, extension buttons) */
+  setTabRuntime(wc: WebContents, patch: Partial<Pick<TabRuntime, 'debuggedBy' | 'group' | 'extensionActions'>>): void
+  /**
+   * tabs.move: put a tab at `index` of its window's tab order (sidebar order, as tabIndex counts), -1 for the end. The
+   * tab keeps its section (favorites, pinned, today) and its folder: the index is clamped to the run of tabs it shares
+   * them with. Its index before and after, or why it cannot move.
+   */
+  moveTab(wc: WebContents, index: number): { from: number; to: number } | string
+  /** the tab at a position of a window's tab order, its page loaded if it was not; undefined past the end */
+  tabAt(w: ApiWindow, index: number): WebContents | undefined
+  /** bring a tab to the front of its window without focusing the window */
+  activateTab(wc: WebContents): boolean
+  /** whether a window shows a space of the profile whose session this is now */
+  windowShowsProfileOf(w: ApiWindow, ses: Electron.Session): boolean
   /** the window's side panel as the shell draws it */
   setSidePanelRuntime(w: ApiWindow, panel: SidePanelRuntime | null): void
   /** open a web page in a new foreground tab of a window (or the focused one) */

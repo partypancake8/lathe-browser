@@ -143,7 +143,7 @@ export class MiscApis {
   // ----- tabs
 
   /** the window a call counts as "current": the caller's own window for a page in a tab or side panel, else the focused one */
-  private currentWindowId(e: ApiEvent): number | undefined {
+  currentWindowId(e: ApiEvent): number | undefined {
     const wc = e.type === 'frame' ? (e.sender as unknown as WebContents) : undefined
     if (wc && typeof wc.getURL === 'function' && !wc.isDestroyed()) {
       const own = this.host.windowOfTab(wc)

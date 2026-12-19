@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "swyr api gaps bare",
+  "version": "1.0",
+  "description": "No permissions: fontSettings and privacy stay away, tabs.move and tabs.highlight still work.",
+  "background": { "service_worker": "sw.js" }
+}
