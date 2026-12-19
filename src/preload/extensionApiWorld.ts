@@ -5,7 +5,8 @@
 //  - the early run (before the library's preload, which freezes the chrome object): the namespaces the library lacks
 //    (sidePanel, debugger, tabGroups, identity) and tabs additions;
 //  - the late run (after it, chrome is frozen): replacements for library functions that are missing, wrong or
-//    swallow errors (tabs.query, contextMenus.update, notifications, downloads, storage.managed, runtime.getContexts).
+//    swallow errors (tabs.query, tabs.insertCSS, cookies, webNavigation frames, contextMenus.update, notifications,
+//    downloads, storage.managed, runtime.getContexts).
 // Errors come back as chrome.runtime.lastError in callbacks and as rejected promises otherwise, like Chrome.
 import { ipcRenderer } from 'electron'
 
@@ -244,6 +245,11 @@ export function installExtensionApis(bridge: ApiBridge): void {
   const tabs = chrome.tabs as Obj | undefined
   set(tabs, { query: fn('tabs.query'), captureVisibleTab: fn('tabs.captureVisibleTab'), discard: fn('tabs.discard'), group: fn('tabs.group'), ungroup: fn('tabs.ungroup') })
   if (perms.has('contextMenus')) set(chrome.contextMenus as Obj | undefined, { update: fn('contextMenus.update') })
+  // calls main gates by permission and host (src/main/extensions/api/libraryGates.ts): their refusals reject here, where
+  // the library's own functions resolved them to undefined
+  set(tabs, { insertCSS: fn('tabs.insertCSS') })
+  set(chrome.cookies as Obj | undefined, Object.fromEntries(['get', 'getAll', 'set', 'remove', 'getAllCookieStores'].map((n) => [n, fn(`cookies.${n}`)])))
+  set(chrome.webNavigation as Obj | undefined, { getFrame: fn('webNavigation.getFrame'), getAllFrames: fn('webNavigation.getAllFrames') })
   if (perms.has('notifications')) {
     set(chrome.notifications as Obj | undefined, {
       create: fn('notifications.create'),

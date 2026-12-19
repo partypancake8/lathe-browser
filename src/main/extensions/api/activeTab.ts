@@ -1,17 +1,10 @@
 // activeTab: a temporary grant for one extension on one tab, made only by a person's gesture on that extension
 // (its toolbar button, which also opens its side panel, or one of its items in the page's right-click menu). The
-// grant ends when the tab goes to another origin or closes. Handlers that accept activeTab instead of a host
-// permission (tabs.captureVisibleTab) check it here.
+// grant ends when the tab goes to another origin (scheme and host, for every scheme) or closes, and no gesture grants
+// anything on a page no extension may reach (swyr's own pages, other browser pages, another extension's pages).
+// Handlers that accept activeTab instead of a host permission (tabs.captureVisibleTab, tabs.insertCSS) check it here.
 import type { WebContents } from 'electron'
-
-function originOf(url: string): string | null {
-  try {
-    const u = new URL(url)
-    return u.origin === 'null' ? `${u.protocol}${u.pathname}` : u.origin
-  } catch {
-    return null
-  }
-}
+import { activeTabOrigin as originOf, extensionMayReachPage } from './patterns'
 
 export class ActiveTabGrants {
   /** per tab: extension id to the origin the grant was made on */
@@ -23,7 +16,9 @@ export class ActiveTabGrants {
     const ext = wc.session.extensions.getExtension(extensionId)
     const perms = (ext?.manifest as { permissions?: unknown[] } | undefined)?.permissions
     if (!Array.isArray(perms) || !perms.includes('activeTab')) return
-    const origin = originOf(wc.getURL())
+    const url = wc.getURL()
+    if (!extensionMayReachPage(url, extensionId)) return
+    const origin = originOf(url)
     if (!origin) return
     let byExt = this.grants.get(wc)
     if (!byExt) {

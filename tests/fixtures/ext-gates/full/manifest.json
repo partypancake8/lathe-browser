@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates full",
+  "version": "1.0",
+  "description": "Declares cookies, webNavigation and debugger with a host permission for 127.0.0.1: those keep working there, and only there for cookies.",
+  "permissions": ["cookies", "webNavigation", "debugger"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "sw.js" }
+}

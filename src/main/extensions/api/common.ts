@@ -4,6 +4,7 @@
 // promise, like Chrome. Every handler checks that the caller really is a page or the service worker of the extension
 // it names (the extension id in a crx-msg is the caller's own claim).
 import type { BaseWindow, Session, WebContents } from 'electron'
+import { isHostPermission, matchesPattern } from './patterns'
 
 export const API_ERROR_KEY = '__swyrApiError'
 
@@ -101,10 +102,19 @@ export function hasPermission(ext: Electron.Extension, permission: string): bool
   return Array.isArray(m.permissions) && m.permissions.includes(permission)
 }
 
+/**
+ * the host permissions swyr honours for an extension: <all_urls> and patterns for web, ftp and file URLs only (a
+ * pattern naming swyr://, chrome-extension:// or any other scheme grants nothing)
+ */
 export function hostPermissions(ext: Electron.Extension): string[] {
   const m = ext.manifest as { permissions?: unknown; host_permissions?: unknown; manifest_version?: number }
   const list = Array.isArray(m.host_permissions) ? m.host_permissions : []
   // MV2 lists hosts among the permissions
   const legacy = m.manifest_version === 2 && Array.isArray(m.permissions) ? m.permissions.filter((p) => typeof p === 'string' && (p.includes('://') || p === '<all_urls>')) : []
-  return [...list, ...legacy].filter((p): p is string => typeof p === 'string')
+  return [...list, ...legacy].filter(isHostPermission)
+}
+
+/** whether one of the extension's host permissions matches `url` */
+export function hostPermissionFor(ext: Electron.Extension, url: string): boolean {
+  return hostPermissions(ext).some((p) => matchesPattern(p, url))
 }

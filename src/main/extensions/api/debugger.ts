@@ -6,10 +6,15 @@
 // Leaving the web is checked where the navigation starts, at every redirect (a web page that redirects to a page the
 // extension may not debug: swyr://, a local file, another extension's page) and when a page commits, and no command
 // is sent to a tab that shows such a page.
+// The tab's own frames and workers are reached through Target.setAutoAttach: a child session is handed to the
+// extension only when its target is a page it may debug (another extension's frame or worker is detached at once and
+// never named to it, and a child that moves to such a page is detached then), and commands go only to the tab itself
+// or to a child session handed over this way. Network and Fetch events and results reach the extension without
+// cookies or Authorization headers.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
-import { debuggerCommandRefusal, mayDebugUrl } from './patterns'
+import { debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl } from './patterns'
 
 const PROTOCOL_VERSION = '1.3'
 
@@ -19,6 +24,8 @@ interface Attachment {
   ses: Session
   ctx: LibraryContext
   wc: WebContents
+  /** the child sessions handed to the extension, with their target ids */
+  sessions: Map<string, string>
   dispose(): void
 }
 
@@ -82,8 +89,35 @@ export class DebuggerApi {
     if (this.attached.has(wc) || wc.debugger.isAttached()) throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`)
     wc.debugger.attach(PROTOCOL_VERSION)
     const extensionId = e.extension.id
+    const sessions = new Map<string, string>()
+    /** a child target the extension may not debug: let it run and detach it, without telling the extension */
+    const dropChild = (child: string, parent: string | undefined, waiting: boolean): void => {
+      if (wc.isDestroyed() || !wc.debugger.isAttached()) return
+      sessions.delete(child)
+      if (waiting) wc.debugger.sendCommand('Runtime.runIfWaitingForDebugger', {}, child).catch(() => undefined)
+      wc.debugger.sendCommand('Target.detachFromTarget', { sessionId: child }, parent).catch(() => undefined)
+    }
     const onMessage = (_ev: unknown, method: string, params: unknown, sessionId?: string): void => {
-      ctx.router.sendEvent(extensionId, 'debugger.onEvent', { tabId, ...(sessionId ? { sessionId } : {}) }, method, params ?? {})
+      // nothing from a session the extension was never handed
+      if (sessionId && !sessions.has(sessionId)) return
+      const p = isRecord(params) ? params : {}
+      const info = isRecord(p.targetInfo) ? p.targetInfo : {}
+      const targetUrl = typeof info.url === 'string' ? info.url : ''
+      if (method === 'Target.attachedToTarget') {
+        const child = typeof p.sessionId === 'string' ? p.sessionId : ''
+        if (!child) return
+        if (!mayDebugUrl(targetUrl, extensionId)) return dropChild(child, sessionId, p.waitingForDebugger === true)
+        sessions.set(child, String(info.targetId ?? ''))
+      } else if (method === 'Target.targetInfoChanged') {
+        const child = [...sessions].find(([, t]) => t === info.targetId)?.[0]
+        if (child && !mayDebugUrl(targetUrl, extensionId)) return dropChild(child, sessionId, false)
+      } else if (method === 'Target.detachedFromTarget') {
+        const child = typeof p.sessionId === 'string' ? p.sessionId : ''
+        if (!sessions.has(child)) return
+        sessions.delete(child)
+      }
+      const out = debuggerPayloadWithoutCredentials(method, params ?? {})
+      ctx.router.sendEvent(extensionId, 'debugger.onEvent', { tabId, ...(sessionId ? { sessionId } : {}) }, method, out)
     }
     const onDetach = (): void => {
       const a = this.attached.get(wc)
@@ -114,6 +148,7 @@ export class DebuggerApi {
       ses: ctx.session,
       ctx,
       wc,
+      sessions,
       dispose: () => {
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
@@ -176,15 +211,16 @@ export class DebuggerApi {
     const refusal = debuggerCommandRefusal(method, params, e.extension.id)
     if (refusal) throw new Error(refusal)
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined
+    if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
     const result = await a.wc.debugger.sendCommand(method as string, isRecord(params) ? params : {}, sessionId)
-    return result ?? {}
+    return debuggerPayloadWithoutCredentials(method as string, result ?? {})
   }
 
-  /** the tabs an extension could debug: none until the person has allowed it (and none after a Block) */
+  /** the tabs an extension could debug (web pages only): none until the person has allowed it (and none after a Block) */
   private getTargets(e: ApiEvent, ctx: LibraryContext): unknown[] {
     if (this.host.extensionPermission(ctx.session, e.extension.id, 'debugger') !== 'allow') return []
     return [...ctx.store.tabs]
-      .filter((wc) => !wc.isDestroyed() && this.host.windowOfTab(wc))
+      .filter((wc) => !wc.isDestroyed() && this.host.windowOfTab(wc) && mayDebugUrl(wc.getURL(), e.extension.id))
       .map((wc) => ({
         type: 'page',
         id: this.targetId(wc),

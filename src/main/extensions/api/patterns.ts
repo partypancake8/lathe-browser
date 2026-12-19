@@ -34,12 +34,107 @@ export function matchesPattern(pattern: string, url: string): boolean {
     const actual = u.hostname.toLowerCase()
     if (host !== '*') {
       if (host.startsWith('*.')) {
-        const base = host.slice(2)
+        const base = patternHost(host.slice(2))
         if (actual !== base && !actual.endsWith('.' + base)) return false
-      } else if (host !== actual) return false
+      } else if (patternHost(host) !== actual) return false
     }
   }
   return globMatch(ppath, u.pathname + u.search)
+}
+
+/** a pattern's host as the URL parser writes it (an internationalised name in punycode, lower case) */
+function patternHost(host: string): string {
+  if (!host) return host
+  try {
+    return new URL(`http://${host}/`).hostname
+  } catch {
+    return host
+  }
+}
+
+/** the schemes a host permission may name; <all_urls> and * stand for these too (never swyr://, extension or devtools pages) */
+const HOST_PERMISSION_SCHEMES = new Set(['*', 'http', 'https', 'ws', 'wss', 'ftp', 'file'])
+
+/**
+ * whether a manifest entry is a host permission swyr honours: <all_urls>, or a pattern whose scheme is http, https,
+ * ws, wss, ftp, file or * (swyr loads every extension with file access). A pattern naming any other scheme grants
+ * nothing.
+ */
+export function isHostPermission(p: unknown): p is string {
+  if (typeof p !== 'string') return false
+  if (p === '<all_urls>') return true
+  const m = /^([a-z*][a-z0-9+.-]*):\/\//i.exec(p)
+  return !!m && HOST_PERMISSION_SCHEMES.has(m[1].toLowerCase())
+}
+
+/**
+ * the origin an activeTab grant is bound to: scheme and host (and port) for every scheme, so two pages of one
+ * non-web scheme on different hosts never share a grant; a URL without a host keeps its whole path
+ */
+export function activeTabOrigin(url: string): string | null {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return null
+  }
+  if (u.origin !== 'null') return u.origin
+  if (u.host) return `${u.protocol}//${u.host}`
+  return `${u.protocol}${u.pathname}`
+}
+
+/** header names whose values are credentials: no debugger event or result hands them to an extension */
+const CREDENTIAL_HEADERS = new Set(['cookie', 'cookie2', 'set-cookie', 'set-cookie2', 'authorization', 'proxy-authorization'])
+/** fields of Network and Fetch events that list cookies */
+const COOKIE_FIELDS = new Set(['associatedCookies', 'blockedCookies', 'exemptedCookies', 'cookies'])
+const HEADER_FIELDS = new Set(['headers', 'requestHeaders', 'responseHeaders'])
+const HEADER_TEXT_FIELDS = new Set(['headersText', 'requestHeadersText'])
+
+function headersWithoutCredentials(h: unknown): unknown {
+  if (Array.isArray(h)) return h.filter((x) => !(x && typeof x === 'object' && CREDENTIAL_HEADERS.has(String((x as { name?: unknown }).name ?? '').trim().toLowerCase())))
+  if (!h || typeof h !== 'object') return h
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(h)) if (!CREDENTIAL_HEADERS.has(k.trim().toLowerCase())) out[k] = v
+  return out
+}
+
+function headerTextWithoutCredentials(text: unknown): unknown {
+  if (typeof text !== 'string') return text
+  return text
+    .split(/(?<=\n)/)
+    .filter((line) => {
+      const m = /^([^:\r\n]+):/.exec(line)
+      return !m || !CREDENTIAL_HEADERS.has(m[1].trim().toLowerCase())
+    })
+    .join('')
+}
+
+/**
+ * a debugger event's params or a command's result with every credential taken out: Cookie, Set-Cookie,
+ * Authorization and Proxy-Authorization headers (in header objects, name/value lists and raw header text, any case)
+ * and the cookie lists of Network events. Only Network and Fetch messages carry these; others pass unchanged.
+ */
+export function debuggerPayloadWithoutCredentials(method: string, payload: unknown): unknown {
+  if (typeof method !== 'string' || !/^(Network|Fetch)\./.test(method)) return payload
+  const walk = (v: unknown, depth: number): unknown => {
+    if (depth > 8 || !v || typeof v !== 'object') return v
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1))
+    const out: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v)) {
+      if (COOKIE_FIELDS.has(k)) continue
+      if (HEADER_FIELDS.has(k)) out[k] = headersWithoutCredentials(x)
+      else if (HEADER_TEXT_FIELDS.has(k)) out[k] = headerTextWithoutCredentials(x)
+      else out[k] = walk(x, depth + 1)
+    }
+    return out
+  }
+  return walk(payload, 0)
+}
+
+/** the URL the cookies API checks host permissions against for a cookie (Chrome's rule: scheme by Secure, host of the domain) */
+export function cookieUrl(cookie: { domain?: unknown; secure?: unknown }): string {
+  const domain = String(cookie.domain ?? '').replace(/^\./, '')
+  return `${cookie.secure ? 'https' : 'http'}://${domain}/`
 }
 
 /** what the `.` of a JavaScript regular expression does not match */
@@ -149,7 +244,7 @@ const NETWORK_ALLOWED = new Set([
   'Network.setAcceptedEncodings',
   'Network.clearAcceptedEncodingsOverride'
 ])
-/** Target: auto-attach reaches only the attached tab's own child frames and workers */
+/** Target: auto-attach reaches only the attached tab's own child frames and workers (debugger.ts hands over only those it may debug) */
 const TARGET_ALLOWED = new Set(['Target.setAutoAttach', 'Target.getTargetInfo'])
 
 /** the allow-list, for the record and the tests: allowed domains, Network methods and Target methods */

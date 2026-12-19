@@ -18,6 +18,7 @@ import { MiscApis, type TabAccess } from './misc'
 import { extensionMayReachPage, matchesPattern } from './patterns'
 import { PrivacyApi } from './privacy'
 import { StaticRulesets } from './rulesets'
+import { installLibraryGates } from './libraryGates'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
@@ -198,6 +199,7 @@ export class ExtensionApis {
     this.authProviders.install(lib.ctx)
     this.staticRulesets.install(lib.ctx)
     installSenderKinds(lib.ctx)
+    installLibraryGates(lib.ctx, this.activeTab)
     this.guardTabs(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
       this.activeTab.forgetExtension(ext.id)

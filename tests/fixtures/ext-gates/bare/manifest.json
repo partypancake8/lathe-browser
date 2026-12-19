@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates bare",
+  "version": "1.0",
+  "description": "No permissions and no host permissions: cookies, navigation events, style injection and other tabs' addresses stay out of reach.",
+  "permissions": [],
+  "background": { "service_worker": "sw.js" }
+}

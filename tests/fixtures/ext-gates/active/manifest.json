@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates active",
+  "version": "1.0",
+  "description": "activeTab only: style injection waits for a gesture on the extension, and no gesture grants anything on swyr's own pages.",
+  "permissions": ["activeTab"],
+  "action": { "default_title": "swyr gates active" },
+  "background": { "service_worker": "sw.js" }
+}
