@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr ext4 frames",
+  "version": "1.0",
+  "description": "Pages of its own in every kind of surface, framed in web pages too; asks about its views, its keyboard commands, the clipboard and a native host.",
+  "permissions": ["sidePanel", "offscreen", "tabs", "contextMenus", "clipboardRead", "nativeMessaging", "storage"],
+  "action": { "default_title": "swyr ext4 frames", "default_popup": "popup.html" },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "sw.js" },
+  "commands": { "say-hello": { "suggested_key": { "default": "Ctrl+Shift+Y" }, "description": "says hello" } },
+  "web_accessible_resources": [{ "resources": ["framed.html"], "matches": ["<all_urls>"] }]
+}

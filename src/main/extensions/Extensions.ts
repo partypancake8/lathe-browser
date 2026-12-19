@@ -568,6 +568,8 @@ export class Extensions {
       win.showInactive = () => undefined
     }
     const wc = win.webContents
+    // runtime.getContexts lists it as a POPUP context of the window it opened from
+    this.apis.contexts.popupOpened(wc, (popup as PopupLike & { parent?: BaseWindow }).parent)
     let preferred = false
     wc.on('preferred-size-changed', (_e, size: { width: number; height: number }) => {
       if (size.width > 0 && size.height > 0) preferred = true

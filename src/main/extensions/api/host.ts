@@ -43,6 +43,8 @@ export interface ExtensionApiHost {
   moveTab(wc: WebContents, index: number): { from: number; to: number } | string
   /** the tab at a position of a window's tab order, its page loaded if it was not; undefined past the end */
   tabAt(w: ApiWindow, index: number): WebContents | undefined
+  /** whether a window's tab order has a tab at a position (its page is not loaded) */
+  hasTabAt(w: ApiWindow, index: number): boolean
   /** bring a tab to the front of its window without focusing the window */
   activateTab(wc: WebContents): boolean
   /** whether a window shows a space of the profile whose session this is now */

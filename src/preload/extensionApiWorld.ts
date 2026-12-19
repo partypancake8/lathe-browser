@@ -17,6 +17,8 @@ export interface ApiBridge {
   unsubscribe(name: string): void
   /** whether a message sender's tab id is a real tab ('tab'), an extension view that is not one ('view'), or unknown */
   senderKind(tabId: unknown): 'tab' | 'view' | null
+  /** what this page itself is (view type, tab, window), for extension.getViews; null in a worker or when unknown */
+  selfContext(): { type: string; tabId: number; windowId: number } | null
 }
 
 /**
@@ -54,6 +56,18 @@ export function makeBridge(): ApiBridge {
         // synchronous, so the listener sees the fixed sender (src/main/extensions/api/senders.ts)
         const r: unknown = ipcRenderer.sendSync('swyr:crx-sender-kind', tabId)
         return r === 'tab' || r === 'view' ? r : null
+      } catch {
+        return null
+      }
+    },
+    selfContext() {
+      if (!bound || process.type === 'service-worker') return null
+      try {
+        // synchronous: getViews answers at once (src/main/extensions/api/contexts.ts)
+        const r: unknown = ipcRenderer.sendSync('swyr:crx-self-context')
+        if (!r || typeof r !== 'object') return null
+        const o = r as { type?: unknown; tabId?: unknown; windowId?: unknown }
+        return typeof o.type === 'string' && typeof o.tabId === 'number' && typeof o.windowId === 'number' ? { type: o.type, tabId: o.tabId, windowId: o.windowId } : null
       } catch {
         return null
       }
@@ -357,6 +371,29 @@ export function installExtensionApis(bridge: ApiBridge): void {
     // Chrome, where the engine gave undefined
     const bg = (manifest as { background?: { page?: unknown; scripts?: unknown } }).background
     if (!bg || (typeof bg.page !== 'string' && !Array.isArray(bg.scripts))) set(extension, { getBackgroundPage: () => null })
+    // getViews: the engine knows none of the pages swyr hosts as extension views (it found no tab, popup or side panel),
+    // so the calling page is added when the filter matches it (its type, tab and window, from main); pages in other
+    // tabs or windows cannot be reached from here and are listed only where the engine finds them
+    const nativeGetViews = extension.getViews as Fn | undefined
+    const G = globalThis as unknown as Obj
+    if (typeof nativeGetViews === 'function' && G.window === G) {
+      let me: { type: string; tabId: number; windowId: number } | null | undefined
+      set(extension, {
+        getViews(filter?: unknown) {
+          const found = nativeGetViews.call(extension, filter) as unknown
+          const list = Array.isArray(found) ? [...(found as unknown[])] : []
+          if (me === undefined) me = bridge.selfContext()
+          const o = (filter && typeof filter === 'object' ? filter : {}) as { type?: unknown; tabId?: unknown; windowId?: unknown }
+          const matches =
+            me !== null &&
+            (o.type === undefined || o.type === me.type) &&
+            (o.tabId === undefined || o.tabId === me.tabId) &&
+            (o.windowId === undefined || o.windowId === -2 || o.windowId === me.windowId)
+          if (matches && !list.includes(G)) list.push(G)
+          return list
+        }
+      })
+    }
   }
   // runtime.getBackgroundPage: the engine's answer, with its error reaching a callback as runtime.lastError (the
   // engine set it on its own runtime object, which extensions no longer see)
@@ -538,19 +575,29 @@ export function installExtensionApis(bridge: ApiBridge): void {
         answered = true
         void call('webRequest.swyrAuthAnswer', [d.requestId, r && typeof r === 'object' ? r : {}])?.catch(() => undefined)
       }
-      // the first listener to cancel or give credentials decides; when every blocking listener passed, swyr asks
+      // as in Chrome: an empty answer decides nothing, a cancel wins at once, credentials wait for the other blocking
+      // listeners (a cancel still wins; one second at most, as in main) and the first given are used; when every
+      // blocking listener passed, swyr asks
+      let creds: Obj | null = null
       const reply = (r: unknown): void => {
         const o = r && typeof r === 'object' ? (r as Obj) : {}
-        if (o.cancel === true || (o.authCredentials && typeof o.authCredentials === 'object')) return answer(o)
-        if (--open <= 0) answer({})
+        if (o.cancel === true) return answer(o)
+        if (!creds && o.authCredentials && typeof o.authCredentials === 'object') {
+          creds = o
+          const first = o
+          setTimeout(() => answer(first), 1000)
+        }
+        if (--open <= 0) answer(creds ?? {})
       }
-      for (const l of listeners.filter((x) => matches(x, d))) {
+      const heard = listeners.filter((x) => matches(x, d))
+      // every blocking listener is counted before the first runs: one that answers at once cannot decide for the rest
+      open = heard.filter((l) => l.spec.includes('blocking') || l.spec.includes('asyncBlocking')).length
+      for (const l of heard) {
         const blocking = l.spec.includes('blocking')
         const isAsync = l.spec.includes('asyncBlocking')
-        if (blocking || isAsync) open++
+        let once = false
         try {
           if (isAsync) {
-            let once = false
             l.cb({ ...d }, (r: unknown) => {
               if (once) return
               once = true
@@ -560,7 +607,10 @@ export function installExtensionApis(bridge: ApiBridge): void {
           else l.cb({ ...d })
         } catch (err) {
           g.console.error('Error in event handler for webRequest.onAuthRequired:', err)
-          if (blocking || isAsync) reply({})
+          if (blocking || (isAsync && !once)) {
+            once = true
+            reply({})
+          }
         }
       }
       if (open <= 0) answer({})
@@ -801,16 +851,18 @@ export function installExtensionApis(bridge: ApiBridge): void {
   wrapEvent(rt.onMessageExternal, (a) => a[1])
   wrapEvent(rt.onConnect, (a) => (a[0] as Obj | undefined)?.sender)
   wrapEvent(rt.onConnectExternal, (a) => (a[0] as Obj | undefined)?.sender)
-  // runtime.getContexts: Chromium's own list, with the side panels swyr hosts reported as SIDE_PANEL contexts
+  // runtime.getContexts: Chromium's own list (the worker, offscreen documents) with the pages swyr hosts that the
+  // engine does not know as extension views: tabs, the action popup and side panels (src/main/extensions/api/contexts.ts)
   const nativeGetContexts = rt.getContexts as Fn | undefined
   if (typeof nativeGetContexts === 'function') {
     set(rt, {
       getContexts(filter?: unknown, cb?: Fn) {
         const f = (filter && typeof filter === 'object' ? filter : {}) as Record<string, unknown>
-        const p = Promise.all([Promise.resolve(nativeGetContexts.call(rt, {})).catch(() => []), call('runtime.swyrPanelContexts', []) as Promise<unknown>]).then(([nat, panels]) => {
-          const ours = (Array.isArray(panels) ? panels : []) as Obj[]
+        const p = Promise.all([Promise.resolve(nativeGetContexts.call(rt, {})).catch(() => []), call('runtime.swyrContexts', []) as Promise<unknown>]).then(([nat, listed]) => {
+          const ours = (Array.isArray(listed) ? listed : []) as Obj[]
           const urls = new Set(ours.map((x) => x.documentUrl))
-          let all = ((Array.isArray(nat) ? nat : []) as Obj[]).filter((c) => !(c.contextType !== 'BACKGROUND' && c.tabId === -1 && urls.has(c.documentUrl))).concat(ours)
+          const kinds = new Set(['TAB', 'POPUP', 'SIDE_PANEL'])
+          let all = ((Array.isArray(nat) ? nat : []) as Obj[]).filter((c) => !kinds.has(String(c.contextType)) && !(c.contextType !== 'BACKGROUND' && c.tabId === -1 && urls.has(c.documentUrl))).concat(ours)
           const pick = (key: string, field: string): void => {
             const want = f[key]
             if (Array.isArray(want)) all = all.filter((c) => want.includes(c[field]))

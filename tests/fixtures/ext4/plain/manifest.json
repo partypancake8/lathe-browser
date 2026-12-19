@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "swyr ext4 plain",
+  "version": "1.0",
+  "description": "A second extension with no clipboard permission: asks about its own contexts and reads the clipboard.",
+  "permissions": ["storage"],
+  "background": { "service_worker": "sw.js" }
+}

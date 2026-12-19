@@ -82,6 +82,9 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
         .findIndex((i) => i.id === item.id)
       return { from, to }
     },
+    hasTabAt(w, index) {
+      return Number.isInteger(index) && index >= 0 && index < (w as SwyrWindow).order().filter((i) => i.kind === 'tab').length
+    },
     tabAt(w, index) {
       const sw = w as SwyrWindow
       const item = Number.isInteger(index) && index >= 0 ? sw.order().filter((i) => i.kind === 'tab')[index] : undefined

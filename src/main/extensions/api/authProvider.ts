@@ -4,9 +4,10 @@
 // the event is swyr's: the extension's preload (extensionApiWorld.ts) replaces chrome.webRequest.onAuthRequired and
 // its answers come back through the 'webRequest.swyrAuthAnswer' handler, checked against the requests that extension
 // was really asked about.
-// - Only extensions with both permissions and a host permission for the URL are asked, all at once; the first to give
-//   credentials (or to cancel) decides, and after AUTH_WAIT_MS in all the rest are no longer waited for. An extension
-//   without the permission never hears of it.
+// - Only extensions with both permissions and a host permission for the URL are asked, all at once. As in Chrome an
+//   empty answer decides nothing, a cancel wins over credentials, and otherwise the first credentials given win. Once
+//   credentials are in, the others get CREDENTIALS_GRACE_MS more (one that never answers holds nothing back); after
+//   AUTH_WAIT_MS in all the rest are no longer waited for. An extension without the permission never hears of it.
 // - The credentials go to the network request only, never to any page or other extension.
 // - When the server turns down credentials an extension gave, the retry is not offered to the extensions again: it
 //   goes to swyr's dialog, so a wrong password cannot loop.
@@ -20,6 +21,8 @@ import { extensionMayReachPage, matchesPattern } from './patterns'
 
 export const AUTH_EVENT = 'webRequest.swyrAuthRequired'
 const AUTH_WAIT_MS = 10_000
+/** once one extension gave credentials, how long the others still have to cancel (Chrome waits for them all) */
+export const CREDENTIALS_GRACE_MS = 1000
 /** how long credentials an extension gave count as "already tried" for the same request */
 const TRIED_MS = 30_000
 
@@ -135,30 +138,39 @@ export class AuthProviders {
   }
 
   /**
-   * asks every provider at once: the first credentials or cancel (in the order they arrive) decides; when all have
-   * declined, or AUTH_WAIT_MS has passed, nobody answered. Answers that come later are dropped.
+   * asks every provider at once and decides as Chrome does once they have all answered: an empty answer decides
+   * nothing, a cancel wins over credentials, otherwise the first credentials given win. A cancel decides at once;
+   * credentials wait for the rest, CREDENTIALS_GRACE_MS at most (a cancel in that time still wins; one that never
+   * answers does not hold the sign-in back). After AUTH_WAIT_MS the answers so far decide; later ones are dropped.
    */
   private askAll(ctx: LibraryContext, providers: string[], info: Record<string, unknown>): Promise<Answer> {
     return new Promise((resolve) => {
       const keys: string[] = []
       let open = providers.length
       let settled = false
+      let credentials: Answer | null = null
+      let grace: NodeJS.Timeout | undefined
       const finish = (a: Answer): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearTimeout(grace)
         for (const k of keys) this.waiting.delete(k)
         resolve(a)
       }
-      const timer = setTimeout(() => finish({ kind: 'none' }), AUTH_WAIT_MS)
+      const timer = setTimeout(() => finish(credentials ?? { kind: 'none' }), AUTH_WAIT_MS)
       for (const extensionId of providers) {
         const requestId = randomUUID()
         const key = `${extensionId}:${requestId}`
         keys.push(key)
         this.waiting.set(key, (r) => {
           const a = authAnswerOf(r)
-          if (a.kind !== 'none') return finish(a)
-          if (--open === 0) finish({ kind: 'none' })
+          if (a.kind === 'cancel') return finish(a)
+          if (a.kind === 'credentials' && !credentials) {
+            credentials = a
+            grace = setTimeout(() => finish(a), CREDENTIALS_GRACE_MS)
+          }
+          if (--open === 0) finish(credentials ?? { kind: 'none' })
         })
         ctx.router.sendEvent(extensionId, AUTH_EVENT, { ...info, requestId })
       }

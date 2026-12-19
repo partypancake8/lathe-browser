@@ -12,6 +12,7 @@ import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
 import { API_ERROR_KEY, apiError, apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
 import { ExtensionCommands } from './commands'
+import { ExtensionContexts } from './contexts'
 import { DebuggerApi } from './debugger'
 import { ExtensionInfo } from './extensionInfo'
 import { InstalledEvents } from './installed'
@@ -100,6 +101,8 @@ export class ExtensionApis {
   readonly installed = new InstalledEvents()
   /** what an extension may see of a tab */
   readonly access: TabAccess
+  /** runtime.getContexts and extension.getViews for the pages swyr hosts */
+  readonly contexts: ExtensionContexts
   /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
   clickAction: ((tab: WebContents, extensionId: string) => boolean) | null = null
   private readonly internals = new Map<Session, LibraryInternals>()
@@ -107,6 +110,7 @@ export class ExtensionApis {
   constructor(readonly host: ExtensionApiHost) {
     const tabsOf = (ses: Session): TabsInternals | undefined => this.internals.get(ses)?.api.tabs
     this.sidePanels = new SidePanels(host, this.userActions)
+    this.contexts = new ExtensionContexts(host, (id, ses) => this.sidePanels.contextsOf(id, ses))
     this.debugger = new DebuggerApi(host)
     this.tabGroups = new TabGroups(host, tabsOf)
     this.access = {
@@ -274,6 +278,7 @@ export class ExtensionApis {
     this.tabsExtra.install(lib.ctx)
     this.extensionInfo.install(lib.ctx)
     this.installed.install(lib.ctx)
+    this.contexts.install(lib.ctx)
     installSenderKinds(lib.ctx)
     installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host })
     this.guardTabs(lib.ctx)
@@ -308,8 +313,10 @@ export class ExtensionApis {
       if (props.visible === false) return false
       const want = Array.isArray(props.contexts) ? props.contexts : typeof props.contexts === 'string' ? [props.contexts] : ['page']
       if (!want.some((c) => contexts.has(String(c)))) return false
+      // as in Chrome, an item with targetUrlPatterns shows only for a link or media whose URL matches (never for a
+      // click with no target URL)
       const tp = Array.isArray(props.targetUrlPatterns) ? props.targetUrlPatterns : []
-      if (tp.length && target && !tp.some((p) => matchesPattern(String(p), target))) return false
+      if (tp.length && (!target || !tp.some((p) => matchesPattern(String(p), target)))) return false
       const dp = Array.isArray(props.documentUrlPatterns) ? props.documentUrlPatterns : []
       if (dp.length && !dp.some((p) => matchesPattern(String(p), doc))) return false
       return true

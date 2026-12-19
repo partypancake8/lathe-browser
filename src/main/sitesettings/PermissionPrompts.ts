@@ -25,6 +25,7 @@ import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
+import { hasPermission } from '../extensions/api/common'
 
 setNeverAppSchemes(neverAppScheme)
 
@@ -617,7 +618,14 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(false)
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
-    const origin = originOf(details.requestingUrl || wc?.getURL())
+    let origin = originOf(details.requestingUrl || wc?.getURL())
+    if (isClipboardRead(permission)) {
+      const top = details.isMainFrame !== false ? origin : originOf(wc && !wc.isDestroyed() ? wc.getURL() : '')
+      const rule = clipboardReadRule(ses, origin, top)
+      if (typeof rule === 'boolean') return callback(rule)
+      // an extension or swyr page framed in a web page: the web page's own state decides (and its prompt asks)
+      origin = rule
+    }
     const policy = requestPolicy(permission, origin, mediaTypes)
     if (policy !== 'ask') return callback(policy === 'allow')
     // screen sharing: only a web page in a tab, right after a click or key press in it, on a site not set to Block.
@@ -645,8 +653,43 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
   })
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
-    return checkPolicy(core, permission, originOf(requestingOrigin), mediaType, ses)
+    let origin = originOf(requestingOrigin)
+    if (isClipboardRead(permission)) {
+      const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
+      const top = d.isMainFrame !== false || !d.embeddingOrigin ? origin : originOf(d.embeddingOrigin)
+      const rule = clipboardReadRule(ses, origin, top)
+      if (typeof rule === 'boolean') return rule
+      origin = rule
+    }
+    return checkPolicy(core, permission, origin, mediaType, ses)
   })
+}
+
+const isClipboardRead = (permission: string): boolean => permission === 'clipboard-read' || permission === 'deprecated-sync-clipboard-read'
+
+/** swyr's own pages that read the clipboard: the canvas (pasting copied shapes and images); no other swyr page does */
+const CLIPBOARD_READ_PAGES = new Set(['canvas'])
+
+/**
+ * Reading the clipboard, for extension pages and swyr's own pages (web pages keep the usual per-site prompt):
+ *  - a top-level page of an extension (a tab, its popup, side panel or offscreen document, or a frame of its own
+ *    inside one) reads without a prompt only when the extension declares "clipboardRead" (in its manifest or granted
+ *    later); without it, never;
+ *  - swyr's own pages read only where they use it (CLIPBOARD_READ_PAGES), top-level;
+ *  - an extension or swyr page framed in a page of another origin gains nothing from being one: the page it is in
+ *    decides (its origin is returned, so a web page's own remembered answer or prompt applies).
+ * origin: the frame that asks; top: the top document of its page. Returns the decision, or the origin to decide for.
+ */
+function clipboardReadRule(ses: Session, origin: string, top: string): boolean | string {
+  const special = (o: string): boolean => o.startsWith('chrome-extension://') || o.startsWith('swyr://')
+  if (!special(origin)) return origin
+  const who = top && top !== origin ? top : origin
+  if (who.startsWith('chrome-extension://')) {
+    const ext = ses.extensions.getExtension(who.slice('chrome-extension://'.length))
+    return Boolean(ext) && hasPermission(ext!, 'clipboardRead')
+  }
+  if (who.startsWith('swyr://')) return CLIPBOARD_READ_PAGES.has(who.slice('swyr://'.length))
+  return who || false
 }
 
 /**

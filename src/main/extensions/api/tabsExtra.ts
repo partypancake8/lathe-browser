@@ -6,7 +6,10 @@
 //    (ExtensionApiHost.moveTab). A window id must be the tab's own window; a private window or another profile's
 //    window is refused with Chrome's errors, and another window of the same profile with an error saying swyr cannot
 //    (a tab's page lives in one window).
-//  - highlight: swyr has one highlighted tab per window, the active one, so highlighting activates the first tab named.
+//  - highlight: swyr has one highlighted tab per window, the active one, so highlighting activates the first tab named;
+//    the others are only checked to exist, never loaded (a sleeping tab stays asleep).
+//  - move and highlight take at most MAX_TAB_LIST ids or indices; the caller, and the window or tabs being of its own
+//    profile, are checked before any tab is touched.
 //  - detectLanguage: what the page declares (its lang attribute, else a content-language meta), as BCP 47, else "und";
 //    read in an isolated world, never on swyr's own pages or other non-web pages.
 import type { WebContents } from 'electron'
@@ -15,6 +18,8 @@ import type { ApiWindow, ExtensionApiHost } from './host'
 import type { MiscApis, TabAccess } from './misc'
 
 const WINDOW_ID_CURRENT = -2
+/** the most tab ids (move) or indices (highlight) one call takes */
+export const MAX_TAB_LIST = 200
 /** the isolated world detectLanguage reads the page from */
 const LANGUAGE_WORLD = 1207
 
@@ -72,6 +77,7 @@ export class TabsExtra {
 
   private move(e: ApiEvent, ctx: LibraryContext, ids: unknown, props: unknown): unknown {
     const list = Array.isArray(ids) ? ids : [ids]
+    if (list.length > MAX_TAB_LIST) throw new Error(`Error in invocation of tabs.move: at most ${MAX_TAB_LIST} tab ids at once.`)
     if (!list.length || !list.every((x) => Number.isInteger(x))) throw new Error("Error in invocation of tabs.move: 'tabIds' must be a tab id or a list of tab ids.")
     if (!isRecord(props) || typeof props.index !== 'number' || !Number.isInteger(props.index) || props.index < -1) throw new Error("Error in invocation of tabs.move: 'moveProperties.index' must be an integer of -1 or more.")
     const tabs = list.map((id) => this.tab(ctx, id))
@@ -101,17 +107,19 @@ export class TabsExtra {
 
   private async highlight(e: ApiEvent, ctx: LibraryContext, info: unknown): Promise<unknown> {
     if (!isRecord(info)) throw new Error("Error in invocation of tabs.highlight: 'highlightInfo' is required.")
-    const w = this.window(e, ctx, info.windowId)
     const indices = Array.isArray(info.tabs) ? info.tabs : [info.tabs]
+    if (indices.length > MAX_TAB_LIST) throw new Error(`Error in invocation of tabs.highlight: at most ${MAX_TAB_LIST} tab indices at once.`)
     if (!indices.length || !indices.every((x) => Number.isInteger(x))) throw new Error("Error in invocation of tabs.highlight: 'highlightInfo.tabs' must be a tab index or a list of them.")
-    const tabs = (indices as number[]).map((i) => {
-      const wc = this.host.tabAt(w, i)
-      if (!wc || wc.session !== ctx.session) throw new Error(`No tab at index: ${i}.`)
-      return wc
-    })
-    this.host.activateTab(tabs[0])
+    // the window first: one of the caller's own profile, never a private one, before any tab of it is looked at
+    const w = this.window(e, ctx, info.windowId)
+    // every index must name a tab; only the first is shown (and so loaded): the others are selected in Chrome, which
+    // swyr does not have, so a sleeping tab among them stays asleep
+    for (const i of indices as number[]) if (!this.host.hasTabAt(w, i)) throw new Error(`No tab at index: ${i}.`)
+    const first = this.host.tabAt(w, (indices as number[])[0])
+    if (!first || first.session !== ctx.session) throw new Error(`No tab at index: ${String(indices[0])}.`)
+    this.host.activateTab(first)
     // swyr highlights one tab per window, the active one
-    ctx.router.broadcastEvent('tabs.onHighlighted', { windowId: w.id, tabIds: [tabs[0].id] })
+    ctx.router.broadcastEvent('tabs.onHighlighted', { windowId: w.id, tabIds: [first.id] })
     const get = (ctx.router as Router & { handlers?: Map<string, { callback: (ev: ApiEvent, ...a: unknown[]) => unknown }> }).handlers?.get('windows.get')
     const win = get ? await get.callback(e, w.id, { populate: true }) : undefined
     return isRecord(win) ? win : { id: w.id, focused: false, incognito: false, type: 'normal', state: 'normal', alwaysOnTop: false }

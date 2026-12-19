@@ -34,6 +34,50 @@ const MAX_PENDING_TO_HOST = MAX_TO_HOST
 const STOP_TERM_MS = 2000
 const STOP_KILL_MS = 3000
 
+/**
+ * the environment a host starts with: only these variables of swyr's own (Chrome documents no native messaging
+ * variables on macOS or Linux; the caller's origin is the host's first argument). Nothing else of swyr's environment
+ * (tokens, test switches, the variables of whatever started swyr) reaches a host.
+ */
+export const HOST_ENV_KEYS = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR'] as const
+
+export function hostEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const k of HOST_ENV_KEYS) if (typeof env[k] === 'string') out[k] = env[k] as string
+  return out
+}
+
+/** a signal to every process of a host's group (the group id is the pid of the host swyr started); never by name */
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal)
+  } catch {
+    /* the group is gone */
+  }
+}
+
+/** the process groups of hosts swyr started that may still have processes: each ends at quit at the latest */
+const liveGroups = new Set<number>()
+const liveHosts = new Set<NativeHost>()
+let quitWired = false
+
+/**
+ * every host ends with swyr: at will-quit each is closed and its group asked to stop (SIGTERM), and as the process
+ * exits every group still listed is stopped (SIGKILL)
+ */
+function endHostsAtQuit(): void {
+  if (quitWired) return
+  quitWired = true
+  app.on('will-quit', () => {
+    for (const h of [...liveHosts]) h.close()
+    for (const pid of liveGroups) signalGroup(pid, 'SIGTERM')
+  })
+  process.once('exit', () => {
+    for (const pid of liveGroups) signalGroup(pid, 'SIGKILL')
+    liveGroups.clear()
+  })
+}
+
 /** how long sendNativeMessage waits for the answer (test runs may shorten it) */
 function replyTimeoutMs(): number {
   const n = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_NATIVE_REPLY_TIMEOUT_MS) : NaN
@@ -97,6 +141,8 @@ export function findHost(name: string, origin: string, dirs = hostDirs()): Looku
     }
     const m = raw as Partial<HostManifest>
     if (!m || m.name !== name || m.type !== 'stdio' || typeof m.path !== 'string' || !m.path) continue
+    // as in Chrome on macOS and Linux, the host's path must be absolute (a relative one is not looked up anywhere)
+    if (process.platform !== 'win32' && !path.isAbsolute(m.path)) continue
     // a Mozilla manifest lists allowed_extensions instead of origins: it cannot grant a Chrome origin
     if (!Array.isArray(m.allowed_origins) || !m.allowed_origins.includes(origin)) {
       forbidden = true
@@ -161,12 +207,15 @@ export class NativeHost {
     let proc: ChildProcess
     try {
       fs.accessSync(this.manifest.path, fs.constants.X_OK)
-      // Chrome passes the caller origin as the first argument and runs the host from its own directory
-      proc = spawn(this.manifest.path, [this.origin], { cwd: path.dirname(this.manifest.path), stdio: ['pipe', 'pipe', 'pipe'], shell: false })
+      // Chrome passes the caller origin as the first argument and runs the host from its own directory; the host runs
+      // with a small environment, in a process group of its own (detached), so everything it starts ends with it
+      proc = spawn(this.manifest.path, [this.origin], { cwd: path.dirname(this.manifest.path), stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true, env: hostEnv() })
     } catch {
       return this.finish(NativeErrors.failedToStart)
     }
     this.proc = proc
+    if (typeof proc.pid === 'number') liveGroups.add(proc.pid)
+    liveHosts.add(this)
     proc.on('error', () => this.finish(NativeErrors.failedToStart))
     proc.on('exit', () => this.finish(NativeErrors.exited))
     proc.stdin?.on('error', () => this.finish(NativeErrors.exited))
@@ -213,6 +262,7 @@ export class NativeHost {
     if (this.done) return
     if (process.env.SWYR_NATIVE_DEBUG) console.warn(`[swyr] native host ${this.manifest.name} closed: ${error ?? 'by the extension'}`)
     this.done = true
+    liveHosts.delete(this)
     const proc = this.proc
     this.proc = null
     if (proc) {
@@ -221,14 +271,17 @@ export class NativeHost {
       } catch {
         /* already closed */
       }
-      // the process this host started (by its own pid): asked to stop, then stopped
-      if (proc.exitCode === null && proc.signalCode === null) {
-        const term = setTimeout(() => proc.kill('SIGTERM'), STOP_TERM_MS)
-        const kill = setTimeout(() => proc.kill('SIGKILL'), STOP_TERM_MS + STOP_KILL_MS)
-        proc.once('exit', () => {
-          clearTimeout(term)
-          clearTimeout(kill)
-        })
+      // the host's whole process group (by the group id of the pid swyr started): asked to stop STOP_TERM_MS after its
+      // input closed (at once when the host itself has exited), then stopped. What the host started ends with it.
+      const pid = proc.pid
+      if (typeof pid === 'number') {
+        const running = proc.exitCode === null && proc.signalCode === null
+        const wait = running ? STOP_TERM_MS : 0
+        setTimeout(() => signalGroup(pid, 'SIGTERM'), wait).unref()
+        setTimeout(() => {
+          signalGroup(pid, 'SIGKILL')
+          liveGroups.delete(pid)
+        }, wait + STOP_KILL_MS).unref()
       }
     }
     this.events.closed(error)
@@ -319,6 +372,7 @@ function whenContextEnds(ses: Session | undefined, event: ApiEvent, end: () => v
 /** registers swyr's runtime.sendNativeMessage / connectNative / disconnectNative on an extensions router */
 export function installNativeMessaging(router: Router): void {
   const ses = router.session
+  endHostsAtQuit()
   /** open ports: connection id -> the host and the context that opened it */
   const ports = new Map<string, { host: NativeHost; owner: string; extensionId: string }>()
 

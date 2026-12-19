@@ -568,7 +568,7 @@ export function registerPlatformCommands(c: Commands): void {
       const ext = await P.extensions.loadUnpacked(ses, dir)
       const list = core.store.state.settings.extensions ?? []
       const rest = list.filter((x) => !(x.id === ext.id && x.profileId === profile.id))
-      core.store.update((s) => (s.settings.extensions = [...rest, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source: 'unpacked' }]))
+      core.store.update((s) => (s.settings.extensions = [...rest, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source: 'unpacked', version: ext.version }]))
       notifyPlatform()
       return { id: ext.id, name: ext.name }
     } catch (err) {
