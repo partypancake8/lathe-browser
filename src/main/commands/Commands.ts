@@ -1,6 +1,7 @@
 // The command registry: every user action is a named command with a payload.
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
+import { NOT_IN_PRIVATE_WINDOWS } from '@shared/commands'
 
 export interface CommandContext {
   core: Core
@@ -31,6 +32,9 @@ export class Commands {
     const handler = this.handlers.get(name)
     if (!handler) throw new Error(`unknown command: ${name}`)
     const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
-    return handler({ core: this.core, w: w && !w.closed ? w : this.core.current() }, p)
+    const win = w && !w.closed ? w : this.core.current()
+    // a private window never makes, orders, deletes or switches to regular spaces or profiles, from any menu, key or call
+    if (win?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(name)) return false
+    return handler({ core: this.core, w: win }, p)
   }
 }

@@ -1,7 +1,7 @@
 // Split View: an item of kind 'split' whose panes are ordinary tab items parented to it.
 // Pane items keep parentId = split.id and mirror the split's section, space and profile.
 import type { Item, PersistedState, SplitEdge, SplitPanes } from '@shared/types'
-import { nextOrder, sectionItems, favoritesFor } from '@shared/ops'
+import { nextOrder, sectionItems, favoritesFor, rehomeOrphans } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { MAX_PANES, normalizeRatios, ratiosForDrag, computeLayout } from '../layout/Layout'
 import { newId } from '../util/id'
@@ -98,10 +98,14 @@ export function addToSplit(
 ): string | false {
   const s = core.store.state
   const active = itemById(s, w.activeItemId)
-  if (!active || active.kind === 'folder') return false
+  // only web tabs are panes: a note, canvas or folder as the active item has no split to join (a note made a pane was
+  // dropped from the split and left inside it after the split dissolved)
+  if (!active || (active.kind !== 'tab' && !isSplit(active))) return false
   const target = opts.itemId ? itemById(s, opts.itemId) : undefined
   if (opts.itemId && !target) return false
   if (target && (target.kind !== 'tab' || target.id === active.id)) return false
+  // a pane never crosses the private line (a regular tab into a private window's split, or the other way)
+  if (target && !w.mayShowItem(target)) return false
   const current = isSplit(active) ? active : undefined
   if (current && target && current.panes.itemIds.includes(target.id)) return false
   if (current && current.panes.itemIds.length >= MAX_PANES) return false
@@ -217,6 +221,7 @@ export function reconcileSplits(core: Core): void {
   const s = core.store.state
   let changed = false
   const singles: SplitItem[] = []
+  let relayoutAll = false
   for (const split of s.items.filter(isSplit)) {
     const ids = split.panes.itemIds.filter((id) => {
       const it = itemById(s, id)
@@ -254,9 +259,25 @@ export function reconcileSplits(core: Core): void {
   }
   if (changed) core.store.changed()
   for (const split of singles) dissolveIfSingle(core, split)
+  // nothing stays inside a split or folder that is gone (or cannot hold it): back to its space's list
+  if (rehomeOrphans(s).length) {
+    core.store.changed()
+    relayoutAll = true
+  }
+  // every window shows a valid item: a pane shows as its split, a missing item gives way to the space's next one
+  for (const w of core.windows) {
+    if (w.closed || !w.activeItemId) continue
+    const item = itemById(s, w.activeItemId)
+    const parent = parentSplit(s, item)
+    if (parent) w.activate(parent.id, { focus: false })
+    else if (!item) {
+      w.activeItemId = null
+      w.activate(w.pickItemForSpace(w.space())?.id ?? null, { focus: false })
+    }
+  }
   // views of items that no longer exist (archived splits take their panes with them)
   const live = new Set(s.items.map((i) => i.id))
-  let relayout = changed || singles.length > 0
+  let relayout = changed || singles.length > 0 || relayoutAll
   for (const w of core.windows) {
     for (const id of [...w.tabs.views.keys()]) {
       if (!live.has(id)) {

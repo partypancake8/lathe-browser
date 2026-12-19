@@ -227,6 +227,9 @@ COMMANDS.push(
   { name: 'help.reportIssue', title: 'Report an Issue', palette: true }
 )
 
+/** commands a private window never runs or offers: they make, order, delete or switch to regular spaces or profiles */
+export const NOT_IN_PRIVATE_WINDOWS: readonly string[] = ['space.new', 'space.reorder', 'space.delete', 'profile.switch']
+
 export const COMMAND_TITLES: Record<string, string> = Object.fromEntries(COMMANDS.map((c) => [c.name, c.title]))
 
 export interface Binding {

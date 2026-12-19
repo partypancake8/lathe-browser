@@ -1040,7 +1040,7 @@ export function registerPlatformCommands(c: Commands): void {
   })
   c.register('profile.switch', ({ core, w }, p) => {
     const profile = profileById(core, str(p.id))
-    if (!w || !profile || profile.incognito) return false
+    if (!w || w.incognito || !profile || profile.incognito) return false
     const s = core.store.state
     let space = sortedSpaces(s).find((x) => x.profileId === profile.id)
     if (!space) {

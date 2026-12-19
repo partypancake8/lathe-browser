@@ -1,7 +1,7 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
 import type { DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
-import { childrenOf, descendantsOf, isWithin, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
+import { childrenOf, descendantsOf, isPrivateItem, isWithin, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
@@ -89,6 +89,9 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
   if (!SECTIONS.includes(section)) return false
   if ((item.kind === 'folder' || item.kind === 'liveFolder') && section !== 'pinned') return false
   const space = spaceById(s, target.spaceId ?? undefined) ?? spaceById(s, item.spaceId) ?? w?.space() ?? sortedSpaces(s)[0]
+  // never across the private line: a private window's items stay in its space, regular items never go into one
+  if (isPrivateItem(s, item) !== Boolean(space.incognito || s.profiles.some((x) => x.id === space.profileId && x.incognito))) return false
+  if (w && !w.mayShow(space)) return false
   let parentId: string | null = null
   if (section === 'pinned' && target.parentId) {
     const parent = s.items.find((i) => i.id === target.parentId)
@@ -205,7 +208,7 @@ function buildMenu(core: Core, w: SwyrWindow, entries: MenuEntry[]): MenuItemCon
 function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise<unknown> | unknown {
   const s = core.store.state
   const space = w.space()
-  const match = (i: Item): boolean => i.kind === 'tab' && i.url.startsWith(base)
+  const match = (i: Item): boolean => i.kind === 'tab' && i.url.startsWith(base) && w.mayShowItem(i)
   const existing = s.items.find((i) => match(i) && i.spaceId === space.id) ?? s.items.find((i) => match(i) && i.section !== 'favorites')
   if (existing) {
     if (existing.url !== url && url !== base) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
@@ -312,7 +315,7 @@ export function registerItemCommands(c: Commands): void {
   // ----- folders
   c.register('folder.new', ({ core, w }, p) => {
     const s = core.store.state
-    const space = spaceById(s, str(p.spaceId)) ?? w?.space() ?? sortedSpaces(s)[0]
+    const space = w ? w.spaceFor(str(p.spaceId)) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
     const parent = folderIn(core, str(p.parentId), space.id)
     const now = Date.now()
     const siblings = parent ? childrenOf(s, parent.id) : siblingsOf(s, { section: 'pinned', spaceId: space.id, profileId: space.profileId, parentId: null })
@@ -384,12 +387,15 @@ export function registerItemCommands(c: Commands): void {
     if (!w) return false
     const s = core.store.state
     const id = str(p.entryId) ?? str(p.id) ?? str(p.itemId)
+    // a private window restores only its own closed tabs; any other window never a private one
+    const archive = s.archive.filter((a) => w.mayShowItem(a.item))
     const entry = id
-      ? (s.archive.find((a) => a.id === id) ?? s.archive.find((a) => a.item.id === id))
-      : [...s.archive].sort((a, b) => b.archivedAt - a.archivedAt)[0]
+      ? (archive.find((a) => a.id === id) ?? archive.find((a) => a.item.id === id))
+      : [...archive].sort((a, b) => b.archivedAt - a.archivedAt)[0]
     if (!entry) return false
     const snap = entry.item
-    const space = spaceById(s, snap.spaceId) ?? w.space()
+    // back into its own space when this window may show it, else into this window's space (never across the private line)
+    const space = w.spaceFor(snap.spaceId)
     const isFolder = snap.kind === 'folder'
     const section: Section = isFolder ? 'pinned' : 'today'
     const siblings = siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })

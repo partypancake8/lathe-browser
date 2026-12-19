@@ -11,6 +11,8 @@ import { invoke } from '../../common/store'
 import { justDragged, spaceDndId, useDndUi, type DragData } from './dnd'
 
 export function spaceMenu(space: Space, index: number, count: number): MenuEntry[] {
+  // a private window has only its own space: nothing to make, move or delete
+  if (space.incognito) return [{ label: 'Edit Space…', command: 'space.edit', payload: { id: space.id } }]
   return [
     { label: 'Edit Space…', command: 'space.edit', payload: { id: space.id } },
     { label: 'New Space', command: 'space.new' },
@@ -62,17 +64,19 @@ export function SpaceSwitcher({ vs }: { vs: ViewState }): ReactNode {
           <SpaceButton key={s.id} space={s} index={i} count={spaces.length} active={s.id === vs.window.activeSpaceId} />
         ))}
       </SortableContext>
-      <button
-        className="icon-btn !h-7 !w-7 shrink-0"
-        title="New space"
-        aria-label="New space"
-        onClick={async () => {
-          const id = await invoke('space.new')
-          if (typeof id === 'string') void invoke('space.edit', { id })
-        }}
-      >
-        <Plus size={14} strokeWidth={2} />
-      </button>
+      {!vs.window.incognito && (
+        <button
+          className="icon-btn !h-7 !w-7 shrink-0"
+          title="New space"
+          aria-label="New space"
+          onClick={async () => {
+            const id = await invoke('space.new')
+            if (typeof id === 'string') void invoke('space.edit', { id })
+          }}
+        >
+          <Plus size={14} strokeWidth={2} />
+        </button>
+      )}
     </div>
   )
 }

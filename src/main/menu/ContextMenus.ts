@@ -80,6 +80,11 @@ export class ContextMenus {
 
   space(w: SwyrWindow, spaceId: string): void {
     const many = this.core.store.state.spaces.length > 1
+    // a private window has only its own space: nothing to make or delete
+    if (w.incognito) {
+      this.show(w, [{ label: 'Edit Space…', click: this.run(w, 'space.edit', { id: spaceId }) }])
+      return
+    }
     this.show(w, [
       { label: 'Edit Space…', click: this.run(w, 'space.edit', { id: spaceId }) },
       { label: 'New Space', click: this.run(w, 'space.new') },

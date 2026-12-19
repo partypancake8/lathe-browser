@@ -26,6 +26,23 @@ export function regularSpaces(s: PersistedState): Space[] {
   return sortedSpaces(s).filter((x) => !x.incognito)
 }
 
+/** whether an item belongs to a private window: its profile or its space is private */
+export function isPrivateItem(s: PersistedState, item: Item): boolean {
+  if (s.profiles.some((p) => p.id === item.profileId && p.incognito)) return true
+  return Boolean(item.spaceId && s.spaces.some((x) => x.id === item.spaceId && x.incognito))
+}
+
+/**
+ * whether a window may show an item: a private window only its own space's items (and nothing of another profile),
+ * any other window nothing private
+ */
+export function windowMayShowItem(s: PersistedState, win: { incognito?: boolean; activeSpaceId: string | null }, item: Item): boolean {
+  if (!win.incognito) return !isPrivateItem(s, item)
+  const own = spaceById(s, win.activeSpaceId)
+  if (!own?.incognito) return false
+  return item.profileId === own.profileId && (item.spaceId === null || item.spaceId === own.id)
+}
+
 export function favoritesFor(s: PersistedState, profileId: string): Item[] {
   return s.items.filter((i) => i.section === 'favorites' && i.profileId === profileId && !i.parentId).sort(byOrder)
 }
@@ -191,4 +208,44 @@ export function spaceCounts(s: PersistedState, spaceId: string): { pinned: numbe
     else if (i.section === 'today') today++
   }
   return { pinned, today, folders }
+}
+
+/**
+ * whether an item may sit inside its parent: folders and Live Folders hold anything but splits' panes, a split holds
+ * only web tabs, and the chain of parents ends without a loop
+ */
+function parentValid(byId: Map<string, Item>, item: Item): boolean {
+  const parent = item.parentId ? byId.get(item.parentId) : undefined
+  if (!parent) return false
+  if (parent.kind === 'split') return item.kind === 'tab'
+  if (!isContainer(parent)) return false
+  const seen = new Set([item.id])
+  for (let p: Item | undefined = parent, i = 0; p && i < 64; p = p.parentId ? byId.get(p.parentId) : undefined, i++) {
+    if (seen.has(p.id)) return false
+    seen.add(p.id)
+    if (!p.parentId) return true
+  }
+  return false
+}
+
+/**
+ * every item whose parent is missing, is not a folder or split, or may not hold it (a note in a split) goes back to
+ * the end of its space's own list, same section; nothing is dropped. Returns the ids moved.
+ */
+export function rehomeOrphans(s: PersistedState): string[] {
+  const moved: string[] = []
+  for (let pass = 0; pass < 8; pass++) {
+    const byId = new Map(s.items.map((i) => [i.id, i]))
+    const bad = s.items.filter((i) => i.parentId && !parentValid(byId, i))
+    if (!bad.length) break
+    for (const it of bad) {
+      it.parentId = null
+      const siblings = s.items.filter(
+        (x) => x !== it && !x.parentId && x.section === it.section && (it.section === 'favorites' ? x.profileId === it.profileId : x.spaceId === it.spaceId)
+      )
+      it.order = nextOrder(siblings)
+      moved.push(it.id)
+    }
+  }
+  return moved
 }

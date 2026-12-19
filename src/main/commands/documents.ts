@@ -109,7 +109,7 @@ function retitleItems(core: Core, docId: string, title: string): void {
 
 function createDocItem(core: Core, w: SwyrWindow | undefined, kind: 'note' | 'canvas', p: Record<string, unknown>): string | undefined {
   const s = core.store.state
-  const space = spaceById(s, str(p.spaceId)) ?? w?.space() ?? sortedSpaces(s)[0]
+  const space = w ? w.spaceFor(str(p.spaceId)) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
   if (!space) return undefined
   const fallback = kind === 'note' ? NOTE_TITLE : CANVAS_TITLE
   const title = (str(p.title) ?? '').trim().slice(0, 300) || fallback
@@ -410,7 +410,8 @@ export function registerDocumentCommands(c: Commands): void {
     const doc = docOf(core, p, w)
     if (!doc || !w) return false
     const items = itemsFor(core.store.state, doc.id)
-    const here = items.find((i) => i.spaceId === w.activeSpaceId) ?? items.find((i) => i.spaceId && core.store.state.spaces.some((s) => s.id === i.spaceId && !s.incognito))
+    const shown = items.filter((i) => w.mayShowItem(i))
+    const here = shown.find((i) => i.spaceId === w.activeSpaceId) ?? (w.incognito ? undefined : shown.find((i) => i.spaceId))
     if (here) {
       w.activate(here.id)
       return here.id
@@ -441,7 +442,7 @@ export function registerDocumentCommands(c: Commands): void {
     const s = core.store.state
     const source = p.source
     if (!isLiveSource(source)) return false
-    const space = spaceById(s, str(p.spaceId)) ?? w?.space() ?? sortedSpaces(s)[0]
+    const space = w ? w.spaceFor(str(p.spaceId)) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
     const name = (str(p.name) ?? str(p.title) ?? 'Live Folder').trim().slice(0, 200) || 'Live Folder'
     const raw = (p.sourceConfig && typeof p.sourceConfig === 'object' ? p.sourceConfig : {}) as Record<string, unknown>
     const token = cleanToken(raw.token)

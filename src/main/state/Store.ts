@@ -5,6 +5,7 @@ import path from 'node:path'
 import { SCHEMA_VERSION, type PersistedState } from '@shared/types'
 import { defaultSettings, defaultState } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
+import { rehomeOrphans } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets } from '../secrets/Secrets'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
@@ -66,6 +67,9 @@ export function migrate(raw: Record<string, unknown>): PersistedState {
   }
   // spaces carried an emoji before 0.2.3; they now carry a Lucide icon name
   for (const sp of out.spaces) if (sp && typeof sp === 'object') migrateSpaceIcon(sp as unknown as Record<string, unknown>)
+  // an item left inside a split or folder that no longer exists (or cannot hold it) goes back to its space's list
+  out.items = out.items.filter((i) => i && typeof i === 'object' && typeof i.id === 'string')
+  rehomeOrphans(out)
   if (!out.spaces.length) {
     const space = base.spaces[0]
     space.profileId = out.profiles[0].id

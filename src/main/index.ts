@@ -23,6 +23,7 @@ import { installQuitGuard, quitUrgently } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
+import { installErrorLog } from './util/errorLog'
 
 const TEST = process.env.SWYR_TEST === '1'
 // test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
@@ -42,6 +43,8 @@ if (!app.isPackaged) {
   }
 }
 if (TEST && process.env.SWYR_USER_DATA) app.setPath('userData', path.resolve(process.env.SWYR_USER_DATA))
+// a local error log (util/errorLog.ts): main errors, renderers and child processes that went away, built-in page errors
+installErrorLog()
 // headless test runs keep their renderer count small: same-site pages share a process past this limit
 if (TEST) app.commandLine.appendSwitch('renderer-process-limit', process.env.SWYR_RENDERER_LIMIT || '4')
 // test runs that check camera and microphone capture use Chromium's fake capture devices, never the real ones; the

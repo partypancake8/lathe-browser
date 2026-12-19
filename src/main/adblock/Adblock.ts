@@ -132,8 +132,11 @@ export class Adblock {
   ) {
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
     this.requests = new RequestExtension(path.join(cacheDir, 'requests-extension'), this.requestHandlers(), () => this.host.changed())
+    // the blocker's page script as built into out/preload (it asks main for nothing on built-in pages); the package's
+    // own file only when the build has none
+    const built = path.join(__dirname, '../preload/adblock.js')
     try {
-      this.preloadPath = createRequire(__filename).resolve('@ghostery/adblocker-electron-preload')
+      this.preloadPath = fs.existsSync(built) ? built : createRequire(__filename).resolve('@ghostery/adblocker-electron-preload')
     } catch {
       this.preloadPath = null
     }

@@ -3,7 +3,7 @@
 // the Help menu carries Keyboard Shortcuts, Report an Issue and About swyr, and the dock menu lives here too.
 import { Menu, type MenuItemConstructorOptions } from 'electron'
 import { windowSpaces } from '@shared/ops'
-import { bindingAction } from '@shared/commands'
+import { NOT_IN_PRIVATE_WINDOWS, bindingAction } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
 
@@ -24,7 +24,8 @@ export class AppMenu {
   private cmd(label: string, command: string, payload?: unknown, bindingId?: string): MenuItemConstructorOptions {
     const b = bindingId ? this.core.shortcuts.byId(bindingId) : this.core.shortcuts.accelerator(command, payload)
     const action = b ? bindingAction(b) : { command, payload }
-    const enabled = this.core.commands.has(action.command)
+    // a private window offers no command that makes, orders, deletes or switches to regular spaces
+    const enabled = this.core.commands.has(action.command) && !(this.core.current()?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(action.command))
     // before-input-event handles the key first in every swyr contents; the menu accelerator covers the rest, and the
     // find keys a page in a tab leaves unhandled (pageFirst bindings, see Shortcuts.handleInput)
     const register = Boolean(b && !b.raw && enabled)

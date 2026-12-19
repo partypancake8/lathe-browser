@@ -230,7 +230,8 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
                 { label: 'New Canvas', command: 'canvas.new' },
                 { label: 'New Live Folder…', command: 'liveFolder.editor' },
                 SEP,
-                { label: 'New Space', command: 'space.new' },
+                // a private window makes no spaces
+                ...(win.incognito ? [] : [{ label: 'New Space', command: 'space.new' }]),
                 { label: 'Edit Space…', command: 'space.edit', payload: { id: space?.id } },
                 SEP,
                 { label: 'Archive All Today Tabs', command: 'tab.archiveAllToday' },

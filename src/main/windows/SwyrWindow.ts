@@ -3,7 +3,7 @@ import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
 import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
-import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces } from '@shared/ops'
+import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowMayShowItem } from '@shared/ops'
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
 import { createOverlayView } from '../views/OverlayView'
@@ -54,6 +54,8 @@ export class SwyrWindow {
   // round 3c
   /** a private window (its space belongs to an in-memory incognito profile) */
   readonly incognito: boolean
+  /** a private window's own space: the only space it ever shows */
+  readonly privateSpaceId: string | null
   // round 5
   readonly blank: boolean
   private boundsTimer: NodeJS.Timeout | null = null
@@ -68,6 +70,7 @@ export class SwyrWindow {
     const space = spaceById(s, opts.spaceId) ?? regularSpaces(s)[0] ?? sortedSpaces(s)[0]
     this.activeSpaceId = space.id
     this.incognito = space.incognito === true
+    this.privateSpaceId = this.incognito ? space.id : null
     this.blank = opts.blank === true && !this.incognito
     const dark = this.blank ? core.systemDark() : isDark(space.theme, core.systemDark())
     const bg = this.blank ? baseColor(undefined, dark) : baseColor(space, dark)
@@ -169,6 +172,23 @@ export class SwyrWindow {
     return spaceById(s, this.activeSpaceId) ?? regularSpaces(s)[0] ?? sortedSpaces(s)[0]
   }
 
+  /** a private window shows only its own space; any other window never shows a private space */
+  mayShow(space: Space | undefined): space is Space {
+    if (!space) return false
+    return this.incognito ? space.id === this.privateSpaceId : !space.incognito
+  }
+
+  /** the same rule for an item: a private window only its own items, any other window nothing private */
+  mayShowItem(item: Item): boolean {
+    return windowMayShowItem(this.core.store.state, { incognito: this.incognito, activeSpaceId: this.incognito ? this.privateSpaceId : this.activeSpaceId }, item)
+  }
+
+  /** a space a command asked for, when this window may show it; else this window's own space */
+  spaceFor(spaceId: string | null | undefined): Space {
+    const asked = spaceById(this.core.store.state, spaceId)
+    return asked && this.mayShow(asked) ? asked : this.space()
+  }
+
   activeItem(): Item | undefined {
     return this.core.store.state.items.find((i) => i.id === this.activeItemId)
   }
@@ -205,6 +225,8 @@ export class SwyrWindow {
     // a pane activates its split, focused on that pane
     const resolved = found ? resolveActivation(this.core, found) : undefined
     const item = resolved?.item
+    // never across the private line: a private window shows nothing regular, a regular window nothing private
+    if (item && !this.mayShowItem(item)) return
     if (!item || item.kind === 'folder') {
       this.activeItemId = null
     } else {
@@ -240,15 +262,17 @@ export class SwyrWindow {
     return this.blank ? blankItems(s, this.id) : sidebarOrder(s, this.space())
   }
 
-  switchSpace(spaceId: string): void {
-    if (this.blank) return // a blank window has no spaces to switch between
+  switchSpace(spaceId: string): boolean {
+    if (this.blank) return false // a blank window has no spaces to switch between
     const space = spaceById(this.core.store.state, spaceId)
-    if (!space) return
+    // a private window stays on its own space; a regular window never shows a private one
+    if (!space || !this.mayShow(space)) return false
     this.activeSpaceId = space.id
     const pick = this.pickItemForSpace(space)
     this.activeItemId = null
     this.win.setBackgroundColor(baseColor(space, isDark(space.theme, this.core.systemDark())))
     this.activate(pick?.id ?? null)
+    return true
   }
 
   focusContent(): void {

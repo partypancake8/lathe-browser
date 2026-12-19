@@ -169,7 +169,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('tab.new', ({ core, w }, p) => {
     if (!w) return undefined
     const s = core.store.state
-    const space = (w.blank ? undefined : spaceById(s, str(p.spaceId))) ?? w.space()
+    // a space the window may show (a private window only its own)
+    const space = w.blank ? w.space() : w.spaceFor(str(p.spaceId))
     const input = str(p.url) ?? str(p.input)
     // round 8: javascript: and vbscript: never open, from anywhere; data: and file: from renderers stop at the IPC guard
     if (input && isCodeUrl(input)) return undefined

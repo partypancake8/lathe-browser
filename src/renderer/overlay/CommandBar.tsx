@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Command } from 'cmdk'
 import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
-import { COMMANDS, shortcutLabels } from '@shared/commands'
-import { itemTitle } from '@shared/ops'
+import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, shortcutLabels } from '@shared/commands'
+import { itemTitle, windowMayShowItem } from '@shared/ops'
 import { displayUrl, resolveWithSettings, searchUrl } from '@shared/url'
 import { sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
 import { Favicon } from '../common/Favicon'
@@ -61,7 +61,11 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // open tabs: the most recent ones on an empty query, otherwise only strong matches (every word in title or host)
   // every open tab this window can show: those of every space (not another window's blank-window tabs)
-  const openTabs = useMemo(() => state.items.filter((i) => i.kind === 'tab' && (!i.blankWindow || i.blankWindow === win.id)), [state.items, win.id])
+  // a private window lists only its own tabs, a regular window none of a private window's
+  const openTabs = useMemo(
+    () => state.items.filter((i) => i.kind === 'tab' && (!i.blankWindow || i.blankWindow === win.id) && windowMayShowItem(state, win, i)),
+    [state, win]
+  )
   const tabs = useMemo(() => {
     if (mode === 'tabs') {
       // the overview: all of them, newest first; a query keeps those it matches anywhere in the title or address
@@ -73,7 +77,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
         .map((x) => x.i)
     }
-    const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : ''))
+    const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : '') && windowMayShowItem(state, win, i))
     if (!q) return [...all].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 6)
     const isUrl = resolved?.kind === 'url'
     return all
@@ -82,7 +86,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
       .slice(0, 5)
       .map((x) => x.i)
-  }, [state.items, openTabs, q, mode, win.activeItemId, resolved])
+  }, [state, win, openTabs, q, mode, resolved])
 
   // live suggestions: main fetches them (the overlay never touches the network), debounced 120 ms
   const [suggestRaw, setSuggestRaw] = useState<{ q: string; list: string[] }>({ q: '', list: [] })
@@ -104,7 +108,8 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const suggestions = useMemo(() => (suggestRaw.q === q && resolved?.kind === 'search' ? suggestionRows(q, suggestRaw.list, 6) : []), [suggestRaw, q, resolved])
 
   const commands = useMemo(() => {
-    const list = COMMANDS.filter((c) => c.palette)
+    // a private window offers no command that makes, orders or deletes regular spaces
+    const list = COMMANDS.filter((c) => c.palette && !(win.incognito && NOT_IN_PRIVATE_WINDOWS.includes(c.name)))
     if (!q) return list.slice(0, 5)
     return list
       .map((c) => ({ c, s: fuzzyScore(q, c.title, c.name) }))
@@ -112,7 +117,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .sort((a, b) => b.s - a.s)
       .slice(0, 6)
       .map((x) => x.c)
-  }, [q])
+  }, [q, win.incognito])
 
   const archived = useMemo(() => {
     if (!q) return []
