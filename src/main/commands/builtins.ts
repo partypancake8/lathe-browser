@@ -152,7 +152,15 @@ function openInternal(ctx: CommandContext, url: string): unknown {
 }
 
 /** page script: replace the first (or every) case-insensitive match in editable fields; returns the count */
-const REPLACE_IN_PAGE = String.raw`(query, replacement, all) => {
+/** how long the page has to start a Find and Replace; after that the page script changes nothing */
+const REPLACE_LIMIT_MS = 3000
+/** the command answers "nothing replaced" this long after the page's own deadline, so a replace the page started in
+ *  time has already finished (its edits are synchronous) before the command gives up on it */
+const REPLACE_GRACE_MS = 1000
+// deadline and href: the engine may hold this script (a page still loading, a dialog up) and run it much later, or in
+// the next page; it then does nothing, so a replace the command already answered for never changes a page
+const REPLACE_IN_PAGE = String.raw`(query, replacement, all, deadline, href) => {
+  if (Date.now() > deadline || location.href !== href) return 0
   const esc = query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')
   let left = all ? Infinity : 1
   let count = 0
@@ -492,8 +500,18 @@ export function registerBuiltins(c: Commands): void {
     const query = str(p.query) ?? (w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind)
     const replacement = typeof p.replacement === 'string' ? p.replacement : ''
     if (!query) return 0
-    const n = Number(await wc.executeJavaScript(`(${REPLACE_IN_PAGE})(${JSON.stringify(query)}, ${JSON.stringify(replacement)}, ${p.all === true})`, true).catch(() => 0)) || 0
-    if (n) {
+    // a tab with no page in it yet (its address became a download, or nothing has loaded) has nothing to replace;
+    // the engine would hold the script until that tab finishes a load that never comes, so it is not asked at all
+    if (!wc.getURL() || wc.isCrashed()) return 0
+    // a page that does not run the script in time (still loading, hung, held by a dialog) replaces nothing, and the
+    // script, if it runs later or in another page, sees its deadline or the address and changes nothing either
+    const deadline = Date.now() + REPLACE_LIMIT_MS
+    const args = [query, replacement, p.all === true, deadline, wc.getURL()].map((a) => JSON.stringify(a)).join(', ')
+    const run = wc.executeJavaScript(`(${REPLACE_IN_PAGE})(${args})`, true).catch(() => 0)
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<number>((resolve) => (timer = setTimeout(() => resolve(0), REPLACE_LIMIT_MS + REPLACE_GRACE_MS)))
+    const n = Number(await Promise.race([run, late]).finally(() => clearTimeout(timer))) || 0
+    if (n && !wc.isDestroyed()) {
       wc.stopFindInPage('keepSelection')
       wc.findInPage(query)
     }
