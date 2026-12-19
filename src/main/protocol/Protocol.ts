@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url'
 
 export const SCHEME = 'swyr'
 
-/** host -> html entry, relative to the renderer root */
-export const PAGES: Record<string, string> = {
+/** host -> html entry, relative to the renderer root (read through pageFor: only these hosts are pages) */
+export const PAGES: Readonly<Record<string, string>> = {
   shell: 'shell/index.html',
   overlay: 'overlay/index.html',
   newtab: 'pages/newtab/index.html',
@@ -23,6 +23,11 @@ export const PAGES: Record<string, string> = {
   // round 3c
   onboarding: 'pages/onboarding/index.html',
   error: 'pages/error/index.html'
+}
+
+/** the html entry of a swyr:// host, or undefined for any host that is not one of PAGES' own keys */
+export function pageFor(host: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(PAGES, host) ? PAGES[host] : undefined
 }
 
 /** pages that may be opened in a tab */
@@ -48,53 +53,76 @@ function rendererDir(): string {
 }
 
 /**
- * the Content-Security-Policy of every swyr:// page: scripts only from swyr's own bundles (no inline script, no eval,
- * nothing remote), inline styles for Excalidraw and TipTap, images from anywhere (favicons, pasted images), and no
- * framing by any page
+ * the Content-Security-Policy of swyr:// pages: scripts only from swyr's own bundles (no inline script, no eval,
+ * nothing remote), inline styles for Excalidraw and TipTap, and no framing by any page. Images: swyr's own UI pages
+ * show the favicons of web pages (remote addresses the browser already loaded for those pages); the pages that show a
+ * document's own content (notes and canvases, whose text can be imported or pasted) load images only from swyr
+ * itself, data: and blob:, so opening one contacts no other server (img-src also covers CSS url() in inline styles).
  */
-export const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  'img-src * data: blob:',
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "media-src 'self' data: blob:",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'"
-].join('; ')
+function cspWith(imgSrc: string): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    `img-src ${imgSrc}`,
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "media-src 'self' data: blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'"
+  ].join('; ')
+}
+export const CSP = cspWith("'self' data: blob: https: http:")
+/** notes and canvases: nothing from another server */
+export const DOC_CSP = cspWith("'self' data: blob:")
+const cspFor = (host: string): string => (DOC_PAGE_HOSTS.has(host) ? DOC_CSP : CSP)
 
 /** the CSP of swyr's error and not-found responses: no script at all */
 const STATIC_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
 
 /**
  * a request for a swyr:// URL that web content started: a web page linking, framing, fetching or embedding an
- * internal page or asset. swyr's own loads (loadURL from main) carry no referrer or origin, and swyr pages loading
- * their own assets are same-origin swyr:// requests.
+ * internal page or asset, by the origin that made it (the browser's own record, which no page controls) and by any
+ * referrer or origin header it carries. Only requests swyr starts itself (loads from main, reloads, history, which the
+ * URL policy already allowed) and requests from swyr's own pages (swyr://, devtools://, the dev server) pass.
  */
-export function fromWebContent(headers: Headers, referrer: string): boolean {
+export function fromWebContent(headers: Headers, referrer: string, initiatorOrigin?: string, dev?: string): boolean {
+  if (initiatorOrigin !== undefined && !isOwnOrigin(initiatorOrigin, dev)) return true
   const sources = [headers.get('origin') ?? '', referrer && referrer !== 'about:client' ? referrer : '', headers.get('referer') ?? '']
   for (const src of sources) {
     if (!src || src === 'null') continue
-    if (!/^swyr:/i.test(src) && !/^devtools:/i.test(src)) return true
+    if (!isOwnOrigin(src, dev)) return true
   }
   const site = headers.get('sec-fetch-site')
   return site === 'cross-site' && Boolean(headers.get('origin'))
+}
+
+/** swyr's own pages: swyr://, DevTools, and in development the renderer's dev server */
+function isOwnOrigin(origin: string, dev?: string): boolean {
+  if (/^(swyr|devtools):/i.test(origin)) return true
+  if (!dev) return false
+  try {
+    return new URL(origin).origin === new URL(dev).origin
+  } catch {
+    return false
+  }
 }
 
 const devUrl = (): string | undefined => process.env.ELECTRON_RENDERER_URL
 
 async function serve(request: Request): Promise<Response> {
   const url = new URL(request.url)
-  // internal pages and their assets are only for swyr itself and for other internal pages
-  if (fromWebContent(request.headers, request.referrer)) {
+  const dev = devUrl()
+  // internal pages and their assets are only for swyr itself and for other internal pages: every other requester
+  // gets this same answer, before anything is looked up
+  const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
+  if (fromWebContent(request.headers, request.referrer, initiator, dev)) {
     return new Response('Not allowed', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-security-policy': STATIC_CSP } })
   }
   const host = url.hostname
-  const dev = devUrl()
-  const page = PAGES[host]
+  const page = pageFor(host)
   // round 3a: page routes like swyr://styles/<id> (a path without a file extension) serve the page itself
   // round 3b: swyr://note/<id> and swyr://canvas/<id> route a document id to the page
   const routed = Boolean(page) && !/\.[a-z0-9]+$/i.test(url.pathname)
@@ -111,7 +139,7 @@ async function serve(request: Request): Promise<Response> {
       const res = await net.fetch(pathToFileURL(path.join(root, page)).toString())
       const headers = new Headers(res.headers)
       headers.set('content-type', 'text/html; charset=utf-8')
-      headers.set('content-security-policy', CSP)
+      headers.set('content-security-policy', cspFor(host))
       return new Response(res.body, { status: res.status, headers })
     }
   }

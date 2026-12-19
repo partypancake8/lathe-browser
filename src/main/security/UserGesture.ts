@@ -19,6 +19,11 @@
 // up the frame tree, as in Chromium) and to frames of those origins. Whoever asks is known by the origin of its
 // referrer; a request that hides its referrer is honoured only when the action was in the top page or a frame of the
 // top page's origin (it could otherwise be a frame next to the one the person clicked in).
+//
+// Which document it belongs to: an action belongs to the documents that were there when the input arrived. The top
+// document's origin is recorded at that moment; a frame that has committed a new document since (the frame the click
+// landed in included) does not inherit it; and a new document in the top frame (a cross-document navigation, not a
+// same-document one such as a #fragment link or pushState) ends the action, as Chromium does with its activation.
 import type { WebContents, WebFrameMain } from 'electron'
 
 /** how long one click or key press lets a page open one window or app link (Chromium's transient activation) */
@@ -36,6 +41,38 @@ interface Activation {
   origins: Set<string> | null
   /** whether the action was in the top document or a frame of its origin */
   top: boolean
+  /** the top document's origin when the input arrived */
+  mainOrigin: string | null
+  /** the page's document count when the input arrived (see docs) */
+  docSeq: number
+}
+
+/** per page: a count of documents committed in any of its frames, and for each frame the count at its last commit */
+interface Docs {
+  seq: number
+  frames: Map<string, number>
+}
+const docs = new WeakMap<WebContents, Docs>()
+const frameKey = (processId: number, routingId: number): string => `${processId}:${routingId}`
+function docsOf(wc: WebContents): Docs {
+  let d = docs.get(wc)
+  if (!d) docs.set(wc, (d = { seq: 0, frames: new Map() }))
+  return d
+}
+/** whether a frame has committed a new document since the count `seq` */
+function newDocumentSince(wc: WebContents, f: WebFrameMain, seq: number): boolean {
+  return (docsOf(wc).frames.get(frameKey(f.processId, f.routingId)) ?? 0) > seq
+}
+
+/** the top document's origin now */
+function mainOriginOf(wc: WebContents): string | null {
+  try {
+    if (wc.isDestroyed()) return null
+    const main = wc.mainFrame
+    return originOfUrl(main.url) ?? (main.origin && main.origin !== 'null' ? main.origin : null)
+  } catch {
+    return null
+  }
 }
 
 const last = new WeakMap<WebContents, Activation>()
@@ -79,21 +116,29 @@ export function originOfUrl(url: string | undefined | null): string | null {
   }
 }
 
-/** the origins the focused frame's activation covers: its own, and those of its ancestors up to the top document */
+/**
+ * the origins the focused frame's activation covers: its own, and those of its ancestors up to the top document, as
+ * they were when the input arrived. A frame on that path with a new document since then speaks for nothing: the
+ * action then covers the top document's origin only, and not a request that hides its referrer.
+ */
 function readFocus(wc: WebContents, a: Activation): void {
   if (a.origins) return
   const origins = new Set<string>()
+  if (a.mainOrigin) origins.add(a.mainOrigin)
   let top = true
   try {
     if (!wc.isDestroyed()) {
       const main = wc.mainFrame
-      const mainOrigin = originOfUrl(main.url) ?? main.origin
-      origins.add(mainOrigin)
-      const focused: WebFrameMain | null = wc.focusedFrame
-      for (let f = focused; f && f !== main; f = f.parent) {
-        // a sandboxed frame has an opaque origin, and its requests still carry its URL as their referrer
-        for (const o of [f.origin, originOfUrl(f.url)]) if (o && o !== 'null') origins.add(o)
-        if (f.origin !== main.origin) top = false
+      const chain: WebFrameMain[] = []
+      for (let f: WebFrameMain | null = wc.focusedFrame; f && f !== main; f = f.parent) chain.push(f)
+      if (chain.some((f) => newDocumentSince(wc, f, a.docSeq))) {
+        top = false
+      } else {
+        for (const f of chain) {
+          // a sandboxed frame has an opaque origin, and its requests still carry its URL as their referrer
+          for (const o of [f.origin, originOfUrl(f.url)]) if (o && o !== 'null') origins.add(o)
+          if (f.origin !== main.origin) top = false
+        }
       }
     }
   } catch {
@@ -107,24 +152,36 @@ function readFocus(wc: WebContents, a: Activation): void {
 export function watchGestures(wc: WebContents): void {
   if (watched.has(wc)) return
   watched.add(wc)
-  const arm = (kind: 'pointer' | 'key'): void => {
+  // every document a frame commits; a new top document ends the page's action (same-document navigations do not)
+  wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame, processId, routingId) => {
+    const d = docsOf(wc)
+    // a new top document replaces every frame of the old one
+    if (isMainFrame) d.frames.clear()
+    d.frames.set(frameKey(processId, routingId), ++d.seq)
+    if (isMainFrame) last.delete(wc)
+  })
+  /** the documents at the moment input arrives */
+  const snapshot = (): { mainOrigin: string | null; docSeq: number } => ({ mainOrigin: mainOriginOf(wc), docSeq: docsOf(wc).seq })
+  const arm = (kind: 'pointer' | 'key', at: { mainOrigin: string | null; docSeq: number } = snapshot()): void => {
     const now = Date.now()
     const armed = lastArmed.get(wc) ?? { pointer: 0, key: 0 }
     if (now - armed[kind] < SAME_ACTION_MS) return
+    // the top document changed between the input and now: the action was for a document that is gone
+    if (newDocumentSince(wc, wc.mainFrame, at.docSeq)) return
     armed[kind] = now
     lastArmed.set(wc, armed)
     lastInput.set(wc, now)
-    const a: Activation = { at: now, origins: null, top: true }
+    const a: Activation = { at: now, origins: null, top: true, mainOrigin: at.mainOrigin, docSeq: at.docSeq }
     last.set(wc, a)
     // a key goes to the frame that has focus now; a click first moves focus to the frame it landed in
     if (kind === 'key') readFocus(wc, a)
     else setTimeout(() => readFocus(wc, a), FOCUS_SETTLE_MS).unref?.()
   }
-  const onKey = (input: KeyLike): void => {
+  const onKey = (input: KeyLike, at = snapshot()): void => {
     const now = Date.now()
     const kind = startsAction(input, now - (lastKeyDown.get(wc) ?? 0))
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
-    if (kind) arm(kind)
+    if (kind) arm(kind, at)
   }
   // the top document's widget: clicks, touches and keys there
   wc.on('input-event', (_e, input) => {
@@ -139,8 +196,9 @@ export function watchGestures(wc: WebContents): void {
   // (a key swyr keeps for itself, a shortcut, is no action in the page: decided once every listener has run)
   wc.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' && input.type !== 'rawKeyDown' && input.type !== 'char') return
+    const at = snapshot()
     setImmediate(() => {
-      if (!(e as { defaultPrevented?: boolean }).defaultPrevented && !wc.isDestroyed()) onKey(input as unknown as KeyLike)
+      if (!(e as { defaultPrevented?: boolean }).defaultPrevented && !wc.isDestroyed()) onKey(input as unknown as KeyLike, at)
     })
   })
 }

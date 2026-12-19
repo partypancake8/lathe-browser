@@ -5,6 +5,7 @@ import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents, 
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { refusedInput, schemeOf } from './urlPolicy'
+import { recordError } from '../util/errorLog'
 
 /**
  * shell, overlay: swyr's own UI views. internalPage: a tab showing a swyr:// page. webPage: a tab showing anything else.
@@ -106,13 +107,26 @@ export function handleEvent(channel: string, roles: readonly SenderRole[], fn: (
   })
 }
 
-/** ipcMain.on with a sender check: messages from refused senders are dropped */
+/**
+ * ipcMain.on with a sender check: messages from refused senders are dropped. A handler that throws (or rejects) on a
+ * message is caught here and written to the error log, so no message can raise an uncaught exception in main.
+ */
 export function on(channel: string, roles: readonly SenderRole[], fn: (sender: Sender, ...args: unknown[]) => void, opts: GuardOptions = {}): void {
   ipcMain.on(channel, (event, ...args: unknown[]) => {
     const s = senderOf(event, roles, opts)
     if (!s) return logRefusal(channel, event.sender)
-    fn(s, ...args)
+    try {
+      const r = fn(s, ...args) as unknown
+      if (r instanceof Promise) r.catch((err: unknown) => handlerFailed(channel, err))
+    } catch (err) {
+      handlerFailed(channel, err)
+    }
   })
+}
+
+function handlerFailed(channel: string, err: unknown): void {
+  recordError('main-uncaught', err, { reason: `IPC handler for ${channel}` })
+  if (process.env.SWYR_TEST !== '1') console.error(`[swyr] IPC handler for ${channel} failed:`, err)
 }
 
 /** ipcMain.on for ipcRenderer.sendSync with a sender check: a refused sender gets null back */

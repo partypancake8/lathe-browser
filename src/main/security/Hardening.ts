@@ -53,9 +53,11 @@ function hardenContents(wc: WebContents): void {
   wc.on('will-navigate', (e) => {
     if (!webContentMayNavigate(e.url, wc.getURL())) e.preventDefault()
   })
+  // a server redirect is the answer of a web server, whatever page the tab showed before it: it never ends on a swyr://
+  // page or a local file (swyr's own pages never redirect, and nothing of swyr's redirects a load there)
   wc.on('will-redirect', (e) => {
     const s = schemeOf(e.url)
-    if ((s === 'swyr' || s === 'file') && !isInternal(wc.getURL())) e.preventDefault()
+    if (s === 'swyr' || s === 'file') e.preventDefault()
   })
   // frames inside web pages cannot load swyr:// pages or local files either
   wc.on('will-frame-navigate', (e) => {

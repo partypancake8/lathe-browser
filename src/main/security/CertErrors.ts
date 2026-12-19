@@ -91,7 +91,9 @@ export function isHttpsOnlyHost(ses: Session, host: string): Promise<boolean> {
     }
     const timer = setTimeout(() => finish(true), 4000)
     try {
-      if (!/^[a-z0-9.-]+$|^\[[0-9a-f:.]+\]$/i.test(host)) return finish(true)
+      // DNS names (letters, digits, "-", "_", punycode "xn--" labels) and bracketed IPv6 literals; anything else counts
+      // as HTTPS-only
+      if (!/^[a-z0-9._-]+$|^\[[0-9a-f:.]+\]$/i.test(host)) return finish(true)
       req = net.request({ url: `http://${host}:1/`, session: ses, redirect: 'manual', credentials: 'omit', useSessionCookies: false, cache: 'no-store' })
       // the upgrade to https:// (no other redirect can come: port 1 is never connected to)
       req.on('redirect', () => finish(true))

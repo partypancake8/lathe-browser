@@ -391,8 +391,9 @@ try {
     assert.deepEqual(plain.filter((x) => !/ERR_UNSAFE_PORT/.test(x)), [], 'no clear-text request was tried: ' + JSON.stringify(plain))
     await ev((_e, id) => globalThis.__swyr.dispatchIn(id, 'window.close'), priv)
     await t.waitFor((s) => s.windows.length === 1, 'private window closed')
-    // a name the check cannot ask about counts as HTTPS-only
-    const odd = tlsAt('odd_name.swyr.test', '/x')
+    // a name the check cannot ask about counts as HTTPS-only ("~" is no DNS name character; "_" is, see
+    // protocol-gesture-e2e.mjs F7)
+    const odd = tlsAt('odd~name.swyr.test', '/x')
     const t2 = await openErrorPage(odd)
     assert.ok(!/Proceed to/.test(t2), 'no Proceed when the check cannot answer: ' + t2)
   })
