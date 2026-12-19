@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 dbg",
+  "version": "1.0",
+  "description": "Declares debugger with a host permission for 127.0.0.1 only.",
+  "permissions": [
+    "debugger"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 dbgoff",
+  "version": "1.0",
+  "description": "Declares debugger; turned off while its attach question is up.",
+  "permissions": [
+    "debugger"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

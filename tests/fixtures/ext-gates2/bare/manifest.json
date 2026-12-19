@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 bare",
+  "version": "1.0",
+  "description": "No permissions, a toolbar button: contextMenus and other extensions toolbar actions stay out of reach.",
+  "permissions": [],
+  "action": {},
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

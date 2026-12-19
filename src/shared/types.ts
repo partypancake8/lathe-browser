@@ -213,8 +213,11 @@ export interface PermissionOverlay {
   sources?: ScreenSource[]
   /** a screen sharing request also asked for audio (shared with a tab) */
   audio?: boolean
-  /** an extension asks (the debugger API): the answer is kept with the extension, revocable in Extensions */
-  extension?: { id: string; name: string; iconDataUrl?: string }
+  /**
+   * an extension asks (the debugger API): the answer is kept with the extension, revocable in Extensions; asks: the
+   * optional permissions and sites of a permissions.request (permission is then EXTENSION_PERMISSIONS_PROMPT)
+   */
+  extension?: { id: string; name: string; iconDataUrl?: string; asks?: string[] }
   /** an app link: the name of the app it opens */
   app?: string
   /** an app link from a frame of another site: the host of the page it is embedded in (origin is the frame's) */
@@ -506,6 +509,9 @@ export interface TestState {
 
 // round 3a: Styles, Site Settings, Reader, History, capture.
 
+/** the permission prompt of an extension's permissions.request (its extension.asks lists what it asks for) */
+export const EXTENSION_PERMISSIONS_PROMPT = 'extensionPermissions'
+
 export type SitePermission =
   | 'camera'
   | 'microphone'
@@ -762,6 +768,8 @@ export interface ExtensionSetting {
   debugger?: 'allow' | 'deny'
   /** a store update that asks for more than the installed version: held (off) until the person approves it */
   needsApproval?: string[]
+  /** optional permissions and sites the person granted through permissions.request (gone with the extension) */
+  granted?: { permissions: string[]; origins: string[] }
 }
 
 export interface ExtensionRuntime {

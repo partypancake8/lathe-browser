@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 dl",
+  "version": "1.0",
+  "description": "Declares downloads.",
+  "permissions": [
+    "downloads"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

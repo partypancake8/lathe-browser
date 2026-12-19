@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 nav",
+  "version": "1.0",
+  "description": "Declares tabs: opens and moves tabs, only to pages an extension may open.",
+  "permissions": [
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

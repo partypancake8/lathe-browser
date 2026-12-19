@@ -362,12 +362,14 @@ test('debugger API policy: web tabs only, an allow-list of per-tab commands', ()
     'DOM.getDocument', 'DOMSnapshot.captureSnapshot', 'CSS.enable', 'Accessibility.getFullAXTree', 'Log.enable', 'Console.enable', 'Overlay.highlightNode',
     'Performance.getMetrics', 'Fetch.enable', 'Network.getResponseBody', 'Target.setAutoAttach', 'Target.getTargetInfo'
   ]
-  for (const m of allowed) assert.equal(debuggerCommandRefusal(m, {}, id), null, m)
+  // Target.setAutoAttach only with flat sessions
+  for (const m of allowed) assert.equal(debuggerCommandRefusal(m, m === 'Target.setAutoAttach' ? { flatten: true } : {}, id), null, m)
   assert.equal(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'dragEnter', x: 1, y: 1, data: { items: [{ mimeType: 'text/plain', data: 'x' }], dragOperationsMask: 1 } }, id), null)
   assert.equal(debuggerCommandRefusal('Input.dispatchDragEvent', { type: 'drop', x: 1, y: 1, data: { items: [], files: [], dragOperationsMask: 1 } }, id), null)
   const refused = [
     // cookies through the debugger, in every form
     'Network.getCookies', 'Network.getAllCookies', 'Network.setCookie', 'Network.setCookies', 'Network.deleteCookies', 'Network.clearBrowserCookies',
+    'Page.getCookies', 'Page.deleteCookie',
     'Network.clearBrowserCache', 'Network.loadNetworkResource', 'Network.setCookieControls', 'Network.takeResponseBodyForInterceptionAsStream',
     // Storage: other origins' data
     'Storage.getCookies', 'Storage.setCookies', 'Storage.clearCookies', 'Storage.clearDataForOrigin', 'Storage.clearDataForStorageKey', 'Storage.getUsageAndQuota',

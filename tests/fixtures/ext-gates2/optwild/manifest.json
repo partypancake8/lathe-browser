@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 optwild",
+  "version": "1.0",
+  "description": "Declares cookies and asks for every gate2.test host as an optional permission.",
+  "permissions": [
+    "cookies"
+  ],
+  "optional_host_permissions": [
+    "http://*.gate2.test/*"
+  ],
+  "action": {},
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

@@ -85,11 +85,12 @@ export function testElectron() {
   return bin
 }
 
-export async function launch({ userData, log, onboarding = false } = {}) {
+// require: modules the main process loads before the app (a test's stand-in for a changed dependency)
+export async function launch({ userData, log, onboarding = false, require: preload = [] } = {}) {
   const dir = userData ?? tmpDir('swyr-test-')
   const app = await _electron.launch({
     executablePath: testElectron(),
-    args: [path.join(repo, 'out/main/index.js')],
+    args: [...preload.flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
     // round 3c: suites written before onboarding start past it unless they ask for it
     env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
     timeout: 60000

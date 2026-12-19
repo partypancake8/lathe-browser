@@ -179,9 +179,12 @@ export class ExtensionApis {
   /** run an extension keyboard command for the tab in front: a user action on the extension, like its button */
   private runCommand(ses: Session, extensionId: string, name: string, tab: WebContents, w: ApiWindow): void {
     if (!ses.extensions.getExtension(extensionId)) return
+    const isAction = name === '_execute_action' || name === '_execute_browser_action' || name === '_execute_page_action'
+    // the key of a disabled toolbar button is ignored like a click on it: it grants nothing
+    if (isAction && !this.action.isEnabled(ses, extensionId, tab.id)) return
     this.activeTab.grant(tab, extensionId)
     this.userActions.grant(ses, extensionId)
-    if (name === '_execute_action' || name === '_execute_browser_action' || name === '_execute_page_action') {
+    if (isAction) {
       this.clickAction?.(tab, extensionId)
       return
     }
@@ -213,7 +216,7 @@ export class ExtensionApis {
     this.tabsExtra.install(lib.ctx)
     this.extensionInfo.install(lib.ctx)
     installSenderKinds(lib.ctx)
-    installLibraryGates(lib.ctx, this.activeTab)
+    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host })
     this.guardTabs(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
       this.activeTab.forgetExtension(ext.id)

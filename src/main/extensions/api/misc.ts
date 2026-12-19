@@ -7,12 +7,19 @@
 import { Notification, WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { pathToFileURL } from 'node:url'
+import vm from 'node:vm'
+import { requestDownload, requestedFilenameRefusal, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
+import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
 import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
-import { matchesPattern, mayDebugUrl, safeDownloadHeaders, titleMatches } from './patterns'
+import { downloadFilenameRefusal, downloadMatchesQuery, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
 
 const WINDOW_ID_CURRENT = -2
 
@@ -27,8 +34,48 @@ interface DownloadRecord {
   id: number
   item: DownloadItem
   startTime: string
+  /** when the download ended (completed, cancelled or interrupted), fixed from then on */
+  endTime?: string
   last: Record<string, unknown>
+  /** the address the extension asked for, when the download itself runs from a local copy (POST) */
+  shownUrl?: string
+  incognito?: boolean
 }
+
+/** a POST download (fetched first, then saved): how long it may take and how large it may be */
+function postLimits(): { ms: number; bytes: number } {
+  const test = process.env.SWYR_TEST === '1'
+  const ms = test ? Number(process.env.SWYR_TEST_EXT_POST_MS) : NaN
+  const bytes = test ? Number(process.env.SWYR_TEST_EXT_POST_BYTES) : NaN
+  return { ms: Number.isInteger(ms) && ms > 0 ? ms : 5 * 60_000, bytes: Number.isInteger(bytes) && bytes > 0 ? bytes : 2 * 1024 ** 3 }
+}
+
+/** the file name a POST download's answer suggests (Content-Disposition, else its address); a malformed one is none */
+function postFilename(disposition: string | null, url: string): string {
+  let name = ''
+  const raw = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition ?? '')?.[1]
+  if (raw) {
+    try {
+      name = path.basename(decodeURIComponent(raw))
+    } catch {
+      name = ''
+    }
+  }
+  if (!name) {
+    try {
+      name = path.basename(decodeURIComponent(new URL(url).pathname))
+    } catch {
+      name = ''
+    }
+  }
+  return name && !downloadFilenameRefusal(name) ? name : 'download'
+}
+
+/** the time one downloads.search may spend on its regular expressions, all of them together */
+const REGEX_SEARCH_MS = 250
+
+/** the download records kept per profile session; past it, the oldest finished ones are forgotten */
+const MAX_DOWNLOAD_RECORDS = 1000
 
 /** what an extension may see of a tab (index.ts) */
 export interface TabAccess {
@@ -72,7 +119,7 @@ export class MiscApis {
   readonly state: MiscState = { notifications: [] }
   private readonly notes = new Map<string, NotificationRecord>()
   private readonly downloads = new Map<Session, Map<number, DownloadRecord>>()
-  private readonly waitingDownloads = new Map<Session, Array<{ url: string; resolve: (id: number) => void }>>()
+  private readonly waitingDownloads = new Map<Session, Array<{ url: string; shownUrl?: string; done?: () => void; resolve: (id: number) => void }>>()
   /** extension id -> badge text colour per tab id ('all' for every tab) */
   private readonly badgeTextColors = new Map<string, Map<number | 'all', number[]>>()
 
@@ -296,7 +343,11 @@ export class MiscApis {
     return true
   }
 
-  // ----- downloads: every download of the profile session, as Chrome's downloads API lists them
+  // ----- downloads: every download of the profile session, as Chrome's downloads API lists them. downloads.download
+  // goes through swyr's own downloads (Downloads.ts): the extension's filename inside the downloads folder, its
+  // conflict rule (a free name unless it asks to overwrite), the save flow for saveAs and the dangerous-file rules.
+  // search filters as Chrome documents, sorts numbers as numbers, and erase acts on its matches only. A record keeps
+  // the time its download ended; at most MAX_DOWNLOAD_RECORDS are kept, the oldest finished ones leaving first.
 
   private installDownloads(ctx: LibraryContext): void {
     const ses = ctx.session
@@ -305,18 +356,23 @@ export class MiscApis {
     const r = ctx.router
     const P = 'downloads'
     ses.on('will-download', (_e, item) => {
-      const rec: DownloadRecord = { id: nextDownloadId++, item, startTime: new Date().toISOString(), last: {} }
+      const waiting = this.waitingDownloads.get(ses)
+      const i = waiting?.findIndex((w) => w.url === item.getURL() || w.url === item.getURLChain()[0]) ?? -1
+      const asked = waiting && i >= 0 ? waiting.splice(i, 1)[0] : undefined
+      const rec: DownloadRecord = { id: nextDownloadId++, item, startTime: new Date().toISOString(), last: {}, incognito: !ses.isPersistent(), ...(asked?.shownUrl ? { shownUrl: asked.shownUrl } : {}) }
       list.set(rec.id, rec)
       rec.last = this.downloadDetails(rec)
       r.broadcastEvent('downloads.onCreated', rec.last)
-      const waiting = this.waitingDownloads.get(ses)
-      const i = waiting?.findIndex((w) => w.url === item.getURL() || w.url === item.getURLChain()[0]) ?? -1
-      if (waiting && i >= 0) waiting.splice(i, 1)[0].resolve(rec.id)
+      asked?.resolve(rec.id)
       const changed = (): void => {
+        // the time it ended, once (an interrupted download that resumes is running again)
+        const st = item.getState()
+        if (st === 'progressing' && !item.isPaused()) delete rec.endTime
+        else if (st !== 'progressing' && !rec.endTime) rec.endTime = new Date().toISOString()
         const now = this.downloadDetails(rec)
         const delta: Record<string, unknown> = { id: rec.id }
         let any = false
-        for (const k of ['state', 'paused', 'filename', 'error', 'totalBytes', 'fileSize', 'exists', 'endTime', 'canResume', 'mime', 'finalUrl']) {
+        for (const k of ['state', 'paused', 'filename', 'error', 'totalBytes', 'fileSize', 'exists', 'endTime', 'canResume', 'mime', 'finalUrl', 'danger']) {
           if (JSON.stringify(now[k]) !== JSON.stringify(rec.last[k])) {
             delta[k] = { previous: rec.last[k], current: now[k] }
             any = true
@@ -326,9 +382,14 @@ export class MiscApis {
         if (any) r.broadcastEvent('downloads.onChanged', delta)
       }
       item.on('updated', changed)
-      item.once('done', changed)
+      item.once('done', () => {
+        changed()
+        asked?.done?.()
+        this.evictDownloads(list)
+      })
+      this.evictDownloads(list)
     })
-    apiHandler(r, 'downloads.download', (_e, opts) => this.download(ses, opts), P)
+    apiHandler(r, 'downloads.download', (e, opts) => this.download(e, ses, opts), P)
     apiHandler(r, 'downloads.search', (_e, q) => this.searchDownloads(ses, q), P)
     apiHandler(r, 'downloads.cancel', (_e, id) => void this.downloadItem(ses, id).cancel(), P)
     apiHandler(r, 'downloads.pause', (_e, id) => void this.downloadItem(ses, id).pause(), P)
@@ -336,7 +397,7 @@ export class MiscApis {
     apiHandler(r, 'downloads.erase', (_e, q) => {
       const ids = this.searchDownloads(ses, q).map((d) => d.id as number)
       for (const id of ids) list.delete(id)
-      if (ids.length) for (const id of ids) r.broadcastEvent('downloads.onErased', id)
+      for (const id of ids) r.broadcastEvent('downloads.onErased', id)
       return ids
     }, P)
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
@@ -354,6 +415,18 @@ export class MiscApis {
     apiHandler(r, 'downloads.getFileIcon', () => apiError('Download file icons are not available.'), P)
   }
 
+  /** past the cap, the oldest finished records go (a download still running is never dropped) */
+  private evictDownloads(list: Map<number, DownloadRecord>): void {
+    const test = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_EXT_DOWNLOAD_CAP) : NaN
+    const cap = Number.isInteger(test) && test > 0 ? test : MAX_DOWNLOAD_RECORDS
+    if (list.size <= cap) return
+    const finished = [...list.values()].filter((rec) => rec.item.getState() !== 'progressing').sort((a, b) => a.id - b.id)
+    for (const rec of finished) {
+      if (list.size <= cap) break
+      list.delete(rec.id)
+    }
+  }
+
   private downloadItem(ses: Session, id: unknown): DownloadItem {
     const rec = typeof id === 'number' ? this.downloads.get(ses)?.get(id) : undefined
     if (!rec) throw new Error('Invalid download id ' + String(id))
@@ -367,15 +440,16 @@ export class MiscApis {
     const savePath = it.getSavePath()
     return {
       id: rec.id,
-      url: it.getURLChain()[0] ?? it.getURL(),
-      finalUrl: it.getURL(),
+      url: rec.shownUrl ?? it.getURLChain()[0] ?? it.getURL(),
+      finalUrl: rec.shownUrl ?? it.getURL(),
       referrer: '',
       filename: savePath,
-      incognito: false,
-      danger: 'safe',
+      incognito: rec.incognito === true,
+      // swyr's dangerous-file rule (Downloads.ts): it asks before such a file is opened
+      danger: savePath && isDangerousDownload(path.basename(savePath)) ? 'file' : 'safe',
       mime: it.getMimeType(),
       startTime: rec.startTime,
-      ...(st === 'completed' || st === 'cancelled' || st === 'interrupted' ? { endTime: new Date().toISOString() } : {}),
+      ...(rec.endTime ? { endTime: rec.endTime } : {}),
       state,
       paused: it.isPaused(),
       canResume: it.canResume(),
@@ -387,45 +461,134 @@ export class MiscApis {
     }
   }
 
-  private download(ses: Session, opts: unknown): Promise<number> {
+  /** downloads.download: the options Chrome takes, checked as Chrome checks them; resolves with the download's id */
+  private async download(e: ApiEvent, ses: Session, opts: unknown): Promise<number> {
     if (!isRecord(opts) || typeof opts.url !== 'string') throw new Error('Invalid URL')
-    const url = opts.url
+    let url: string
+    try {
+      url = new URL(opts.url, `chrome-extension://${e.extension.id}/`).href
+    } catch {
+      throw new Error('Invalid URL')
+    }
     if (!/^(https?|data|blob):/i.test(url)) throw new Error('Invalid URL')
-    if (typeof opts.filename === 'string' && (path.isAbsolute(opts.filename) || opts.filename.split(/[/\\]/).includes('..'))) throw new Error('Invalid filename')
+    if (opts.filename !== undefined) {
+      const refusal = downloadFilenameRefusal(opts.filename) ?? requestedFilenameRefusal(opts.filename as string)
+      if (refusal) throw new Error(refusal)
+    }
+    const conflict = opts.conflictAction ?? 'uniquify'
+    if (conflict !== 'uniquify' && conflict !== 'overwrite' && conflict !== 'prompt') throw new Error('Invalid conflictAction')
+    const method = opts.method ?? 'GET'
+    if (method !== 'GET' && method !== 'POST') throw new Error('Invalid method')
+    if (opts.body !== undefined && typeof opts.body !== 'string') throw new Error('Invalid body')
+    // forbidden and credential headers (Cookie, Authorization, Host, Origin, Referer...) are dropped
+    const headers = safeDownloadHeaders(opts.headers)
+    const want = { filename: opts.filename as string | undefined, conflict: conflict as 'uniquify' | 'overwrite' | 'prompt', saveAs: opts.saveAs === true }
+    if (method === 'GET') return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
+    // POST: the response is fetched with the profile's cookies, then saved through the downloads path like any
+    // other file (from a private copy that is removed once the download ends)
+    if (!/^https?:/i.test(url)) throw new Error('Invalid URL')
+    // the whole fetch and copy has a time limit and a size limit; whatever fails, the private copy goes
+    const limits = postLimits()
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(new Error('The download timed out.')), limits.ms)
+    let dir: string | undefined
+    let copy: string | undefined
+    const cleanup = (): void => {
+      if (!dir) return
+      const d = dir
+      const c = copy
+      dir = undefined
+      void (c ? fs.promises.unlink(c).catch(() => undefined) : Promise.resolve()).finally(() => fs.promises.rmdir(d).catch(() => undefined))
+    }
+    try {
+      const res = await ses.fetch(url, { method: 'POST', body: typeof opts.body === 'string' ? opts.body : undefined, headers, credentials: 'include', redirect: 'follow', signal: abort.signal })
+      const declared = Number(res.headers.get('content-length') ?? NaN)
+      if (Number.isFinite(declared) && declared > limits.bytes) throw new Error('The download is too large.')
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-download-'))
+      copy = path.join(dir, 'body')
+      let seen = 0
+      const counter = new Transform({
+        transform(chunk: Buffer, _enc, next) {
+          seen += chunk.length
+          next(seen > limits.bytes ? new Error('The download is too large.') : null, chunk)
+        }
+      })
+      // streamed to the private copy, never held in memory
+      await pipeline(res.body ? Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]) : Readable.from([]), counter, fs.createWriteStream(copy), { signal: abort.signal })
+      clearTimeout(timer)
+      const fallback = postFilename(res.headers.get('content-disposition'), res.url || url)
+      const fileUrl = pathToFileURL(copy).href
+      return await this.startDownload(ses, fileUrl, { ...want, filename: want.filename ?? fallback, shownUrl: url }, () => ses.downloadURL(fileUrl), cleanup)
+    } catch (err) {
+      clearTimeout(timer)
+      cleanup()
+      throw abort.signal.aborted ? new Error('The download timed out.') : err
+    }
+  }
+
+  /** start one download and resolve with its id once swyr's downloads have taken it */
+  private startDownload(ses: Session, url: string, want: Omit<RequestedDownload, 'url'>, start: () => void, done?: () => void): Promise<number> {
     return new Promise((resolve, reject) => {
       const waiting = this.waitingDownloads.get(ses) ?? []
       this.waitingDownloads.set(ses, waiting)
-      const entry = { url, resolve: (id: number) => (clearTimeout(timer), resolve(id)) }
+      const withdraw = requestDownload({ url, ...want })
+      const entry = {
+        url,
+        shownUrl: want.shownUrl,
+        done,
+        resolve: (id: number) => {
+          clearTimeout(timer)
+          resolve(id)
+        }
+      }
       const timer = setTimeout(() => {
         const i = waiting.indexOf(entry)
         if (i >= 0) waiting.splice(i, 1)
+        withdraw()
+        done?.()
         reject(new Error('The download did not start.'))
       }, 15000)
       waiting.push(entry)
-      // forbidden and credential headers (Cookie, Authorization, Host, Origin, Referer...) are dropped
-      const headers = safeDownloadHeaders(opts.headers)
-      ses.downloadURL(url, headers ? { headers } : undefined)
+      start()
     })
+  }
+
+  /** a downloads.search regular expression over one field, run with a time limit (it comes from the extension) */
+  /**
+   * the downloads.search regular expressions (filenameRegex, urlRegex, finalUrlRegex) over the records, all in one run
+   * with one time limit for the whole search (they come from the extension and run on the main thread)
+   */
+  private regexFilter(items: Record<string, unknown>[], filters: Array<[string, unknown]>): Record<string, unknown>[] {
+    if (!filters.length) return items
+    for (const [, source] of filters) {
+      if (typeof source !== 'string' || source.length > 2000) throw new Error('Invalid query filter')
+      try {
+        new RegExp(source)
+      } catch {
+        throw new Error('Invalid query filter')
+      }
+    }
+    const columns = filters.map(([field, source]) => ({ src: source as string, subjects: items.map((d) => String(d[field] ?? '')) }))
+    let hits: unknown
+    try {
+      hits = vm.runInNewContext('subjects[0].subjects.map((_s, i) => subjects.every((c) => new RegExp(c.src).test(c.subjects[i])))', { subjects: columns }, { timeout: REGEX_SEARCH_MS })
+    } catch {
+      throw new Error('The regular expression took too long.')
+    }
+    return items.filter((_d, i) => Array.isArray(hits) && hits[i] === true)
   }
 
   private searchDownloads(ses: Session, q: unknown): Record<string, unknown>[] {
     const query = isRecord(q) ? q : {}
     let out = [...(this.downloads.get(ses)?.values() ?? [])].map((rec) => this.downloadDetails(rec))
-    for (const k of ['id', 'url', 'finalUrl', 'filename', 'state', 'paused', 'mime', 'exists', 'danger']) {
-      if (query[k] !== undefined) out = out.filter((d) => d[k] === query[k])
-    }
-    if (typeof query.query === 'object' && Array.isArray(query.query)) {
-      const terms = (query.query as unknown[]).filter((t): t is string => typeof t === 'string')
-      out = out.filter((d) => terms.every((t) => (t.startsWith('-') ? !`${d.url} ${d.filename}`.includes(t.slice(1)) : `${d.url} ${d.filename}`.includes(t))))
-    }
-    const order = Array.isArray(query.orderBy) ? (query.orderBy as string[]) : ['-startTime']
-    for (const key of [...order].reverse()) {
-      const desc = key.startsWith('-')
-      const k = desc ? key.slice(1) : key
-      out.sort((a, b) => (String(a[k]) < String(b[k]) ? -1 : String(a[k]) > String(b[k]) ? 1 : 0) * (desc ? -1 : 1))
-    }
-    if (typeof query.limit === 'number' && query.limit > 0) out = out.slice(0, query.limit)
-    return out
+    out = out.filter((d) => downloadMatchesQuery(d, query))
+    const regexes: Array<[string, unknown]> = []
+    for (const [key, field] of [['filenameRegex', 'filename'], ['urlRegex', 'url'], ['finalUrlRegex', 'finalUrl']]) if (query[key] !== undefined) regexes.push([field, query[key]])
+    out = this.regexFilter(out, regexes)
+    out = sortDownloads(out, query.orderBy)
+    const limit = query.limit === undefined ? 1000 : query.limit
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) throw new Error('Invalid query limit')
+    return limit > 0 ? out.slice(0, limit) : out
   }
 
   // ----- identity

@@ -38,6 +38,130 @@ export function useDownloads(d: Downloads): void {
   current = d
 }
 
+/**
+ * what an extension asked for one download (chrome.downloads.download), matched to the download by its address:
+ * filename, a path inside the downloads folder (already checked: relative, no `..`, no reserved names); conflict,
+ * what happens when that file exists (uniquify by default, never a silent overwrite); saveAs, the person picks where;
+ * shownUrl, the address to list when the download itself runs from a local copy (a POST body)
+ */
+export interface RequestedDownload {
+  url: string
+  filename?: string
+  conflict?: 'uniquify' | 'overwrite' | 'prompt'
+  saveAs?: boolean
+  shownUrl?: string
+}
+const requested: Array<RequestedDownload & { at: number }> = []
+/** how long an extension's request waits for its download to start */
+const REQUEST_MS = 20_000
+
+/** an extension's download is about to start: track() takes what it asked for; returns a function that withdraws it */
+export function requestDownload(r: RequestedDownload): () => void {
+  const entry = { ...r, at: Date.now() }
+  requested.push(entry)
+  return () => {
+    const i = requested.indexOf(entry)
+    if (i >= 0) requested.splice(i, 1)
+  }
+}
+
+function takeRequested(url: string): RequestedDownload | undefined {
+  const now = Date.now()
+  for (let i = requested.length - 1; i >= 0; i--) if (now - requested[i].at > REQUEST_MS) requested.splice(i, 1)
+  const i = requested.findIndex((r) => r.url === url)
+  return i >= 0 ? requested.splice(i, 1)[0] : undefined
+}
+
+/**
+ * the folder an extension's filename puts its file in, inside the downloads folder: each folder on the way is checked
+ * before anything is made, and one that is a link (or anything else) leading out of the downloads folder stops it.
+ * With create, missing folders are made, one at a time, after their parent was checked. Null when it would leave.
+ */
+function folderInside(dir: string, filename: string, create: boolean): string | null {
+  let root: string
+  try {
+    root = fs.realpathSync(dir)
+  } catch {
+    return null
+  }
+  const within = (p: string): boolean => p === root || p.startsWith(root + path.sep)
+  // cur: the real folder reached so far (checked); shown: the same folder as a path under `dir`
+  let cur = root
+  let shown = dir
+  for (const part of filename.split('/').slice(0, -1)) {
+    if (!part || part === '.' || part === '..') return null
+    const next = path.join(cur, part)
+    let st: fs.Stats | null
+    try {
+      st = fs.lstatSync(next)
+    } catch {
+      st = null
+    }
+    if (st?.isSymbolicLink()) {
+      let real: string
+      try {
+        real = fs.realpathSync(next)
+      } catch {
+        return null
+      }
+      if (!within(real) || !fs.statSync(real).isDirectory()) return null
+      cur = real
+      shown = path.join(shown, part)
+      continue
+    }
+    if (st && !st.isDirectory()) return null
+    if (!st) {
+      // nothing below a missing folder exists yet: the rest stays inside
+      if (!create) return path.join(shown, part)
+      try {
+        fs.mkdirSync(next)
+      } catch {
+        return null
+      }
+    }
+    cur = next
+    shown = path.join(shown, part)
+  }
+  return shown
+}
+
+/**
+ * why an extension's filename may not be used in the downloads folder now (a folder on its path is a link leading
+ * out of it), or null
+ */
+export function requestedFilenameRefusal(filename: string): string | null {
+  const dir = current?.directory()
+  if (!dir) return null
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+  } catch {
+    return null
+  }
+  return folderInside(dir, filename, false) === null ? 'Invalid filename' : null
+}
+
+/**
+ * where an extension's download goes: its filename inside the downloads folder (folders made as needed), a free name
+ * unless it asked to overwrite a plain file; anything that would land outside the folder falls back to a free name
+ * in the folder itself
+ */
+export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string): string {
+  if (!r.filename) return uniquePath(dir, fallback)
+  const name = path.basename(r.filename)
+  const parent = folderInside(dir, r.filename, true)
+  if (!parent) return uniquePath(dir, name)
+  const target = path.join(parent, name)
+  if (r.conflict === 'overwrite') {
+    try {
+      // only a plain file is replaced, never a folder or a link
+      if (fs.lstatSync(target).isFile()) return target
+    } catch {
+      return target
+    }
+  }
+  return uniquePath(parent, path.basename(target))
+}
+
 /** Save Link As: the link downloads through the normal path, and the person picks where (test runs: the folder) */
 export function saveLinkAs(wc: WebContents, url: string): boolean {
   if (!current || wc.isDestroyed()) return false
@@ -99,11 +223,13 @@ export class Downloads {
     } catch {
       /* setSavePath reports the failure through 'done' */
     }
-    const savePath = uniquePath(dir, item.getFilename())
     const first = item.getURLChain()[0] ?? item.getURL()
+    // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
+    const ext = takeRequested(first)
+    const savePath = ext ? requestedSavePath(dir, ext, item.getFilename()) : uniquePath(dir, item.getFilename())
     const asked = this.askWhere.get(first)
     this.askWhere.delete(first)
-    const saveAs = (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true
+    const saveAs = (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
     // Save Link As, or every download with "Ask where to save each file" on: Electron's save panel on the window,
     // starting in the downloads folder; test runs never show it (they save into the folder and record saveAs)
     if (saveAs && process.env.SWYR_TEST !== '1') item.setSaveDialogOptions({ defaultPath: savePath })
@@ -111,7 +237,7 @@ export class Downloads {
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
-      url: item.getURL().startsWith('data:') ? item.getURL().slice(0, 64) : item.getURL(),
+      url: ext?.shownUrl ?? (item.getURL().startsWith('data:') ? item.getURL().slice(0, 64) : item.getURL()),
       path: savePath,
       state: 'progressing',
       receivedBytes: 0,

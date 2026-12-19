@@ -7,6 +7,7 @@
 import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { AppWindow, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
 import type { PermissionOverlay, ScreenSource, ViewState } from '@shared/types'
+import { capExtensionName, extensionAskLines } from '@shared/extensionAsks'
 import { invoke } from '../common/store'
 import { Popover, PERMISSION_LABELS } from './SiteSettings'
 import { Button } from '../pages/settings/ui'
@@ -105,6 +106,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
   const meta = PERMISSION_LABELS[prompt.permission]
   const Icon = meta?.icon ?? ShieldCheck
   const ext = prompt.extension
+  const asks = ext?.asks ? extensionAskLines(ext.asks) : null
   return (
     <Popover vs={vs} width={360} label="Permission request">
       <div className="flex items-start gap-3 px-4 pb-3 pt-4">
@@ -113,18 +115,33 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
         </span>
         <div className="min-w-0 flex-1">
           <div className="break-words text-[15px] font-bold" data-testid="permission-host">
-            {prompt.host}
+            {asks && ext ? capExtensionName(ext.name) : prompt.host}
           </div>
           {prompt.embeddedIn && (
             <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
               in a frame on {prompt.embeddedIn}
             </div>
           )}
-          <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>
+          {asks ? <div className="mt-0.5 text-[13.5px] font-medium">wants to:</div> : <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>}
         </div>
       </div>
+      {asks && (
+        // every site first, on its own line; the rest scrolls inside the prompt, the buttons stay in view
+        <div className="px-4 pb-2" data-testid="permission-asks">
+          {asks.allSites && <div className="mb-1 text-[13.5px] font-bold">{asks.allSites}</div>}
+          <ul className="max-h-40 overflow-y-auto text-[13px] font-medium">
+            {asks.lines.map((line) => (
+              <li key={line} className="break-words py-0.5">
+                {line}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="px-4 pb-3 text-[12.5px] font-medium">
-        {ext
+        {ext?.asks
+          ? 'The extension keeps what you allow until it gives it up or is removed.'
+          : ext
           ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
           : prompt.incognito
             ? 'This is a private window: swyr forgets your answer when the window closes.'

@@ -137,6 +137,183 @@ export function cookieUrl(cookie: { domain?: unknown; secure?: unknown }): strin
   return `${cookie.secure ? 'https' : 'http'}://${domain}/`
 }
 
+/**
+ * a host permission as Chrome holds it: the path of a host pattern is ignored (Chrome stores every host permission
+ * with the path /*), so a pattern with a path grants its whole host. Scheme, host and port still count.
+ */
+export function hostPatternMatches(pattern: string, url: string): boolean {
+  if (typeof pattern !== 'string') return false
+  const m = /^((?:\*|[a-z][a-z0-9+.-]*):\/\/[^/]*)(\/.*)?$/i.exec(pattern)
+  return matchesPattern(m && !/^file:/i.test(pattern) ? `${m[1]}/*` : pattern, url)
+}
+
+/** whether a cookie Domain attribute may be set from a page on `host` (RFC 6265 domain-match: the host or a parent) */
+export function cookieDomainMatches(host: string, domain: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '')
+  const d = domain.toLowerCase().replace(/^\./, '').replace(/\.$/, '')
+  if (!d || !h) return false
+  if (h === d) return true
+  // an IP address only matches itself
+  if (/^[\d.]+$/.test(h) || h.includes(':')) return false
+  return h.endsWith('.' + d) && d.includes('.')
+}
+
+/** the new tab page, the one browser page an extension may open (chrome://newtab in Chrome, swyr://newtab here) */
+export function isNewTabUrl(url: string): boolean {
+  return /^(chrome|swyr):\/\/newtab\/?$/i.test(url.trim())
+}
+
+/**
+ * Chrome's rules for the URL of tabs.create, tabs.update and windows.create (ExtensionTabUtil::PrepareURLForNavigation
+ * and the tabs API): null when the extension may navigate there, else the error it gets. Relative URLs resolve
+ * inside the extension. javascript: and data: are refused always; file: only for an extension with file access;
+ * browser pages (swyr://, chrome://, devtools: and the like) never, except the new tab page; extension pages only
+ * the extension's own.
+ */
+export function extensionNavigationRefusal(raw: string, extensionId: string, fileAccess: boolean): string | null {
+  let u: URL
+  try {
+    u = new URL(raw, `chrome-extension://${extensionId}/`)
+  } catch {
+    return `Invalid url: "${raw}".`
+  }
+  const scheme = u.protocol.slice(0, -1).toLowerCase()
+  if (scheme === 'javascript') return 'JavaScript URLs are not allowed in extension navigations.'
+  if (scheme === 'data') return 'Data URLs are not allowed in extension navigations.'
+  if (scheme === 'file') return fileAccess ? null : 'Cannot navigate to a file URL without local file access.'
+  if (isNewTabUrl(u.href)) return null
+  if (INTERNAL_SCHEMES.has(scheme) || scheme === 'chrome-search') return `Cannot navigate to a ${scheme}:// page.`
+  if (scheme === 'about') return u.href === 'about:blank' ? null : `Cannot navigate to ${u.href}.`
+  if (scheme === 'chrome-extension') return u.host === extensionId ? null : "Cannot navigate to another extension's page."
+  if (scheme === 'blob' || scheme === 'filesystem') {
+    const inner = u.pathname
+    return inner.toLowerCase().startsWith(`chrome-extension://${extensionId}/`) || /^https?:/i.test(inner) ? null : `Cannot navigate to a ${scheme}: URL of that origin.`
+  }
+  return null
+}
+
+/** device names Windows reserves (Chrome refuses them on every platform), and names the shell treats specially */
+const RESERVED_NAMES = ['con', 'prn', 'aux', 'nul', 'clock$', ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`com${n}`, `lpt${n}`])]
+const SHELL_EXTENSIONS = new Set(['lnk', 'local', 'scf', 'url'])
+/** folder names macOS treats as one runnable or loadable item (an app, a plug-in...): never made by a download */
+const BUNDLE_FOLDERS = new Set(['app', 'bundle', 'framework', 'plugin', 'kext', 'prefpane', 'saver', 'service', 'workflow', 'action'])
+
+/**
+ * downloads.download filename: Chrome's IsSafePortableRelativePath. A relative path of plain names: never absolute,
+ * never `..` or `.` or an empty part, no characters a file system refuses, no name starting with a dot or ending in
+ * a dot or a space, no reserved device name and no shell shortcut type. null when it is fine, else the error.
+ */
+export function downloadFilenameRefusal(name: unknown): string | null {
+  if (typeof name !== 'string' || !name || name.length > 1024) return 'Invalid filename'
+  if (name.startsWith('/') || name.startsWith('\\') || /^[a-z]:/i.test(name)) return 'Invalid filename'
+  const parts = name.split('/')
+  for (const [i, part] of parts.entries()) {
+    if (!part || part === '.' || part === '..' || part.length > 255) return 'Invalid filename'
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f"*:<>?\\|]/.test(part)) return 'Invalid filename'
+    if (part.startsWith('.') || /[. ]$/.test(part) || /^\s/.test(part)) return 'Invalid filename'
+    const lower = part.toLowerCase()
+    if (RESERVED_NAMES.some((d) => lower === d || lower.startsWith(d + '.')) || lower === 'desktop.ini' || lower === 'thumbs.db') return 'Invalid filename'
+    const dot = lower.lastIndexOf('.')
+    if (dot > 0 && SHELL_EXTENSIONS.has(lower.slice(dot + 1))) return 'Invalid filename'
+    if (i < parts.length - 1 && dot > 0 && BUNDLE_FOLDERS.has(lower.slice(dot + 1))) return 'Invalid filename'
+  }
+  return null
+}
+
+/** whether pattern `want` is covered by one of `have` (an equal pattern, all URLs, or a wider host pattern) */
+export function originPatternCovered(want: string, have: string[]): boolean {
+  if (have.includes(want) || have.includes('<all_urls>')) return true
+  const m = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(want)
+  if (!m) return false
+  const [, scheme, host] = m
+  if (host.includes('*') || scheme === '*') return have.some((h) => h === `${scheme}://${host}/*` || h === '*://*/*')
+  const sample = `${scheme === '*' ? 'https' : scheme}://${host}/`
+  return have.some((h) => hostPatternMatches(h, sample))
+}
+
+/** the DownloadItem fields downloads.search may filter on by value and sort by */
+export const DOWNLOAD_FIELDS = ['id', 'url', 'finalUrl', 'filename', 'danger', 'mime', 'startTime', 'endTime', 'state', 'paused', 'error', 'bytesReceived', 'totalBytes', 'fileSize', 'exists', 'incognito', 'canResume', 'referrer'] as const
+
+/** a downloads.search value comparison: numbers as numbers, strings as strings, a missing value after any other */
+export function compareDownloadValues(a: unknown, b: unknown): number {
+  const missing = (v: unknown): boolean => v === undefined || v === null
+  if (missing(a) || missing(b)) return missing(a) === missing(b) ? 0 : missing(a) ? 1 : -1
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
+  const x = String(a)
+  const y = String(b)
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+/**
+ * downloads.search orderBy: each key a DownloadItem field, '-' first for descending; ties keep the next key's order.
+ * Returns the sorted copy, or throws Chrome's error for an unknown field.
+ */
+export function sortDownloads<T extends Record<string, unknown>>(items: T[], orderBy: unknown): T[] {
+  const keys = Array.isArray(orderBy) ? orderBy : orderBy === undefined ? ['-startTime'] : null
+  if (!keys || keys.some((k) => typeof k !== 'string' || !(DOWNLOAD_FIELDS as readonly string[]).includes(k.replace(/^-/, '')))) throw new Error('Invalid orderBy field')
+  const order = (keys as string[]).map((k) => ({ field: k.replace(/^-/, ''), desc: k.startsWith('-') }))
+  return [...items].sort((a, b) => {
+    for (const { field, desc } of order) {
+      const c = compareDownloadValues(a[field], b[field])
+      if (c) return desc ? -c : c
+    }
+    return 0
+  })
+}
+
+/**
+ * downloads.search's plain filters (everything but the regular expressions, which the caller runs with a time limit):
+ * equal fields, query terms in the filename or URL (a '-' term must not be there; case-insensitive), times before or
+ * after, sizes greater or less. Throws Chrome's error for a malformed filter.
+ */
+export function downloadMatchesQuery(item: Record<string, unknown>, q: Record<string, unknown>): boolean {
+  for (const k of DOWNLOAD_FIELDS) if (q[k] !== undefined && item[k] !== q[k]) return false
+  if (q.query !== undefined) {
+    if (!Array.isArray(q.query) || q.query.some((t) => typeof t !== 'string')) throw new Error('Invalid query filter')
+    const hay = `${String(item.filename ?? '')}\n${String(item.url ?? '')}\n${String(item.finalUrl ?? '')}`.toLowerCase()
+    for (const term of q.query as string[]) {
+      const neg = term.startsWith('-')
+      const t = (neg ? term.slice(1) : term).toLowerCase()
+      if (!t) continue
+      if (hay.includes(t) === neg) return false
+    }
+  }
+  const time = (v: unknown, name: string): number => {
+    const n = typeof v === 'string' ? Date.parse(v) : typeof v === 'number' ? v : NaN
+    if (!Number.isFinite(n)) throw new Error(`Invalid ${name}`)
+    return n
+  }
+  const at = (v: unknown): number => (typeof v === 'string' ? Date.parse(v) : NaN)
+  if (q.startedBefore !== undefined && !(at(item.startTime) < time(q.startedBefore, 'startedBefore'))) return false
+  if (q.startedAfter !== undefined && !(at(item.startTime) > time(q.startedAfter, 'startedAfter'))) return false
+  if (q.endedBefore !== undefined && !(at(item.endTime) < time(q.endedBefore, 'endedBefore'))) return false
+  if (q.endedAfter !== undefined && !(at(item.endTime) > time(q.endedAfter, 'endedAfter'))) return false
+  if (typeof q.totalBytesGreater === 'number' && !(Number(item.totalBytes) > q.totalBytesGreater)) return false
+  if (typeof q.totalBytesLess === 'number' && !(Number(item.totalBytes) < q.totalBytesLess)) return false
+  return true
+}
+
+/** the credential request headers a debugger command may set only for hosts the extension holds a permission for */
+const CREDENTIAL_REQUEST_HEADERS = new Set(['cookie', 'cookie2', 'authorization', 'proxy-authorization'])
+
+/** the names in a CDP header list ([{ name, value }]) or header object ({ name: value }), lower case */
+export function headerNames(h: unknown): string[] {
+  if (Array.isArray(h)) return h.map((x) => String((x as { name?: unknown } | null)?.name ?? '').trim().toLowerCase())
+  if (h && typeof h === 'object') return Object.keys(h).map((k) => k.trim().toLowerCase())
+  return []
+}
+export const setsCredentialHeader = (h: unknown): boolean => headerNames(h).some((n) => CREDENTIAL_REQUEST_HEADERS.has(n))
+
+/** the credential headers of a CDP request's header object, as a CDP header list (kept from the event the extension saw without them) */
+export function credentialHeaderEntries(headers: unknown): Array<{ name: string; value: string }> {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return []
+  return Object.entries(headers as Record<string, unknown>)
+    .filter(([k]) => CREDENTIAL_REQUEST_HEADERS.has(k.trim().toLowerCase()))
+    .map(([name, value]) => ({ name, value: String(value) }))
+}
+
 /** what the `.` of a JavaScript regular expression does not match */
 const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
 
@@ -214,6 +391,9 @@ export function mayDebugUrl(url: string, extensionId: string): boolean {
 const ALLOWED_DOMAINS = new Set(['Page', 'Runtime', 'DOM', 'DOMSnapshot', 'CSS', 'Accessibility', 'Input', 'Emulation', 'Log', 'Console', 'Overlay', 'Performance', 'Fetch'])
 /** methods of the allowed domains that still reach past the tab or into local files */
 const REFUSED_IN_ALLOWED = new Set([
+  // the cookie jar, through the Page domain's older commands (whether or not the engine still has them)
+  'Page.getCookies',
+  'Page.deleteCookie',
   'Page.setDownloadBehavior',
   'Page.close',
   'Page.crash',
@@ -259,8 +439,9 @@ export function debuggerCommandRefusal(method: unknown, params: unknown, extensi
   if (domain === 'Network') return NETWORK_ALLOWED.has(method) ? null : refused
   if (domain === 'Target') {
     if (!TARGET_ALLOWED.has(method)) return refused
-    // only the tab's own subtargets: flat sessions, and no other target's info
-    if (method === 'Target.setAutoAttach' && p.flatten === false) return 'Target.setAutoAttach needs flatten: true.'
+    // only the tab's own subtargets: flat sessions (without flatten, child messages would travel inside events that
+    // no session map sees), and no other target's info
+    if (method === 'Target.setAutoAttach' && p.flatten !== true) return 'Target.setAutoAttach needs flatten: true.'
     if (method === 'Target.getTargetInfo' && p.targetId !== undefined) return refused
     return null
   }
@@ -406,4 +587,19 @@ export function iconRequestHost(url: string): string | null {
   }
   if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return null
   return u.hostname.replace(/^\[|\]$/g, '') || null
+}
+
+/**
+ * Fetch.continueWithAuth's authChallengeResponse as swyr sends it: exactly { response } for Default and CancelAuth (no
+ * name or password rides along), exactly { response, username, password } (strings) for ProvideCredentials; null for
+ * anything else
+ */
+export function authChallengeAnswer(v: unknown): { response: 'Default' | 'CancelAuth' } | { response: 'ProvideCredentials'; username: string; password: string } | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null
+  const r = v as Record<string, unknown>
+  if (r.response === 'Default' || r.response === 'CancelAuth') return { response: r.response }
+  if (r.response !== 'ProvideCredentials') return null
+  const { username = '', password = '' } = r
+  if (typeof username !== 'string' || typeof password !== 'string') return null
+  return { response: 'ProvideCredentials', username, password }
 }

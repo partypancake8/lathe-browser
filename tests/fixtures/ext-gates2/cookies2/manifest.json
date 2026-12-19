@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 cookies2",
+  "version": "1.0",
+  "description": "Declares cookies with host permissions that name a path and a port.",
+  "permissions": [
+    "cookies"
+  ],
+  "host_permissions": [
+    "http://a.gate2.test/some/path/*",
+    "http://b.gate2.test:8443/*"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 opt",
+  "version": "1.0",
+  "description": "Declares cookies and asks for contextMenus and 127.0.0.1 as optional permissions.",
+  "permissions": [
+    "cookies"
+  ],
+  "optional_permissions": [
+    "contextMenus"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "action": {},
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

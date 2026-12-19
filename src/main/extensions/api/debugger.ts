@@ -9,14 +9,20 @@
 // The tab's own frames and workers are reached through Target.setAutoAttach: a child session is handed to the
 // extension only when its target is a page it may debug (another extension's frame or worker is detached at once and
 // never named to it, and a child that moves to such a page is detached then), and commands go only to the tab itself
-// or to a child session handed over this way. Network and Fetch events and results reach the extension without
-// cookies or Authorization headers.
+// or to a child session handed over this way (flat sessions only: Target.setAutoAttach needs flatten: true). Network
+// and Fetch events and results reach the extension without cookies or Authorization headers. A paused request or
+// response for a site the extension holds no permission for may only go on unchanged or fail (see credentialPolicy).
+// An attach answered after the extension was turned off, removed or updated is refused.
 import type { Session, WebContents } from 'electron'
-import { apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
+import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
-import { debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl } from './patterns'
+import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
 
 const PROTOCOL_VERSION = '1.3'
+/** paused requests remembered per attachment (the oldest are forgotten first) */
+const MAX_PAUSED = 500
+
+const pausedKey = (sessionId: string | undefined, requestId: unknown): string => `${sessionId ?? ''}:${String(requestId)}`
 
 interface Attachment {
   extensionId: string
@@ -26,6 +32,8 @@ interface Attachment {
   wc: WebContents
   /** the child sessions handed to the extension, with their target ids */
   sessions: Map<string, string>
+  /** paused requests (Fetch.requestPaused) by session and request id: their URL and the credential headers held back */
+  paused: Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>
   dispose(): void
 }
 
@@ -42,6 +50,8 @@ function versionOk(v: unknown): boolean {
 export class DebuggerApi {
   private readonly attached = new Map<WebContents, Attachment>()
   private readonly ids = new WeakMap<WebContents, string>()
+  /** per session: how many times each extension was unloaded (turned off, removed, updated) */
+  private readonly unloads = new WeakMap<Session, Map<string, number>>()
 
   constructor(private readonly host: ExtensionApiHost) {}
 
@@ -52,7 +62,10 @@ export class DebuggerApi {
     apiHandler(r, 'debugger.detach', (e, target) => this.detachFromApi(e, ctx, target), P)
     apiHandler(r, 'debugger.sendCommand', (e, target, method, params) => this.sendCommand(e, ctx, target, method, params), P)
     apiHandler(r, 'debugger.getTargets', (e) => this.getTargets(e, ctx), P)
+    const unloads = new Map<string, number>()
+    this.unloads.set(ctx.session, unloads)
     ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
+      unloads.set(ext.id, (unloads.get(ext.id) ?? 0) + 1)
       for (const a of [...this.attached.values()]) if (a.ses === ctx.session && a.extensionId === ext.id) this.end(a, null)
     })
   }
@@ -81,15 +94,19 @@ export class DebuggerApi {
     if (!this.host.windowOfTab(wc) || !mayDebugUrl(wc.getURL(), e.extension.id)) throw new Error(`Cannot access contents of url "${wc.getURL()}".`)
     if (this.attached.has(wc) || wc.debugger.isAttached()) throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`)
     const label = this.host.extensionLabel(ctx.session, e.extension.id)
+    const unloadsBefore = this.unloads.get(ctx.session)?.get(e.extension.id) ?? 0
     let answer = this.host.extensionPermission(ctx.session, e.extension.id, 'debugger')
     if (answer === undefined) answer = (await this.host.askExtensionPermission(wc, { id: e.extension.id, name: label.name, iconDataUrl: label.iconDataUrl }, 'debugger')) ? 'allow' : 'deny'
     if (answer !== 'allow') throw new Error('Debugging tabs is not allowed for this extension.')
+    // the extension must still be the one that asked: not turned off, removed or updated while the question was up
+    if (!ctx.session.extensions.getExtension(e.extension.id) || (this.unloads.get(ctx.session)?.get(e.extension.id) ?? 0) !== unloadsBefore) throw new Error('Debugging tabs is not allowed for this extension.')
     // the tab may have closed, left the web or been taken while the question was up
     if (wc.isDestroyed() || !mayDebugUrl(wc.getURL(), e.extension.id)) throw new Error(`No tab with given id ${tabId}.`)
     if (this.attached.has(wc) || wc.debugger.isAttached()) throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`)
     wc.debugger.attach(PROTOCOL_VERSION)
     const extensionId = e.extension.id
     const sessions = new Map<string, string>()
+    const paused = new Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>()
     /** a child target the extension may not debug: let it run and detach it, without telling the extension */
     const dropChild = (child: string, parent: string | undefined, waiting: boolean): void => {
       if (wc.isDestroyed() || !wc.debugger.isAttached()) return
@@ -111,6 +128,14 @@ export class DebuggerApi {
       } else if (method === 'Target.targetInfoChanged') {
         const child = [...sessions].find(([, t]) => t === info.targetId)?.[0]
         if (child && !mayDebugUrl(targetUrl, extensionId)) return dropChild(child, sessionId, false)
+      } else if (method === 'Fetch.requestPaused' || method === 'Fetch.authRequired') {
+        // remembered before the credentials are taken out of what the extension sees
+        const req = isRecord(p.request) ? p.request : {}
+        if (paused.size >= MAX_PAUSED) paused.delete(paused.keys().next().value as string)
+        paused.set(pausedKey(sessionId, p.requestId), {
+          url: typeof req.url === 'string' ? req.url : '',
+          credentials: credentialHeaderEntries(req.headers)
+        })
       } else if (method === 'Target.detachedFromTarget') {
         const child = typeof p.sessionId === 'string' ? p.sessionId : ''
         if (!sessions.has(child)) return
@@ -149,6 +174,7 @@ export class DebuggerApi {
       ctx,
       wc,
       sessions,
+      paused,
       dispose: () => {
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
@@ -212,8 +238,93 @@ export class DebuggerApi {
     if (refusal) throw new Error(refusal)
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined
     if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
-    const result = await a.wc.debugger.sendCommand(method as string, isRecord(params) ? params : {}, sessionId)
+    const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? params : {}, sessionId)
+    const result = await a.wc.debugger.sendCommand(method as string, sent, sessionId)
     return debuggerPayloadWithoutCredentials(method as string, result ?? {})
+  }
+
+  /**
+   * The rule for answering a paused request (the Fetch domain), keyed on the URL the engine paused, never on one the
+   * extension gives. Limit by design: an extension the person allowed to debug a tab can still read and change that
+   * page itself (its script, its content, the cookies the page itself can read). What this rule protects is HttpOnly
+   * cookies and sign-in headers for sites the extension holds no host permission for, and it never lets the extension
+   * answer in place of such a site: there it may only let the request or response go on unchanged, or fail it. For a
+   * site it holds a permission for it may change headers and bodies as in Chrome, and a request sent on to a new
+   * address needs a permission for that site too. No header is read to decide any of this.
+   * Network.setExtraHTTPHeaders reaches every host: credential headers there need a permission for all of them.
+   * Returns the params to send.
+   */
+  private credentialPolicy(ext: Electron.Extension, a: Attachment, method: string, params: Record<string, unknown>, sessionId: string | undefined): Record<string, unknown> {
+    const allowedFor = (url: string): boolean => {
+      try {
+        return Boolean(url) && hostPermissionFor(ext, new URL(url).href)
+      } catch {
+        return false
+      }
+    }
+    if (method === 'Network.setExtraHTTPHeaders') {
+      const all = hostPermissions(ext).some((p) => p === '<all_urls>' || p === '*://*/*')
+      if (setsCredentialHeader(params.headers) && !all) throw new Error('Setting cookies or credentials needs a host permission for "every site".')
+      return params
+    }
+    if (!method.startsWith('Fetch.')) return params
+    const fields = FETCH_FIELDS[method]
+    if (!fields) return params
+    // only the fields the protocol defines for the command: an unknown one never changes what it means
+    params = Object.fromEntries(Object.entries(params).filter(([k]) => fields.includes(k) && params[k] !== undefined))
+    const shape = fetchShapeRefusal(params)
+    if (shape) throw new Error(shape)
+    if (method === 'Fetch.continueWithAuth') {
+      // exactly the fields its answer uses: a name or password never rides along with Default or CancelAuth
+      const auth = authChallengeAnswer(params.authChallengeResponse)
+      if (!auth) throw new Error('Invalid authChallengeResponse.')
+      params = { ...params, authChallengeResponse: auth }
+    }
+    const key = pausedKey(sessionId, params.requestId)
+    const rec = a.paused.get(key)
+    if (method === 'Fetch.failRequest' || method === 'Fetch.getResponseBody') {
+      if (method === 'Fetch.failRequest') a.paused.delete(key)
+      return params
+    }
+    // the request is the one swyr saw paused (its URL from the engine, never from the extension); none, no answer
+    if (!rec) throw new Error('No paused request with that id.')
+    const original = rec.url
+    if (!allowedFor(original)) {
+      // a site the extension holds no permission for: on unchanged, failed, or a sign-in challenge left to the page
+      const answer = (params.authChallengeResponse as { response?: string } | undefined)?.response
+      const unchanged =
+        method === 'Fetch.continueWithAuth' ? answer === 'CancelAuth' || answer === 'Default' : (method === 'Fetch.continueRequest' || method === 'Fetch.continueResponse') && Object.keys(params).every((k) => k === 'requestId')
+      if (!unchanged) throw new Error(`Changing or answering a request for "${original || 'that request'}" needs a host permission for it.`)
+      a.paused.delete(key)
+      return params
+    }
+    if (method === 'Fetch.continueRequest') {
+      let target = original
+      if (params.url !== undefined) {
+        // resolved here and sent resolved: the engine never reads the extension's own text
+        let abs: URL
+        try {
+          abs = new URL(String(params.url), original)
+        } catch (err) {
+          throw new Error('Invalid url.', { cause: err })
+        }
+        if (abs.protocol !== 'http:' && abs.protocol !== 'https:') throw new Error('Invalid url.')
+        if (!allowedFor(abs.href)) throw new Error('Sending a paused request to another site needs host permissions for both sites.')
+        target = abs.href
+        params = { ...params, url: target }
+      }
+      const moved = !sameOrigin(target, original)
+      if (moved) {
+        // without a header list the engine sends the original (hidden) credentials on to the new site
+        if (params.headers === undefined) throw new Error('A paused request sent to another site needs its own header list.')
+        if (!allowedFor(target)) params = { ...params, headers: (params.headers as HeaderEntry[]).filter((h) => !setsCredentialHeader([h])) }
+      } else if (Array.isArray(params.headers) && rec.credentials.length && !setsCredentialHeader(params.headers)) {
+        // a header list for the same site keeps the credential headers the extension was never shown
+        params = { ...params, headers: [...(params.headers as HeaderEntry[]), ...rec.credentials] }
+      }
+    }
+    a.paused.delete(key)
+    return params
   }
 
   /** the tabs an extension could debug (web pages only): none until the person has allowed it (and none after a Block) */
@@ -243,4 +354,37 @@ export class DebuggerApi {
   revoke(ses: Session, extensionId: string): void {
     for (const a of [...this.attached.values()]) if (a.ses === ses && a.extensionId === extensionId) this.end(a, 'canceled_by_user')
   }
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+/** the fields the protocol defines for each Fetch command that answers a paused request */
+const FETCH_FIELDS: Record<string, string[]> = {
+  'Fetch.continueRequest': ['requestId', 'url', 'method', 'postData', 'headers', 'interceptResponse'],
+  'Fetch.fulfillRequest': ['requestId', 'responseCode', 'responseHeaders', 'binaryResponseHeaders', 'body', 'responsePhrase'],
+  'Fetch.continueResponse': ['requestId', 'responseCode', 'responsePhrase', 'responseHeaders', 'binaryResponseHeaders'],
+  'Fetch.continueWithAuth': ['requestId', 'authChallengeResponse'],
+  'Fetch.failRequest': ['requestId', 'errorReason'],
+  'Fetch.getResponseBody': ['requestId']
+}
+
+type HeaderEntry = { name: string; value: string }
+
+const isHeaderList = (v: unknown): boolean =>
+  Array.isArray(v) && v.every((h) => isRecord(h) && typeof h.name === 'string' && typeof h.value === 'string' && !/[\r\n\0]/.test(h.name) && !/[\r\n\0]/.test(h.value))
+
+/** a Fetch answer's header fields must be well formed: header lists of { name, value } strings without line breaks or NUL, binary headers as strict base64 */
+function fetchShapeRefusal(params: Record<string, unknown>): string | null {
+  for (const k of ['headers', 'responseHeaders']) if (k in params && !isHeaderList(params[k])) return `Invalid ${k}.`
+  if ('binaryResponseHeaders' in params) {
+    const v = params.binaryResponseHeaders
+    if (typeof v !== 'string' || Buffer.from(v, 'base64').toString('base64') !== v) return 'Invalid binaryResponseHeaders.'
+  }
+  return null
 }

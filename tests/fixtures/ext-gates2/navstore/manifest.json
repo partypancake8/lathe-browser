@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 navstore",
+  "version": "1.0",
+  "description": "Like nav, loaded from the store folder, so without local file access.",
+  "permissions": [
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

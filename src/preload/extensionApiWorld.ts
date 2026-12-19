@@ -72,8 +72,9 @@ export function installExtensionApis(bridge: ApiBridge): void {
   if (!chrome || !runtime || typeof id !== 'string') return
   bridge.bind(id)
   const phase = Object.isFrozen(chrome) ? 'late' : 'early'
-  const manifest = (typeof runtime.getManifest === 'function' ? runtime.getManifest() : {}) as { permissions?: unknown[] }
-  const perms = new Set(Array.isArray(manifest.permissions) ? manifest.permissions : [])
+  const manifest = (typeof runtime.getManifest === 'function' ? runtime.getManifest() : {}) as { permissions?: unknown[]; optional_permissions?: unknown[] }
+  // optional permissions too: one granted later (permissions.request) needs the same functions; main gates the calls
+  const perms = new Set([...(Array.isArray(manifest.permissions) ? manifest.permissions : []), ...(Array.isArray(manifest.optional_permissions) ? manifest.optional_permissions : [])])
   const ERR = '__swyrApiError'
   const clean = (m: unknown): string => String(m).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
   const withLastError = (message: string, fn: () => void): void => {
@@ -372,7 +373,9 @@ export function installExtensionApis(bridge: ApiBridge): void {
   if (perms.has('contextMenus')) set(chrome.contextMenus as Obj | undefined, { update: fn('contextMenus.update') })
   // calls main gates by permission and host (src/main/extensions/api/libraryGates.ts): their refusals reject here, where
   // the library's own functions resolved them to undefined
-  set(tabs, { insertCSS: fn('tabs.insertCSS') })
+  set(tabs, { insertCSS: fn('tabs.insertCSS'), create: fn('tabs.create'), update: fn('tabs.update') })
+  set(chrome.windows as Obj | undefined, { create: fn('windows.create') })
+  set(chrome.permissions as Obj | undefined, { contains: fn('permissions.contains'), getAll: fn('permissions.getAll'), remove: fn('permissions.remove'), request: fn('permissions.request') })
   set(chrome.cookies as Obj | undefined, Object.fromEntries(['get', 'getAll', 'set', 'remove', 'getAllCookieStores'].map((n) => [n, fn(`cookies.${n}`)])))
   set(chrome.webNavigation as Obj | undefined, { getFrame: fn('webNavigation.getFrame'), getAllFrames: fn('webNavigation.getAllFrames') })
   if (perms.has('notifications')) {

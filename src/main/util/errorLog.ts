@@ -17,7 +17,7 @@ const OLD = 'errors.1.jsonl'
 const PER_MINUTE = 120
 const MAX_TEXT = 4000
 
-export type ErrorKind = 'main-uncaught' | 'main-rejection' | 'renderer-gone' | 'child-gone' | 'unresponsive' | 'renderer-console'
+export type ErrorKind = 'main-uncaught' | 'main-rejection' | 'renderer-gone' | 'child-gone' | 'unresponsive' | 'renderer-console' | 'extension-gate'
 
 interface Extra {
   reason?: string

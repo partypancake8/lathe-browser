@@ -2,6 +2,7 @@
 // manager, so the API modules never import the window code itself.
 import type { BaseWindow, WebContents, WebContentsView } from 'electron'
 import type { Rect, SidePanelRuntime, TabRuntime } from '@shared/types'
+import type { GrantedPermissions } from './common'
 
 /** a swyr browser window as the extension APIs see it */
 export interface ApiWindow {
@@ -60,6 +61,14 @@ export interface ExtensionApiHost {
   askExtensionPermission(tab: WebContents, ext: { id: string; name: string; iconDataUrl?: string }, permission: 'debugger'): Promise<boolean>
   /** the remembered answer for an extension in a profile session, if any */
   extensionPermission(profileSessionOf: WebContents | Electron.Session, extensionId: string, permission: 'debugger'): 'allow' | 'deny' | undefined
+  /** the permissions an extension was granted through permissions.request in a profile session (kept with its settings) */
+  grantedPermissions(ses: Electron.Session, extensionId: string): GrantedPermissions | undefined
+  setGrantedPermissions(ses: Electron.Session, extensionId: string, granted: GrantedPermissions | undefined): void
+  /**
+   * ask the person, in the permission prompt of the window in front, whether an extension may have the optional
+   * permissions and sites it lists; resolves true when allowed (test runs answer through permission.respond)
+   */
+  askOptionalPermissions(ses: Electron.Session, ext: { id: string; name: string; iconDataUrl?: string }, asks: string[]): Promise<boolean>
   /** the extension's display name and toolbar icon */
   extensionLabel(ses: Electron.Session, extensionId: string): { name: string; iconDataUrl?: string }
   /** keyboard shortcuts typed in an extension's side panel reach swyr like in a tab */

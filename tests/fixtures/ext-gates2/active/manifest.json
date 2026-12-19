@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 active",
+  "version": "1.0",
+  "description": "Declares activeTab only, with a toolbar button and a key for it.",
+  "permissions": [
+    "activeTab"
+  ],
+  "action": {},
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U"
+      },
+      "description": "Press the toolbar button"
+    }
+  }
+}

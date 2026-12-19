@@ -2,7 +2,7 @@
 // the Extensions page use for it: closing and resizing the side panel, stopping an extension's debugger on a tab,
 // revoking an extension's debugger permission.
 import type { WebContents } from 'electron'
-import type { ExtensionSetting, Item, TabRuntime } from '@shared/types'
+import { EXTENSION_PERMISSIONS_PROMPT, type ExtensionSetting, type Item, type SitePermission, type TabRuntime } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import type { CommandHandler, Commands } from '../commands/Commands'
@@ -12,6 +12,7 @@ import { extensionApis } from './api'
 import { clampSidePanel, SIDE_PANEL_DEFAULT } from '../layout/Layout'
 import { askExtension } from '../sitesettings/PermissionPrompts'
 import { profileOf } from '../profiles/Profiles'
+import { capExtensionName } from '@shared/extensionAsks'
 
 function itemOf(core: Core, wc: WebContents): { w: SwyrWindow; id: string } | undefined {
   for (const w of core.windows) {
@@ -156,6 +157,36 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
           resolve
         )
       })
+    },
+    grantedPermissions(ses, id) {
+      const g = settingOf(ses, id)?.granted
+      return g ? { permissions: [...g.permissions], origins: [...g.origins] } : undefined
+    },
+    setGrantedPermissions(ses, id, granted) {
+      const profile = profileOf(ses)
+      const list = core.store.state.settings.extensions ?? []
+      core.store.update((s) => {
+        s.settings.extensions = list.map((x) => {
+          if (x.id !== id || (profile && x.profileId !== profile.id)) return x
+          const next = { ...x }
+          if (granted) next.granted = { permissions: [...granted.permissions], origins: [...granted.origins] }
+          else delete next.granted
+          return next
+        })
+      })
+      notify()
+    },
+    askOptionalPermissions(ses, ext, asks) {
+      // a window of the extension's own profile (never a private window), the one in front if it is one, on its tab
+      // in front
+      const front = core.current()
+      const w = [...(front ? [front] : []), ...live()].find((x) => !x.closed && x.activeContents()?.session === ses)
+      const tab = w?.activeContents()
+      if (!w || !tab) return Promise.resolve(false)
+      // the prompt kind is outside SitePermission: nothing about it is remembered per site, the extension keeps it
+      // the prompt shows what it asks for (PermissionOverlay.extension.asks)
+      const shown = { ...ext, name: capExtensionName(ext.name), asks }
+      return new Promise((resolve) => askExtension(w, tab, shown, EXTENSION_PERMISSIONS_PROMPT as unknown as SitePermission, () => undefined, resolve))
     },
     extensionPermission(of, id, permission) {
       const ses = (of as WebContents).session ?? (of as Electron.Session)

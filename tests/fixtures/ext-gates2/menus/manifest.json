@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "swyr gates2 menus",
+  "version": "1.0",
+  "description": "Declares contextMenus, with a toolbar button another extension must not press.",
+  "permissions": [
+    "contextMenus"
+  ],
+  "action": {},
+  "background": {
+    "service_worker": "sw.js"
+  }
+}
