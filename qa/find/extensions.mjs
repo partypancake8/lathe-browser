@@ -652,14 +652,25 @@ async function runOne(entry, ctx) {
     rec.api._pagePresence = {}
     const article = rec.content.article?.itemId
     if (article) await t.dispatch('tab.activate', { id: article }).catch(() => undefined)
-    const closePopup = (wid) =>
-      t.app
+    // closes an extension page by its contents id: a popup's own window is closed; a page shown as a tab lives in
+    // the main window (fromWebContents answers that window), so it is closed as a tab and the main window stays
+    const closePopup = async (wid) => {
+      const r = await t.app
         .evaluate(({ webContents, BrowserWindow }, w) => {
           const wc = webContents.fromId(w)
-          const bw = wc && BrowserWindow.fromWebContents(wc)
-          if (bw && !bw.isDestroyed()) bw.close()
+          if (!wc || wc.isDestroyed()) return null
+          const bw = BrowserWindow.fromWebContents(wc)
+          if (bw && !bw.isDestroyed() && bw.webContents === wc) {
+            bw.close()
+            return { closed: 'window' }
+          }
+          return { tabUrl: wc.getURL() }
         }, wid)
-        .catch(() => undefined)
+        .catch(() => null)
+      if (!r?.tabUrl) return
+      const items = ((await t.state().catch(() => null))?.items ?? []).filter((it) => it.kind === 'tab' && it.url === r.tabUrl && !itemsBefore.has(it.id))
+      for (const it of items) await t.dispatch('tab.close', { id: it.id }).catch(() => undefined)
+    }
     const shownPanel = async () => (await t.state()).windows[0]?.sidePanel ?? null
     if (rec.manifest.action) {
       // the popup the action has now (an extension may set it or clear it at run time)

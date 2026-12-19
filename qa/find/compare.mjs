@@ -11,7 +11,8 @@
 // person runs it. Nothing attaches to the app: no remote debugging, no automation switches. While a site settles the
 // script reads a few more numbers from the page through the test hook on the app's own stdin (SWYR_TEST_STDIO=1,
 // evalInActiveTab): visible elements, images that failed, failed requests seen by the page, load timing and any
-// bot-wall or unsupported-browser text.
+// bot-wall or unsupported-browser text. Pages render off screen (SWYR_TEST_VISIBLE_PAGES=1), so sites see a visible
+// page that gets animation frames, as in a shown window; no window is shown.
 // Chromium side: Playwright's bundled Chromium, headless, a fresh context per site, two sites at a time, the same
 // sample scripts after the same load wait and settle.
 // Both sides also load a local feature probe page (qa/find/compare-probe.html) and every value where swyr does
@@ -262,6 +263,8 @@ async function runSwyr(tag, sites, probeUrl, deadline) {
     ...process.env,
     SWYR_TEST: '1',
     SWYR_TEST_STDIO: '1',
+    // pages render off screen and count as visible (animation frames run), as in a shown window; nothing is shown
+    SWYR_TEST_VISIBLE_PAGES: '1',
     SWYR_SKIP_ONBOARDING: '1',
     SWYR_USER_DATA: profile,
     SWYR_SITECHECK: file,
