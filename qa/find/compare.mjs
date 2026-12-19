@@ -205,6 +205,8 @@ function messageKind(msg) {
   return clip(
     String(msg)
       .replace(/^Uncaught (\(in promise\) )?/, '')
+      // swyr's console line names the error type ("TypeError: ..."); Chromium's page error message does not
+      .replace(/^[A-Z][A-Za-z]*Error: /, '')
       .replace(/https?:\/\/\S+/g, '<url>')
       .replace(/(["'`]).*?\1/g, '<str>')
       .replace(/\d+/g, 'N'),
@@ -436,7 +438,11 @@ async function runChromium(sites, probeUrl, deadline, sample) {
     page.on('crash', () => (row.crashed = 'crashed'))
     page.on('requestfailed', (r) => row.requestsFailed.length < 200 && row.requestsFailed.push({ url: r.url().slice(0, 240), error: r.failure()?.errorText ?? '', type: r.resourceType() }))
     page.on('response', (r) => {
-      if (Object.keys(row.responses).length < 3000) row.responses[urlKey(r.url())] = r.status()
+      const k = urlKey(r.url())
+      const prev = row.responses[k]
+      // an error answer stays, even when a later answer for the same file succeeds: a page that is refused first and
+      // then retries (an anti-forgery token handshake answers 403 before the real reply) shows that refusal in swyr too
+      if (prev === undefined ? Object.keys(row.responses).length < 3000 : prev < 400) row.responses[k] = r.status()
     })
     const work = (async () => {
       try {

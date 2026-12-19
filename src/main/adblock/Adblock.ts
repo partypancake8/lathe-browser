@@ -2,7 +2,7 @@
 // A small bundled list is active immediately; the prebuilt EasyList + EasyPrivacy engine replaces it once
 // fetched (cached under userData/adblock). Blocking is per session, with a per-site allow list.
 import { app, net, webContents, webFrameMain, type Session, type WebContents, type WebFrameMain } from 'electron'
-import { handleEvent } from '../security/IpcGuard'
+import { handleEvent, on, onSync } from '../security/IpcGuard'
 import fs from 'node:fs'
 import path from 'node:path'
 import { writeFileAtomic } from '../util/atomicWrite'
@@ -33,7 +33,26 @@ const TEST_FILTERS = (() => {
     return undefined
   }
 })()
+/**
+ * test runs only: a resources file (scriptlets and redirect bodies, the blocker's JSON form) for the test filter list.
+ * Outside test mode (SWYR_TEST=1) the variable is ignored.
+ */
+const TEST_RESOURCES = (() => {
+  const file = process.env.SWYR_TEST === '1' && TEST_FILTERS !== undefined ? process.env.SWYR_ADBLOCK_RESOURCES : undefined
+  if (!file) return undefined
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+})()
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
+/** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
+export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
+/** the page script's report that it ran every early scriptlet it was given (only then does the later answer skip them) */
+export const EARLY_DONE_CHANNEL = 'swyr:adblock-early-done'
+/** a frame's identity across messages: its renderer process and routing id */
+const frameKey = (f: { processId: number; routingId: number }): string => `${f.processId}:${f.routingId}`
 
 export interface AdblockHost {
   enabled(): boolean
@@ -125,12 +144,24 @@ export class Adblock {
   private framesWatched = false
   private preloadPath: string | null = null
   private readonly requests: RequestExtension
+  /**
+   * top documents that were given their scriptlets before their own scripts ran (see earlyScriptlets), by frame: the
+   * address, how many were given and whether the page reported running them all
+   */
+  private readonly earlyScripts = new Map<string, { url: string; count: number; ran: boolean }>()
 
   constructor(
     private readonly host: AdblockHost,
     private readonly cacheDir: string
   ) {
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
+    if (TEST_RESOURCES !== undefined) {
+      try {
+        this.engine.updateResources(TEST_RESOURCES, 'test')
+      } catch (err) {
+        console.warn('[swyr] ad blocker: test resources unreadable', (err as Error).message)
+      }
+    }
     this.requests = new RequestExtension(path.join(cacheDir, 'requests-extension'), this.requestHandlers(), () => this.host.changed())
     // the blocker's page script as built into out/preload (it asks main for nothing on built-in pages); the package's
     // own file only when the build has none
@@ -422,16 +453,64 @@ export class Adblock {
         if (typeof url !== 'string' || url.length > 8192 || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
+        const first = !msg || typeof msg !== 'object'
+        // the first answer for a document whose scriptlets already ran before its own scripts carries only its styles;
+        // the record is this frame's own, and only a run the page reported complete counts
+        const frame = event.senderFrame
+        const key = frame ? frameKey(frame) : ''
+        const early = first && key ? this.earlyScripts.get(key) : undefined
+        const ranEarly = Boolean(early && early.ran && early.url === url)
+        if (first && key) this.earlyScripts.delete(key)
         const scopedSender = {
           insertCSS: (css: string, options?: Electron.InsertCSSOptions) => wc.insertCSS(css, options),
-          executeJavaScript: (code: string, userGesture?: boolean) => wc.executeJavaScript(scopedScriptlet(code), userGesture)
+          executeJavaScript: (code: string, userGesture?: boolean) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), userGesture))
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
         return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
       },
       { subframes: true }
     )
+    // top frames only (sub-frames are refused); the address is the frame's own committed one, never one the page sends
+    onSync(EARLY_SCRIPTLETS_CHANNEL, ['webPage'], (sender) => this.earlyScriptlets(sender.wc))
+    on(EARLY_DONE_CHANNEL, ['webPage'], (sender, n) => {
+      const f = sender.wc.mainFrame
+      const rec = this.earlyScripts.get(frameKey(f))
+      if (rec && rec.url === f.url && n === rec.count) rec.ran = true
+    })
     handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => (sender.role === 'webPage' ? this.engine.onIsMutationObserverEnabled(event) : false), { subframes: true })
+  }
+
+  /**
+   * A tab's scriptlets for the document it is starting, for the page script to run before any of the page's own
+   * scripts, as content blockers in Chrome do (document_start). Answered through the async cosmetic call they ran
+   * only after the page's first scripts: a scriptlet that rewrites an inline script or a value the page reads at once
+   * came too late (a site's ad blocker wall stayed up, where the same lists take it down in Chrome).
+   */
+  private earlyScriptlets(wc: WebContents): string[] {
+    // answered at once from memory: the settings in the store and the engine in hand (the bundled list until the full
+    // lists load), never disk or network; anything not known now is left to the later cosmetic answer
+    let url: string
+    try {
+      url = wc.mainFrame.url
+    } catch {
+      return []
+    }
+    if (!/^https?:/i.test(url) || url.length > 8192 || !this.sessions.has(wc.session) || !this.active(url)) return []
+    const scripts: string[] = []
+    const collect = {
+      insertCSS: async () => undefined,
+      executeJavaScript: async (code: string) => void scripts.push(scopedScriptlet(code))
+    }
+    try {
+      // the engine's first-run answer for this address, collected instead of injected: it runs synchronously
+      void this.engine.onInjectCosmeticFilters({ sender: collect, frameId: wc.mainFrame.routingId, processId: wc.mainFrame.processId } as never, url, undefined as never)
+    } catch {
+      return []
+    }
+    // a record no later answer consumed (the page went away first) is dropped with the rest past a bound
+    if (this.earlyScripts.size > 256) this.earlyScripts.clear()
+    this.earlyScripts.set(frameKey(wc.mainFrame), { url, count: scripts.length, ran: false })
+    return scripts
   }
 
   forgetTab(itemId: string): void {
