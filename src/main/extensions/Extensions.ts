@@ -631,7 +631,8 @@ export class Extensions {
     for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
       const loaded = ses.extensions.getExtension(s.id)
       if (!s.enabled && loaded) ses.extensions.removeExtension(s.id)
-      else if (s.enabled && !loaded && s.path && s.source !== 'store') {
+      // store extensions (by the same rule as everywhere: isStore) load only through the store library, never with file access
+      else if (s.enabled && !loaded && s.path && !this.isStore(profile.id, s, s.path)) {
         await ses.extensions.loadExtension(s.path, { allowFileAccess: true }).catch((err: Error) => console.warn('[swyr] extension load failed', s.path, err.message))
       }
     }

@@ -1,7 +1,7 @@
 // Pure-function checks (Node strips TypeScript types natively).
 import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
-import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRedirectAllowed, isInternalHost } from '../src/main/extensions/api/patterns.ts'
+import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRequestHost, isInternalHost, isInternalAddress } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSuggestTemplate, cleanSearchTemplate } from '../src/shared/url.ts'
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
@@ -544,17 +544,28 @@ test('extension keys: text-editing and input-source keys stay with the page', ()
   }
 })
 
-test('favicon redirects: only to a web host that is not on this machine or the local network', () => {
-  for (const u of ['https://cdn.example.com/icon.png', 'http://example.org/f.ico', 'https://93.184.216.34/x.png', 'https://[2606:4700::1111]/x.png']) assert.equal(iconRedirectAllowed(u), true, u)
+test('favicon requests: only http(s) URLs without credentials, only hosts that are not on this machine or the local network', () => {
+  const allowed = (u) => {
+    const h = iconRequestHost(u)
+    return Boolean(h) && !isInternalHost(h)
+  }
+  for (const u of ['https://cdn.example.com/icon.png', 'http://example.org/f.ico', 'https://93.184.216.34/x.png', 'https://[2606:4700::1111]/x.png']) assert.equal(allowed(u), true, u)
   for (const u of [
     'file:///etc/passwd', 'data:image/png;base64,AAAA', 'chrome-extension://abc/x.png', 'swyr://settings', 'javascript:alert(1)', 'ftp://example.com/x',
     'http://localhost/x', 'http://app.localhost:3000/x', 'http://printer.local/x', 'http://127.0.0.1:8080/x', 'http://127.1.2.3/x', 'http://10.0.0.1/x',
     'http://172.16.5.4/x', 'http://172.31.255.255/x', 'http://192.168.1.1/x', 'http://169.254.169.254/latest', 'http://100.64.0.1/x', 'http://0.0.0.0/x',
     'http://[::1]/x', 'http://[fd00::1]/x', 'http://[fe80::1]/x', 'http://[::ffff:127.0.0.1]/x', 'http://2130706433/x', 'http://0x7f000001/x',
-    'https://user:pw@example.com/x', 'not a url'
-  ]) assert.equal(iconRedirectAllowed(u), false, u)
+    'https://user:pw@example.com/x', 'not a url', 'http://intranet/x', 'http://nas.lan/x', 'http://wiki.corp/x', 'http://0177.0.0.1/x'
+  ]) assert.equal(allowed(u), false, u)
+  assert.equal(iconRequestHost('https://[2606:4700::1111]:8443/x'), '2606:4700::1111')
+  assert.equal(iconRequestHost('https://user@example.com/x'), null)
   assert.equal(isInternalHost('172.32.0.1'), false)
   assert.equal(isInternalHost('example.com'), false)
+})
+
+test('internal addresses: the resolved addresses the favicon reader refuses', () => {
+  for (const a of ['127.0.0.1', '10.2.3.4', '172.20.1.1', '192.168.0.1', '169.254.1.1', '100.100.1.1', '0.0.0.0', '::1', '::', 'fe80::1', 'fe80::1%en0', 'fc00::1', 'fd00::5', '::ffff:127.0.0.1', '::ffff:c0a8:1', '64:ff9b::7f00:1', '2002:c0a8:101::1']) assert.equal(isInternalAddress(a), true, a)
+  for (const a of ['93.184.216.34', '8.8.8.8', '192.0.2.10', '2606:4700::1111', '::ffff:5db8:d822', 'not-an-address']) assert.equal(isInternalAddress(a), false, a)
 })
 
 test('downloads: macOS files that run code or open an address when opened ask first', () => {
@@ -577,7 +588,7 @@ test('custom suggestions address: https only, plain http only on this machine', 
 
 test('internal hosts: IPv4-compatible IPv6 and the unspecified addresses', () => {
   for (const h of ['::7f00:1', '[::7f00:1]', '::127.0.0.1', '::a00:1', '::10.0.0.1', '::c0a8:101', '::192.168.1.1', '::', '[::]', '0.0.0.0', '::0', '0:0:0:0:0:0:0:0', '::0.0.0.0', '::1']) assert.equal(isInternalHost(h), true, h)
-  for (const u of ['http://[::7f00:1]/x', 'http://[::127.0.0.1]/x', 'http://[::]/x', 'http://0.0.0.0/x', 'http://[::a00:1]/x']) assert.equal(iconRedirectAllowed(u), false, u)
+  for (const u of ['http://[::7f00:1]/x', 'http://[::127.0.0.1]/x', 'http://[::]/x', 'http://0.0.0.0/x', 'http://[::a00:1]/x']) assert.equal(isInternalHost(iconRequestHost(u)), true, u)
   assert.equal(isInternalHost('2606:4700::1111'), false)
   assert.equal(isInternalHost('::5db8:d822'), false, '::93.184.216.34 is a public IPv4 written IPv4-compatible')
 })

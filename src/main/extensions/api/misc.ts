@@ -433,8 +433,21 @@ export class MiscApis {
   private webAuthFlow(e: ApiEvent, ctx: LibraryContext, details: unknown): Promise<string> {
     if (!isRecord(details) || typeof details.url !== 'string' || !/^https?:\/\//i.test(details.url)) throw new Error('Authorization page could not be loaded.')
     const start = details.url
-    const prefix = `https://${e.extension.id}.chromiumapp.org/`
+    // the extension's own redirect origin, exactly
+    const ownHost = `${e.extension.id}.chromiumapp.org`
+    const isRedirect = (url: string): boolean => {
+      try {
+        const u = new URL(url)
+        return u.protocol === 'https:' && u.host === ownHost && !u.username && !u.password
+      } catch {
+        return false
+      }
+    }
     const interactive = details.interactive === true
+    const ses = ctx.session
+    // the sign-in runs in a normal window showing the caller's profile (the one in front if it does), never a private one
+    const focused = this.host.focusedWindow()
+    const authWindow = [focused, ...this.host.windows()].find((w) => w && !w.closed && !w.incognito && this.host.windowShowsProfileOf(w, ses))
     return new Promise<string>((resolve, reject) => {
       let done = false
       let wc: WebContents | undefined
@@ -452,7 +465,7 @@ export class MiscApis {
       }
       const watch = (c: WebContents): void => {
         const check = (ev: { url: string; preventDefault(): void }): void => {
-          if (!ev.url.startsWith(prefix)) return
+          if (!isRedirect(ev.url)) return
           ev.preventDefault()
           finish(null, ev.url)
         }
@@ -464,10 +477,12 @@ export class MiscApis {
         c.once('destroyed', () => finish(interactive ? 'The user did not approve access.' : 'User interaction required.'))
       }
       if (interactive) {
-        void this.host.openTab(this.host.focusedWindow(), start).then(
+        if (!authWindow) return finish('Authorization page could not be loaded.')
+        void this.host.openTab(authWindow, start).then(
           (tab) => {
             if (!tab) return finish('Authorization page could not be loaded.')
             wc = tab
+            if (tab.session !== ses) return finish('Authorization page could not be loaded.')
             watch(tab)
           },
           () => finish('Authorization page could not be loaded.')
@@ -475,9 +490,19 @@ export class MiscApis {
         return
       }
       // without interaction: a page nobody sees, which must hand back the redirect on its own
-      const hidden = new WebContentsView({ webPreferences: securePrefs({ session: ctx.session }) })
+      const hidden = new WebContentsView({ webPreferences: securePrefs({ session: ses }) })
       wc = hidden.webContents
       watch(wc)
+      // a page that wants a window or a sign-in dialog needs interaction: refused, never shown
+      wc.setWindowOpenHandler(() => {
+        finish('User interaction required.')
+        return { action: 'deny' }
+      })
+      wc.on('login', (ev, _details, _info, callback) => {
+        ev.preventDefault()
+        callback()
+        finish('User interaction required.')
+      })
       const abortOnLoad = details.abortOnLoadForNonInteractive !== false
       const ms = typeof details.timeoutMsForNonInteractive === 'number' ? details.timeoutMsForNonInteractive : 1000
       wc.on('did-finish-load', () => {

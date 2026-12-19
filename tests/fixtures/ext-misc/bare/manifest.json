@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "swyr misc bare",
+  "version": "1.0",
+  "description": "Declares no permissions: tests/ext-misc-e2e.mjs drives it from driver.html and its worker.",
+  "background": { "service_worker": "sw.js" }
+}

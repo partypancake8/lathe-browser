@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "swyr misc full",
+  "version": "1.0",
+  "description": "Declares nativeMessaging, sidePanel, identity and favicon: tests/ext-misc-e2e.mjs drives it from driver.html and its worker.",
+  "permissions": ["nativeMessaging", "sidePanel", "identity", "favicon"],
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "swyr misc full" },
+  "background": { "service_worker": "sw.js" }
+}

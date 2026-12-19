@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "swyr misc stored",
+  "version": "1.0",
+  "description": "Copied into a profile's store folder by tests/ext-misc-e2e.mjs: loaded from there it must not get file access."
+}

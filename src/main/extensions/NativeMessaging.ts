@@ -3,12 +3,13 @@
 // buffers partial reads, Chrome's size limits, and Chrome's error strings. Errors travel back to the extension as
 // { [NATIVE_ERROR_KEY]: message } (the library's preload swallows thrown errors); the swyr extension preload turns that
 // into chrome.runtime.lastError or a rejected promise.
-import { app } from 'electron'
+import { app, type Session } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { callerIs, hasPermission, type ApiEvent as CallerEvent } from './api/common'
 
 export const NATIVE_ERROR_KEY = '__swyrNativeError'
 export const NATIVE_DISCONNECT_KEY = '__swyrNativeDisconnect'
@@ -20,12 +21,24 @@ export const NativeErrors = {
   invalidName: 'Invalid native messaging host name specified.',
   failedToStart: 'Failed to start native messaging host.',
   exited: 'Native host has exited.',
-  comm: 'Error when communicating with the native messaging host.'
+  comm: 'Error when communicating with the native messaging host.',
+  noAnswer: 'Native host did not answer in time.'
 } as const
 
 /** largest message a host may send (Chrome: 1 MB) and the largest we send to it (Chrome: 64 MB) */
 export const MAX_FROM_HOST = 1024 * 1024
 export const MAX_TO_HOST = 64 * 1024 * 1024
+/** the most written to a host that it has not read yet: past it the connection ends instead of buffering more */
+const MAX_PENDING_TO_HOST = MAX_TO_HOST
+/** after its input closes, a host gets this long to exit before SIGTERM, then this long more before SIGKILL */
+const STOP_TERM_MS = 2000
+const STOP_KILL_MS = 3000
+
+/** how long sendNativeMessage waits for the answer (test runs may shorten it) */
+function replyTimeoutMs(): number {
+  const n = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_NATIVE_REPLY_TIMEOUT_MS) : NaN
+  return Number.isFinite(n) && n > 0 ? n : 5 * 60_000
+}
 
 export interface HostManifest {
   name: string
@@ -143,6 +156,8 @@ export class NativeHost {
   ) {}
 
   start(): void {
+    // closed before it started (its caller went away): nothing is started
+    if (this.done) return
     let proc: ChildProcess
     try {
       fs.accessSync(this.manifest.path, fs.constants.X_OK)
@@ -179,6 +194,9 @@ export class NativeHost {
     } catch {
       return this.finish(NativeErrors.comm)
     }
+    // a host that does not read its input cannot make swyr hold more than MAX_PENDING_TO_HOST for it
+    const pending = this.proc.stdin.writableLength
+    if (pending > 0 && pending + frame.length > MAX_PENDING_TO_HOST) return this.finish(NativeErrors.comm)
     this.proc.stdin.write(frame)
   }
 
@@ -203,58 +221,137 @@ export class NativeHost {
       } catch {
         /* already closed */
       }
+      // the process this host started (by its own pid): asked to stop, then stopped
       if (proc.exitCode === null && proc.signalCode === null) {
-        const t = setTimeout(() => proc.kill('SIGTERM'), 2000)
-        t.unref?.()
-        proc.once('exit', () => clearTimeout(t))
+        const term = setTimeout(() => proc.kill('SIGTERM'), STOP_TERM_MS)
+        const kill = setTimeout(() => proc.kill('SIGKILL'), STOP_TERM_MS + STOP_KILL_MS)
+        proc.once('exit', () => {
+          clearTimeout(term)
+          clearTimeout(kill)
+        })
       }
     }
     this.events.closed(error)
   }
 }
 
-/** what a library api handler receives as the caller */
+/** what a library api handler receives as the caller: a frame's webContents, or a service worker */
 interface Sender {
   send(channel: string, ...args: unknown[]): void
   ipc: { on(channel: string, fn: (...args: unknown[]) => void): unknown; off(channel: string, fn: (...args: unknown[]) => void): unknown }
   startTask?: () => { end(): void }
   isDestroyed?: () => boolean
-  once?: (event: string, fn: () => void) => unknown
+  on?: (event: string, fn: (...args: unknown[]) => void) => unknown
+  off?: (event: string, fn: (...args: unknown[]) => void) => unknown
+  id?: number
+  versionId?: number
+  getURL?: () => string
+  scope?: string
 }
 interface ApiEvent {
+  type?: 'frame' | 'service-worker'
   sender: Sender
   extension: Electron.Extension
 }
 interface Router {
   handle(name: string, cb: (event: ApiEvent, ...args: unknown[]) => unknown, opts?: { permission?: string }): void
+  /** the profile session the router serves */
+  session?: Session
 }
 
 const errorReply = (message: string): Record<string, string> => ({ [NATIVE_ERROR_KEY]: message })
 
+/** the context a call came from: one page (its webContents) or one service worker version */
+function contextKey(event: ApiEvent): string {
+  const s = event.sender
+  return event.type === 'service-worker' ? `sw:${String(s.versionId)}:${String(s.scope)}` : `wc:${String(s.id)}`
+}
+
+/** null when the caller may use native messaging: it is the extension it names, and that extension holds the permission */
+function refusal(event: ApiEvent): string | null {
+  if (!callerIs(event as unknown as CallerEvent)) return 'Native messaging was called from outside its extension.'
+  if (!hasPermission(event.extension, 'nativeMessaging')) return NativeErrors.forbidden
+  return null
+}
+
+/**
+ * calls `end` once the calling context goes away: its page navigates to another document, closes or crashes, its
+ * service worker stops, or its extension unloads. Returns the function that stops watching.
+ */
+function whenContextEnds(ses: Session | undefined, event: ApiEvent, end: () => void): () => void {
+  const s = event.sender
+  const extId = event.extension.id
+  const offs: Array<() => void> = []
+  let ended = false
+  const fire = (): void => {
+    if (ended) return
+    ended = true
+    for (const off of offs) off()
+    end()
+  }
+  const listen = (target: { on?: Sender['on']; off?: Sender['off'] } | undefined, name: string, fn: (...a: unknown[]) => void): void => {
+    if (!target?.on) return
+    target.on(name, fn)
+    offs.push(() => target.off?.(name, fn))
+  }
+  if (event.type === 'service-worker') {
+    const versionId = s.versionId
+    listen(ses?.serviceWorkers as unknown as Sender | undefined, 'running-status-changed', (...a) => {
+      const d = a[0] as { versionId?: number; runningStatus?: string } | undefined
+      if (d && d.versionId === versionId && (d.runningStatus === 'stopping' || d.runningStatus === 'stopped')) fire()
+    })
+  } else {
+    listen(s, 'destroyed', fire)
+    listen(s, 'render-process-gone', fire)
+    // a new document in the page: the one that opened the port is gone (same-document navigations keep it)
+    listen(s, 'did-navigate', fire)
+  }
+  listen(ses?.extensions as unknown as Sender | undefined, 'extension-unloaded', (...a) => {
+    if ((a[1] as Electron.Extension | undefined)?.id === extId) fire()
+  })
+  if (s.isDestroyed?.()) fire()
+  return () => {
+    ended = true
+    for (const off of offs) off()
+  }
+}
+
 /** registers swyr's runtime.sendNativeMessage / connectNative / disconnectNative on an extensions router */
 export function installNativeMessaging(router: Router): void {
-  const ports = new Map<string, NativeHost>()
+  const ses = router.session
+  /** open ports: connection id -> the host and the context that opened it */
+  const ports = new Map<string, { host: NativeHost; owner: string; extensionId: string }>()
 
   router.handle(
     'runtime.sendNativeMessage',
     async (event, application, message) => {
+      const refused = refusal(event)
+      if (refused) return errorReply(refused)
       const origin = `chrome-extension://${event.extension.id}/`
       const found = findHost(String(application), origin)
       if (!found.ok) return errorReply(found.error)
       return new Promise((resolve) => {
         let answered = false
+        const answer = (v: unknown): void => {
+          if (answered) return
+          answered = true
+          clearTimeout(timer)
+          unwatch()
+          resolve(v)
+        }
         const host = new NativeHost(found.manifest, origin, {
           message: (msg) => {
-            if (answered) return
-            answered = true
-            resolve(msg)
+            answer(msg)
             host.close()
           },
-          closed: (error) => {
-            if (!answered) resolve(errorReply(error ?? NativeErrors.exited))
-            answered = true
-          }
+          closed: (error) => answer(errorReply(error ?? NativeErrors.exited))
         })
+        // one message, one answer: the host ends after the answer, after the timeout, or with its caller
+        const timer = setTimeout(() => {
+          answer(errorReply(NativeErrors.noAnswer))
+          host.close()
+        }, replyTimeoutMs())
+        const unwatch = whenContextEnds(ses, event, () => host.close())
         host.start()
         host.post(message)
       })
@@ -265,23 +362,20 @@ export function installNativeMessaging(router: Router): void {
   router.handle(
     'runtime.connectNative',
     (event, connectionId, application) => {
-      const id = typeof connectionId === 'string' && connectionId ? connectionId : randomUUID()
+      const refused = refusal(event)
+      const id = typeof connectionId === 'string' && connectionId && connectionId.length <= 128 ? connectionId : randomUUID()
       const sender = event.sender
+      const owner = contextKey(event)
       const origin = `chrome-extension://${event.extension.id}/`
       const channel = `crx-native-msg-${id}`
       const alive = (): boolean => !sender.isDestroyed?.()
-      // a service worker stays running while its native port is open, like Chrome
-      let task: { end(): void } | undefined
-      try {
-        task = sender.startTask?.()
-      } catch {
-        task = undefined
-      }
-      const ref: { host?: NativeHost } = {}
+      const ref: { host?: NativeHost; unwatch?: () => void } = {}
       const fromExtension = (_e: unknown, msg: unknown): void => ref.host?.post(msg)
+      let task: { end(): void } | undefined
       const disconnect = (error: string | undefined): void => {
-        ports.delete(id)
+        if (ref.host && ports.get(id)?.host === ref.host) ports.delete(id)
         sender.ipc.off(channel, fromExtension as (...a: unknown[]) => void)
+        ref.unwatch?.()
         task?.end()
         task = undefined
         if (!alive()) return
@@ -292,12 +386,23 @@ export function installNativeMessaging(router: Router): void {
           /* the caller went away */
         }
       }
-      sender.ipc.on(channel, fromExtension as (...a: unknown[]) => void)
+      // a connection id belongs to the context that opened it: one in use is not handed to another port
+      if (refused || ports.has(id)) {
+        setTimeout(() => disconnect(refused ?? NativeErrors.comm), 0)
+        return
+      }
       const found = findHost(String(application), origin)
       if (!found.ok) {
         // Chrome reports a missing host through onDisconnect, after connectNative returns
         setTimeout(() => disconnect(found.error), 0)
         return
+      }
+      sender.ipc.on(channel, fromExtension as (...a: unknown[]) => void)
+      // a service worker stays running while its native port is open, like Chrome
+      try {
+        task = sender.startTask?.()
+      } catch {
+        task = undefined
       }
       const h = new NativeHost(found.manifest, origin, {
         message: (msg) => {
@@ -311,8 +416,8 @@ export function installNativeMessaging(router: Router): void {
         closed: (error) => disconnect(error)
       })
       ref.host = h
-      ports.set(id, h)
-      sender.once?.('destroyed', () => h.close())
+      ports.set(id, { host: h, owner, extensionId: event.extension.id })
+      ref.unwatch = whenContextEnds(ses, event, () => h.close())
       h.start()
     },
     { permission: 'nativeMessaging' }
@@ -320,9 +425,12 @@ export function installNativeMessaging(router: Router): void {
 
   router.handle(
     'runtime.disconnectNative',
-    (_event, connectionId) => {
-      const host = ports.get(String(connectionId))
-      host?.close()
+    (event, connectionId) => {
+      if (refusal(event)) return
+      const port = ports.get(String(connectionId))
+      // only the context that opened the port may close it
+      if (!port || port.owner !== contextKey(event) || port.extensionId !== event.extension.id) return
+      port.host.close()
     },
     { permission: 'nativeMessaging' }
   )

@@ -324,48 +324,86 @@ export function safeDownloadHeaders(headers: unknown): Record<string, string> | 
   return Object.keys(out).length ? out : undefined
 }
 
-/**
- * whether a host name is on this machine or the local network: localhost and *.localhost, .local and .internal
- * names, loopback, private, link-local, carrier-grade NAT and unspecified IPv4 addresses, and the IPv6 loopback,
- * unspecified, unique-local and link-local ranges (with IPv4-mapped addresses read as IPv4)
- */
-export function isInternalHost(hostname: string): boolean {
-  let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (!h) return true
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h)
-  if (mapped) h = mapped[1]
-  // an IPv4-compatible address (::a.b.c.d) is read as IPv4 too
-  const compat = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(h)
-  if (compat) h = compat[1]
-  // the URL parser writes a mapped (::ffff:7f00:1) or compatible (::7f00:1) address in hex
-  const mappedHex = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
-  if (mappedHex) {
-    const [hi, lo] = [parseInt(mappedHex[1], 16), parseInt(mappedHex[2], 16)]
-    h = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+/** names only ever found on this machine or the local network */
+const LOCAL_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.home', '.corp', '.intranet', '.private', '.localdomain']
+
+/** an IPv4 address in any notation the URL parser and inet_aton accept (127.1, 0x7f.1, 0177.0.0.1, 2130706433) */
+function ipv4Bytes(h: string): number[] | null {
+  const parts = h.split('.')
+  if (parts.length > 4 || parts.some((x) => !/^(0x[0-9a-f]*|0[0-7]*|[1-9]\d*)$/.test(x))) return null
+  const nums = parts.map((x) => (x.startsWith('0x') ? parseInt(x.slice(2) || '0', 16) : x.length > 1 && x.startsWith('0') ? parseInt(x, 8) : Number(x)))
+  const last = nums.pop() as number
+  if (nums.some((n) => n > 255) || last >= 256 ** (4 - nums.length)) return null
+  const v = nums.reduce((acc, n, i) => acc + n * 256 ** (3 - i), last)
+  return [Math.floor(v / 2 ** 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255]
+}
+
+/** the eight 16-bit groups of an IPv6 address (an embedded IPv4 tail and a zone are allowed), or null */
+function ipv6Groups(h: string): number[] | null {
+  let a = h.replace(/%.*$/, '')
+  const tail = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(a)
+  if (tail) {
+    const b = ipv4Bytes(tail[2])
+    if (!b || tail[2].split('.').length !== 4) return null
+    a = `${tail[1]}${((b[0] << 8) | b[1]).toString(16)}:${((b[2] << 8) | b[3]).toString(16)}`
   }
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])]
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
-  }
-  // the unspecified and loopback addresses, also written out in full (0:0:0:0:0:0:0:0, ::0)
-  if (h.includes(':') && ['', '1'].includes(h.replace(/^[0:]+/, ''))) return true
-  if (h.includes(':')) return h === '::' || h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h)
-  // a bare number is an IPv4 address in another notation
-  return /^(0x[0-9a-f]+|\d+)$/.test(h)
+  const halves = a.split('::')
+  if (halves.length > 2) return null
+  const side = (x: string): string[] => (x ? x.split(':') : [])
+  const head = side(halves[0])
+  const rest = halves.length === 2 ? side(halves[1]) : []
+  const fill = halves.length === 2 ? 8 - head.length - rest.length : 0
+  if ((halves.length === 2 && fill < 1) || (halves.length === 1 && head.length !== 8)) return null
+  const all = [...head, ...Array<string>(fill).fill('0'), ...rest]
+  if (all.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null
+  return all.map((g) => parseInt(g, 16))
+}
+
+function internalV4([a, b]: number[]): boolean {
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
 }
 
 /**
- * whether swyr follows a redirect while reading a tab's favicon: only to an http(s) URL on a host that is not on this
- * machine or the local network (the icon URL a tab names itself may be local: the tab shows that site already)
+ * whether an IP address is on this machine or the local network: loopback, private, link-local, carrier-grade NAT and
+ * unspecified IPv4 addresses; the IPv6 loopback, unspecified, unique-local and link-local ranges, and IPv6 forms that
+ * carry an IPv4 address (mapped, compatible, NAT64, 6to4) judged by that address. Not an address: false.
  */
-export function iconRedirectAllowed(to: string): boolean {
+export function isInternalAddress(address: string): boolean {
+  const h = address.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!h.includes(':')) {
+    const b = ipv4Bytes(h)
+    return b ? internalV4(b) : false
+  }
+  const g = ipv6Groups(h)
+  if (!g) return false
+  const v4 = (hi: number, lo: number): number[] => [hi >> 8, hi & 255, lo >> 8, lo & 255]
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] <= 1) return true
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0 || g[5] === 0xffff)) return internalV4(v4(g[6], g[7]))
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return internalV4(v4(g[6], g[7]))
+  if (g[0] === 0x2002) return internalV4(v4(g[1], g[2]))
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0
+}
+
+/**
+ * whether a host name is on this machine or the local network by its name alone: localhost, single-label names and
+ * names under the local suffixes, and internal IP addresses in any notation (isInternalAddress). A name may still
+ * resolve to such an address: callers that connect check the resolved addresses too.
+ */
+export function isInternalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!h) return true
+  if (h.includes(':') || ipv4Bytes(h)) return isInternalAddress(h)
+  return h === 'localhost' || !h.includes('.') || LOCAL_SUFFIXES.some((x) => h.endsWith(x))
+}
+
+/** the host the favicon reader may ask for `url` (brackets of an IPv6 address removed): http(s) without credentials only */
+export function iconRequestHost(url: string): string | null {
   let u: URL
   try {
-    u = new URL(to)
+    u = new URL(url)
   } catch {
-    return false
+    return null
   }
-  return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && !isInternalHost(u.hostname)
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return null
+  return u.hostname.replace(/^\[|\]$/g, '') || null
 }

@@ -1,6 +1,8 @@
 // chrome.sidePanel: an extension page docked at the right of a window's content area, beside the page, as a
 // WebContentsView in the extension's own profile session. One panel shows per window: the extension panel open for
-// the tab in front (a tab-specific panel), else the window's global panel. Panels keep their page while hidden behind
+// the tab in front (a tab-specific panel), else the window's global panel of the profile the window shows. Global
+// panels are kept per window and profile: an extension opens, closes or replaces only its own profile's, and a window
+// that switches to another profile's space hides the panel (its page stays) until it switches back. Panels keep their page while hidden behind
 // another tab, close with their tab, their window, their extension, the header's close button or window.close().
 // sidePanel.open works only in response to a user action, as in Chrome (userActions.ts): a click on the extension's
 // toolbar button or menu item, its keyboard command, or a click in one of its own pages.
@@ -47,7 +49,8 @@ interface PanelView {
 }
 
 interface WindowPanels {
-  global: OpenPanel | null
+  /** the global panel open per profile session */
+  globals: Map<Session, OpenPanel>
   tabs: Map<number, OpenPanel>
   views: Map<string, PanelView>
   shown: string | null
@@ -67,6 +70,9 @@ export class SidePanels {
   private readonly wins = new Map<number, WindowPanels>()
   private readonly contexts = new Map<Session, LibraryContext>()
   private readonly watchedTabs = new WeakSet<WebContents>()
+  /** a key per profile session, for the view keys */
+  private readonly sesKeys = new WeakMap<Session, number>()
+  private nextSesKey = 1
 
   constructor(
     private readonly host: ExtensionApiHost,
@@ -148,7 +154,7 @@ export class SidePanels {
       for (const [tabId, open] of [...wp.tabs]) {
         if (open.ses === ses && open.extensionId === e.extension.id && !this.effective(ses, open.extensionId, tabId).enabled) this.dropOpen(winId, { tabId })
       }
-      if (wp.global?.ses === ses && wp.global.extensionId === e.extension.id && ext.global.enabled === false) this.dropOpen(winId, { global: true })
+      if (wp.globals.get(ses)?.extensionId === e.extension.id && ext.global.enabled === false) this.dropOpen(winId, { global: ses })
     }
     this.relayout(ses, e.extension.id)
     return undefined
@@ -193,7 +199,8 @@ export class SidePanels {
       return undefined
     }
     const w = typeof opts.windowId === 'number' ? this.host.windowById(opts.windowId) : undefined
-    if (!w) throw new Error(`No window with id: ${String(opts.windowId)}.`)
+    // extensions never reach private windows
+    if (!w || w.incognito) throw new Error(`No window with id: ${String(opts.windowId)}.`)
     if (!this.userActions.takeFor(e, ses)) throw new Error(SIDE_PANEL_GESTURE_ERROR)
     if (!this.open(w, ses, e.extension.id, undefined)) return apiError(`No active side panel for windowId: ${w.id}`)
     return undefined
@@ -206,20 +213,22 @@ export class SidePanels {
       const wc = this.tab(ses, opts.tabId)
       const w = wc ? this.host.windowOfTab(wc) : undefined
       const wp = w ? this.wins.get(w.id) : undefined
-      if (wp?.tabs.get(opts.tabId)?.extensionId === e.extension.id) {
+      const own = wp?.tabs.get(opts.tabId)
+      if (own?.extensionId === e.extension.id && own.ses === ses) {
         this.dropOpen(w!.id, { tabId: opts.tabId })
         return undefined
       }
-      if (wp?.global?.extensionId === e.extension.id && wp.global.ses === ses) {
-        this.dropOpen(w!.id, { global: true })
+      if (wp?.globals.get(ses)?.extensionId === e.extension.id) {
+        this.dropOpen(w!.id, { global: ses })
         return undefined
       }
       throw new Error(`No active side panel for tabId: ${opts.tabId}`)
     }
     const w = typeof opts.windowId === 'number' ? this.host.windowById(opts.windowId) : undefined
     const wp = w ? this.wins.get(w.id) : undefined
-    if (!w || !wp?.global || wp.global.extensionId !== e.extension.id) throw new Error(`No active side panel for windowId: ${String(opts.windowId)}`)
-    this.dropOpen(w.id, { global: true })
+    // only the panel of the caller's own profile
+    if (!w || wp?.globals.get(ses)?.extensionId !== e.extension.id) throw new Error(`No active side panel for windowId: ${String(opts.windowId)}`)
+    this.dropOpen(w.id, { global: ses })
     return undefined
   }
 
@@ -232,11 +241,14 @@ export class SidePanels {
     if (!eff.enabled || !eff.url) return false
     const wp = this.windowPanels(w.id)
     const entry = { ses, extensionId }
+    // another extension's panel in the same place closes (its page with it), like Chrome
     if (tabId !== undefined && eff.tabSpecific) {
+      if (wp.tabs.get(tabId)?.extensionId !== extensionId) this.dropOpen(w.id, { tabId })
       wp.tabs.set(tabId, entry)
       this.watchTab(ses, tabId)
     } else {
-      wp.global = entry
+      if (wp.globals.get(ses)?.extensionId !== extensionId) this.dropOpen(w.id, { global: ses })
+      wp.globals.set(ses, entry)
     }
     w.layout()
     this.emit(ses, extensionId, 'sidePanel.onOpened', { windowId: w.id, path: eff.path ?? '', ...(tabId !== undefined && eff.tabSpecific ? { tabId } : {}) })
@@ -262,23 +274,30 @@ export class SidePanels {
       const wc = w.activeContents()
       const wp = this.wins.get(w.id)
       if (wc && wp?.tabs.has(wc.id)) this.dropOpen(w.id, { tabId: wc.id })
-      else this.dropOpen(w.id, { global: true })
+      else this.dropOpen(w.id, { global: r.ses })
     }
     return true
   }
 
-  private dropOpen(winId: number, which: { tabId?: number; global?: boolean }): void {
+  /** the key of a panel's view: its profile, its extension, and its tab or global */
+  private viewKey(ses: Session, extensionId: string, tabId: number | null): string {
+    let k = this.sesKeys.get(ses)
+    if (k === undefined) this.sesKeys.set(ses, (k = this.nextSesKey++))
+    return `${k}|${extensionId}|${tabId === null ? 'global' : `tab:${tabId}`}`
+  }
+
+  private dropOpen(winId: number, which: { tabId?: number; global?: Session }): void {
     const wp = this.wins.get(winId)
     if (!wp) return
     let closed: OpenPanel | null = null
     if (which.tabId !== undefined) {
       closed = wp.tabs.get(which.tabId) ?? null
       wp.tabs.delete(which.tabId)
-      if (closed) this.destroyView(wp, `${closed.extensionId}|tab:${which.tabId}`)
+      if (closed) this.destroyView(wp, this.viewKey(closed.ses, closed.extensionId, which.tabId))
     } else if (which.global) {
-      closed = wp.global
-      wp.global = null
-      if (closed) this.destroyView(wp, `${closed.extensionId}|global`)
+      closed = wp.globals.get(which.global) ?? null
+      wp.globals.delete(which.global)
+      if (closed) this.destroyView(wp, this.viewKey(closed.ses, closed.extensionId, null))
     }
     const w = this.host.windowById(winId)
     if (closed) {
@@ -306,7 +325,7 @@ export class SidePanels {
   private closeExtension(ses: Session, extensionId: string): void {
     for (const [winId, wp] of this.wins) {
       for (const [tabId, open] of [...wp.tabs]) if (open.ses === ses && open.extensionId === extensionId) this.dropOpen(winId, { tabId })
-      if (wp.global?.ses === ses && wp.global.extensionId === extensionId) this.dropOpen(winId, { global: true })
+      if (wp.globals.get(ses)?.extensionId === extensionId) this.dropOpen(winId, { global: ses })
       for (const [key, pv] of [...wp.views]) if (pv.ses === ses && pv.extensionId === extensionId) this.destroyView(wp, key)
     }
   }
@@ -331,13 +350,13 @@ export class SidePanels {
 
   private windowPanels(id: number): WindowPanels {
     let wp = this.wins.get(id)
-    if (!wp) this.wins.set(id, (wp = { global: null, tabs: new Map(), views: new Map(), shown: null }))
+    if (!wp) this.wins.set(id, (wp = { globals: new Map(), tabs: new Map(), views: new Map(), shown: null }))
     return wp
   }
 
   private relayout(ses: Session, extensionId: string): void {
     for (const [winId, wp] of this.wins) {
-      const uses = wp.global?.extensionId === extensionId || [...wp.tabs.values()].some((o) => o.extensionId === extensionId && o.ses === ses)
+      const uses = wp.globals.get(ses)?.extensionId === extensionId || [...wp.tabs.values()].some((o) => o.extensionId === extensionId && o.ses === ses)
       if (uses) this.host.windowById(winId)?.layout()
     }
   }
@@ -356,14 +375,16 @@ export class SidePanels {
     const tabId = wc?.id
     let open: OpenPanel | undefined
     if (tabId !== undefined && wp.tabs.has(tabId)) open = wp.tabs.get(tabId)
-    else if (wp.global && (!wc || wc.session === wp.global.ses)) open = wp.global
+    // the global panel of the profile the window shows now
+    else if (wc) open = wp.globals.get(wc.session)
+    else open = [...wp.globals].find(([ses]) => this.host.windowShowsProfileOf(w, ses))?.[1]
     if (!open) return null
     const eff = this.effective(open.ses, open.extensionId, tabId)
     if (!eff.enabled || !eff.url) return null
     const specific = eff.tabSpecific && tabId !== undefined && wp.tabs.get(tabId) === open
     return {
       ...open,
-      key: specific ? `${open.extensionId}|tab:${tabId}` : `${open.extensionId}|global`,
+      key: this.viewKey(open.ses, open.extensionId, specific ? tabId! : null),
       url: eff.url,
       path: eff.path ?? '',
       tabId: specific ? tabId! : null
@@ -439,8 +460,8 @@ export class SidePanels {
     if (!wp || wp.views.get(key) !== pv) return
     if (pv.tabId !== null) {
       if (wp.tabs.get(pv.tabId)?.extensionId === pv.extensionId) this.dropOpen(winId, { tabId: pv.tabId })
-    } else if (wp.global?.extensionId === pv.extensionId && wp.global.ses === pv.ses) {
-      this.dropOpen(winId, { global: true })
+    } else if (wp.globals.get(pv.ses)?.extensionId === pv.extensionId) {
+      this.dropOpen(winId, { global: pv.ses })
     }
     this.destroyView(wp, key)
     this.host.windowById(winId)?.layout()
