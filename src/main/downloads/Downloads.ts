@@ -2,12 +2,13 @@
 // download when the person turned that on in Settings (and for Save Link As); progress kept as runtime state for the
 // sidebar panel, where a failed or cancelled download can be retried. swyr never opens a download by itself: files open only
 // from the panel, and files that run code (dmg, pkg, app, sh, command, js, jar...) are flagged and ask first.
-import { app, type DownloadItem, type Session, type WebContents } from 'electron'
+import { app, dialog, type BaseWindow, type DownloadItem, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
 import { isDangerousDownload } from '../security/urlPolicy'
+import { classify } from '../security/IpcGuard'
 
 /** who a session belongs to, for tagging its downloads */
 export interface DownloadOrigin {
@@ -57,10 +58,10 @@ export function useDownloads(d: Downloads): void {
 }
 
 /**
- * what an extension asked for one download (chrome.downloads.download), matched to the download by its address:
- * filename, a path inside the downloads folder (already checked: relative, no `..`, no reserved names); conflict,
- * what happens when that file exists (uniquify by default, never a silent overwrite); saveAs, the person picks where;
- * shownUrl, the address to list when the download itself runs from a local copy (a POST body)
+ * what an extension asked for one download (chrome.downloads.download): filename, a path inside the downloads folder
+ * (already checked: relative, no `..`, no reserved names); conflict, what happens when that file exists (uniquify by
+ * default, never a silent overwrite); saveAs, the person picks where; shownUrl, the address to list when the download
+ * itself runs from a local copy (a POST body); session, the profile session the extension starts it in
  */
 export interface RequestedDownload {
   url: string
@@ -68,6 +69,7 @@ export interface RequestedDownload {
   conflict?: 'uniquify' | 'overwrite' | 'prompt'
   saveAs?: boolean
   shownUrl?: string
+  session?: Session
 }
 const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
@@ -83,10 +85,17 @@ export function requestDownload(r: RequestedDownload): () => void {
   }
 }
 
-function takeRequested(url: string): RequestedDownload | undefined {
+/**
+ * the extension request a download belongs to, matched exactly: an extension starts its download on the profile
+ * session itself (no page), so a download a page started (it has a page) never takes a request, whatever its address;
+ * then the same session (when the request names it) and the same address, oldest request first. The only other
+ * session-level downloads, swyr's own Retry, are told apart before this.
+ */
+function takeRequested(url: string, ses: Session, page: WebContents | null | undefined): RequestedDownload | undefined {
   const now = Date.now()
   for (let i = requested.length - 1; i >= 0; i--) if (now - requested[i].at > REQUEST_MS) requested.splice(i, 1)
-  const i = requested.findIndex((r) => r.url === url)
+  if (page) return undefined
+  const i = requested.findIndex((r) => r.url === url && (!r.session || r.session === ses))
   return i >= 0 ? requested.splice(i, 1)[0] : undefined
 }
 
@@ -161,12 +170,13 @@ export function requestedFilenameRefusal(filename: string): string | null {
 /**
  * where an extension's download goes: its filename inside the downloads folder (folders made as needed), a free name
  * unless it asked to overwrite a plain file; anything that would land outside the folder falls back to a free name
- * in the folder itself
+ * in the folder itself. Without create (a save panel still to be answered) nothing is made: the path is where the
+ * file would go.
  */
-export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string): string {
+export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string, create = true): string {
   if (!r.filename) return uniquePath(dir, fallback)
   const name = path.basename(r.filename)
-  const parent = folderInside(dir, r.filename, true)
+  const parent = folderInside(dir, r.filename, create)
   if (!parent) return uniquePath(dir, name)
   const target = path.join(parent, name)
   // overwrite replaces a file that is there, never the file of another download still under way
@@ -189,6 +199,76 @@ export function saveLinkAs(wc: WebContents, url: string): boolean {
   return true
 }
 
+/** save panels waiting behind the one on screen, per window; a download asking past this is refused */
+export const SAVE_PANELS_WAITING = 3
+
+/**
+ * test runs never show a save panel: by default the answer is the suggested path, at once (as before); with hold on,
+ * each panel waits in its window's queue as a real one would, until answer() gives the oldest one on screen its
+ * answer ('save': the suggested path, a path, or null for Cancel)
+ */
+export const saveAsTest = {
+  hold: false,
+  /** every panel so far: its window (0: none), the file it suggested, and its answer once given */
+  log: [] as Array<{ window: number; suggested: string; answer?: string | null; refused?: boolean }>,
+  /** the panels on screen now (held), oldest first */
+  open: [] as Array<{ window: number; suggested: string; resolve: (a: string | null) => void }>,
+  /** answer the oldest panel on screen: 'save' (its suggested path), a path, or null (Cancel); false when none is up */
+  answer(a: 'save' | string | null): boolean {
+    const p = saveAsTest.open.shift()
+    if (!p) return false
+    p.resolve(a === 'save' ? p.suggested : a)
+    return true
+  }
+}
+
+/** a download waiting for its save panel's answer: it runs meanwhile into a hidden file that is moved once answered */
+interface SaveQuestion {
+  item: DownloadItem
+  entry: DownloadEntry
+  /** the path the panel suggests (its folders are made only when that path is the answer) */
+  suggested: string
+  ext?: RequestedDownload
+  fallback: string
+  /** where the file is written until the answer */
+  hidden: string
+  win: BaseWindow | null
+  key: BaseWindow | 'app'
+  /** null: cancelled; undefined: not answered yet */
+  target?: string | null
+  release: () => void
+  log: (typeof saveAsTest.log)[number]
+}
+
+/** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
+const answeredPaths = new WeakMap<DownloadItem, () => string>()
+/**
+ * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered
+ */
+export function shownSavePath(item: DownloadItem): string {
+  const answered = answeredPaths.get(item)
+  return answered ? answered() : item.getSavePath()
+}
+
+/** the window a page's download asks in (none for a download without a page, an extension's) */
+function windowFor(page: WebContents | null | undefined): BaseWindow | null {
+  if (!page || page.isDestroyed()) return null
+  const w = classify(page)?.w
+  return w && !w.closed && !w.win.isDestroyed() ? w.win : null
+}
+
+/** move a finished file to where the person chose (another volume: copied, then the hidden one removed) */
+async function moveFile(from: string, to: string): Promise<void> {
+  try {
+    await fs.promises.rename(from, to)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+    await fs.promises.copyFile(from, to)
+    await fs.promises.unlink(from)
+  }
+}
+
 export class Downloads {
   readonly list: DownloadEntry[] = []
   private readonly items = new Map<string, DownloadItem>()
@@ -197,8 +277,14 @@ export class Downloads {
   private readonly sources = new Map<string, { ses: Session; url: string }>()
   /** links the person chose Save Link As for, and when: their download asks where to save */
   readonly askWhere = new Map<string, number>()
+  /** Retry starts on the session itself, like an extension's download: these are told apart from extension requests */
+  private readonly restarting: Array<{ ses: Session; url: string; at: number }> = []
+  /** save panels per window: the first is on screen, the rest wait their turn (at most SAVE_PANELS_WAITING) */
+  private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
 
-  constructor(private readonly host: DownloadsHost) {}
+  constructor(private readonly host: DownloadsHost) {
+    app.once('will-quit', () => this.dropWaitingFiles())
+  }
 
   directory(): string {
     return this.host.directory() || app.getPath('downloads')
@@ -207,7 +293,7 @@ export class Downloads {
   attach(ses: Session, origin?: DownloadOrigin): void {
     if (this.sessions.has(ses)) return
     this.sessions.add(ses)
-    ses.on('will-download', (_event, item) => this.track(item, origin, ses))
+    ses.on('will-download', (event, item, page) => this.track(event, item, origin, ses, page))
   }
 
   /**
@@ -235,7 +321,7 @@ export class Downloads {
     return gone.length
   }
 
-  private track(item: DownloadItem, origin: DownloadOrigin | undefined, ses: Session): void {
+  private track(event: Electron.Event, item: DownloadItem, origin: DownloadOrigin | undefined, ses: Session, page: WebContents | null | undefined): void {
     const dir = this.directory()
     try {
       fs.mkdirSync(dir, { recursive: true })
@@ -243,16 +329,32 @@ export class Downloads {
       /* setSavePath reports the failure through 'done' */
     }
     const first = item.getURLChain()[0] ?? item.getURL()
+    // swyr's own Retry (a download on the session itself, like an extension's): never an extension's request
+    for (let i = this.restarting.length - 1; i >= 0; i--) if (Date.now() - this.restarting[i].at > REQUEST_MS) this.restarting.splice(i, 1)
+    const own = page ? -1 : this.restarting.findIndex((r) => r.ses === ses && r.url === first)
+    if (own >= 0) this.restarting.splice(own, 1)
     // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
-    const ext = takeRequested(first)
-    const savePath = ext ? requestedSavePath(dir, ext, item.getFilename()) : uniquePath(dir, item.getFilename())
+    const ext = own >= 0 ? undefined : takeRequested(first, ses, page)
     const asked = this.askWhere.get(first)
     this.askWhere.delete(first)
     const saveAs = (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
-    // Save Link As, or every download with "Ask where to save each file" on: Electron's save panel on the window,
-    // starting in the downloads folder; test runs never show it (they save into the folder and record saveAs)
-    if (saveAs && process.env.SWYR_TEST !== '1') item.setSaveDialogOptions({ defaultPath: savePath })
-    else item.setSavePath(savePath)
+    // Save Link As, or every download with "Ask where to save each file" on: a save panel on the window, starting in
+    // the downloads folder, one at a time per window (later ones wait, past SAVE_PANELS_WAITING they are refused);
+    // the extension's folders are made only once that path is the answer. A test run answers at once with the
+    // suggested path (unless saveAsTest.hold), and shows nothing.
+    const panel = saveAs && (process.env.SWYR_TEST !== '1' || saveAsTest.hold)
+    const win = panel ? windowFor(page) : null
+    const key = win ?? 'app'
+    if (panel && (this.panels.get(key)?.length ?? 0) > SAVE_PANELS_WAITING) {
+      saveAsTest.log.push({ window: win?.id ?? 0, suggested: item.getFilename(), refused: true })
+      event.preventDefault()
+      return
+    }
+    const savePath = ext ? requestedSavePath(dir, ext, item.getFilename(), !panel) : uniquePath(dir, item.getFilename())
+    // until the panel is answered the file is written under a hidden name in the folder, then moved
+    // (a fresh id: a name nothing else uses; uniquePath would drop its leading dot)
+    const hidden = panel ? path.join(dir, `.swyr-saving-${newId('dl')}`) : savePath
+    item.setSavePath(hidden)
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
@@ -268,11 +370,23 @@ export class Downloads {
       ...(saveAs ? { saveAs: true } : {})
     }
     // the path is held until the download ends, however it ends
-    const release = reservePath(savePath)
+    const release = reservePath(hidden)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
     this.sources.set(entry.id, { ses, url: first })
+    let q: SaveQuestion | undefined
+    if (panel) {
+      const log = { window: win?.id ?? 0, suggested: savePath }
+      saveAsTest.log.push(log)
+      q = { item, entry, suggested: savePath, ext, fallback: item.getFilename(), hidden, win, key, release, log }
+      const asked = q
+      answeredPaths.set(item, () => (typeof asked.target === 'string' ? asked.target : ''))
+      const queue = this.panels.get(key) ?? []
+      this.panels.set(key, queue)
+      queue.push(q)
+      if (queue.length === 1) void this.nextPanel(key)
+    }
     item.on('updated', (_e, state) => {
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
@@ -280,17 +394,129 @@ export class Downloads {
       this.host.changed()
     })
     item.once('done', (_e, state) => {
-      release()
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes() || entry.receivedBytes
-      entry.path = item.getSavePath() || entry.path
-      entry.filename = path.basename(entry.path)
-      entry.dangerous = isDangerousDownload(entry.filename)
       entry.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
       this.items.delete(entry.id)
+      if (!q) {
+        release()
+        entry.path = item.getSavePath() || entry.path
+        entry.filename = path.basename(entry.path)
+        entry.dangerous = isDangerousDownload(entry.filename)
+      } else if (q.target === undefined) {
+        // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or
+        // was cancelled needs no panel any more
+        if (state === 'completed') entry.state = 'progressing'
+        else this.dropQuestion(q)
+      } else if (typeof q.target === 'string') {
+        if (state === 'completed') {
+          entry.state = 'progressing'
+          void this.settleFile(q)
+        } else q.release()
+      }
       this.host.changed()
     })
     this.host.changed()
+  }
+
+  /** the save panel next in a window's queue: shown (a test run with hold: waits for answer()), then the next */
+  private async nextPanel(key: BaseWindow | 'app'): Promise<void> {
+    const queue = this.panels.get(key)
+    const q = queue?.[0]
+    if (!queue || !q) {
+      this.panels.delete(key)
+      return
+    }
+    let answer: string | null = null
+    if (q.target === undefined) {
+      try {
+        answer = await this.askPanel(q)
+      } catch {
+        answer = null
+      }
+    }
+    if (q.target === undefined) this.answer(q, answer)
+    if (queue[0] === q) queue.shift()
+    if (queue.length) void this.nextPanel(key)
+    else if (this.panels.get(key) === queue) this.panels.delete(key)
+  }
+
+  private async askPanel(q: SaveQuestion): Promise<string | null> {
+    if (process.env.SWYR_TEST === '1') return new Promise<string | null>((resolve) => saveAsTest.open.push({ window: q.log.window, suggested: q.suggested, resolve }))
+    const opts = { defaultPath: q.suggested }
+    const r = q.win && !q.win.isDestroyed() ? await dialog.showSaveDialog(q.win as Electron.BrowserWindow, opts) : await dialog.showSaveDialog(opts)
+    return r.canceled || !r.filePath ? null : r.filePath
+  }
+
+  /** a panel's answer: Cancel stops the download; a path becomes its place (the suggested one: its folders made now) */
+  private answer(q: SaveQuestion, answer: string | null): void {
+    q.log.answer = answer
+    let target: string | null = answer
+    if (target !== null && path.resolve(target) === path.resolve(q.suggested)) {
+      const dir = this.directory()
+      target = q.ext ? requestedSavePath(dir, q.ext, q.fallback, true) : target
+    }
+    q.target = target
+    if (target === null) {
+      if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
+      else void fs.promises.unlink(q.hidden).catch(() => undefined)
+      q.entry.state = 'cancelled'
+      q.entry.path = ''
+      q.release()
+      this.host.changed()
+      return
+    }
+    q.entry.path = target
+    q.entry.filename = path.basename(target)
+    q.entry.dangerous = isDangerousDownload(q.entry.filename)
+    // held so that no other download takes it before the file is there
+    const hold = reservePath(target)
+    const done = q.release
+    q.release = () => {
+      done()
+      hold()
+    }
+    if (q.item.getState() === 'completed') void this.settleFile(q)
+    this.host.changed()
+  }
+
+  /** the finished file goes where the panel's answer says */
+  private async settleFile(q: SaveQuestion): Promise<void> {
+    if (typeof q.target !== 'string') return
+    try {
+      await moveFile(q.hidden, q.target)
+      q.entry.state = 'completed'
+    } catch {
+      // it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
+      await fs.promises.unlink(q.hidden).catch(() => undefined)
+      q.entry.state = 'interrupted'
+    }
+    q.release()
+    this.host.changed()
+  }
+
+  /** swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come) */
+  private dropWaitingFiles(): void {
+    for (const queue of this.panels.values()) {
+      for (const q of queue) {
+        if (q.target !== undefined || q.item.getState() !== 'completed') continue
+        try {
+          fs.unlinkSync(q.hidden)
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+  }
+
+  /** a download that ended before its panel was answered (cancelled, failed): its panel is not shown any more */
+  private dropQuestion(q: SaveQuestion): void {
+    q.target = null
+    q.release()
+    const queue = this.panels.get(q.key)
+    const i = queue ? queue.indexOf(q) : -1
+    // the one on screen is taken down by its own answer; one still waiting leaves the queue
+    if (queue && i > 0) queue.splice(i, 1)
   }
 
   get(id: string): DownloadEntry | undefined {
@@ -329,6 +555,7 @@ export class Downloads {
     this.sources.delete(id)
     const i = this.list.indexOf(d)
     if (i >= 0) this.list.splice(i, 1)
+    this.restarting.push({ ses: src.ses, url: src.url, at: Date.now() })
     src.ses.downloadURL(src.url)
     this.host.changed()
     return 'restarted'

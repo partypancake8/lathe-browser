@@ -14,9 +14,10 @@
 //
 // Which frame it belongs to: Electron (45) does not say which frame an input event went to, nor which frame asks
 // for a window: the window.open handler gets the URL, the features and the referrer. So an activation is bound to
-// origins: it belongs to the frame that has focus once the input has landed (webContents.focusedFrame: the frame a
-// click focuses, the frame a key goes to), to all of that frame's ancestors up to the top document (activation reaches
-// up the frame tree, as in Chromium) and to frames of those origins. Whoever asks is known by the origin of its
+// origins: a key belongs to the frame that has focus (webContents.focusedFrame, where the key goes); a click to the
+// frame under its point, looked up in the top document and down through the frames (never the focus, which a script
+// can move into another frame after the click); and both to all of that frame's ancestors up to the top document
+// (activation reaches up the frame tree, as in Chromium) and to frames of those origins. Whoever asks is known by the origin of its
 // referrer; a request that hides its referrer is honoured only when the action was in the top page or a frame of the
 // top page's origin (it could otherwise be a frame next to the one the person clicked in).
 //
@@ -24,14 +25,16 @@
 // document's origin is recorded at that moment; a frame that has committed a new document since (the frame the click
 // landed in included) does not inherit it; and a new document in the top frame (a cross-document navigation, not a
 // same-document one such as a #fragment link or pushState) ends the action, as Chromium does with its activation.
-import type { WebContents, WebFrameMain } from 'electron'
+import type { View, WebContents, WebFrameMain } from 'electron'
 
 /** how long one click or key press lets a page open one window or app link (Chromium's transient activation) */
 export const GESTURE_MS = 5000
 /** a character this soon after a key-down is the same key press */
 const SAME_PRESS_MS = 1000
-/** how long a click gets to move focus to the frame it landed in before the focused frame is read */
-const FOCUS_SETTLE_MS = 80
+/** how many frames deep the frame under a click is looked for */
+const HIT_DEPTH = 4
+/** the isolated world the top document's part of that search runs in (out of the page's reach) */
+const HIT_WORLD = 1072
 /** two reports of input this close together, of the same kind, are the same action (input-event and its twin) */
 const SAME_ACTION_MS = 40
 
@@ -39,6 +42,13 @@ interface Activation {
   at: number
   /** origins the action speaks for; null until the focused frame has been read */
   origins: Set<string> | null
+  /**
+   * a click: the frame it landed in, found from the click's point (null: the top document, or not found yet). It is
+   * never taken from the focus, which a script can move into any frame after the click.
+   */
+  pointer?: { frame: WebFrameMain | null }
+  /** the search for the clicked frame has started */
+  point?: boolean
   /** whether the action was in the top document or a frame of its origin */
   top: boolean
   /** the top document's origin when the input arrived */
@@ -122,7 +132,8 @@ export function originOfUrl(url: string | undefined | null): string | null {
  * action then covers the top document's origin only, and not a request that hides its referrer.
  */
 function readFocus(wc: WebContents, a: Activation): void {
-  if (a.origins) return
+  // a click is read from the frame it landed in, each time (the search for it may still be under way); a key once
+  if (a.origins && !a.pointer) return
   const origins = new Set<string>()
   if (a.mainOrigin) origins.add(a.mainOrigin)
   let top = true
@@ -130,7 +141,8 @@ function readFocus(wc: WebContents, a: Activation): void {
     if (!wc.isDestroyed()) {
       const main = wc.mainFrame
       const chain: WebFrameMain[] = []
-      for (let f: WebFrameMain | null = wc.focusedFrame; f && f !== main; f = f.parent) chain.push(f)
+      const from = a.pointer ? a.pointer.frame : wc.focusedFrame
+      for (let f: WebFrameMain | null = from; f && f !== main; f = f.parent) chain.push(f)
       if (chain.some((f) => newDocumentSince(wc, f, a.docSeq))) {
         top = false
       } else {
@@ -148,6 +160,100 @@ function readFocus(wc: WebContents, a: Activation): void {
   a.top = top
 }
 
+/**
+ * in one frame's document: the element at a point (CSS pixels of that frame's viewport); when it is a frame, its
+ * index among the document's child frames (the engine's frame tree order, the same as WebFrameMain.frames) and the
+ * point inside it
+ */
+const HIT_CHECK = `((x, y) => {
+  const el = document.elementFromPoint(x, y)
+  if (!el || !('contentWindow' in el) || !el.contentWindow) return null
+  const i = Array.prototype.indexOf.call(window, el.contentWindow)
+  if (i < 0) return null
+  const r = el.getBoundingClientRect()
+  return { i, x: x - r.left - el.clientLeft, y: y - r.top - el.clientTop }
+})`
+
+/** a mouse event's point as reported: in the widget it went to, and on the screen when known */
+interface MousePoint {
+  x: number
+  y: number
+  globalX?: number
+  globalY?: number
+}
+
+/** where a page's top-left corner is on the screen: its window's content area plus the view's place in it */
+async function pageOrigin(wc: WebContents): Promise<{ x: number; y: number } | null> {
+  // loaded here: the pure parts of this file are also used outside electron
+  const { BaseWindow, WebContentsView } = await import('electron')
+  const find = (v: View, ox: number, oy: number): { x: number; y: number } | null => {
+    const b = v.getBounds()
+    const x = ox + b.x
+    const y = oy + b.y
+    if (v instanceof WebContentsView && v.webContents === wc) return { x, y }
+    for (const c of v.children) {
+      const hit = find(c, x, y)
+      if (hit) return hit
+    }
+    return null
+  }
+  for (const w of BaseWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue
+    const cb = w.getContentBounds()
+    const hit = find(w.contentView, cb.x, cb.y)
+    if (hit) return hit
+  }
+  return null
+}
+
+/**
+ * a mouse event's point in the top document's view. 'before-mouse-event' gives x and y in the widget the event went
+ * to (a frame from another site has its own), so the point comes from the screen position less the page's place on
+ * the screen; an event made by swyr itself has no screen position and is given in the page's own terms.
+ */
+async function pagePoint(wc: WebContents, m: MousePoint): Promise<{ x: number; y: number } | null> {
+  if (!m.globalX && !m.globalY) return { x: m.x, y: m.y }
+  try {
+    const o = await pageOrigin(wc)
+    return o ? { x: (m.globalX ?? 0) - o.x, y: (m.globalY ?? 0) - o.y } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * the frame a click landed in: the frame element under its point in the top document (asked in an isolated world the
+ * page cannot reach), then inside that frame, and so on; each frame found counts at once, so a pop-up asked for
+ * while the search goes deeper is judged by the frame found so far. Nothing found: the top document.
+ */
+async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoint): Promise<void> {
+  if (!a.pointer || wc.isDestroyed()) return
+  const point = await pagePoint(wc, mouse)
+  if (!point || wc.isDestroyed() || last.get(wc) !== a) return
+  const zoom = wc.getZoomFactor() || 1
+  let x = point.x / zoom
+  let y = point.y / zoom
+  let frame: WebFrameMain = wc.mainFrame
+  for (let depth = 0; depth < HIT_DEPTH; depth++) {
+    const code = `${HIT_CHECK}(${JSON.stringify(x)}, ${JSON.stringify(y)})`
+    let hit: unknown
+    try {
+      hit = depth === 0 ? await wc.executeJavaScriptInIsolatedWorld(HIT_WORLD, [{ code }], false) : await frame.executeJavaScript(code)
+    } catch {
+      return
+    }
+    if (!hit || typeof hit !== 'object' || wc.isDestroyed() || last.get(wc) !== a) return
+    const h = hit as { i?: unknown; x?: unknown; y?: unknown }
+    if (typeof h.i !== 'number' || typeof h.x !== 'number' || typeof h.y !== 'number') return
+    const child = frame.frames[h.i]
+    if (!child) return
+    frame = child
+    a.pointer.frame = child
+    x = h.x
+    y = h.y
+  }
+}
+
 /** start recording user input in a web contents (idempotent) */
 export function watchGestures(wc: WebContents): void {
   if (watched.has(wc)) return
@@ -162,20 +268,31 @@ export function watchGestures(wc: WebContents): void {
   })
   /** the documents at the moment input arrives */
   const snapshot = (): { mainOrigin: string | null; docSeq: number } => ({ mainOrigin: mainOriginOf(wc), docSeq: docsOf(wc).seq })
-  const arm = (kind: 'pointer' | 'key', at: { mainOrigin: string | null; docSeq: number } = snapshot()): void => {
+  const arm = (kind: 'pointer' | 'key', at: { mainOrigin: string | null; docSeq: number } = snapshot(), point?: MousePoint): void => {
     const now = Date.now()
     const armed = lastArmed.get(wc) ?? { pointer: 0, key: 0 }
-    if (now - armed[kind] < SAME_ACTION_MS) return
+    if (now - armed[kind] < SAME_ACTION_MS) {
+      // the second report of the same click may be the one with its point
+      const a = last.get(wc)
+      if (kind === 'pointer' && point && a?.pointer && !a.point) {
+        a.point = true
+        void findClickedFrame(wc, a, point)
+      }
+      return
+    }
     // the top document changed between the input and now: the action was for a document that is gone
     if (newDocumentSince(wc, wc.mainFrame, at.docSeq)) return
     armed[kind] = now
     lastArmed.set(wc, armed)
     lastInput.set(wc, now)
-    const a: Activation = { at: now, origins: null, top: true, mainOrigin: at.mainOrigin, docSeq: at.docSeq }
+    const a: Activation = { at: now, origins: null, top: true, mainOrigin: at.mainOrigin, docSeq: at.docSeq, ...(kind === 'pointer' ? { pointer: { frame: null } } : {}) }
     last.set(wc, a)
-    // a key goes to the frame that has focus now; a click first moves focus to the frame it landed in
+    // a key goes to the frame that has focus now; a click belongs to the frame under its point
     if (kind === 'key') readFocus(wc, a)
-    else setTimeout(() => readFocus(wc, a), FOCUS_SETTLE_MS).unref?.()
+    else if (point) {
+      a.point = true
+      void findClickedFrame(wc, a, point)
+    }
   }
   const onKey = (input: KeyLike, at = snapshot()): void => {
     const now = Date.now()
@@ -185,12 +302,13 @@ export function watchGestures(wc: WebContents): void {
   }
   // the top document's widget: clicks, touches and keys there
   wc.on('input-event', (_e, input) => {
-    if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer')
+    const m = input as { x?: unknown; y?: unknown }
+    if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer', snapshot(), typeof m.x === 'number' && typeof m.y === 'number' ? { x: m.x, y: m.y } : undefined)
     else onKey(input as KeyLike)
   })
   // every mouse event routed into the page, frames from other sites included
   wc.on('before-mouse-event', (_e, mouse) => {
-    if (mouse.type === 'mouseDown') arm('pointer')
+    if (mouse.type === 'mouseDown') arm('pointer', snapshot(), mouse)
   })
   // every key event sent to the page, whichever frame has focus
   // (a key swyr keeps for itself, a shortcut, is no action in the page: decided once every listener has run)

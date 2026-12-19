@@ -27,7 +27,8 @@ const framePage = () => `<!doctype html><meta charset="utf-8"><style>body{margin
 <button id="msg" onclick="parent.postMessage('open', '*')">msg</button>
 <a id="link" target="_blank" href="${A('/p/FrameLink')}">link</a>
 <button id="two" onclick="window.open('${A('/p/TwoA')}'); window.open('${A('/p/TwoB')}')">two</button>
-<input id="key" style="display:block;width:600px;height:50px">`
+<input id="key" style="display:block;width:600px;height:50px">
+<script>window.__downs = 0; addEventListener('mousedown', () => window.__downs++, true)</script>`
 
 /** the top page: the frame from the other site, a popup when the frame asks for one, a popup on demand from script */
 const topPage = (leave) => `<!doctype html><meta charset="utf-8"><title>Top</title><style>body{margin:0}h1{margin:0;height:40px}</style><h1>Top</h1>
@@ -83,10 +84,15 @@ const wcEval = (url, fn, arg) =>
 async function openTop(path) {
   const id = await t.dispatch('tab.new', { url: A(path) })
   await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'Top', 'the top page', 10000)
-  // the frame from the other site has loaded and runs in its own process
-  for (let i = 0; i < 40; i++) {
-    const info = await wcEval(A(path), (wc) => ({ frames: wc.mainFrame.frames.map((f) => f.url), own: wc.mainFrame.frames[0] ? wc.mainFrame.frames[0].processId !== wc.mainFrame.processId : false }))
-    if (info.frames[0]?.includes('/frame') && info.own) return id
+  // the frame from the other site has loaded, runs in its own process and has its buttons (a click before that lands
+  // on an empty frame and opens nothing)
+  for (let i = 0; i < 80; i++) {
+    const info = await wcEval(A(path), async (wc) => {
+      const f = wc.mainFrame.frames[0]
+      const ready = f ? await f.executeJavaScript("document.readyState === 'complete' && !!document.getElementById('open')").catch(() => false) : false
+      return { frames: wc.mainFrame.frames.map((x) => x.url), own: f ? f.processId !== wc.mainFrame.processId : false, ready }
+    })
+    if (info.frames[0]?.includes('/frame') && info.own && info.ready) return id
     await sleep(250)
   }
   throw new Error('the frame from another site did not load in its own process')
@@ -118,8 +124,21 @@ try {
 
   await check('a click in a frame from another site lets that frame open a pop-up, and the pop-up keeps its opener', async () => {
     const { x, y } = inFrame(ROW.open)
-    await click('/top', x, y)
-    const s = await t.waitFor((s) => popups(s, 'FromFrame').length === 1, 'the pop-up from the frame', 8000)
+    // the first click into a frame that has only just appeared can reach the top page instead (the browser routes it
+    // by where the frame was last drawn): click until the frame itself got the mouse-down, then judge the pop-up
+    const downs = () => wcEval(A('/top'), (wc) => wc.mainFrame.frames[0]?.executeJavaScript('window.__downs').catch(() => 0))
+    for (let i = 0; i < 5; i++) {
+      await click('/top', x, y)
+      if ((await downs()) > 0) break
+      await sleep(300)
+    }
+    const s = await t.waitFor((s) => popups(s, 'FromFrame').length === 1, 'the pop-up from the frame', 8000).catch(async (err) => {
+      // what happened instead: the frame's button never ran (the click missed it), or its pop-up was blocked
+      const st = await t.state()
+      const top = st.items.find((i) => (i.url || '') === A('/top'))
+      const ran = await wcEval(A('/top'), (wc) => wc.mainFrame.frames[0]?.executeJavaScript('Boolean(window.__w)').catch(() => 'no answer'))
+      throw new Error(`${err.message}; mouse-downs in the frame: ${await downs()}; the button ran: ${ran}; blocked: ${JSON.stringify(st.windows[0].tabs[top?.id]?.blockedPopups ?? [])}`)
+    })
     await t.waitFor((s) => popups(s, 'FromFrame')[0]?.title === 'FromFrame:opener', 'the pop-up has window.opener', 8000)
     assert.equal(popups(s, 'FromFrame').length, 1)
   })

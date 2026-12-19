@@ -572,20 +572,24 @@ try {
     assert.equal(await ev((_e, e) => globalThis.__swyr.sendInput('page', e), key('F6')), true)
     await until(focused, (v) => v === 'shell', 'F6 moved focus to the sidebar')
     await until(current, (v) => v === here, 'the active row has focus')
-    // Tab reaches every row and every toolbar button
+    // Tab reaches every row and every toolbar button: after each Tab the focus is read once it has moved (the key and
+    // the read travel separately, so reading at once could see the element before, and the next Tab skip one)
     const seen = []
-    for (let i = 0; i < 60; i++) {
-      await shellKeys(key('Tab'))
-      const c = await current()
-      if (c) seen.push(c)
-    }
     const reached = (name) => seen.some((x) => x === name || String(x).startsWith(name))
-    for (const want of [fav, folder, pin, other, here, 'Back', 'Reload', 'Site Settings', 'New Tab', 'Archive', 'Downloads', 'Personal', 'New space', 'Hide sidebar'])
-      assert.ok(reached(want), `Tab reaches ${want}: ${[...new Set(seen)].join(' | ')}`)
+    const wants = [fav, folder, pin, other, here, 'Back', 'Reload', 'Site Settings', 'New Tab', 'Archive', 'Downloads', 'Personal', 'New space', 'Hide sidebar']
+    let prev = await current()
+    for (let i = 0; i < 120 && !wants.every(reached); i++) {
+      assert.equal(await shellKeys(key('Tab')), true, 'the sidebar took the Tab key')
+      const c = await until(current, (v) => v !== prev, 'Tab moved the focus', 5000)
+      if (c) seen.push(c)
+      prev = c
+    }
+    for (const want of wants) assert.ok(reached(want), `Tab reaches ${want}: ${[...new Set(seen)].join(' | ')}`)
     // Shift+Tab goes back
     await shellJs(`document.querySelector('[data-item-id="${other}"]').focus(); 1`)
+    await until(current, (v) => v === other, 'the row has focus')
     await shellKeys(key('Tab', ['shift']))
-    assert.notEqual(await current(), other, 'Shift+Tab moved')
+    await until(current, (v) => v !== other, 'Shift+Tab moved')
     // Return on a row opens that tab
     await shellJs(`document.querySelector('[data-item-id="${other}"]').focus(); 1`)
     await shellKeys(key('Enter'))

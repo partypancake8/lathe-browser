@@ -305,7 +305,12 @@ class Session {
         })
       }
       for (const wc of webContents.getAllWebContents()) hook(wc)
-      app.on('web-contents-created', (_e, wc) => hook(wc))
+      // where each page was made (the main process code that made it), for a page nothing live keeps
+      g.__mk.madeBy = new Map()
+      app.on('web-contents-created', (_e, wc) => {
+        hook(wc)
+        g.__mk.madeBy.set(wc.id, String(new Error().stack).split('\n').slice(2, 9).map((l) => l.trim().replace(/\(.*[/\\]out[/\\]/, '(out/')).join(' | '))
+      })
     })
   }
 
@@ -339,7 +344,28 @@ class Session {
       const held = new Set(inv.contents.filter((c) => !c.destroyed && c.pid > 0 && (c.kind === 'extension' || (c.window !== null && !c.owner.includes(' closed') && !c.owner.endsWith('no-item')))).map((c) => c.pid))
       unexplained = inv.processes.filter((p) => p.type !== 'Browser' && p.type !== 'GPU' && p.type !== 'Utility' && !held.has(p.pid)).length
     }
-    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers, live, unexplained, totalKb: m.reduce((a, x) => a + x.kb, 0) }
+    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers, live, unexplained, totalKb: m.reduce((a, x) => a + x.kb, 0), unjustified: inv ? unjustifiedPages(inv) : [] }
+  }
+  /**
+   * pages nothing live keeps, beside the process count above (which misses a leaked page sharing a process with a live
+   * one, a leaked extension page, and a tab view still registered to a window): every page in the app's own list must
+   * be a window's own page, a loaded tab of an open window with its item, an extension host of a loaded extension, an
+   * open popup, the side panel a window shows, or developer tools of a live page. A page still unexplained a moment
+   * later (not one closing right now) is returned with its kind, type and owner.
+   */
+  async leakedPages() {
+    const read = async () => (await timed(this.t.app.evaluate(() => globalThis.__swyr.processInventory?.() ?? null), 8000)).v
+    const first = await read()
+    if (!first) return []
+    const a = unjustifiedPages(first)
+    if (!a.length) return []
+    await sleep(1500)
+    const second = await read()
+    const still = new Set((second ? unjustifiedPages(second) : []).map((p) => p.id))
+    const left = a.filter((p) => still.has(p.id))
+    if (!left.length) return left
+    const made = (await timed(this.t.app.evaluate((_e, ids) => ids.map((id) => globalThis.__mk?.madeBy?.get(id) ?? 'before the soak watched'), left.map((p) => p.id)), 8000)).v ?? []
+    return left.map((p, i) => ({ ...p, madeBy: made[i] ?? '' }))
   }
   async drainErrors() {
     const r = await timed(this.t.app.evaluate(() => (globalThis.__mk ? globalThis.__mk.errors.splice(0) : [])), 8000)
@@ -370,8 +396,13 @@ class Session {
   /** quit the way the menu does; true when the process went away within 15 s */
   async quit() {
     this.expectedExit = true
-    const proc = this.t.app.process()
-    if (proc.exitCode !== null || this.exited) return { done: true, ms: 0 }
+    let proc = null
+    try {
+      proc = this.t.app.process()
+    } catch {
+      // the app's handle is already gone (its launch failed or it was closed): nothing to quit
+    }
+    if (!proc || proc.exitCode !== null || this.exited) return { done: true, ms: 0 }
     const gone = new Promise((r) => proc.once('exit', r))
     await this.leaveAnswers()
     const t0 = Date.now()
@@ -384,6 +415,13 @@ class Session {
     }
     return { done, ms }
   }
+}
+
+/** the pages of an inventory that nothing live keeps (see Session.leakedPages); an older app without the field: none */
+function unjustifiedPages(inv) {
+  return inv.contents
+    .filter((c) => !c.destroyed && c.justified === '')
+    .map((c) => ({ id: c.id, kind: c.kind, type: c.type, page: c.page, owner: c.owner }))
 }
 
 // ---------- the driver
@@ -411,10 +449,17 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
   const stats = { executed: 0, skipped: 0, restarts: 0, byKind: {}, slowest: [], memory: [], startMs: session.startedMs }
   let focusSeen = guard ? guard.result.violations.length : 0
   let restartForced = false
+  // states in a row the app did not give (a dead or stuck app is started again on the same profile)
+  let noState = 0
   const half = Math.floor(ACTIONS / 2)
   const deadline = Date.now() + LIMIT_MIN * 60000
 
   const endSegment = async (s) => {
+    // a page nothing live keeps: one finding per kind of page and owner (window numbers left out)
+    for (const p of await s.leakedPages()) {
+      console.log(`  page kept by nothing: ${p.kind} ${p.type} ${p.page} owner ${p.owner}; made by ${p.madeBy}`)
+      record({ kind: 'memory', key: `leaked-page:${p.kind}:${p.type}:${p.page}:${p.owner.replace(/\d+/g, 'N')}`, severity: 3, surface: 'memory', summary: `a ${p.kind} page (${p.type}${p.page ? ' ' + p.page : ''}) is kept with nothing live holding it, owner: ${p.owner}`, detail: p }, ctx)
+    }
     const a = s.metricsStart
     if (!a || s.actions - a.at < 100) return
     const m = await session.metrics()
@@ -474,7 +519,15 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
       const q = await session.quit()
       if (!q.done) record({ kind: 'quit', key: 'quit-hang', severity: 2, surface: 'quit', summary: `quit did not finish within 15 s (forced after ${q.ms} ms)` }, ctx)
       checkStateFile(profile).forEach((f) => record(f, ctx))
-      session = await new Session(profile, ctx, guard).start()
+      try {
+        session = await new Session(profile, ctx, guard).start()
+      } catch (err) {
+        // the app did not come up again on its profile: a finding, then one more launch a moment later, so the run
+        // goes on (the restart below is still checked)
+        record({ kind: 'restart', key: 'relaunch', severity: 2, surface: 'session restore', summary: `the app did not start again after a quit: ${String(err?.message ?? err).split('\n')[0].slice(0, 100)}` }, ctx)
+        await sleep(5000)
+        session = await new Session(profile, ctx, guard).start()
+      }
       stats.restarts++
       const after = await session.state()
       if (!after) return 'no state after restart'
@@ -517,8 +570,23 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     const s = await session.state()
     if (!s) {
       record({ kind: 'hang', key: 'getState', severity: 2, surface: 'app', summary: 'the main process did not answer for 10 s' }, ctx)
+      // an app that went away without saying (a restart that ran past its time) or stays stuck: started again, so the
+      // run neither spins on a dead app nor ends early
+      let proc = null
+      try {
+        proc = session.t.app.process()
+      } catch {
+        // the app's handle is gone with it (a launch that failed): nothing to stop
+      }
+      const gone = !proc || proc.exitCode !== null || proc.signalCode !== null
+      if (gone || ++noState >= 3) {
+        if (!gone) proc.kill('SIGKILL')
+        noState = 0
+        session = await new Session(profile, ctx, guard).start()
+      } else await sleep(1000)
       continue
     }
+    noState = 0
     c.s = s
     c.v = view(s)
     c.did = []
@@ -526,7 +594,9 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     const entry = { kind: step.kind, r: step.r.map((x) => Math.round(x * 1e6) / 1e6) }
     ctx.steps.push(entry)
     const t0 = Date.now()
-    const res = await timed(action[2](c, step.r, s), 20000)
+    // a restart quits (up to 15 s) and starts the app again (twice at most, each up to 60 s): it gets that long, so it never
+    // goes on in the background after the next action started
+    const res = await timed(action[2](c, step.r, s), step.kind === 'restart' ? 180000 : 20000)
     const ms = Date.now() - t0
     if (res.v === SKIP) {
       stats.skipped++
@@ -540,7 +610,7 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     entry.did = c.did.map(([n, p]) => (p && typeof p === 'object' ? n + ' ' + normalize(JSON.stringify(p)).slice(0, 120) : n))
     entry.ms = ms
     const label = c.did[0]?.[0] ?? step.kind
-    if (res.timeout) record({ kind: 'hang', key: 'action:' + label, severity: 2, surface: surfaceOf(step.kind), summary: `${label} did not return within 20 s` }, ctx)
+    if (res.timeout) record({ kind: 'hang', key: 'action:' + label, severity: 2, surface: surfaceOf(step.kind), summary: `${label} did not return within ${step.kind === 'restart' ? 180 : 20} s` }, ctx)
     else if (res.e) {
       const msg = String(res.e?.message ?? res.e)
       if (/Target page, context or browser has been closed|has been closed|Process exited/i.test(msg) && session.exited) {

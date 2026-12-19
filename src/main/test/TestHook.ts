@@ -1,5 +1,5 @@
 // Test hook (SWYR_TEST=1 only): globalThis.__swyr drives the app headlessly.
-import { app, nativeImage, webContents, type NativeImage, type WebContents, type WebContentsView } from 'electron'
+import { app, BrowserWindow, nativeImage, session, webContents, type NativeImage, type WebContents, type WebContentsView } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Rect, TestState } from '@shared/types'
@@ -10,6 +10,7 @@ import { activePartition, platformRuntime, setTestDefaultBrowser, testAppLinks, 
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
+import { requestDownload, saveAsTest } from '../downloads/Downloads'
 import { testMenuLog } from '../commands/items'
 import { styleImportTest } from '../commands/pages'
 import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
@@ -109,6 +110,15 @@ export interface SwyrTestHook {
   setDefaultBrowser?(v: boolean): void
   /** the menus renderers asked for so far (labels), newest last; a test run never pops one up */
   menuLog?(): string[][]
+  // save panels and extension download requests
+  /** hold save panels in their window's queue (true) or answer them at once with the suggested path (false); the panels so far and the ones on screen */
+  savePanels?(hold?: boolean): { hold: boolean; log: Array<{ window: number; suggested: string; answer?: string | null; refused?: boolean }>; open: Array<{ window: number; suggested: string }> }
+  /** answer the oldest save panel on screen: 'save' (its suggested path), a path, or null (Cancel) */
+  answerSavePanel?(answer: string | null): boolean
+  /** what an extension asks for its next download of an address (the step chrome.downloads.download takes before it starts it) */
+  requestDownload?(r: { url: string; filename?: string; conflict?: 'uniquify' | 'overwrite' | 'prompt'; saveAs?: boolean; partition?: string }): boolean
+  /** the address of the page whose Leave question is on screen now, or null */
+  leaveAsking?(): string | null
 }
 
 export interface ProcessInventory {
@@ -128,6 +138,13 @@ export interface ProcessInventory {
     pid: number
     partition: string
     debugger: boolean
+    /**
+     * what keeps this page, or '' when nothing does (a leak): a window's own page (ui), a loaded tab of an open window
+     * (tab), an extension host of a loaded extension (extension host), an open action popup (popup), the side panel a
+     * window shows (side panel), the developer tools of a live page (devtools), one of swyr's protocol helper pages
+     * that loads nothing (helper)
+     */
+    justified: string
   }>
 }
 
@@ -278,6 +295,13 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   }
   hook.appMetrics = () =>
     app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, kb: m.memory.workingSetSize, cpu: m.cpu.cumulativeCPUUsage ?? 0 }))
+  // swyr's own protocol helper pages (a page that loads nothing and runs no script, kept on purpose): the session
+  // cookie keeper's page and the pages that set extension service workers' identity or stop them, known by the code
+  // that made them
+  const helpers = new WeakSet<WebContents>()
+  app.on('web-contents-created', (_e, wc) => {
+    if (/\bTracker\.contents\b|\binstallExtensionWorkerIdentity\b|\bstopWorkerVersions\b/.test(String(new Error().stack))) helpers.add(wc)
+  })
   hook.processInventory = () => {
     const core = current()
     const owners = new Map<number, { owner: string; window: number }>()
@@ -299,6 +323,39 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
         }
         walk(w.win.contentView)
       }
+    }
+    // what keeps each page alive: only owners that are themselves live count (an open window, a tab with its item, a
+    // loaded extension, an open popup, the side panel a window shows)
+    const keeps = new Map<number, string>()
+    const api = extensionApis()
+    for (const w of core?.windows ?? []) {
+      if (w.closed || w.win.isDestroyed()) continue
+      keeps.set(w.shell.webContents.id, 'ui')
+      keeps.set(w.overlay.webContents.id, 'ui')
+      for (const [id, v] of w.tabs.views) if (core?.store.state.items.some((i) => i.id === id)) keeps.set(v.webContents.id, 'tab')
+      const panel = api?.sidePanels.shownContents(w)
+      if (panel) keeps.set(panel.id, 'side panel')
+    }
+    const justify = (wc: WebContents): string => {
+      const own = keeps.get(wc.id)
+      if (own) return own
+      const url = wc.getURL()
+      const ext = /^chrome-extension:\/\/([a-p]{32})\//.exec(url)?.[1]
+      if (ext) {
+        const loaded = Boolean((wc.session.extensions ?? wc.session).getExtension(ext))
+        if (!loaded) return ''
+        if (wc.getType() === 'backgroundPage') return 'extension host'
+        if (api?.contexts.self(wc).type === 'popup') {
+          const host = BrowserWindow.fromWebContents(wc)
+          return host && !host.isDestroyed() ? 'popup' : ''
+        }
+        return ''
+      }
+      if (url.startsWith('devtools:')) return webContents.getAllWebContents().some((o) => !o.isDestroyed() && o !== wc && o.devToolsWebContents === wc) ? 'devtools' : ''
+      // a protocol helper loads nothing; the service worker ones keep their protocol client attached for good
+      const blank = !url || url === 'about:blank'
+      if (blank && (helpers.has(wc) || wc.debugger.isAttached())) return 'helper'
+      return ''
     }
     const kindOf = (url: string): { kind: string; page: string } => {
       if (/^https?:/.test(url)) return { kind: 'http', page: '' }
@@ -323,7 +380,8 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
           destroyed,
           pid: destroyed ? 0 : wc.getOSProcessId(),
           partition: destroyed ? '' : partitionOf(wc.session),
-          debugger: !destroyed && wc.debugger.isAttached()
+          debugger: !destroyed && wc.debugger.isAttached(),
+          justified: destroyed ? 'destroyed' : justify(wc)
         }
       })
     }
@@ -348,6 +406,17 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay' || a === 'none'))
   }
   hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
+  hook.leaveAsking = () => leaveTest.asking()
+  hook.savePanels = (hold) => {
+    if (typeof hold === 'boolean') saveAsTest.hold = hold
+    return { hold: saveAsTest.hold, log: saveAsTest.log.map((x) => ({ ...x })), open: saveAsTest.open.map((x) => ({ window: x.window, suggested: x.suggested })) }
+  }
+  hook.answerSavePanel = (answer) => saveAsTest.answer(answer)
+  hook.requestDownload = (r) => {
+    const ses = typeof r.partition === 'string' ? session.fromPartition(r.partition) : undefined
+    requestDownload({ url: r.url, filename: r.filename, conflict: r.conflict, saveAs: r.saveAs, ...(ses ? { session: ses } : {}) })
+    return true
+  }
   hook.styleImportAnswers = (answers) => {
     styleImportTest.answers.splice(0, styleImportTest.answers.length, ...answers.filter((a) => a === 'install' || a === 'cancel'))
   }

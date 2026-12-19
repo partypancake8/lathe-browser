@@ -104,7 +104,9 @@ export const leaveTest = {
   answers: [] as Array<'leave' | 'stay' | 'none'>,
   log: [] as Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>,
   /** this many of the next unanswered ('none') questions before a window closes never reach the screen */
-  unshown: 0
+  unshown: 0,
+  /** the address of the page whose Leave question is on screen now, or null */
+  asking: (): string | null => (askingNow && !askingNow.isDestroyed() ? committedUrl(askingNow) : null)
 }
 if (TEST) (globalThis as Record<string, unknown>).__swyrLeaveTest = leaveTest
 
@@ -556,16 +558,34 @@ export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
   }
   const pages: WebContents[] = []
   for (const w of core.windows) if (!skip.has(w)) askablePages(w, [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)], pages)
-  // an archive question still up is taken down: nothing more is archived than its answers so far allow
-  archiveAbort?.abort()
-  if (!pages.length) return true
-  quitAsking = true
-  quitAbort = new AbortController()
+  // an archive question still up is taken down while the quit asks (one question on screen at a time) and asked again
+  // when the quit is called off; once the quit goes ahead the archive ends, nothing more archived than its answers allow
+  let decided: (goes: boolean) => void = () => undefined
+  const decision = new Promise<boolean>((r) => (decided = r))
+  quitDecision = decision
+  if (archiveQuestion) {
+    archiveQuestion.forQuit = true
+    archiveQuestion.abort.abort()
+  }
+  let goes = false
   try {
-    return await askPages(pages, quitAbort.signal, 'quit')
+    if (!pages.length) {
+      goes = true
+      return true
+    }
+    quitAsking = true
+    quitAbort = new AbortController()
+    try {
+      goes = await askPages(pages, quitAbort.signal, 'quit')
+      return goes
+    } finally {
+      quitAsking = false
+      quitAbort = null
+    }
   } finally {
-    quitAsking = false
-    quitAbort = null
+    if (goes) archiveAbort?.abort()
+    if (quitDecision === decision) quitDecision = null
+    decided(goes)
   }
 }
 
@@ -611,8 +631,12 @@ export function closeAgain(w: SwyrWindow): boolean {
 /** an archive by hand is asking its pages (askPagesBeforeArchive): a second one meanwhile is refused */
 let archiveAskBusy = false
 
-/** the archive question on screen now: a quit takes it down (no answer) */
+/** the archive asking its pages now: an urgent quit, or a quit that goes ahead, ends it (no answer) */
 let archiveAbort: AbortController | null = null
+/** the archive question on screen now: a quit takes it down while it asks its own pages (forQuit), then it is asked again */
+let archiveQuestion: { abort: AbortController; forQuit: boolean } | null = null
+/** a quit asking its pages: resolves whether the quit goes ahead (an archive waits for it before asking anything) */
+let quitDecision: Promise<boolean> | null = null
 
 /**
  * before tabs are archived by hand (Archive All Today Tabs, deleting a space): every page among them the person
@@ -634,6 +658,23 @@ export async function askPagesBeforeArchive(core: Core, items: Array<{ id: strin
   archiveAbort = abort
   // a page shown by more than one tab is asked once, and its answer holds for each of them
   const answered = new Map<WebContents, boolean>()
+  // every page that may ask is checked first, all of them together within one shared time limit (a hung page costs
+  // CLOSE_WAIT_MS once, not once per page); the questions then come one after the other. A page that only became
+  // askable later is checked on its own when its turn comes.
+  const checks = new Map<WebContents, Promise<boolean>>()
+  const check = (wc: WebContents, deadline = Infinity): Promise<boolean> => {
+    let c = checks.get(wc)
+    if (!c) {
+      actedAt.set(wc, Date.now())
+      c = wouldObject(wc, CLOSE_WAIT_MS, deadline).catch(() => false)
+      checks.set(wc, c)
+    }
+    return c
+  }
+  const all: WebContents[] = []
+  for (const it of items) for (const w of core.windows) askablePages(w, it.pages, all)
+  const deadline = Date.now() + ASK_ALL_MS
+  for (const wc of all) if (closesAsking(wc)) void check(wc, deadline)
   try {
     for (let n = 0; n < items.length; n++) {
       const it = items[n]
@@ -646,9 +687,26 @@ export async function askPagesBeforeArchive(core: Core, items: Array<{ id: strin
           break
         }
         if (before === true || !closesAsking(wc)) continue
-        actedAt.set(wc, Date.now())
-        if (!(await wouldObject(wc)) || wc.isDestroyed()) continue
-        const leave = await askLeaveLater(wc, abort.signal, 'archive')
+        if (!(await check(wc)) || wc.isDestroyed()) continue
+        let leave: boolean | null | 'unshown' = null
+        for (;;) {
+          // a quit is asking its pages: this question waits for it, and ends unanswered when the quit goes ahead
+          if (quitDecision && (await quitDecision)) break
+          if (abort.signal.aborted || !closesAsking(wc)) break
+          const q = { abort: new AbortController(), forQuit: false }
+          const onEnd = (): void => q.abort.abort()
+          abort.signal.addEventListener('abort', onEnd, { once: true })
+          archiveQuestion = q
+          try {
+            leave = await askLeaveLater(wc, q.abort.signal, 'archive')
+          } finally {
+            abort.signal.removeEventListener('abort', onEnd)
+            if (archiveQuestion === q) archiveQuestion = null
+          }
+          // taken down for a quit's question: asked again once the quit is called off
+          if (leave !== null || !q.forQuit || abort.signal.aborted) break
+          if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: false, why: 'taken down while the quit asks', at: Date.now() })
+        }
         if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave === true, why: leave === null ? 'taken down unanswered' : 'asked before archiving', at: Date.now() })
         if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
         if (leave === true) {
