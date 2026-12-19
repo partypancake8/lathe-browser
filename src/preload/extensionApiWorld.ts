@@ -338,6 +338,17 @@ export function installExtensionApis(bridge: ApiBridge): void {
     const bytes = d && typeof d === 'object' && d.length === w * h * 4 ? Uint8Array.from(d as ArrayLike<number>) : new Uint8Array(0)
     return { width: w, height: h, data: bytes }
   }
+  // a path is resolved as Chrome resolves it: against the address of the calling page or worker (so "../icons/a.png"
+  // from a worker in a folder, or a full address from runtime.getURL); main checks that it names the extension's own file
+  const here = String((globalThis as unknown as { location?: { href?: string } }).location?.href ?? '')
+  const resolvePath = (p: unknown): unknown => {
+    if (typeof p !== 'string' || !here) return p
+    try {
+      return new URL(p, here).href
+    } catch {
+      return p
+    }
+  }
   const iconDetails = (details: unknown): unknown => {
     if (!details || typeof details !== 'object') return details
     const d = { ...(details as Obj) }
@@ -345,6 +356,9 @@ export function installExtensionApis(bridge: ApiBridge): void {
     if (img && typeof img === 'object') {
       d.imageData = 'width' in (img as Obj) ? pixels(img) : Object.fromEntries(Object.entries(img as Obj).slice(0, 16).map(([k, v]) => [k, pixels(v)]))
     }
+    const path = d.path
+    if (typeof path === 'string') d.path = resolvePath(path)
+    else if (path && typeof path === 'object') d.path = Object.fromEntries(Object.entries(path as Obj).slice(0, 16).map(([k, v]) => [k, resolvePath(v)]))
     return d
   }
   for (const ns of ['action', 'browserAction']) {

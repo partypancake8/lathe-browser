@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "swyr ext5 start",
+  "version": "1.0",
+  "description": "Makes at start and from its pages the calls common extensions make: the window in front, its toolbar icon from paths, navigation events with document ids, an offscreen document it messages at once.",
+  "permissions": ["tabs", "webNavigation", "offscreen", "storage"],
+  "action": { "default_title": "swyr ext5 start", "default_popup": "popup.html", "default_icon": { "16": "icons/a16.png" } },
+  "background": { "service_worker": "js/sw.js" }
+}

@@ -2,7 +2,8 @@
 //  - setIcon with imageData (one ImageData or a dictionary of sizes; the library dropped it in Manifest V3 and needed
 //    a canvas in V2): the pixels arrive as width, height and RGBA bytes, are checked (sides of 1 to 128 pixels, bytes
 //    matching the size, at most 8 sizes) before anything is decoded, and become the icon the toolbar shows, for every
-//    tab or one tab. setIcon with a path goes the same way, so the toolbar shows that too.
+//    tab or one tab. setIcon with a path goes the same way, so the toolbar shows that too; a path is the extension's
+//    own file as Chrome resolves it (relative to the calling page or worker, or a full chrome-extension:// address).
 //  - enable / disable, for every tab or one tab, and action.isEnabled: a disabled button shows disabled in the
 //    toolbar and a click on it (or its _execute_action key) does nothing (Extensions.openPopup asks isEnabled).
 // The library keeps its own copy of the icon (served on crx://extension-icon), updated through its own handler.
@@ -49,6 +50,32 @@ export function imageFromPixels(v: unknown): Electron.NativeImage | string {
   }
   const img = nativeImage.createFromBitmap(out, { width, height })
   return img.isEmpty() ? ICON_INVALID : img
+}
+
+/**
+ * the file a setIcon path names: a full address of the extension's own files (the preload resolves a relative path
+ * against the calling page or worker, as Chrome does), or a path from the extension's root. Never a file outside the
+ * extension, another extension's file or a web address: null.
+ */
+export function iconFile(ext: { id: string; path: string }, file: string): string | null {
+  let rel = file
+  if (/^[a-z][a-z0-9+.-]*:/i.test(file)) {
+    let u: URL
+    try {
+      u = new URL(file)
+    } catch {
+      return null
+    }
+    if (u.protocol !== 'chrome-extension:' || u.host !== ext.id) return null
+    try {
+      rel = decodeURIComponent(u.pathname)
+    } catch {
+      return null
+    }
+  }
+  const root = path.resolve(ext.path)
+  const abs = path.resolve(root, rel.replace(/^\/+/, ''))
+  return abs.startsWith(root + path.sep) ? abs : null
 }
 
 /** the size of a dictionary of icons closest to what the toolbar draws */
@@ -200,15 +227,22 @@ export class ActionApi {
       } else throw new Error(ICON_INVALID)
     } else if (typeof details.path === 'string' || isRecord(details.path)) {
       const p = details.path
-      const file = typeof p === 'string' ? p : pickSize(Object.entries(p).map(([k, v]) => [Number(k), v] as [number, unknown]))
-      if (typeof file !== 'string') throw new Error(ICON_INVALID)
-      const root = path.resolve(e.extension.path)
-      const abs = path.resolve(root, file.replace(/^\/+/, ''))
-      if (!abs.startsWith(root + path.sep)) throw new Error(ICON_INVALID)
-      const img = nativeImage.createFromPath(abs)
+      const entries: Array<[number, unknown]> = typeof p === 'string' ? [[ICON_SHOWN, p]] : Object.entries(p).map(([k, v]) => [Number(k), v])
+      if (!entries.length || entries.length > ICON_MAX_SIZES) throw new Error(ICON_INVALID)
+      // every path must name a file of the extension; the size nearest what the toolbar draws is read
+      const files: Array<[number, string]> = []
+      for (const [size, v] of entries) {
+        const abs = typeof v === 'string' ? iconFile(e.extension, v) : null
+        if (!abs) throw new Error(ICON_INVALID)
+        files.push([size, abs])
+      }
+      const img = nativeImage.createFromPath(pickSize(files)!)
       if (img.isEmpty()) throw new Error('Failed to set icon: the image could not be read.')
       shown = img
-      forLibrary.path = p
+      // the library takes paths from the extension's root
+      const root = path.resolve(e.extension.path)
+      const fromRoot = (abs: string): string => path.relative(root, abs).split(path.sep).join('/')
+      forLibrary.path = typeof p === 'string' ? fromRoot(files[0][1]) : Object.fromEntries(files.map(([k, abs]) => [String(k), fromRoot(abs)]))
     } else throw new Error(ICON_INVALID)
     const dataUrl = shown ? toolbarIcon(shown) : undefined
     if (tabId === undefined) this.state(ctx.session, e.extension.id).iconDataUrl = dataUrl

@@ -10,10 +10,11 @@ import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, Web
 import { ActionApi } from './action'
 import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
-import { API_ERROR_KEY, apiError, apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext, type Router, type TabsInternals } from './common'
+import { API_ERROR_KEY, apiError, apiHandler, hasPermission, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type Router, type TabsInternals } from './common'
 import { ExtensionCommands } from './commands'
 import { ExtensionContexts } from './contexts'
 import { DebuggerApi } from './debugger'
+import { DocumentIds } from './documents'
 import { ExtensionInfo } from './extensionInfo'
 import { InstalledEvents } from './installed'
 import { Favicons } from './favicon'
@@ -103,6 +104,8 @@ export class ExtensionApis {
   readonly access: TabAccess
   /** runtime.getContexts and extension.getViews for the pages swyr hosts */
   readonly contexts: ExtensionContexts
+  /** webNavigation documentId and parentDocumentId */
+  readonly documents = new DocumentIds()
   /** set by Extensions: a click on an extension's toolbar button (for _execute_action) */
   clickAction: ((tab: WebContents, extensionId: string) => boolean) | null = null
   private readonly internals = new Map<Session, LibraryInternals>()
@@ -201,6 +204,12 @@ export class ExtensionApis {
       h.callback = async (event, ...args) => {
         let r = await orig(event, ...args)
         if (isRecord(r) && API_ERROR_KEY in r) return r
+        // the library knows a window only once one of its tabs is tracked: a worker that asked for the window in
+        // front before that (at start, in a window with no tab yet) got null, where Chrome answers the window
+        if ((name === 'windows.getCurrent' || name === 'windows.getLastFocused') && !isRecord(r)) {
+          r = this.untrackedWindow(ctx, event as ApiEvent, name === 'windows.getCurrent')
+          if (!r) return apiError(name === 'windows.getCurrent' ? 'No current window' : 'No last-focused window')
+        }
         // populate: the library keeps each window's tab list from the moment it first described the window (empty
         // for a window whose tabs came later), so a worker that asked for the tab in front of the window got none
         if (query !== undefined && isRecord(args[query]) && args[query].populate === true) r = this.populated(ses, r)
@@ -231,6 +240,24 @@ export class ExtensionApis {
     }
     // commands.getAll: each command with the key it really has in swyr (none when swyr or another extension holds it)
     apiHandler(ctx.router, 'commands.getAll', (e) => this.commands.getAll(ses, e.extension.id))
+  }
+
+  /**
+   * the details of the window a windows.getCurrent (the caller's own window for a page, else the one in front) or
+   * windows.getLastFocused call means, when the library does not know it yet: a window showing this profile, never a
+   * private one, with the fields the library gives a window
+   */
+  private untrackedWindow(ctx: LibraryContext, e: ApiEvent, current: boolean): Record<string, unknown> | null {
+    const ses = ctx.session
+    const shows = (w: ApiWindow | undefined): w is ApiWindow => !!w && !w.closed && !w.win.isDestroyed() && !w.incognito && this.host.windowShowsProfileOf(w, ses)
+    const own = current && e?.extension ? this.misc.currentWindowId(e) : undefined
+    const pick = [own !== undefined ? this.host.windowById(own) : undefined, this.host.focusedWindow(), ...this.host.windows()].find(shows)
+    if (!pick) return null
+    const win = pick.win
+    const [left, top] = win.getPosition()
+    const [width, height] = win.getSize()
+    const state = win.isFullScreen() ? 'fullscreen' : win.isMinimized() ? 'minimized' : win.isMaximized() ? 'maximized' : 'normal'
+    return { id: pick.id, focused: win.isFocused(), top, left, width, height, tabs: [], incognito: false, type: 'normal', state, alwaysOnTop: win.isAlwaysOnTop(), sessionId: 'default' }
   }
 
   /** a key press no swyr binding uses: an extension keyboard command, if one asked for that key */
@@ -282,6 +309,7 @@ export class ExtensionApis {
     installSenderKinds(lib.ctx)
     installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host })
     this.guardTabs(lib.ctx)
+    this.documents.install(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
       this.activeTab.forgetExtension(ext.id)
       this.userActions.forgetExtension(lib.ctx.session, ext.id)
