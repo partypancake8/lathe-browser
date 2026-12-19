@@ -44,6 +44,8 @@ export interface ImportedSpace {
 export interface ImportedSidebar {
   spaces: ImportedSpace[]
   favorites: ImportedTab[]
+  /** tabs left out because their saved address may not open in a tab (a script, data or unknown address) */
+  skipped: number
 }
 
 export interface ImportedTheme {
@@ -166,11 +168,14 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     // fall back to parentID links, in file order
     return [...byId.values()].filter((it) => it.parentID === id)
   }
+  // the tabs left out for their address, by id (a tab reached twice is counted once)
+  const refused = new Set<string>()
   const asTab = (it: Dict): ImportedTab | null => {
     const data = isDict(it.data) ? it.data : undefined
     const tab = data && isDict(data.tab) ? data.tab : undefined
-    // a tab whose address could run script or load something no tab should (importedTabUrl) is left out
+    // a tab whose address could run script or load something no tab should (importedTabUrl) is left out, and counted
     const url = tab ? importedTabUrl(tab.savedURL) : null
+    if (tab && !url && typeof tab.savedURL === 'string' && tab.savedURL.trim()) refused.add(str(it.id) ?? `#${refused.size}`)
     if (!tab || !url) return null
     const saved = str(tab.savedTitle) ?? ''
     const custom = str(it.title)
@@ -221,7 +226,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
       favorites.push(t)
     }
   }
-  return { spaces, favorites }
+  return { spaces, favorites, skipped: refused.size }
 }
 
 export function summarize(sidebar: ImportedSidebar): ImportSummary {
@@ -241,7 +246,9 @@ export function summarize(sidebar: ImportedSidebar): ImportSummary {
     folders,
     pinned,
     today: sidebar.spaces.reduce((n, s) => n + s.today.length, 0),
-    favorites: sidebar.favorites.length
+    favorites: sidebar.favorites.length,
+    // listed only when there were some
+    ...(sidebar.skipped ? { skipped: sidebar.skipped } : {})
   }
 }
 

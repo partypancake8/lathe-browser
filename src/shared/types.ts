@@ -500,6 +500,8 @@ export interface ImportSummary {
   pinned: number
   today: number
   favorites: number
+  /** tabs left out because their saved address cannot be opened (absent when none were) */
+  skipped?: number
 }
 
 export interface TestState {

@@ -102,8 +102,21 @@ export const CLOSE_WAIT_MS = 2000
 export const leaveTest = {
   /** 'none': the question is left unanswered (until an urgent quit takes it down; an ordinary quit waits) */
   answers: [] as Array<'leave' | 'stay' | 'none'>,
-  log: [] as Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
+  log: [] as Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>,
+  /** this many of the next unanswered ('none') questions before a window closes never reach the screen */
+  unshown: 0
 }
+if (TEST) (globalThis as Record<string, unknown>).__swyrLeaveTest = leaveTest
+
+/** a second close of a window (or a quit) whose Leave question has been up this long closes it without asking more */
+export const CLOSE_AGAIN_MS = 3000
+/** a window's Leave question not on screen this long after it was asked for lets the window close */
+export const SHEET_SHOW_MS = 5000
+/** how long a quit or a window close waits, all its pages together, for them to say whether they would ask to stay */
+export const ASK_ALL_MS = 4000
+
+/** windows asking their pages before they close: when their Leave question went up (0: none up yet), and the abort */
+const windowQuestions = new Map<SwyrWindow, { since: number; abort: AbortController; forced: boolean }>()
 
 function hostOf(url: string): string {
   try {
@@ -427,7 +440,7 @@ const SUBFRAME_CHECK = `(() => { try { const e = document.createEvent('BeforeUnl
  * does not object. A page that does not answer within waitMs does not hold anything up, and nothing stays switched
  * on after an error or a time out (finally).
  */
-async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS): Promise<boolean> {
+async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = Infinity): Promise<boolean> {
   if (wc.isDestroyed()) return false
   cancelJsDialogs(wc)
   probing.add(wc)
@@ -437,8 +450,9 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS): Promise<boo
   let objects = false
   const preventedBefore = preventedUnloads.get(wc) ?? 0
   try {
+    // each step waits waitMs at most, and never past the deadline shared with the other pages being asked
     const within = <T>(p: Promise<T>, fallback: T): Promise<T> =>
-      Promise.race([p.catch(() => fallback), new Promise<T>((r) => (timer = setTimeout(() => r(fallback), waitMs)))])
+      Promise.race([p.catch(() => fallback), new Promise<T>((r) => (timer = setTimeout(() => r(fallback), Math.max(0, Math.min(waitMs, deadline - Date.now())))))])
     const main = await within(wc.executeJavaScriptInIsolatedWorld(UNLOAD_CHECK_WORLD, [{ code: MAIN_FRAME_CHECK }], false) as Promise<unknown>, false)
     clearTimeout(timer)
     // the listener did not run (a handler stopped the event): the engine's own answer counts, an objection only if
@@ -490,19 +504,32 @@ function askablePages(w: SwyrWindow, ids: Iterable<string>, into: WebContents[] 
 }
 
 /**
- * ask pages one after the other whether they may go, closing none of them: a page whose handlers ask to stay gets the
- * Leave question on its own tab. Resolves true when every page may go (no objection, or Leave), false at the first
- * Stay; nothing has been closed either way. why: 'quit' (with no queued test answer: Leave) or 'window' (Stay).
+ * ask pages whether they may go, closing none of them: all of them at once, within one shared time limit (a page that
+ * does not answer in time, hung or busy, holds nothing up), then a page whose handlers ask to stay gets the Leave
+ * question on its own tab, one after the other in the order given. Resolves true when every page may go (no
+ * objection, or Leave), false at the first Stay; nothing has been closed either way. why: 'quit' (with no queued test
+ * answer: Leave) or 'window' (Stay); for a window, `question` is told when its Leave question is up and when it is not.
  */
-async function askPages(pages: WebContents[], signal: AbortSignal, why: 'quit' | 'window'): Promise<boolean> {
-  for (const wc of pages) {
+async function askPages(pages: WebContents[], signal: AbortSignal, why: 'quit' | 'window', question?: (up: boolean) => void, forced?: () => boolean): Promise<boolean> {
+  const live = pages.filter((wc) => closesAsking(wc))
+  const now = Date.now()
+  for (const wc of live) actedAt.set(wc, now)
+  const deadline = now + ASK_ALL_MS
+  const objects = await Promise.all(live.map((wc) => wouldObject(wc, CLOSE_WAIT_MS, deadline).catch(() => false)))
+  for (let i = 0; i < live.length; i++) {
+    const wc = live[i]
     if (signal.aborted) return true
-    if (!closesAsking(wc)) continue
-    actedAt.set(wc, Date.now())
-    if (!(await wouldObject(wc))) continue
-    if (signal.aborted || wc.isDestroyed()) continue
-    const leave = await askLeaveLater(wc, signal, why)
-    if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'taken down unanswered' : `asked before the ${why === 'quit' ? 'quit' : 'window closes'}`, at: Date.now() })
+    if (!objects[i] || !closesAsking(wc)) continue
+    question?.(true)
+    let leave: boolean | null | 'unshown'
+    try {
+      leave = await askLeaveLater(wc, signal, why)
+    } finally {
+      question?.(false)
+    }
+    const what =
+      leave === 'unshown' ? 'the question did not appear in time' : leave === null ? (forced?.() ? 'closed again while asking' : 'taken down unanswered') : `asked before the ${why === 'quit' ? 'quit' : 'window closes'}`
+    if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: what, at: Date.now() })
     if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
     if (leave === false) return false
   }
@@ -518,8 +545,16 @@ async function askPages(pages: WebContents[], signal: AbortSignal, why: 'quit' |
  * with their windows once the quit is certain.
  */
 export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
+  // a window whose Leave question has been up a while: the quit is the second close, the window goes without it and
+  // its pages are not asked again; one that has only just asked keeps its question, and the quit is called off
+  const skip = new Set<SwyrWindow>()
+  for (const [w, q] of windowQuestions) {
+    if (!q.since) continue
+    if (!closeAgain(w)) return false
+    skip.add(w)
+  }
   const pages: WebContents[] = []
-  for (const w of core.windows) askablePages(w, [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)], pages)
+  for (const w of core.windows) if (!skip.has(w)) askablePages(w, [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)], pages)
   if (!pages.length) return true
   quitAsking = true
   quitAbort = new AbortController()
@@ -545,13 +580,29 @@ export async function askPagesBeforeWindowCloses(w: SwyrWindow): Promise<boolean
   const pages = pagesToAskBeforeWindowCloses(w)
   if (!pages.length) return true
   const abort = new AbortController()
+  const entry = { since: 0, abort, forced: false }
+  windowQuestions.set(w, entry)
   const onGone = (): void => abort.abort()
   w.win.once('closed', onGone)
   try {
-    return await askPages(pages, abort.signal, 'window')
+    return await askPages(pages, abort.signal, 'window', (up) => (entry.since = up ? Date.now() : 0), () => entry.forced)
   } finally {
+    if (windowQuestions.get(w) === entry) windowQuestions.delete(w)
     if (!w.win.isDestroyed()) w.win.off('closed', onGone)
   }
+}
+
+/**
+ * the person closes a window again (its close button, Close Window, Cmd+W) or quits while its pages are being asked:
+ * once its Leave question has been up for CLOSE_AGAIN_MS the question is taken down and the window closes without
+ * asking anything more (true); before that the second close does nothing (false)
+ */
+export function closeAgain(w: SwyrWindow): boolean {
+  const q = windowQuestions.get(w)
+  if (!q || !q.since || Date.now() - q.since <= CLOSE_AGAIN_MS) return false
+  q.forced = true
+  q.abort.abort()
+  return true
 }
 
 /** an archive by hand is asking its pages (askPagesBeforeArchive): a second one meanwhile is refused */
@@ -598,9 +649,10 @@ export async function askPagesBeforeArchive(core: Core, items: Array<{ id: strin
 /**
  * the Leave question about a page, on its tab, asked outside any unload (the page stays as it is meanwhile): true
  * for Leave, false for Stay, null when it was taken down unanswered (an urgent quit, the window gone). It has no
- * time limit: the question waits for the person.
+ * time limit: the question waits for the person. Before a window closes, a question that does not reach the screen
+ * within SHEET_SHOW_MS is taken down ('unshown': the window closes).
  */
-async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' | 'window' | 'archive'): Promise<boolean | null> {
+async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' | 'window' | 'archive'): Promise<boolean | null | 'unshown'> {
   const owner = ownerOf(wc)
   if (!owner || owner.win.isDestroyed() || signal.aborted) return null
   owner.show?.()
@@ -608,6 +660,26 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
   const stop = (): void => limit.abort()
   signal.addEventListener('abort', stop, { once: true })
   askingNow = wc
+  // before a window closes: a question that is not on screen within SHEET_SHOW_MS (another sheet holds the window, the
+  // sheet failed) is taken down, and the window closes ('unshown'), so a window can always be closed. Only where the
+  // question is a sheet on that window and the window says when a sheet begins: macOS, with the window on screen and
+  // not minimised (the engine shows a question for a hidden or minimised window as a free-standing alert, which
+  // gives no such signal). Anywhere else the question waits for an answer, as before.
+  const test = TEST || coreRef?.test === true
+  const sheetWatched = process.platform === 'darwin' && (test || (owner.win.isVisible() && !owner.win.isMinimized()))
+  let shown = why !== 'window' || !sheetWatched
+  let unshown = false
+  const onShown = (): void => {
+    shown = true
+  }
+  const showTimer = shown
+    ? undefined
+    : setTimeout(() => {
+        if (shown) return
+        unshown = true
+        limit.abort()
+      }, SHEET_SHOW_MS)
+  if (!shown) owner.win.once('sheet-begin', onShown)
   try {
     if (TEST || coreRef?.test) {
       // a test run never puts a dialog on screen: the queued answer, or no answer ('none', until taken down); with
@@ -615,8 +687,11 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
       const a = leaveTest.answers.shift()
       if (a === undefined) return why === 'quit'
       if (a !== 'none') return a === 'leave'
+      // an unanswered question is on screen at once, unless the test asked for one that never appears
+      if (!shown && leaveTest.unshown > 0) leaveTest.unshown--
+      else onShown()
       await new Promise<void>((r) => (limit.signal.aborted ? r() : limit.signal.addEventListener('abort', () => r(), { once: true })))
-      return null
+      return unshown ? 'unshown' : null
     }
     const host = hostOf(committedUrl(wc))
     const r = await dialog.showMessageBox(owner.win as Electron.BrowserWindow, {
@@ -629,11 +704,14 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
       detail: `${host || 'This page'} asks you to stay. Changes you made may not be saved.`,
       signal: limit.signal
     })
+    if (unshown) return 'unshown'
     if (limit.signal.aborted) return null
     return r.response === 0
   } catch {
-    return null
+    return unshown ? 'unshown' : null
   } finally {
+    clearTimeout(showTimer)
+    if (!owner.win.isDestroyed()) owner.win.off('sheet-begin', onShown)
     signal.removeEventListener('abort', stop)
     if (askingNow === wc) askingNow = null
   }

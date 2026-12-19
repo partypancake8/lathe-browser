@@ -51,7 +51,7 @@ export function AdvancedPane(): ReactNode {
         {result && !('error' in result) && (
           <Row
             label="Imported"
-            detail={`${plural(result.spaces, 'space')}, ${plural(result.pinned, 'pinned tab')}, ${plural(result.folders, 'folder')}, ${plural(result.today, 'Today tab')}${result.favorites ? `, ${plural(result.favorites, 'favorite')}` : ''}.`}
+            detail={`${plural(result.spaces, 'space')}, ${plural(result.pinned, 'pinned tab')}, ${plural(result.folders, 'folder')}, ${plural(result.today, 'Today tab')}${result.favorites ? `, ${plural(result.favorites, 'favorite')}` : ''}.${result.skipped ? ` ${plural(result.skipped, 'link')} could not be imported.` : ''}`}
           />
         )}
       </Section>

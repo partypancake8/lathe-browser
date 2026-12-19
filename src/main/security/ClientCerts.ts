@@ -88,6 +88,30 @@ function inFront(w: SwyrWindow, wc: WebContents): boolean {
   return Boolean(id) && (w.focusedItemId() === id || w.activeItemId === id || w.tabs.visible().includes(id as string))
 }
 
+/**
+ * a request that waited for its tab, at the moment its sheet would appear: the address the tab showed (or was on its
+ * way to) when the request came, and the addresses the tab has now (the document it shows, the address it lists, the
+ * navigation under way). A tab none of whose addresses is on that origin any more has gone to another site meanwhile:
+ * the request is answered with no certificate and no sheet.
+ */
+export function tabMovedSinceRequest(thenUrl: string, nowUrls: string[]): boolean {
+  const then = pageOrigin(thenUrl)
+  return !then || !nowUrls.some((u) => u && pageOrigin(u) === then)
+}
+
+/** the addresses a tab has now: the document it shows, the address it lists, the main-frame navigation under way */
+function tabAddresses(wc: WebContents): string[] {
+  if (wc.isDestroyed()) return []
+  const committed = ((): string => {
+    try {
+      return wc.mainFrame.url
+    } catch {
+      return ''
+    }
+  })()
+  return [committed, wc.getURL(), navigating.get(wc) ?? '']
+}
+
 /** the sheet for a host: Cancel is the default answer and the Escape answer */
 export function certificateSheet(host: string, tabSite: string, labels: string[]): ClientCertSheet {
   return {
@@ -189,18 +213,25 @@ export function installClientCertificates(): void {
         record({ how: 'remembered', picked: true })
         return answer(keptCert)
       }
+      const tabUrl = going && siteOf(going) === site ? going : shown
       const tabHost = (() => {
         try {
-          return new URL(going && siteOf(going) === site ? going : shown).host || tabSite
+          return new URL(tabUrl).host || tabSite
         } catch {
           return tabSite
         }
       })()
       const sheet = certificateSheet(host, tabHost, labels)
-      const go = (): void => {
+      const go = (waited: boolean): void => {
         if (answered) return
         if (contents!.isDestroyed() || w!.closed || w!.win.isDestroyed()) {
           record({ how: 'refused', picked: false, why: 'not a tab' })
+          return answer()
+        }
+        // read again as the sheet appears: a tab that went to another origin while the request waited would be named
+        // on the sheet as the site that asks
+        if (waited && tabMovedSinceRequest(tabUrl, tabAddresses(contents!))) {
+          record({ how: 'refused', picked: false, why: 'tab moved to another site' })
           return answer()
         }
         void ask(w!.win, sheet, labels.length).then(
@@ -216,8 +247,8 @@ export function installClientCertificates(): void {
           }
         )
       }
-      if (inFront(w!, contents!)) return go()
-      waitForTab(w!, contents!, go, () => {
+      if (inFront(w!, contents!)) return go(false)
+      waitForTab(w!, contents!, () => go(true), () => {
         record({ how: 'refused', picked: false, why: 'tab closed' })
         answer()
       })

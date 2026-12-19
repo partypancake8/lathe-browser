@@ -22,8 +22,26 @@ export interface DownloadsHost {
   askEachTime?(): boolean
 }
 
-/** a free file name in dir: "name.ext", then "name (1).ext", ... */
-export function uniquePath(dir: string, filename: string, exists: (p: string) => boolean = fs.existsSync): string {
+/**
+ * paths given to downloads still under way: the file appears only when a download ends, so a second download of the
+ * same name that starts meanwhile must not be given the same path (it would replace the first one's file)
+ */
+const reserved = new Set<string>()
+const takenOrReserved = (p: string): boolean => reserved.has(path.resolve(p)) || fs.existsSync(p)
+
+/** hold a path for a download under way; returns the function that lets it go (once) */
+export function reservePath(p: string): () => void {
+  const key = path.resolve(p)
+  reserved.add(key)
+  let held = true
+  return () => {
+    if (held) reserved.delete(key)
+    held = false
+  }
+}
+
+/** a free file name in dir: "name.ext", then "name (1).ext", ... (a path held by a download under way is not free) */
+export function uniquePath(dir: string, filename: string, exists: (p: string) => boolean = takenOrReserved): string {
   const clean = filename.replace(/[/\\:]/g, '_').replace(/^\.+/, '') || 'download'
   const ext = path.extname(clean)
   const base = clean.slice(0, clean.length - ext.length)
@@ -151,7 +169,8 @@ export function requestedSavePath(dir: string, r: RequestedDownload, fallback: s
   const parent = folderInside(dir, r.filename, true)
   if (!parent) return uniquePath(dir, name)
   const target = path.join(parent, name)
-  if (r.conflict === 'overwrite') {
+  // overwrite replaces a file that is there, never the file of another download still under way
+  if (r.conflict === 'overwrite' && !reserved.has(path.resolve(target))) {
     try {
       // only a plain file is replaced, never a folder or a link
       if (fs.lstatSync(target).isFile()) return target
@@ -248,6 +267,8 @@ export class Downloads {
       ...(origin?.incognito ? { incognito: true } : {}),
       ...(saveAs ? { saveAs: true } : {})
     }
+    // the path is held until the download ends, however it ends
+    const release = reservePath(savePath)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
@@ -259,6 +280,7 @@ export class Downloads {
       this.host.changed()
     })
     item.once('done', (_e, state) => {
+      release()
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes() || entry.receivedBytes
       entry.path = item.getSavePath() || entry.path

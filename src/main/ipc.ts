@@ -17,6 +17,7 @@ import { httpsFirstContinue } from './network/HttpsFirst'
 import { onCaptureGrant } from './media/CaptureGrants'
 import { originOf } from './sitesettings/SiteSettings'
 import { certInfoForPage, certProceedFromPage } from './security/CertErrors'
+import { errorKind, isPrivateContents, recordIpcFailure } from './util/errorLog'
 
 /** how soon after the mouse-down a back or forward button's mouse-up must arrive */
 const MOUSE_NAV_MS = 2000
@@ -69,6 +70,29 @@ export const PAGE_COMMANDS = new Set([
   ...UPDATE_PAGE_COMMANDS // round 7
 ])
 
+/**
+ * a message handler whose failure is written to the error log here: for a page in a private window only the
+ * channel and the kind of error, never its message (it can hold the page's address or title); others as before
+ */
+function logged(channel: string, fn: (sender: Sender, ...args: unknown[]) => unknown): (sender: Sender, ...args: unknown[]) => void {
+  const failed = (sender: Sender, err: unknown): void => {
+    recordIpcFailure(channel, err, sender.wc)
+    // the console gets no more than the log: a private window's page gives the channel and the kind of error only
+    if (process.env.SWYR_TEST !== '1') {
+      if (isPrivateContents(sender.wc)) console.error(`[swyr] IPC handler for ${channel} failed: ${errorKind(err)}`)
+      else console.error(`[swyr] IPC handler for ${channel} failed:`, err)
+    }
+  }
+  return (sender, ...args) => {
+    try {
+      const r = fn(sender, ...args)
+      if (r instanceof Promise) r.catch((err: unknown) => failed(sender, err))
+    } catch (err) {
+      failed(sender, err)
+    }
+  }
+}
+
 const clone = (result: unknown): unknown => {
   try {
     return JSON.parse(JSON.stringify(result ?? null))
@@ -93,16 +117,16 @@ export function registerIpc(core: Core): void {
   // page preload: mouse back/forward buttons, from tab pages only; the sender navigates its own
   // history, so a split pane goes back in that pane. Only right after a real click in that page (its mouse-down
   // reaches main as input): a page cannot fake the button to start navigations of its own from main
-  on('swyr:mouseNav', ['webPage', 'internalPage'], (sender, dir) => {
+  on('swyr:mouseNav', ['webPage', 'internalPage'], logged('swyr:mouseNav', (sender, dir) => {
     if (dir !== 'back' && dir !== 'forward') return
     if (Date.now() - inputAt(sender.wc) > MOUSE_NAV_MS) return
     const h = sender.wc.navigationHistory
     if (dir === 'back' && h.canGoBack()) startNavigation(sender.wc, () => h.goBack(), 'button')
     if (dir === 'forward' && h.canGoForward()) startNavigation(sender.wc, () => h.goForward(), 'button')
-  })
+  }))
   // page preload: trackpad swipe samples (gestures/SwipeNav.ts acts only while real wheel input reaches the page)
   setSwipeCore(core)
-  on('swyr:swipe', ['webPage', 'internalPage'], (sender, msg) => void handleSwipe(sender.wc, msg))
+  on('swyr:swipe', ['webPage', 'internalPage'], logged('swyr:swipe', (sender, msg) => handleSwipe(sender.wc, msg)))
   // the capture indicator: main's own grants of a camera, microphone or screen to any frame of a tab turn it on
   // (media/CaptureGrants.ts); a frame of another site than the page is named on the mark
   onCaptureGrant(({ wc, kinds, frameUrl, isMainFrame }) => {
@@ -131,7 +155,7 @@ export function registerIpc(core: Core): void {
   })
   // page preload: how many camera, microphone and screen tracks the page's main world says it holds (preload/capture.ts).
   // Only a hint for its own tab's mark, which it can make quieter but never remove (MediaTracker.pageReport)
-  on('swyr:capture', ['webPage'], (sender, c) => {
+  on('swyr:capture', ['webPage'], logged('swyr:capture', (sender, c) => {
     if (!isRecord(c)) return
     const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(99, Math.floor(v))) : 0)
     const holding = n(c.camera) + n(c.microphone) + n(c.screen) > 0
@@ -139,7 +163,7 @@ export function registerIpc(core: Core): void {
       const id = w.tabs.idOf(sender.wc)
       if (id) w.media.pageReport(id, holding)
     }
-  })
+  }))
   handle('swyr:getState', ['shell', 'overlay', 'internalPage'], (sender) => (sender.w ? sender.w.viewState() : null))
 }
 

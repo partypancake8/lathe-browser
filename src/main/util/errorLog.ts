@@ -112,6 +112,36 @@ export function recordError(kind: ErrorKind, err?: unknown, extra: Extra = {}, p
   write(line)
 }
 
+/**
+ * an IPC handler failed on a message from `wc`. A private window's page gives the handler's name and the kind of
+ * error only (its message can hold an address or a title); any other sender is logged in full, as recordError does.
+ */
+export function recordIpcFailure(channel: string, err: unknown, wc: WebContents | null | undefined): void {
+  const reason = `IPC handler for ${channel}`
+  if (!isPrivateContents(wc)) return recordError('main-uncaught', err, { reason })
+  if (!enabled) return
+  write({
+    time: new Date().toISOString(),
+    version: app.getVersion(),
+    build: typeof __SWYR_BUILD__ === 'string' ? __SWYR_BUILD__ : 'unknown',
+    kind: 'main-uncaught',
+    private: true,
+    reason,
+    name: errorKind(err)
+  })
+}
+
+/** the kind of an error (TypeError, Error, string...), never its message */
+export function errorKind(err: unknown): string {
+  const kind = err instanceof Error ? err.constructor?.name || 'Error' : typeof err
+  return /^[A-Za-z]{1,40}$/.test(kind) ? kind : 'Error'
+}
+
+/** a private window's contents (its session is in memory only); a page that cannot be read counts as private */
+export function isPrivateContents(wc: WebContents | null | undefined): boolean {
+  return Boolean(wc) && isPrivate(wc as WebContents)
+}
+
 function safeString(v: unknown): string {
   try {
     return typeof v === 'object' ? JSON.stringify(v) : String(v)

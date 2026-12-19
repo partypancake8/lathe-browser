@@ -859,7 +859,7 @@ export function registerPlatformCommands(c: Commands): void {
       const summary = summarize(sidebar)
       if (p.dryRun === true) return { ...summary, dryRun: true }
       const spaces = applyImport(core, w, sidebar)
-      if (!core.test) w?.toast(`Imported ${summary.spaces} spaces`)
+      if (!core.test) w?.toast(`Imported ${summary.spaces} spaces${summary.skipped ? `; ${summary.skipped} ${summary.skipped === 1 ? 'link' : 'links'} could not be imported` : ''}`)
       return { ...summary, spaceIds: spaces }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code

@@ -13,7 +13,7 @@ import type { Core } from './WindowManager'
 import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
-import { askPagesBeforeWindowCloses, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
+import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
 import { appQuitting } from '../util/QuitGuard'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
@@ -153,7 +153,8 @@ export class SwyrWindow {
       const docPages = [...this.tabs.views.values()].some((v) => !v.webContents.isDestroyed() && /^swyr:\/\/(note|canvas)\//.test(v.webContents.getURL()))
       if (!asking.length && !docPages) return
       e.preventDefault()
-      if (this.closeAsking) return
+      // closed again while asking: once the Leave question has been up a few seconds, the window goes without it
+      if (this.closeAsking) return void closeAgain(this)
       this.closeAsking = true
       void (async () => {
         let goOn = true

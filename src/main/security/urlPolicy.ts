@@ -179,5 +179,6 @@ function sameOrigin(a: string, b: string): boolean {
  * opening one, and swyr never opens them by itself
  */
 export const DANGEROUS_DOWNLOAD =
-  /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|prefpane|osax|mobileconfig|configprofile)$/i
-export const isDangerousDownload = (filename: string): boolean => DANGEROUS_DOWNLOAD.test(filename.trim())
+  /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jxa|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|prefpane|osax|mobileconfig|configprofile|shortcut|service|xip|saver|plugin|bundle|kext|dylib|qlgenerator|mdimporter)$/i
+/** the name as macOS will treat it: dots and spaces at the end do not count (`setup.pkg. .` is a pkg) */
+export const isDangerousDownload = (filename: string): boolean => DANGEROUS_DOWNLOAD.test(filename.replace(/[\s.]+$/, '').trim())

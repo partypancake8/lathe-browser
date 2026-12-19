@@ -8,6 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
+import { purgePrivateEntries } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -34,7 +35,9 @@ const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : nu
 /** a saved profile, its missing fields filled in; null when it has no id */
 function cleanProfile(v: unknown, now: number): Profile | null {
   if (!isObj(v) || !isId(v.id)) return null
-  return { ...(v as unknown as Profile), name: strOr(v.name, 'Personal'), partition: strOr(v.partition, `persist:profile-${v.id}`), createdAt: numOr(v.createdAt, now) }
+  // an empty or missing partition is the profile's own default (as Profiles.ts partitionFor reads it)
+  const partition = typeof v.partition === 'string' && v.partition ? v.partition : `persist:profile-${v.id}`
+  return { ...(v as unknown as Profile), name: strOr(v.name, 'Personal'), partition, createdAt: numOr(v.createdAt, now) }
 }
 
 /** a saved space, its missing fields filled in; null when it has no id or profile */
@@ -80,9 +83,10 @@ function cleanList<T>(v: unknown, clean: (x: unknown, i: number) => T | null, re
  * upgrade an older document in place; add a case per schema bump. Every entry is checked on its own: one that cannot
  * be used is dropped (and counted in report.dropped) and the rest are kept. The profile ids are kept whenever they can
  * be read, from the profiles list or, with no usable list, from the spaces and tabs that name them: a new id is a new
- * storage partition, which would orphan every sign-in.
+ * storage partition, which would orphan every sign-in. A private window's entries are taken out (counted in
+ * report.purged).
  */
-export function migrate(raw: Record<string, unknown>, report: { dropped: number } = { dropped: 0 }): PersistedState {
+export function migrate(raw: Record<string, unknown>, report: { dropped: number; purged?: number } = { dropped: 0 }): PersistedState {
   if (!isObj(raw)) throw new Error('state is not an object')
   const version = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 0
   const base = defaultState()
@@ -155,6 +159,9 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number 
   for (const sp of out.spaces) if (sp && typeof sp === 'object') migrateSpaceIcon(sp as unknown as Record<string, unknown>)
   // an item left inside a split or folder that no longer exists (or cannot hold it) goes back to its space's list
   out.items = out.items.filter((i) => i && typeof i === 'object' && typeof i.id === 'string')
+  // a private window's profile, space, tabs and archive entries never outlive it, whoever wrote them into the file
+  report.purged = (report.purged ?? 0) + purgePrivateEntries(out as unknown as Record<string, unknown>)
+  if (!out.profiles.length) out.profiles = base.profiles
   // tabs whose space entry was lost get that space back, under its own id
   for (const it of out.items) {
     if (!it.spaceId || out.spaces.some((x) => x.id === it.spaceId)) continue
@@ -222,13 +229,13 @@ export class Store {
    * behind, or else the backup of the last good file; only with neither is the state a new one.
    */
   private load(): PersistedState {
-    const parse = (text: string): { state: PersistedState; dropped: number } => {
-      const report = { dropped: 0 }
+    const parse = (text: string): { state: PersistedState; dropped: number; purged: number } => {
+      const report = { dropped: 0, purged: 0 }
       const state = migrate(JSON.parse(text), report)
-      return { state, dropped: report.dropped }
+      return { state, dropped: report.dropped, purged: report.purged }
     }
     let text = ''
-    let main: { state: PersistedState; dropped: number } | null = null
+    let main: { state: PersistedState; dropped: number; purged: number } | null = null
     try {
       text = fs.readFileSync(this.file, 'utf8')
       main = parse(text)
@@ -237,19 +244,28 @@ export class Store {
       console.error('[swyr] state.json could not be loaded', err instanceof Error ? err.message : err)
     }
     if (main && !main.dropped) {
-      this.keepBackup()
+      // a file that held a private window's entries is written again without them at once, and the backup is made
+      // from what is left: no copy of them stays on disk
+      if (main.purged) this.rewrite(main.state)
+      this.keepBackup(main.purged ? main.state : undefined)
       return main.state
     }
-    // repaired or unusable: the file as it was is kept before anything overwrites it
-    this.keepCorrupt()
+    // repaired or unusable: the file as it was is kept before anything overwrites it (without a private window's
+    // entries when it can be read as JSON)
+    this.keepCorrupt(text)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
+      if (main.purged) {
+        this.rewrite(main.state)
+        this.keepBackup(main.state)
+      }
       return main.state
     }
     for (const file of [this.file + '.tmp', this.backupFile]) {
       try {
         const got = parse(fs.readFileSync(file, 'utf8'))
         console.warn(`[swyr] state.json restored from ${path.basename(file)}`)
+        if (got.purged) this.rewrite(got.state)
         return got.state
       } catch {
         /* not usable either */
@@ -258,8 +274,42 @@ export class Store {
     return withSalvagedProfiles(defaultState(), text)
   }
 
-  private keepCorrupt(): void {
+  /** write a state to a file through a temp file next to it (the file is whole or as it was) */
+  private writeFileAtomic(file: string, state: PersistedState): void {
+    const tmp = file + '.tmp'
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(tmp, JSON.stringify(state, withoutSecrets))
+    fs.renameSync(tmp, file)
+  }
+
+  /** state.json written now from a cleaned state (a failure is left to the normal write soon after) */
+  private rewrite(state: PersistedState): void {
+    if (this.writeBlocked) return
+    try {
+      this.writeFileAtomic(this.file, state)
+    } catch (err) {
+      console.error('[swyr] state.json could not be written', err instanceof Error ? err.message : err)
+    }
+  }
+
+  private keepCorrupt(text = ''): void {
     const copy = this.file + '.corrupt-' + Date.now()
+    // a file that parses: the copy is written from it with a private window's entries taken out
+    let clean: string | null = null
+    try {
+      const raw = JSON.parse(text) as unknown
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && purgePrivateEntries(raw as Record<string, unknown>)) clean = JSON.stringify(raw, withoutSecrets)
+    } catch {
+      clean = null
+    }
+    if (clean !== null) {
+      try {
+        fs.writeFileSync(copy, clean)
+        return
+      } catch {
+        /* the plain copy below */
+      }
+    }
     try {
       fs.copyFileSync(this.file, copy)
       return
@@ -275,11 +325,15 @@ export class Store {
     }
   }
 
-  private keepBackup(): void {
+  /** the backup: a copy of state.json, or written from `from` (a state cleaned of a private window's entries) */
+  private keepBackup(from?: PersistedState): void {
     const tmp = this.backupFile + '.tmp'
     try {
-      fs.copyFileSync(this.file, tmp)
-      fs.renameSync(tmp, this.backupFile)
+      if (from) this.writeFileAtomic(this.backupFile, from)
+      else {
+        fs.copyFileSync(this.file, tmp)
+        fs.renameSync(tmp, this.backupFile)
+      }
     } catch (err) {
       console.error('[swyr] state backup failed', err instanceof Error ? err.message : err)
     }
