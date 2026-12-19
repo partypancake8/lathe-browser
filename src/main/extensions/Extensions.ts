@@ -519,6 +519,9 @@ export class Extensions {
     } catch (err) {
       console.warn('[swyr] extension API preload failed', (err as Error).message)
     }
+    // each extension API module the library sets up watches unloads once per session: more than Node's default of 10,
+    // never growing (bug 232)
+    ses.extensions.setMaxListeners(Math.max(ses.extensions.getMaxListeners(), 40))
     const ece = new ElectronChromeExtensions({
       session: ses,
       createTab: async (details) => host.createTab(details.url, details.active !== false),
@@ -1006,7 +1009,13 @@ export class Extensions {
   tabRemoved(wc: WebContents): void {
     this.releasing.add(wc)
     try {
-      if (!wc.isDestroyed()) ElectronChromeExtensions.fromSession(wc.session)?.removeTab(wc)
+      const ext = wc.isDestroyed() ? undefined : ElectronChromeExtensions.fromSession(wc.session)
+      // the library forgets a window when its last tracked tab goes and, when a tab comes back, observes it again
+      // with another focus, resized and closed listener each time (bug 232); a window still open stays known
+      const store = (ext as unknown as { ctx?: { store?: { windows?: Set<BaseWindow>; tabToWindow?: WeakMap<WebContents, BaseWindow> } } } | undefined)?.ctx?.store
+      const win = store?.tabToWindow?.get(wc)
+      ext?.removeTab(wc)
+      if (win && !win.isDestroyed()) store?.windows?.add(win)
     } catch {
       /* not tracked */
     } finally {

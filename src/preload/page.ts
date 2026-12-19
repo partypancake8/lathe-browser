@@ -65,17 +65,43 @@ if (loc?.protocol === 'swyr:') {
 function privacySignals(dnt: boolean): void {
   const nav = (globalThis as unknown as { Navigator?: { prototype: object } }).Navigator?.prototype
   if (!nav) return
-  const getter = (name: string, value: unknown): void => {
-    const get = { [`get ${name}`]: function (): unknown { return value } }[`get ${name}`]
+  // the getters read as native, like the engine's own: accessors of an object literal (no prototype, no own properties
+  // beyond length and name) whose source text Function.prototype.toString reports as native code (bug 230)
+  const natives = new WeakMap<object, string>()
+  try {
+    const before = Function.prototype.toString
+    const toString = {
+      toString(this: unknown): string {
+        if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
+        return before.call(this as () => void)
+      }
+    }.toString
+    natives.set(toString, 'function toString() { [native code] }')
+    Object.defineProperty(Function.prototype, 'toString', { value: toString, writable: true, configurable: true, enumerable: false })
+  } catch {
+    /* leave toString alone */
+  }
+  const define = (name: string, holder: object): void => {
+    const get = Object.getOwnPropertyDescriptor(holder, name)?.get
+    if (!get) return
+    natives.set(get, `function get ${name}() { [native code] }`)
     try {
-      Object.defineProperty(get, 'toString', { value: () => `function get ${name}() { [native code] }`, configurable: true })
       Object.defineProperty(nav, name, { get, set: undefined, enumerable: true, configurable: true })
     } catch {
       /* leave the engine's own */
     }
   }
-  getter('globalPrivacyControl', true)
-  if (dnt) getter('doNotTrack', '1')
+  define('globalPrivacyControl', {
+    get globalPrivacyControl(): boolean {
+      return true
+    }
+  })
+  if (dnt)
+    define('doNotTrack', {
+      get doNotTrack(): string {
+        return '1'
+      }
+    })
 }
 
 /**
@@ -169,18 +195,27 @@ function pageStates(
     addEventListener(t: string, fn: (e: { stopImmediatePropagation(): void }) => void): void
   }
 
-  // functions put on page objects read as native, like the engine's own (Function.prototype.toString)
+  // functions put on page objects read as native, like the engine's own: methods and accessors of object literals (no
+  // prototype, no own properties beyond length and name, not constructors) whose source text Function.prototype.toString
+  // reports as native code. Plain function expressions were constructors with a prototype, which bot checks read as a
+  // browser that replaced its built-ins (bug 230)
   const natives = new WeakMap<object, string>()
   const asNative = <F extends object>(fn: F, name: string): F => {
     natives.set(fn, `function ${name}() { [native code] }`)
     return fn
   }
+  const getter = <T>(holder: object, key: string): (() => T) => Object.getOwnPropertyDescriptor(holder, key)?.get as () => T
   try {
     const before = Function.prototype.toString
-    const toString = asNative(function toString(this: unknown): string {
-      if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
-      return before.call(this as () => void)
-    }, 'toString')
+    const toString = asNative(
+      {
+        toString(this: unknown): string {
+          if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
+          return before.call(this as () => void)
+        }
+      }.toString,
+      'toString'
+    )
     Object.defineProperty(Function.prototype, 'toString', {
       value: toString,
       writable: true,
@@ -203,9 +238,17 @@ function pageStates(
     try {
       Object.defineProperty(statusProto, 'state', {
         ...stateDesc,
-        get: asNative(function state(this: object): string {
-          return shown(this)
-        }, 'get state')
+        get: asNative(
+          getter<string>(
+            {
+              get state(): string {
+                return shown(this as unknown as object)
+              }
+            },
+            'state'
+          ),
+          'get state'
+        )
       })
     } catch {
       /* the engine's state */
@@ -250,13 +293,18 @@ function pageStates(
   if (permsProto && typeof query === 'function') {
     try {
       Object.defineProperty(permsProto, 'query', {
-        value: asNative(function query_(this: unknown, descriptor: unknown): Promise<Status> {
-          return query.call(this, descriptor).then((s) => {
-            const name = descriptor && typeof descriptor === 'object' ? (descriptor as { name?: unknown }).name : undefined
-            if (typeof name === 'string' && state(name) !== null) watch(s, name)
-            return s
-          })
-        }, 'query'),
+        value: asNative(
+          {
+            query(this: unknown, descriptor: unknown): Promise<Status> {
+              return query.call(this, descriptor).then((s) => {
+                const name = descriptor && typeof descriptor === 'object' ? (descriptor as { name?: unknown }).name : undefined
+                if (typeof name === 'string' && state(name) !== null) watch(s, name)
+                return s
+              })
+            }
+          }.query,
+          'query'
+        ),
         writable: true,
         configurable: true,
         enumerable: true
@@ -276,9 +324,17 @@ function pageStates(
       try {
         Object.defineProperty(N, 'permission', {
           ...permDesc,
-          get: asNative(function permission(this: unknown): string {
-            return toWord(state('notifications')) ?? String(nativePerm.call(this))
-          }, 'get permission')
+          get: asNative(
+            getter<string>(
+              {
+                get permission(): string {
+                  return toWord(state('notifications')) ?? String(nativePerm.call(this))
+                }
+              },
+              'permission'
+            ),
+            'get permission'
+          )
         })
       } catch {
         /* the engine's answer */
@@ -288,24 +344,29 @@ function pageStates(
     if (typeof request === 'function') {
       try {
         Object.defineProperty(N, 'requestPermission', {
-          value: asNative(function requestPermission(this: unknown, callback?: unknown): Promise<string> {
-            return request.call(this).then((answer) => {
-              // a prompt closed without an answer leaves the question open ("default"); a Block or a site kept quiet stays "denied"
-              let out = answer
-              if (answer !== 'granted') {
-                refresh()
-                out = toWord(state('notifications')) === 'default' ? 'default' : answer
+          value: asNative(
+            {
+              requestPermission(this: unknown, callback?: unknown): Promise<string> {
+                return request.call(this).then((answer) => {
+                  // a prompt closed without an answer leaves the question open ("default"); a Block or a site kept quiet stays "denied"
+                  let out = answer
+                  if (answer !== 'granted') {
+                    refresh()
+                    out = toWord(state('notifications')) === 'default' ? 'default' : answer
+                  }
+                  if (typeof callback === 'function') {
+                    try {
+                      ;(callback as (p: string) => void)(out)
+                    } catch {
+                      /* the page's callback threw */
+                    }
+                  }
+                  return out
+                })
               }
-              if (typeof callback === 'function') {
-                try {
-                  ;(callback as (p: string) => void)(out)
-                } catch {
-                  /* the page's callback threw */
-                }
-              }
-              return out
-            })
-          }, 'requestPermission'),
+            }.requestPermission,
+            'requestPermission'
+          ),
           writable: true,
           configurable: true,
           enumerable: true
@@ -338,16 +399,21 @@ function pageStates(
       /* the engine's own */
     }
   }
-  own('alert', function alert(...args: unknown[]): void {
-    ask('alert', args.length ? String(args[0]) : '', '')
-  })
-  own('confirm', function confirm(...args: unknown[]): boolean {
-    return ask('confirm', args.length ? String(args[0]) : '', '')?.ok === true
-  })
-  own('prompt', function prompt(...args: unknown[]): string | null {
-    const r = ask('prompt', args.length ? String(args[0]) : '', args.length > 1 && args[1] !== undefined ? String(args[1]) : '')
-    return r?.ok === true && typeof r.text === 'string' ? r.text : null
-  })
+  const dialogs = {
+    alert(...args: unknown[]): void {
+      ask('alert', args.length ? String(args[0]) : '', '')
+    },
+    confirm(...args: unknown[]): boolean {
+      return ask('confirm', args.length ? String(args[0]) : '', '')?.ok === true
+    },
+    prompt(...args: unknown[]): string | null {
+      const r = ask('prompt', args.length ? String(args[0]) : '', args.length > 1 && args[1] !== undefined ? String(args[1]) : '')
+      return r?.ok === true && typeof r.text === 'string' ? r.text : null
+    }
+  }
+  own('alert', dialogs.alert)
+  own('confirm', dialogs.confirm)
+  own('prompt', dialogs.prompt)
 
   // navigator.share and navigator.canShare (secure pages only, as in Chrome): text, title and an http(s) link
   const navProto = g.Navigator?.prototype
@@ -375,28 +441,38 @@ function pageStates(
     let busy = false
     try {
       Object.defineProperty(navProto, 'canShare', {
-        value: asNative(function canShare(data?: unknown): boolean {
-          return checked(data) !== null
-        }, 'canShare'),
+        value: asNative(
+          {
+            canShare(data?: unknown): boolean {
+              return checked(data) !== null
+            }
+          }.canShare,
+          'canShare'
+        ),
         writable: true,
         configurable: true,
         enumerable: true
       })
       Object.defineProperty(navProto, 'share', {
-        value: asNative(function share_(data?: unknown): Promise<void> {
-          const d = checked(data)
-          if (!d) return Promise.reject(new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied."))
-          if (busy) return Promise.reject(new g.DOMException('An earlier share has not yet completed.', 'InvalidStateError'))
-          if (!g.navigator.userActivation?.isActive) return Promise.reject(new g.DOMException('Must be handling a user gesture to perform a share request.', 'NotAllowedError'))
-          busy = true
-          return share(d).then((r) => {
-            busy = false
-            if (r === 'ok') return undefined
-            if (r === 'TypeError') throw new TypeError('Invalid share data.')
-            const name = r === 'InvalidStateError' || r === 'NotAllowedError' ? r : 'AbortError'
-            throw new g.DOMException(name === 'NotAllowedError' ? 'Permission denied' : name === 'AbortError' ? 'Share canceled' : 'An earlier share has not yet completed.', name)
-          })
-        }, 'share'),
+        value: asNative(
+          {
+            share(data?: unknown): Promise<void> {
+              const d = checked(data)
+              if (!d) return Promise.reject(new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied."))
+              if (busy) return Promise.reject(new g.DOMException('An earlier share has not yet completed.', 'InvalidStateError'))
+              if (!g.navigator.userActivation?.isActive) return Promise.reject(new g.DOMException('Must be handling a user gesture to perform a share request.', 'NotAllowedError'))
+              busy = true
+              return share(d).then((r) => {
+                busy = false
+                if (r === 'ok') return undefined
+                if (r === 'TypeError') throw new TypeError('Invalid share data.')
+                const name = r === 'InvalidStateError' || r === 'NotAllowedError' ? r : 'AbortError'
+                throw new g.DOMException(name === 'NotAllowedError' ? 'Permission denied' : name === 'AbortError' ? 'Share canceled' : 'An earlier share has not yet completed.', name)
+              })
+            }
+          }.share,
+          'share'
+        ),
         writable: true,
         configurable: true,
         enumerable: true

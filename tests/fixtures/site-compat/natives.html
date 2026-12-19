@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>native functions</title></head>
+<body>
+<p id="out">measuring</p>
+<script>
+// what a bot check reads from built-in functions to tell a real browser from one that replaced them: their own
+// properties, whether they construct, their source text and the errors they throw. Every value here is the same for
+// every built-in function in a stock browser.
+const fns = {
+  'Function.prototype.toString': Function.prototype.toString,
+  'permissions.query': Permissions.prototype.query,
+  'Notification.requestPermission': window.Notification && Notification.requestPermission,
+  alert: window.alert,
+  confirm: window.confirm,
+  prompt: window.prompt,
+  'get PermissionStatus.state': Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'state').get,
+  'get Notification.permission': window.Notification && Object.getOwnPropertyDescriptor(Notification, 'permission').get,
+  'get NavigatorUAData.brands': navigator.userAgentData && Object.getOwnPropertyDescriptor(NavigatorUAData.prototype, 'brands').get,
+  'NavigatorUAData.getHighEntropyValues': navigator.userAgentData && NavigatorUAData.prototype.getHighEntropyValues,
+  'NavigatorUAData.toJSON': navigator.userAgentData && NavigatorUAData.prototype.toJSON,
+  'get Navigator.globalPrivacyControl': (Object.getOwnPropertyDescriptor(Navigator.prototype, 'globalPrivacyControl') || {}).get,
+  'Navigator.share': navigator.share,
+  'Navigator.canShare': navigator.canShare,
+  'MediaDevices.getUserMedia': navigator.mediaDevices && MediaDevices.prototype.getUserMedia,
+  'MediaStreamTrack.stop': window.MediaStreamTrack && MediaStreamTrack.prototype.stop
+}
+const odd = []
+const firstFrame = (e) => String(e && e.stack || '').split('\n')[1] || ''
+for (const [name, f] of Object.entries(fns)) {
+  if (typeof f !== 'function') continue
+  const own = Object.getOwnPropertyNames(f).sort().join(',')
+  if (own !== 'length,name') odd.push(`${name}: own properties ${own}`)
+  if ('prototype' in f) odd.push(`${name}: has a prototype`)
+  try {
+    Reflect.construct(String, [], f)
+    odd.push(`${name}: can construct`)
+  } catch (e) { /* a built-in is no constructor */ }
+  const src = Function.prototype.toString.call(f)
+  if (!/^function [\w ]*\(\) \{ \[native code\] \}$/.test(src)) odd.push(`${name}: source ${src.slice(0, 60)}`)
+  if (f.toString() !== src) odd.push(`${name}: toString differs`)
+}
+// the replaced toString itself: called on something that is not a function it throws, with no frame of its own code
+try {
+  Function.prototype.toString.call({})
+  odd.push('toString on an object did not throw')
+} catch (e) {
+  if (!/requires that 'this' be a Function/.test(e.message)) odd.push('toString error: ' + e.message)
+  if (/:\d+:\d+\)?$/.test(firstFrame(e))) odd.push('toString error frame: ' + firstFrame(e).trim())
+}
+document.getElementById('out').textContent = 'natives ' + odd.length + ' ' + JSON.stringify(odd) + ' ' + 'x'.repeat(40)
+</script>
+</body>
+</html>

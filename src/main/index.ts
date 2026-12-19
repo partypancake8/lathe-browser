@@ -30,6 +30,10 @@ const TEST = process.env.SWYR_TEST === '1'
 if (TEST) installNoFocus()
 
 app.setName('swyr')
+// a dozen modules each watch new web contents once, and each tab's navigations: more than Node's default of 10 for
+// one event, a fixed number that never grows (bug 232)
+app.setMaxListeners(40)
+app.on('web-contents-created', (_e, wc) => wc.setMaxListeners(40))
 // development runs (electron out/main/index.js) report swyr's version, not Electron's, so the About panel and
 // the updater compare against the real one
 if (!app.isPackaged) {

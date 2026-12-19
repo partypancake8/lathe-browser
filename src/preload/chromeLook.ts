@@ -6,17 +6,27 @@
 export function chromeLook(): void {
   type NavTiming = { type?: string; nextHopProtocol?: string; responseStart?: number; domContentLoadedEventEnd?: number; loadEventEnd?: number }
   const w = globalThis as unknown as Record<string, unknown> & { NavigatorUAData?: { prototype: object } }
+  // every function put on a page object is a method or accessor of an object literal, like the engine's own: no
+  // prototype, no own properties beyond length and name, not a constructor, and its name never shadows what it wraps.
+  // A plain function expression was all three, which bot checks read as a browser that replaced its built-ins and
+  // turned away (bug 230); a named one also called itself instead of the engine's toJSON (bug 231)
   const natives = new WeakMap<object, string>()
   const fnToString = Function.prototype.toString
   const asNative = <F extends object>(fn: F, name: string): F => {
     natives.set(fn, `function ${name}() { [native code] }`)
     return fn
   }
+  const getter = <T>(holder: object, key: string): (() => T) => Object.getOwnPropertyDescriptor(holder, key)?.get as () => T
   try {
-    const toString = asNative(function toString(this: unknown): string {
-      if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
-      return fnToString.call(this as () => void)
-    }, 'toString')
+    const toString = asNative(
+      {
+        toString(this: unknown): string {
+          if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
+          return fnToString.call(this as () => void)
+        }
+      }.toString,
+      'toString'
+    )
     Object.defineProperty(Function.prototype, 'toString', { value: toString, writable: true, configurable: true, enumerable: false })
   } catch {
     /* leave toString alone */
@@ -54,27 +64,40 @@ export function chromeLook(): void {
         const cache = new WeakMap<object, BV[]>()
         Object.defineProperty(proto, 'brands', {
           ...desc,
-          get: asNative(function brands(this: object): BV[] {
-            const orig = getBrands.call(this) as BV[]
-            let fixed = cache.get(orig)
-            if (!fixed) {
-              fixed = Object.freeze(fix(orig).map((b) => Object.freeze(b))) as BV[]
-              cache.set(orig, fixed)
-            }
-            return fixed
-          }, 'get brands')
+          get: asNative(
+            getter<BV[]>(
+              {
+                get brands(): BV[] {
+                  const orig = getBrands.call(this) as BV[]
+                  let fixed = cache.get(orig)
+                  if (!fixed) {
+                    fixed = Object.freeze(fix(orig).map((b) => Object.freeze(b))) as BV[]
+                    cache.set(orig, fixed)
+                  }
+                  return fixed
+                }
+              },
+              'brands'
+            ),
+            'get brands'
+          )
         })
       }
       const high = proto.getHighEntropyValues as ((hints: string[]) => Promise<Record<string, unknown>>) | undefined
       if (typeof high === 'function') {
         Object.defineProperty(proto, 'getHighEntropyValues', {
-          value: asNative(function getHighEntropyValues(this: object, hints: string[]): Promise<Record<string, unknown>> {
-            return high.call(this, hints).then((v) => {
-              if (Array.isArray(v.brands)) v.brands = fix(v.brands as BV[])
-              if (Array.isArray(v.fullVersionList)) v.fullVersionList = fix(v.fullVersionList as BV[])
-              return v
-            })
-          }, 'getHighEntropyValues'),
+          value: asNative(
+            {
+              getHighEntropyValues(this: object, hints: string[]): Promise<Record<string, unknown>> {
+                return high.call(this, hints).then((v) => {
+                  if (Array.isArray(v.brands)) v.brands = fix(v.brands as BV[])
+                  if (Array.isArray(v.fullVersionList)) v.fullVersionList = fix(v.fullVersionList as BV[])
+                  return v
+                })
+              }
+            }.getHighEntropyValues,
+            'getHighEntropyValues'
+          ),
           writable: true,
           configurable: true,
           enumerable: true
@@ -83,11 +106,16 @@ export function chromeLook(): void {
       const toJSON = proto.toJSON as (() => Record<string, unknown>) | undefined
       if (typeof toJSON === 'function') {
         Object.defineProperty(proto, 'toJSON', {
-          value: asNative(function toJSON(this: object): Record<string, unknown> {
-            const v = toJSON.call(this)
-            if (Array.isArray(v.brands)) v.brands = fix(v.brands as BV[])
-            return v
-          }, 'toJSON'),
+          value: asNative(
+            {
+              toJSON(this: object): Record<string, unknown> {
+                const v = toJSON.call(this)
+                if (Array.isArray(v.brands)) v.brands = fix(v.brands as BV[])
+                return v
+              }
+            }.toJSON,
+            'toJSON'
+          ),
           writable: true,
           configurable: true,
           enumerable: true
@@ -111,58 +139,93 @@ export function chromeLook(): void {
         isInstalled: false,
         InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
         RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
-        getDetails: asNative(function getDetails(): null {
-          return null
-        }, 'getDetails'),
-        getIsInstalled: asNative(function getIsInstalled(): boolean {
-          return false
-        }, 'getIsInstalled'),
-        installState: asNative(function installState(cb?: (s: string) => void): void {
-          if (typeof cb === 'function') setTimeout(() => cb('not_installed'), 0)
-        }, 'installState'),
-        runningState: asNative(function runningState(): string {
-          return 'cannot_run'
-        }, 'runningState')
+        getDetails: asNative(
+          {
+            getDetails(): null {
+              return null
+            }
+          }.getDetails,
+          'getDetails'
+        ),
+        getIsInstalled: asNative(
+          {
+            getIsInstalled(): boolean {
+              return false
+            }
+          }.getIsInstalled,
+          'getIsInstalled'
+        ),
+        installState: asNative(
+          {
+            installState(cb?: (s: string) => void): void {
+              if (typeof cb === 'function') setTimeout(() => cb('not_installed'), 0)
+            }
+          }.installState,
+          'installState'
+        ),
+        runningState: asNative(
+          {
+            runningState(): string {
+              return 'cannot_run'
+            }
+          }.runningState,
+          'runningState'
+        )
       }
     }
     const timing = (): NavTiming | undefined => (performance as unknown as { getEntriesByType(t: string): NavTiming[] }).getEntriesByType('navigation')[0]
     if (!c.csi) {
-      c.csi = asNative(function csi(): Record<string, number> {
-        const start = performance.timeOrigin
-        const nav = timing()
-        return { startE: Math.round(start), onloadT: Math.round(start + (nav?.domContentLoadedEventEnd || performance.now())), pageT: performance.now(), tran: 15 }
-      }, 'csi')
+      c.csi = asNative(
+        {
+          csi(): Record<string, number> {
+            const start = performance.timeOrigin
+            const nav = timing()
+            return { startE: Math.round(start), onloadT: Math.round(start + (nav?.domContentLoadedEventEnd || performance.now())), pageT: performance.now(), tran: 15 }
+          }
+        }.csi,
+        'csi'
+      )
     }
     if (!c.loadTimes) {
-      c.loadTimes = asNative(function loadTimes(): Record<string, unknown> {
-        const start = performance.timeOrigin / 1000
-        const nav = timing()
-        const at = (ms: number | undefined): number => (ms ? start + ms / 1000 : 0)
-        const proto = nav?.nextHopProtocol || 'http/1.1'
-        const spdy = proto === 'h2' || proto === 'h3'
-        return {
-          requestTime: start,
-          startLoadTime: start,
-          commitLoadTime: at(nav?.responseStart),
-          finishDocumentLoadTime: at(nav?.domContentLoadedEventEnd),
-          finishLoadTime: at(nav?.loadEventEnd),
-          firstPaintTime: at(performance.getEntriesByName('first-paint')[0]?.startTime),
-          firstPaintAfterLoadTime: 0,
-          navigationType: nav?.type === 'reload' ? 'Reload' : nav?.type === 'back_forward' ? 'BackForward' : 'Other',
-          wasFetchedViaSpdy: spdy,
-          wasNpnNegotiated: spdy,
-          npnNegotiatedProtocol: spdy ? proto : 'unknown',
-          wasAlternateProtocolAvailable: false,
-          connectionInfo: proto
-        }
-      }, 'loadTimes')
+      c.loadTimes = asNative(
+        {
+          loadTimes(): Record<string, unknown> {
+            const start = performance.timeOrigin / 1000
+            const nav = timing()
+            const at = (ms: number | undefined): number => (ms ? start + ms / 1000 : 0)
+            const proto = nav?.nextHopProtocol || 'http/1.1'
+            const spdy = proto === 'h2' || proto === 'h3'
+            return {
+              requestTime: start,
+              startLoadTime: start,
+              commitLoadTime: at(nav?.responseStart),
+              finishDocumentLoadTime: at(nav?.domContentLoadedEventEnd),
+              finishLoadTime: at(nav?.loadEventEnd),
+              firstPaintTime: at(performance.getEntriesByName('first-paint')[0]?.startTime),
+              firstPaintAfterLoadTime: 0,
+              navigationType: nav?.type === 'reload' ? 'Reload' : nav?.type === 'back_forward' ? 'BackForward' : 'Other',
+              wasFetchedViaSpdy: spdy,
+              wasNpnNegotiated: spdy,
+              npnNegotiatedProtocol: spdy ? proto : 'unknown',
+              wasAlternateProtocolAvailable: false,
+              connectionInfo: proto
+            }
+          }
+        }.loadTimes,
+        'loadTimes'
+      )
     }
     if (!c.runtime) {
       // what Chrome shows a page once any extension is installed: messaging that needs an extension id
       const needsId = (name: string): (() => never) =>
-        asNative(function (): never {
-          throw new TypeError(`Error in invocation of runtime.${name}(): chrome.runtime.${name}() called from a webpage must specify an Extension ID (string) for its first argument.`)
-        }, name)
+        asNative(
+          {
+            [name](): never {
+              throw new TypeError(`Error in invocation of runtime.${name}(): chrome.runtime.${name}() called from a webpage must specify an Extension ID (string) for its first argument.`)
+            }
+          }[name],
+          name
+        )
       c.runtime = {
         OnInstalledReason: { CHROME_UPDATE: 'chrome_update', INSTALL: 'install', SHARED_MODULE_UPDATE: 'shared_module_update', UPDATE: 'update' },
         OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' },

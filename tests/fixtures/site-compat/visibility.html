@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>visibility probe</title></head>
+<body>
+<p id="out">measuring</p>
+<div style="height: 120px"></div>
+<div id="target" style="width: 200px; height: 80px; background: #ccc">target</div>
+<script>
+// what a page that waits for the screen sees: the visibility state, animation frames over 2 s, and whether an
+// IntersectionObserver on an element in the first screen fires
+const r = { visibility: document.visibilityState, hidden: document.hidden, focus: document.hasFocus(), raf: 0, intersected: false, changes: [] }
+document.addEventListener('visibilitychange', () => r.changes.push(document.visibilityState))
+const t0 = performance.now()
+const tick = () => {
+  r.raf++
+  if (performance.now() - t0 < 2000) requestAnimationFrame(tick)
+}
+requestAnimationFrame(tick)
+new IntersectionObserver((entries) => {
+  if (entries.some((e) => e.isIntersecting)) r.intersected = true
+}).observe(document.getElementById('target'))
+setTimeout(() => {
+  r.visibilityAfter = document.visibilityState
+  window.__visibility = r
+  document.getElementById('out').textContent = 'visibility ' + JSON.stringify(r) + ' ' + 'x'.repeat(40)
+}, 2300)
+</script>
+</body>
+</html>

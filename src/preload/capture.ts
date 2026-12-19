@@ -42,6 +42,27 @@ function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => voi
   if (!md || !tp) return
   const stop = tp.stop as (this: Track) => void
   const clone = tp.clone as (this: Track) => Track
+  // the wrappers read as the engine's own: Function.prototype.toString reports them as native code (bug 230)
+  const natives = new WeakMap<object, string>()
+  const asNative = <F extends object>(fn: F, name: string): F => {
+    natives.set(fn, `function ${name}() { [native code] }`)
+    return fn
+  }
+  try {
+    const before = Function.prototype.toString
+    const toString = asNative(
+      {
+        toString(this: unknown): string {
+          if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
+          return before.call(this as () => void)
+        }
+      }.toString,
+      'toString'
+    )
+    Object.defineProperty(Function.prototype, 'toString', { value: toString, writable: true, configurable: true, enumerable: false })
+  } catch {
+    /* leave toString alone */
+  }
   const live = new Set<Track>()
   const kinds = new WeakMap<Track, keyof CaptureCounts>()
   let last = ''
@@ -81,25 +102,31 @@ function captureWatch(report: (c: CaptureCounts) => void, onStop: (fn: () => voi
         })
       }
     }[name]
-    md[name] = fn
+    md[name] = asNative(fn, name)
   }
   wrap('getUserMedia', false)
   wrap('getDisplayMedia', true)
   // stop() ends a track without an 'ended' event; a clone holds the device as long as the original does
-  tp.stop = {
-    stop(this: Track): void {
-      stop.call(this)
-      if (live.has(this)) send()
-    }
-  }.stop
-  tp.clone = {
-    clone(this: Track): Track {
-      const c = clone.call(this)
-      const kind = kinds.get(this)
-      if (live.has(this) && kind) add(c, kind)
-      return c
-    }
-  }.clone
+  tp.stop = asNative(
+    {
+      stop(this: Track): void {
+        stop.call(this)
+        if (live.has(this)) send()
+      }
+    }.stop,
+    'stop'
+  )
+  tp.clone = asNative(
+    {
+      clone(this: Track): Track {
+        const c = clone.call(this)
+        const kind = kinds.get(this)
+        if (live.has(this) && kind) add(c, kind)
+        return c
+      }
+    }.clone,
+    'clone'
+  )
   onStop(() => {
     for (const t of [...live]) {
       try {

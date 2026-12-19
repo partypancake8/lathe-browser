@@ -10,13 +10,17 @@
 //  - message boxes, file pickers, context menus, printing and handing files or links to other apps are answered
 //    in place, the way a person cancelling them would.
 // Nothing here runs in a normal launch.
+import { visiblePagePrefs } from './Offscreen'
 import { app, BaseWindow, BrowserWindow, Menu, dialog, screen, shell, type WebContents, type WebPreferences } from 'electron'
 
 export const testMode = (): boolean => process.env.SWYR_TEST === '1'
 
-/** web preferences test runs add to every webContents: page alerts answer at once, HTML fullscreen never resizes the window */
+/**
+ * web preferences test runs add to every webContents: page alerts answer at once, HTML fullscreen never resizes the
+ * window, and with SWYR_TEST_VISIBLE_PAGES pages render off screen so they count as visible (Offscreen.ts)
+ */
 export function testPrefs(): WebPreferences {
-  return testMode() ? { disableDialogs: true, disableHtmlFullscreenWindowResize: true } : {}
+  return testMode() ? { disableDialogs: true, disableHtmlFullscreenWindowResize: true, ...visiblePagePrefs() } : {}
 }
 
 type Box = { x: number; y: number; width: number; height: number }

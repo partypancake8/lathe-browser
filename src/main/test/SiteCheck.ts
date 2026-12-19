@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { platformRuntime } from '../commands/platform'
+import { visibleTestPages } from './Offscreen'
 
 type Status = 'pass' | 'fail' | 'skipped-automation'
 interface Row {
@@ -48,7 +49,9 @@ async function js(wc: WebContents, code: string): Promise<unknown> {
   for (let i = 0; i < 6; i++) {
     try {
       if (wc.isDestroyed()) return null
-      return await limit(wc.executeJavaScript(code, true), SCRIPT_LIMIT_MS, 'page script')
+      // the main frame's own call: webContents.executeJavaScript waits for the page's load event, so a page that
+      // never finishes loading (one request that never answers) answered nothing and its site ran out of time (bug 233)
+      return await limit(wc.mainFrame.executeJavaScript(code, true), SCRIPT_LIMIT_MS, 'page script')
     } catch {
       await sleep(500)
     }
@@ -235,6 +238,18 @@ export interface SweepRow {
   webdriver: unknown
   ms: number
   note: string
+  /** what the page saw of the screen: document.visibilityState, animation frames in one second, document.hasFocus() */
+  visibility?: string
+  frames?: number
+  focus?: boolean
+  /** the first console errors, each with its source, so a run can tell a blocked file from a page fault */
+  errors?: string[]
+  /** each main-frame navigation the tab made, with its HTTP status (challenge pages show as a 2xx then a reload) */
+  navigations?: string[]
+  /** the documents in the page's frames when it was sampled */
+  subframes?: string[]
+  /** requests the page made that got an HTTP error, as the page saw them: status, kind and address */
+  refused?: string[]
 }
 
 /** what the sweep samples in each page after it settles; kept as one expression for executeJavaScript */
@@ -317,6 +332,21 @@ export const SWEEP_APIS = `(async () => {
   }
 })()`
 
+/** whether the page counts itself as on screen: a hidden test window's pages report hidden and get no frames */
+export const SWEEP_FRAMES = `(async () => {
+  let frames = 0
+  const t0 = performance.now()
+  await new Promise((resolve) => {
+    const tick = () => { frames++; if (performance.now() - t0 < 1000) requestAnimationFrame(tick); else resolve() }
+    requestAnimationFrame(tick)
+    setTimeout(resolve, 1300)
+  })
+  const nav = performance.getEntriesByType('navigation')[0]
+  // requests the page made that a server refused (HTTP 400 and up), as the page itself saw them
+  const refused = performance.getEntriesByType('resource').filter((e) => e.responseStatus >= 400).slice(0, 20).map((e) => e.responseStatus + ' ' + e.initiatorType + ' ' + e.name.slice(0, 160))
+  return { visibility: document.visibilityState, frames, focus: document.hasFocus(), status: nav ? nav.responseStatus || 0 : 0, refused }
+})()`
+
 /** blank: almost no text and nothing drawn; spinner: a busy indicator and still little text */
 export function judgeSample(s: { text: number; media: number; busy: boolean; elements: number }): { blank: boolean; spinner: boolean } {
   const blank = s.text < 30 && s.media === 0
@@ -343,18 +373,24 @@ async function sweepOne(core: Core, w: SwyrWindow, site: SweepSite, adblock: boo
   }
   let finished = false
   let failed = ''
-  wc.on('did-navigate', (_e, _url, code) => (row.httpStatus = code))
+  wc.on('did-navigate', (_e, url, code) => {
+    row.httpStatus = code
+    if ((row.navigations ??= []).length < 20) row.navigations.push(`${code} ${url.slice(0, 160)}`)
+  })
   wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
     // -3 is a navigation replaced by another (redirects, client-side routing), not a failure
     if (isMain && code !== -3) failed = `fail ${code} ${desc}`
   })
   wc.on('did-finish-load', () => (finished = true))
   wc.on('render-process-gone', (_e, d) => (row.crashed = d.reason))
+  // a fast page can finish before these listeners are on; its load event already came (bug 233)
+  if (!wc.isLoading() && wc.getURL() && wc.getURL() !== 'about:blank') finished = true
   wc.on('console-message', (e) => {
     const ev = e as unknown as { level?: unknown; message?: unknown; sourceId?: unknown; lineNumber?: unknown }
     if (String(ev.level ?? '') !== 'error') return
     const msg = String(ev.message ?? '').split('\n')[0].slice(0, 220)
     row.consoleErrors++
+    if ((row.errors ??= []).length < 40) row.errors.push(`${msg} @ ${String(ev.sourceId ?? '').slice(0, 160)}:${String(ev.lineNumber ?? '')}`)
     if (!row.firstError) {
       row.firstError = msg
       row.firstErrorSource = `${String(ev.sourceId ?? '').slice(0, 120)}:${String(ev.lineNumber ?? '')}`
@@ -368,6 +404,15 @@ async function sweepOne(core: Core, w: SwyrWindow, site: SweepSite, adblock: boo
   while (!finished && !failed && !row.crashed && Date.now() - until0 < SWEEP_LOAD_MS) await sleep(250)
   row.load = row.crashed ? 'crashed' : failed || (finished ? (row.httpStatus >= 400 ? `http ${row.httpStatus}` : 'ok') : 'still loading after 25 s')
   await sleep(SWEEP_SETTLE_MS)
+  const seen = (await js(wc, SWEEP_FRAMES)) as { visibility: string; frames: number; focus: boolean; status: number; refused: string[] } | null
+  if (seen) {
+    Object.assign(row, { visibility: seen.visibility, frames: seen.frames, focus: seen.focus, refused: seen.refused })
+    // a load whose navigation event came before the listeners still has its status in the page's timing
+    if (!row.httpStatus && seen.status) {
+      row.httpStatus = seen.status
+      if (row.load === 'ok' && seen.status >= 400) row.load = `http ${seen.status}`
+    }
+  }
   type Sample = { text: number; snippet: string; elements: number; media: number; drag: number; dragRules: number; busy: boolean; title: string; url: string; wd: unknown }
   let s = (await js(wc, SWEEP_SAMPLE)) as Sample | null
   // a page that still looks empty gets a little longer before it is called blank
@@ -382,6 +427,11 @@ async function sweepOne(core: Core, w: SwyrWindow, site: SweepSite, adblock: boo
     row.note = 'page did not answer the sample script'
     row.blank = true
   }
+  try {
+    row.subframes = wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame).map((f) => f.url.slice(0, 200)).slice(0, 40)
+  } catch {
+    /* the page went away */
+  }
   if (id) row.blocked = platformRuntime().adblockStats.perTab[id] ?? 0
   row.ms = Date.now() - t0
   if (id) await limit(Promise.resolve(core.commands.run('tab.close', { id, force: true }, w)), 10_000, 'close tab').catch(() => undefined)
@@ -393,7 +443,7 @@ async function runSweep(ready: Promise<Core>, out: string, sitesFile: string): P
   const sites = cfg.sites
   const slots = Math.max(1, Math.min(2, cfg.slots ?? 2))
   const rows: SweepRow[] = []
-  const meta: Record<string, unknown> = { adblock: cfg.adblock, slots }
+  const meta: Record<string, unknown> = { adblock: cfg.adblock, slots, visiblePages: visibleTestPages() }
   const write = (): void => {
     try {
       fs.mkdirSync(path.dirname(out), { recursive: true })

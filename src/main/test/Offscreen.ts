@@ -6,6 +6,27 @@ import { screen, type BaseWindow, type BaseWindowConstructorOptions } from 'elec
 
 export const shownTestWindows = (): boolean => process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_SHOWN === '1'
 
+/**
+ * Visible pages with no window (SWYR_TEST=1 and SWYR_TEST_VISIBLE_PAGES=1 only): every webContents renders off screen
+ * (Chromium's offscreen rendering), so its pages report visibilityState visible, get animation frames and see
+ * IntersectionObserver fire, while no native window is ever shown. A page in a hidden test window reports hidden and
+ * gets no frames, so a site that waits for either never draws; the site runner turns this on to judge such sites
+ * (bug 233).
+ */
+export const visibleTestPages = (): boolean => process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_VISIBLE_PAGES === '1'
+
+/** the web preferences that mode adds: offscreen rendering at the main display's pixel density */
+export function visiblePagePrefs(): { offscreen?: { deviceScaleFactor: number } } {
+  if (!visibleTestPages()) return {}
+  let deviceScaleFactor = 2
+  try {
+    deviceScaleFactor = screen.getPrimaryDisplay().scaleFactor || 2
+  } catch {
+    /* before the app is ready: a Retina display's density */
+  }
+  return { offscreen: { deviceScaleFactor } }
+}
+
 type Box = { x: number; y: number; width: number; height: number }
 
 /** a position to the right of every display, so no part of the window is on any screen */
