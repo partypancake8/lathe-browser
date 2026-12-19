@@ -7,6 +7,7 @@ import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets } from '../secrets/Secrets'
+import { isCodeUrl } from '../security/urlPolicy'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -53,8 +54,9 @@ function cleanItem(v: unknown, now: number): Item | null {
     parentId: strOrNull(v.parentId),
     order: numOr(v.order, 0),
     customTitle: strOrNull(v.customTitle),
-    pinnedUrl: strOrNull(v.pinnedUrl),
-    url: strOr(v.url, ''),
+    // a script address (javascript:, vbscript:) never loads in a tab, whoever wrote the file
+    pinnedUrl: typeof v.pinnedUrl === 'string' && !isCodeUrl(v.pinnedUrl) ? v.pinnedUrl : null,
+    url: typeof v.url === 'string' && !isCodeUrl(v.url) ? v.url : '',
     title: strOr(v.title, ''),
     favicon: strOrNull(v.favicon),
     createdAt: numOr(v.createdAt, now),

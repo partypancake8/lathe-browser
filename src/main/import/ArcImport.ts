@@ -128,6 +128,29 @@ function markedIds(list: unknown): { marker: string; id: string }[] {
   return out
 }
 
+/** swyr's own pages an imported tab may open: the ones that show the person's own data and run nothing from the file */
+const SAFE_PAGES = new Set(['newtab', 'history', 'archive', 'library', 'settings', 'extensions', 'styles'])
+
+/**
+ * the address a tab from the sidebar file may open: a web address (http or https, no user name or password), a local
+ * file (the file says file:, nothing else becomes one) or one of swyr's own pages in SAFE_PAGES; null for anything
+ * else (javascript:, data:, blob:, other schemes), so that tab is left out
+ */
+export function importedTabUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || !v || v.length > 8192) return null
+  const text = v.trim()
+  let u: URL
+  try {
+    u = new URL(text)
+  } catch {
+    return null
+  }
+  if (u.protocol === 'http:' || u.protocol === 'https:') return u.hostname && !u.username && !u.password ? text : null
+  if (u.protocol === 'file:') return text
+  if (u.protocol === 'swyr:') return SAFE_PAGES.has(u.hostname) && !u.username && !u.password ? text : null
+  return null
+}
+
 export function parseSidebar(root: unknown): ImportedSidebar {
   const c = pickContainer(root)
   if (!c) throw new Error('This file does not look like a sidebar export (no spaces found).')
@@ -146,7 +169,8 @@ export function parseSidebar(root: unknown): ImportedSidebar {
   const asTab = (it: Dict): ImportedTab | null => {
     const data = isDict(it.data) ? it.data : undefined
     const tab = data && isDict(data.tab) ? data.tab : undefined
-    const url = tab ? str(tab.savedURL) : undefined
+    // a tab whose address could run script or load something no tab should (importedTabUrl) is left out
+    const url = tab ? importedTabUrl(tab.savedURL) : null
     if (!tab || !url) return null
     const saved = str(tab.savedTitle) ?? ''
     const custom = str(it.title)

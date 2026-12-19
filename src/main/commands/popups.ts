@@ -26,10 +26,17 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
     createWindow: (options): WebContents => {
       // Electron passes the contents it made for the popup in the options (missing from its typings)
       const wc = (options as { webContents?: WebContents }).webContents as WebContents
+      // the window closed between the page's request and now: the popup has no tab to live in, so it closes at once
+      // (nothing is made for it, and no hidden page keeps running)
+      if (w.closed || w.win.isDestroyed()) {
+        setImmediate(() => {
+          if (!wc.isDestroyed()) wc.close()
+        })
+        return wc
+      }
       popupContents.add(wc)
       const view = new WebContentsView({ webContents: wc })
       view.setBackgroundColor('#ffffff')
-      if (w.closed) return wc
       const s = core.store.state
       const opener = s.items.find((i) => i.id === openerItemId)
       const space = w.space()

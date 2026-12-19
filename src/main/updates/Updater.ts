@@ -17,6 +17,8 @@ const FIRST_CHECK_MS = 20_000
 const INTERVAL_MS = 2 * 60 * 60 * 1000
 /** a foreground check runs when the last one started longer ago than this */
 const FOCUS_GAP_MS = TEST ? 0 : 30 * 60 * 1000
+/** a check that has not finished after this long is given up (test runs may shorten it: SWYR_UPDATE_CHECK_TIMEOUT_MS) */
+const CHECK_TIMEOUT_MS = (TEST && Number(process.env.SWYR_UPDATE_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.SWYR_UPDATE_CHECK_TIMEOUT_MS) : undefined) ?? 60_000
 
 /** commands the internal pages (swyr://settings) may run over IPC */
 export const UPDATE_PAGE_COMMANDS = ['update.check', 'update.install', 'update.openReleaseNotes', 'update.state']
@@ -105,10 +107,24 @@ export async function checkForUpdates(opts: { background?: boolean } = {}): Prom
     return updateRuntime()
   }
   set({ checkedAt: lastStart })
+  // a check that never settles (a connection that stalls without closing) gives up after CHECK_TIMEOUT_MS: the status
+  // leaves "checking" (idle again for a check swyr started by itself, an error for one the person asked for) and the
+  // next check starts afresh instead of waiting on the stuck one
+  let timer: NodeJS.Timeout | undefined
+  const timedOut = new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), CHECK_TIMEOUT_MS)))
   try {
-    await u.checkForUpdates()
+    const r = await Promise.race([u.checkForUpdates(), timedOut])
+    if (r === 'timeout') {
+      ;(u as unknown as { checkForUpdatesPromise: unknown }).checkForUpdatesPromise = null
+      if ((state.status as UpdateRuntime['status']) === 'checking') {
+        if (opts.background) set({ status: 'idle', error: undefined, checkedAt: Date.now() })
+        else set({ status: 'error', error: 'The update check did not finish. Try again later.', checkedAt: Date.now() })
+      }
+    }
   } catch (err) {
     if (state.status !== 'error' && state.status !== 'available') set({ status: 'error', error: message(err), checkedAt: Date.now() })
+  } finally {
+    clearTimeout(timer)
   }
   return updateRuntime()
 }

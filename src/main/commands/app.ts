@@ -93,17 +93,23 @@ export function registerAppCommands(c: Commands): void {
     return core.shortcuts.set(id, accel)
   })
   c.register('shortcuts.reset', ({ core }, p) => core.shortcuts.reset(str(p.id)))
+  let recording = false
   c.register('shortcuts.record', ({ core, w }, p) => {
     // listens on the page that asked (Settings > Shortcuts), then validates through shortcuts.set
     const id = str(p.id)
     const wc = w?.activeContents()
     if (!id || !wc || !core.shortcuts.bindings.some((b) => b.id === id)) return null
+    // one recording at a time: a second Record while one listens is refused (its end would turn shortcuts back on
+    // while the first still listens)
+    if (recording) return { ok: false, error: 'Already recording a shortcut.' }
+    recording = true
     return new Promise((resolve) => {
       core.shortcuts.paused = true
       const done = (accel: string | null): void => {
         clearTimeout(timer)
         if (!wc.isDestroyed()) wc.off('before-input-event', onInput)
         core.shortcuts.paused = false
+        recording = false
         resolve(accel ? core.shortcuts.set(id, accel) : null)
       }
       const onInput = (e: Electron.Event, input: Electron.Input): void => {

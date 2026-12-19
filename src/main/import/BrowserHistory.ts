@@ -45,10 +45,13 @@ export function readBrowserHistory(file: string, limit = 50000): { format: 'chro
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite')
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-history-'))
   const copy = path.join(tmp, 'history.sqlite')
-  fs.copyFileSync(file, copy)
-  for (const ext of ['-wal', '-shm']) if (fs.existsSync(file + ext)) fs.copyFileSync(file + ext, copy + ext)
-  const db = new DatabaseSync(copy, { readOnly: true })
+  // the temporary copy goes whatever fails: the copy itself (no Full Disk Access for Safari, a missing file), the
+  // open, or the read
+  let db: InstanceType<typeof DatabaseSync> | null = null
   try {
+    fs.copyFileSync(file, copy)
+    for (const ext of ['-wal', '-shm']) if (fs.existsSync(file + ext)) fs.copyFileSync(file + ext, copy + ext)
+    db = new DatabaseSync(copy, { readOnly: true })
     const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Row[]).map((r) => String(r.name)))
     let format: 'chromium' | 'firefox' | 'safari'
     let rows: Row[]
@@ -78,7 +81,7 @@ export function readBrowserHistory(file: string, limit = 50000): { format: 'chro
       .sort((a, b) => a.visitedAt - b.visitedAt)
     return { format, visits }
   } finally {
-    db.close()
+    db?.close()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 }

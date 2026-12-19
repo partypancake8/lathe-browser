@@ -7,9 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
 import { resolveBindings } from '@shared/commands'
-import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
-import { clampSidebar } from '../layout/Layout'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
@@ -24,20 +22,23 @@ import {
   makeIncognitoProfile,
   makeProfile,
   onProfileSession,
+  partitionFor,
   partitionOf,
   profileSession,
   regularProfiles
 } from '../profiles/Profiles'
+import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { exportDocuments } from './documents' // round 3b
 import { documents } from '../documents/DocumentStore'
+import { applySettingsInput } from '../state/settingsInput'
 import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
 import { updateRuntime } from '../updates/Updater' // round 7
 import { externalOpenKind } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
-import { captiveRuntime, cleanDohTemplate, isSecureDnsChoice, onNetworkBack, startNetwork } from '../network/Network'
+import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
 import { httpsFirstLoadUrl, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
@@ -536,49 +537,13 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('settings.set', ({ core }, p) => {
     // secrets never go through settings: the GitHub token is set with liveFolder.setToken, which encrypts it
     if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
-    const keys: (keyof Settings)[] = [
-      'archiveAfter',
-      'searchEngine',
-      'appearance',
-      'adblock',
-      'pipAuto',
-      'shortcuts',
-      'siteSearch',
-      'sidebarWidth',
-      'adblockAllow',
-      'downloadDirectory',
-      'secureDns',
-      'secureDnsTemplate',
-      'searchSuggest',
-      'httpsFirst',
-      'askDownloadLocation',
-      'doNotTrack'
-    ]
+    // every key is checked for its type, shape and range (state/settingsInput.ts); a value that fails, or a key
+    // settings.set does not take, changes nothing
+    let refused: string[] = []
     core.store.update((s) => {
-      const st = s.settings as unknown as Record<string, unknown>
-      for (const key of keys) {
-        if (!(key in p)) continue
-        let v = p[key]
-        if (key === 'sidebarWidth') v = typeof v === 'number' ? clampSidebar(v) : s.settings.sidebarWidth
-        if (key === 'adblockAllow') v = Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter(Boolean))] : s.settings.adblockAllow
-        // a search engine (and a custom engine's suggestions address) is an http(s) address with %s, nothing else
-        if (key === 'searchEngine' && (v = cleanSearchTemplate(v)) === null) continue
-        if (key === 'searchSuggest') {
-          if (v === '' || v === null) v = undefined
-          // https only (plain http on this machine): every typed word goes there (cleanSuggestTemplate)
-          else if (cleanSuggestTemplate(v) === null || (v = cleanSearchTemplate(v)) === null) continue
-        }
-        // Secure DNS: one of the choices, and a custom template only when it is an https URL (network/Network.ts)
-        if (key === 'secureDns' && !isSecureDnsChoice(v)) continue
-        if ((key === 'httpsFirst' || key === 'askDownloadLocation' || key === 'doNotTrack') && typeof v !== 'boolean') continue
-        if (key === 'secureDnsTemplate') {
-          if (v === '' || v === null) v = undefined
-          else if ((v = cleanDohTemplate(v)) === null) continue
-        }
-        if (key === 'shortcuts') v = v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, a]) => typeof a === 'string' && a)) : {}
-        st[key] = v
-      }
+      refused = applySettingsInput(s.settings, p)
     })
+    if (refused.length && !core.test) console.warn('[swyr] settings.set refused', refused.join(', '))
     core.shortcuts.reloadBindings()
     if ('sidebarWidth' in p) for (const w of core.windows) w.layout()
     return core.store.state.settings
@@ -969,11 +934,19 @@ export function registerPlatformCommands(c: Commands): void {
     const priv = privateIds(cur)
     // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
     const settings = next.settings as unknown as Record<string, unknown>
-    for (const it of cur.items) core.destroyItemViews(it.id)
+    // open private windows and blank windows keep their tabs as they are (their pages stay loaded); every other tab is
+    // replaced by the file's, so only those pages close
+    // (a blank window's tab of a profile the file does not have moves to the file's first profile, and reloads in it)
+    const nextProfiles = new Set(next.profiles.map((x) => x.id))
+    const moved = cur.items.filter((x) => x.blankWindow !== undefined && !priv.has(x.profileId) && !nextProfiles.has(x.profileId))
+    const kept = (x: Item): boolean => priv.has(x.profileId) || x.blankWindow !== undefined
+    for (const it of cur.items) if (!kept(it) || moved.includes(it)) core.destroyItemViews(it.id)
     core.store.update((st) => {
       st.profiles = [...next.profiles, ...cur.profiles.filter((x) => priv.has(x.id))]
       st.spaces = [...next.spaces, ...cur.spaces.filter((x) => priv.has(x.profileId) || x.incognito)]
-      st.items = [...next.items, ...cur.items.filter((x) => priv.has(x.profileId))]
+      const imported = new Set(next.items.map((x) => x.id))
+      st.items = [...next.items, ...cur.items.filter((x) => kept(x) && !imported.has(x.id))]
+      for (const it of moved) it.profileId = next.profiles[0].id
       st.archive = next.archive
       // page styles are never imported: this Mac's stay as they are
       if (next.bookmarks) st.bookmarks = next.bookmarks
@@ -994,7 +967,11 @@ export function registerPlatformCommands(c: Commands): void {
     }
     core.shortcuts.reloadBindings()
     for (const win of core.windows) {
-      if (win.closed || win.blank) continue
+      if (win.closed) continue
+      if (win.blank) {
+        win.layout()
+        continue
+      }
       const keep = spaceById(core.store.state, win.activeSpaceId)
       win.switchSpace(keep?.id ?? sortedSpaces(core.store.state).find((x) => !x.incognito)?.id ?? core.store.state.spaces[0].id)
       win.layout()
@@ -1034,7 +1011,9 @@ export function registerPlatformCommands(c: Commands): void {
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
-    void forgetProfileSession(profile.id, true)
+    // its sign-ins and site data go even when its session was not opened in this run, and so does its history
+    void forgetProfileSession(profile.id, true, partitionFor(profile))
+    historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)
     return fallback.id
   })

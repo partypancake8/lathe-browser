@@ -16,7 +16,8 @@
 // Headless test runs (SWYR_TEST=1) never touch the Keychain: they encrypt with a key from SWYR_TEST_COOKIE_KEY (so a
 // relaunch can read the file) or a per-run key.
 // A cookie already in the store at launch (same name, domain and path) is never replaced by the copy. The copy is
-// removed whenever it cannot be kept current: no encryption, or the live cookies could not be read.
+// removed when it cannot be kept current (no encryption); when the live cookies could not be read, the last good copy
+// stays and the read is tried again later.
 import { safeStorage, WebContentsView, type Session, type WebContents } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -25,6 +26,8 @@ import path from 'node:path'
 export const FILE_NAME = 'swyr-session-cookies.bin'
 /** how long after the last cookie change the copy is written */
 export const SAVE_DELAY_MS = 1000
+/** a copy that could not be brought up to date is tried again, at most this long after the last try */
+export const RETRY_MAX_MS = 60_000
 /** how long a launch waits for the cookies to be set back before tabs load anyway */
 export const RESTORE_TIMEOUT_MS = 3000
 /** a sanity limit: a copy keeps at most this many cookies, and one with more is not read */
@@ -291,8 +294,10 @@ class Tracker {
   private async write(): Promise<void> {
     await this.restored
     const r = await this.send('Network.getAllCookies')
-    // the live cookies could not be read: a copy left as it is would bring back cookies that may be gone
-    if (!r || !Array.isArray(r.cookies)) return this.remove()
+    // the live cookies could not be read (another protocol client holds the page-less view, the engine is busy): the
+    // last good copy stays as it is, and the read is tried again a little later, waiting longer each time
+    if (!r || !Array.isArray(r.cookies)) return this.retryLater()
+    this.failures = 0
     const kept = (r.cookies as Array<Record<string, unknown>>)
       .map(keepCookie)
       .filter((c): c is SavedCookie => c !== null)
@@ -301,6 +306,18 @@ class Tracker {
     const enc = encrypt(JSON.stringify(kept))
     if (!enc) return this.remove()
     await writePrivate(this.file, JSON.stringify(enc))
+  }
+
+  /** reads that failed in a row (write), for the wait before the next try */
+  private failures = 0
+
+  private retryLater(): void {
+    if (this.stopped) return
+    this.failures++
+    this.dirty = true
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => void this.save(), Math.min(RETRY_MAX_MS, SAVE_DELAY_MS * 2 ** Math.min(this.failures, 10)))
+    this.timer.unref()
   }
 
   private async remove(): Promise<void> {

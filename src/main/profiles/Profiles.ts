@@ -67,11 +67,22 @@ export function partitionOf(ses: Session | undefined): string {
   return partitions.get(ses) ?? (ses === session.defaultSession ? '' : 'unknown')
 }
 
-/** drop a profile's session from the cache, clearing its data when asked (profile delete, private window close) */
-export async function forgetProfileSession(profileId: string, clear: boolean): Promise<void> {
-  const ses = sessions.get(profileId)
+/**
+ * drop a profile's session from the cache, clearing its data when asked (profile delete, private window close). A
+ * persistent profile whose session was not opened in this run is opened just to clear what it kept on disk (partition:
+ * the profile's), then left alone.
+ */
+export async function forgetProfileSession(profileId: string, clear: boolean, partition?: string): Promise<void> {
+  let ses = sessions.get(profileId)
   sessions.delete(profileId)
   profilesById.delete(profileId)
+  if (!ses && clear && partition?.startsWith('persist:')) {
+    try {
+      ses = session.fromPartition(partition)
+    } catch {
+      ses = undefined
+    }
+  }
   if (ses && clear) {
     try {
       await discardSessionCookies(ses)

@@ -4,7 +4,8 @@ import { baseColor, isDark } from '@shared/theme'
 import { spaceById, regularSpaces } from '@shared/ops'
 import { makeSpace } from '../state/defaults'
 import { DEFAULT_SPACE_ICON, isSpaceIcon } from '@shared/spaceIcons'
-import { archiveItems } from './builtins'
+import { archiveItems, pagesOf } from './builtins'
+import { askPagesBeforeArchive } from '../dialogs/PageDialogs'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 
@@ -118,12 +119,19 @@ export function registerSpaceCommands(c: Commands): void {
     return regularSpaces(core.store.state).map((x) => x.id)
   })
 
-  c.register('space.delete', ({ core, w }, p) => {
-    const s = core.store.state
-    const space = spaceById(s, str(p.id) ?? w?.activeSpaceId)
+  c.register('space.delete', async ({ core, w }, p) => {
+    const target = spaceById(core.store.state, str(p.id) ?? w?.activeSpaceId)
     // a private space goes when its window closes, and a private window deletes nothing; every other window keeps at
     // least one regular space
-    if (!space || space.incognito || w?.incognito || regularSpaces(s).length < 2) return false
+    if (!target || target.incognito || w?.incognito || regularSpaces(core.store.state).length < 2) return false
+    // its pages with unsaved work are asked first, as closing them one by one would; a Stay keeps the whole space
+    const asked = core.store.state.items.filter((i) => i.spaceId === target.id)
+    const stays = await askPagesBeforeArchive(core, asked.map((i) => ({ id: i.id, pages: pagesOf(i) })))
+    if (stays.size) return false
+    // the space as it is now (it may have changed while the pages were asked)
+    const s = core.store.state
+    const space = spaceById(s, target.id)
+    if (!space || regularSpaces(s).length < 2) return false
     const ordered = regularSpaces(s)
     const idx = ordered.findIndex((x) => x.id === space.id)
     const fallback = ordered[idx + 1] ?? ordered[idx - 1]

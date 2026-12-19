@@ -32,6 +32,16 @@ const TEST = process.env.SWYR_TEST === '1'
 export const UNLOAD_AFTER_MS = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_MS) : undefined) ?? (positive(process.env.SWYR_TAB_UNLOAD_MINUTES) ?? 30) * 60000
 export const UNLOAD_RSS_MB = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_RSS_MB) : undefined) ?? 4096
 const UNLOAD_TICK_MS = Math.min(60000, Math.max(250, Math.round(UNLOAD_AFTER_MS / 4)))
+/** how long an unload waits for the page's beforeunload handlers */
+const UNLOAD_WAIT_MS = 3000
+/** a page whose unload timed out and that closes within this long after counts as unloaded */
+const LATE_UNLOAD_MS = 60_000
+/** not a net error: the page's renderer kept crashing, so the tab shows the error page with Reload (swyr's own code) */
+const PAGE_CRASHED = 2
+/** the largest inline (data:) favicon a tab keeps, as Import swyr Data allows; a bigger one shows the default icon */
+const MAX_FAVICON_DATA = 200_000
+/** the longest favicon address a tab keeps */
+const MAX_FAVICON_URL = 8192
 
 /**
  * whether a frame holds something a reload would lose, run in every frame of the page: a beforeunload handler that
@@ -276,15 +286,43 @@ export class TabViews {
       this.unloading.add(id)
       this.saveHistory(id)
       // the page's real beforeunload handlers run too, and any of them asking to stay keeps the page
-      const closed = await closeUnlessVetoed(wc)
+      const asked = Date.now()
+      const closed = await closeUnlessVetoed(wc, UNLOAD_WAIT_MS)
       if (!closed) {
-        this.saved.delete(id)
+        // a page that did not answer in time may still close later: that close is the unload's, not the tab's
+        if (!wc.isDestroyed() && Date.now() - asked >= UNLOAD_WAIT_MS) this.noteLateUnload(wc)
+        else this.saved.delete(id)
         return refuse()
       }
       return true
     } finally {
       this.unloading.delete(id)
     }
+  }
+
+  /**
+   * whether a tab's loaded page holds unsaved work (an edited form, a focused editor, a beforeunload handler that asks
+   * to stay), asked without unloading anything; a tab with no page, a dead one or one of swyr's own pages holds none
+   */
+  async unsavedWorkOf(id: string): Promise<boolean> {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed() || wc.isCrashed() || isInternalUrl(wc.getURL())) return false
+    return this.unsavedWork(wc)
+  }
+
+  /**
+   * pages whose unload timed out (closeUnlessVetoed): if one closes after all within LATE_UNLOAD_MS, it was unloaded,
+   * so a tab selected meanwhile loads again in place instead of being left with no page
+   */
+  private readonly lateUnloads = new WeakMap<WebContents, number>()
+
+  private noteLateUnload(wc: WebContents): void {
+    this.lateUnloads.set(wc, Date.now())
+  }
+
+  private unloadedLate(wc: WebContents): boolean {
+    const at = this.lateUnloads.get(wc)
+    return at !== undefined && Date.now() - at < LATE_UNLOAD_MS
   }
 
   /** ask every frame of a page whether it holds unsaved work; a frame that cannot answer counts as holding some */
@@ -410,9 +448,11 @@ export class TabViews {
     this.nameIfUnsettled(id)
     this.unloading.add(id)
     try {
-      const closed = await closeUnlessVetoed(v.webContents)
+      const asked = Date.now()
+      const closed = await closeUnlessVetoed(v.webContents, UNLOAD_WAIT_MS)
+      if (!closed && !v.webContents.isDestroyed() && Date.now() - asked >= UNLOAD_WAIT_MS) this.noteLateUnload(v.webContents)
       if (!closed && this.views.get(id) === v) {
-        this.saved.delete(id)
+        if (!this.lateUnloads.has(v.webContents)) this.saved.delete(id)
         this.refused.set(id, Date.now())
       }
     } finally {
@@ -447,7 +487,7 @@ export class TabViews {
     // a page closed after its beforeunload ran leaves the closing to whoever asked (PageDialogs.closeAsking)
     wc.once('destroyed', () => {
       if (appQuitting() || this.w.closed || this.views.get(id) !== view) return
-      const unloaded = this.unloading.has(id)
+      const unloaded = this.unloading.has(id) || this.unloadedLate(wc)
       this.forget(id, view, unloaded)
       if (!unloaded && popupContents.has(wc)) {
         setImmediate(() => {
@@ -504,9 +544,13 @@ export class TabViews {
     })
     wc.on('page-favicon-updated', (_e, favicons) => {
       const it = item()
-      const icon = favicons.find((f) => /^(https?|data):/.test(f)) ?? null
-      if (it && icon && it.favicon !== icon) {
-        it.favicon = icon
+      if (!it) return
+      // an inline icon over the import limit is not kept (state.json is written whole on every change): the default
+      // icon shows instead
+      const icon = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA)) ?? null
+      const next = icon ?? (favicons.some((f) => /^(https?|data):/.test(f)) ? null : it.favicon)
+      if (it.favicon !== next) {
+        it.favicon = next
         core.store.changed()
       }
     })
@@ -576,10 +620,15 @@ export class TabViews {
     // a page that keeps crashing is left alone after a few quick attempts
     const now = Date.now()
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
-    if (recent.length >= 3) return
-    this.revived.set(id, [...recent, now])
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
     const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || wc.getURL() || 'swyr://newtab'
+    if (recent.length >= 3) {
+      // a page that keeps crashing is not loaded again by itself: the tab says so, with Reload, instead of staying blank
+      // (a web page or a local file; swyr's own pages keep the tab as it is)
+      showErrorPage(wc, PAGE_CRASHED, 'PAGE_CRASHED', url, true)
+      return
+    }
+    this.revived.set(id, [...recent, now])
     startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
   }
 
@@ -628,7 +677,11 @@ export class TabViews {
     if (evicted) this.saveHistory(id)
     else this.saved.delete(id)
     const v = this.views.get(id)
-    if (!v) return
+    if (!v) {
+      // an unloaded tab that closes: its media marks (muted) go with it
+      if (!evicted) this.w.media.forget(id)
+      return
+    }
     if (this.attached.includes(id)) {
       if (!this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(v)
       this.attached = this.attached.filter((x) => x !== id)

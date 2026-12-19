@@ -1,8 +1,8 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
 import { app, clipboard, shell } from 'electron'
-import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Settings } from '@shared/types'
+import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section } from '@shared/types'
 import { nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
-import { cleanSearchTemplate, resolveWithSettings } from '@shared/url'
+import { resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { newId } from '../util/id'
 import type { CommandContext, Commands } from './Commands'
@@ -21,7 +21,8 @@ import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
 import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
-import { closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
+import { applySettingsInput } from '../state/settingsInput'
+import { askPagesBeforeArchive, closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -114,6 +115,25 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
 }
 
 export { archiveItems }
+
+/** the pages an item shows: its own, and a split's panes */
+export function pagesOf(item: Item): string[] {
+  return item.kind === 'split' && item.panes ? [item.id, ...item.panes.itemIds] : [item.id]
+}
+
+/**
+ * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, the way closing a
+ * tab asks them; a tab whose page gets a Stay stays where it is and the others go. Resolves the ids archived.
+ */
+export async function archiveAsking(core: Core, items: Item[], reason: ArchiveReason): Promise<string[]> {
+  if (!items.length) return []
+  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })))
+  // the tabs as they are now: one closed or moved meanwhile is not archived again
+  const now = core.store.state.items
+  const go = items.filter((i) => !stays.has(i.id)).map((i) => now.find((x) => x.id === i.id)).filter((i): i is Item => Boolean(i))
+  archiveItems(core, go, reason)
+  return go.map((i) => i.id)
+}
 
 function openInternal(ctx: CommandContext, url: string): unknown {
   const { core, w } = ctx
@@ -326,11 +346,11 @@ export function registerBuiltins(c: Commands): void {
     return true
   })
 
-  c.register('tab.archiveAllToday', ({ core, w }) => {
+  c.register('tab.archiveAllToday', async ({ core, w }) => {
     if (!w) return 0
+    // a page with unsaved work is asked first; one that gets a Stay keeps its tab
     const today = sectionItems(core.store.state, w.activeSpaceId, 'today')
-    archiveItems(core, today, 'manual')
-    return today.length
+    return (await archiveAsking(core, today, 'manual')).length
   })
 
   c.register('archive.open', (ctx) => openInternal(ctx, 'swyr://archive'))
@@ -339,15 +359,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('settings.set', ({ core }, p) => {
     // secrets never go through settings: the GitHub token is set with liveFolder.setToken, which encrypts it
     if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
-    const allowed: (keyof Settings)[] = ['archiveAfter', 'searchEngine', 'appearance', 'adblock', 'pipAuto', 'shortcuts', 'siteSearch']
-    core.store.update((s) => {
-      const st = s.settings as unknown as Record<string, unknown>
-      for (const key of allowed) {
-        if (!(key in p)) continue
-        if (key === 'searchEngine' && cleanSearchTemplate(p[key]) === null) continue
-        st[key] = p[key]
-      }
-    })
+    // each key checked as Settings makes it (state/settingsInput.ts); platform.ts registers the same over this one
+    core.store.update((s) => void applySettingsInput(s.settings, p))
     core.shortcuts.reloadBindings()
     return core.store.state.settings
   })

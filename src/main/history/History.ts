@@ -6,10 +6,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { HistoryEntry } from '@shared/types'
 import { queryVisits, type Visit } from './query'
+import { inPageStep, newInPageRun, type InPageRun } from './inPage'
 import { profileOf } from '../profiles/Profiles'
 
 export const HISTORY_LIMIT = 50000
 const WRITE_DELAY_MS = 800
+/** an in-page entry that was only replaced is written at the latest this long after */
+const IN_PAGE_WRITE_MS = 10_000
 
 
 const RECORDABLE = /^(https?|file):/i
@@ -25,6 +28,8 @@ export class History {
   private readonly lists = new Map<string, Visit[]>()
   private readonly dirty = new Set<string>()
   private timer: NodeJS.Timeout | null = null
+  /** the write of in-page entries that were only replaced (recordInPage) */
+  private slowTimer: NodeJS.Timeout | null = null
   /** profiles whose history file exists but could not be read: kept in memory only, the file is never overwritten */
   private readonly unreadable = new Set<string>()
   readonly dir: string
@@ -107,6 +112,58 @@ export class History {
     }
     this.touch(profileId)
     return true
+  }
+
+  /**
+   * an in-page address change of a document (pushState, replaceState, a new #hash): a run of them leaves one entry,
+   * replaced as the address moves on (history/inPage.ts), so a page that changes its address all the time cannot
+   * flood the history or keep its file being rewritten with new entries
+   */
+  recordInPage(profileId: string, url: string, title: string, run: InPageRun): boolean {
+    if (!RECORDABLE.test(url)) return false
+    const l = this.list(profileId)
+    const now = Date.now()
+    const prev = run.last
+    // the entry the run made, if it is still among the newest (cleared or trimmed meanwhile: a new one)
+    let at = -1
+    if (prev) for (let i = l.length - 1; i >= Math.max(0, l.length - 200); i--) if (l[i] === prev) at = i
+    if (at < 0) run.last = null
+    const step = inPageStep(run, url, now)
+    if (step === 'replace' && run.last) {
+      run.last.url = url
+      if (title) run.last.title = title
+      run.last.visitedAt = now
+      // written with the next write, or within IN_PAGE_WRITE_MS: a replaced entry does not rewrite the file each time
+      this.dirty.add(profileId)
+      if (!this.timer && !this.slowTimer) this.slowTimer = setTimeout(() => this.flush(), IN_PAGE_WRITE_MS)
+      return true
+    }
+    const last = l[l.length - 1]
+    // the same address again a moment later is the same visit
+    if (last && last.url === url) {
+      if (title) last.title = title
+      last.visitedAt = now
+      run.last = last
+    } else {
+      const visit = { url, title, visitedAt: now }
+      l.push(visit)
+      if (l.length > HISTORY_LIMIT) l.splice(0, l.length - HISTORY_LIMIT)
+      run.last = visit
+    }
+    this.touch(profileId)
+    return true
+  }
+
+  /** a deleted profile: its visits and its history file go */
+  forgetProfile(profileId: string): void {
+    this.lists.delete(profileId)
+    this.dirty.delete(profileId)
+    this.unreadable.delete(profileId)
+    try {
+      fs.rmSync(this.file(profileId), { force: true })
+    } catch (err) {
+      console.error('[swyr] history file of a deleted profile could not be removed', err instanceof Error ? err.message : err)
+    }
   }
 
   /** the title arrived after the navigation: put it on the newest visit of that URL */
@@ -201,6 +258,10 @@ export class History {
       clearTimeout(this.timer)
       this.timer = null
     }
+    if (this.slowTimer) {
+      clearTimeout(this.slowTimer)
+      this.slowTimer = null
+    }
     if (!this.dirty.size) return
     try {
       fs.mkdirSync(this.dir, { recursive: true })
@@ -230,14 +291,17 @@ export class History {
       const p = profileOf(wc.session)
       return p && !p.incognito ? p.id : null
     }
+    // the in-page changes of the document shown now (a new document starts a new run)
+    let run = newInPageRun()
     wc.on('did-navigate', (_e, url, code) => {
+      run = newInPageRun()
       const id = profileId()
       // the title arrives with page-title-updated; getTitle() still names the previous document here
       if (id && code !== 204) this.record(id, url, '')
     })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
       const id = profileId()
-      if (id && isMainFrame) this.record(id, url, wc.getTitle(), true)
+      if (id && isMainFrame) this.recordInPage(id, url, wc.getTitle(), run)
     })
     wc.on('page-title-updated', (_e, title) => {
       const id = profileId()

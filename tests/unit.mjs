@@ -12,6 +12,10 @@ import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
 import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlets.ts'
 import vm from 'node:vm'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 let n = 0
 const test = (name, fn) => {
@@ -593,4 +597,85 @@ test('internal hosts: IPv4-compatible IPv6 and the unspecified addresses', () =>
   assert.equal(isInternalHost('::5db8:d822'), false, '::93.184.216.34 is a public IPv4 written IPv4-compatible')
 })
 
+// BUGS.md rows 402, 408 and 416: each case loads its module itself, so one that is missing fails only its case
+let failedAsync = 0
+const atest = async (name, fn) => {
+  try {
+    await fn()
+    n++
+    console.log('ok', name)
+  } catch (err) {
+    failedAsync++
+    console.log('FAIL', name, '\n  ', String(err?.stack || err).split('\n').slice(0, 6).join('\n   '))
+  }
+}
+
+await atest('history: a run of in-page address changes keeps one entry (30 s, query or hash, a per-minute cap)', async () => {
+  const { inPageStep, newInPageRun, IN_PAGE_WINDOW_MS, IN_PAGE_PER_MINUTE } = await import('../src/main/history/inPage.ts')
+  const visit = (run, url, at, step) => {
+    const s = inPageStep(run, url, at)
+    assert.equal(s, step, `${url} at ${at}`)
+    if (s === 'add' || !run.last) run.last = { url, title: '', visitedAt: at }
+    else Object.assign(run.last, { url, visitedAt: at })
+  }
+  const run = newInPageRun()
+  visit(run, 'https://maps.example/@1,2', 0, 'add')
+  // every 200 ms for a minute: always the same entry
+  for (let t = 200; t < 60_000; t += 200) visit(run, `https://maps.example/@1,${t}`, t, 'replace')
+  // a new path after a quiet spell is a new entry; a new query or hash of the same path never is
+  visit(run, 'https://maps.example/route', 60_000 + IN_PAGE_WINDOW_MS, 'add')
+  visit(run, 'https://maps.example/route?t=5#x', 60_000 + 3 * IN_PAGE_WINDOW_MS, 'replace')
+  // a page that moves to a new path just past the window, again and again, adds at most IN_PAGE_PER_MINUTE a minute
+  const r2 = newInPageRun()
+  let added = 0
+  for (let i = 0; i < 40; i++) {
+    const at = 1_000_000 + i * 1500
+    const step = inPageStep(r2, `https://app.example/view/${i}`, at)
+    if (step === 'add') added++
+    if (step === 'add' || !r2.last) r2.last = { url: `https://app.example/view/${i}`, title: '', visitedAt: at - IN_PAGE_WINDOW_MS }
+    else r2.last.visitedAt = at - IN_PAGE_WINDOW_MS
+  }
+  assert.ok(added <= IN_PAGE_PER_MINUTE, `${added} entries in one minute`)
+})
+
+await atest('sidebar import: tab addresses are web pages, local files from the file, or swyr pages that show your own data', async () => {
+  const { parseSidebar } = await import('../src/main/import/ArcImport.ts')
+  const raw = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/sidebar-sample.json'), 'utf8'))
+  const tabs = []
+  const walk = (v) => {
+    if (Array.isArray(v)) v.forEach(walk)
+    else if (v && typeof v === 'object') {
+      if (v.data?.tab && typeof v.data.tab.savedURL === 'string') tabs.push(v.data.tab)
+      Object.values(v).forEach(walk)
+    }
+  }
+  walk(raw)
+  assert.ok(tabs.length >= 4, 'the sample has tabs')
+  const urls = ['javascript:alert(document.cookie)', 'file:///tmp/swyr-import-page.html', 'data:text/html,<script>1</script>', 'https://ok.example/a']
+  tabs.forEach((t, i) => (t.savedURL = urls[i] ?? 'swyr://unload-check/x'))
+  const sb = parseSidebar(raw)
+  const got = []
+  const flat = (nodes) => nodes.forEach((x) => (x.kind === 'tab' ? got.push(x.url) : flat(x.children)))
+  for (const sp of sb.spaces) {
+    flat(sp.pinned)
+    flat(sp.today)
+  }
+  for (const f of sb.favorites) got.push(f.url)
+  assert.deepEqual(got.filter((u) => !/^(https?|file):/.test(u)), [], 'an address that should not load came through: ' + JSON.stringify(got))
+  assert.ok(got.includes('https://ok.example/a') && got.includes('file:///tmp/swyr-import-page.html'), JSON.stringify(got))
+})
+
+await atest('history import: the temporary copy goes when the database cannot be copied', async () => {
+  const { readBrowserHistory } = await import('../src/main/import/BrowserHistory.ts')
+  const mine = () => new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('swyr-history-')))
+  const before = mine()
+  assert.throws(() => readBrowserHistory(path.join(os.tmpdir(), `swyr-no-such-history-${process.pid}.db`)))
+  const left = [...mine()].filter((f) => !before.has(f))
+  assert.deepEqual(left, [], 'a temporary folder was left behind')
+})
+
+if (failedAsync) {
+  console.log(`unit: ${failedAsync} failed`)
+  process.exit(1)
+}
 console.log(`unit: ${n} passed`)

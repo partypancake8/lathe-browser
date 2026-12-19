@@ -23,12 +23,43 @@ export function cleanConfig(source: LiveFolderSource, raw: unknown): LiveFolderC
   return { query: s(r.query) }
 }
 
+/** the most a source's answer may hold: a bigger one is cut off while it streams and the refresh fails */
+export const MAX_FEED_BYTES = 5 * 1024 * 1024
+
+/**
+ * read a response body as text, at most maxBytes: the read stops (and the request is aborted) as soon as more
+ * arrives, so a huge or endless answer never sits in memory
+ */
+export async function readCapped(res: Response, maxBytes: number, abort: () => void): Promise<string> {
+  const len = Number(res.headers.get('content-length'))
+  if (Number.isFinite(len) && len > maxBytes) {
+    abort()
+    throw new Error('the answer is too large')
+  }
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) {
+      abort()
+      await reader.cancel().catch(() => undefined)
+      throw new Error('the answer is too large')
+    }
+    chunks.push(value)
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks))
+}
+
 async function fetchText(url: string, headers: Record<string, string>): Promise<string> {
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS)
   try {
     const res = await fetch(url, { headers, signal: ctl.signal, redirect: 'follow' })
-    const body = await res.text()
+    const body = await readCapped(res, MAX_FEED_BYTES, () => ctl.abort())
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`
       try {

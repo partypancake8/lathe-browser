@@ -171,7 +171,9 @@ export class MediaTracker {
     remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true })
   }
 
+  /** a tab's page went: its marks go; muted stays only while the tab itself does (unloaded, or loading again) */
   forget(id: string): void {
+    if (!this.w.core.store.state.items.some((i) => i.id === id)) this.muted.delete(id)
     this.capture.delete(id)
     this.playing.delete(id)
     this.pip.delete(id)
