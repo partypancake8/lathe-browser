@@ -1064,8 +1064,9 @@ export function registerPlatformCommands(c: Commands): void {
       st.profiles.push(profile)
       st.spaces.push(space)
     })
+    // the private profile goes when the last window on its space closes (New Window from it opens another one there)
+    core.onPrivateClosed = (profileId) => purgePrivate(core, profileId)
     const w = core.createWindow({ spaceId: space.id })
-    w.win.on('closed', () => purgePrivate(core, profile.id))
     // Open Link in Private Window: the link opens as the private window's tab
     const url = str(p.url)
     if (url) await core.commands.run('tab.new', { url }, w)

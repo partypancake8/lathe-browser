@@ -39,7 +39,7 @@ export class SwyrWindow {
   readonly media: MediaTracker
   private paneRects: WindowRuntime['paneRects'] = []
   private dividers: WindowRuntime['dividers'] = []
-  activeSpaceId: string
+  private spaceId: string
   activeItemId: string | null = null
   overlayState: OverlayState | null = null
   renamingItemId: string | null = null
@@ -77,7 +77,7 @@ export class SwyrWindow {
   ) {
     const s = core.store.state
     const space = spaceById(s, opts.spaceId) ?? regularSpaces(s)[0] ?? sortedSpaces(s)[0]
-    this.activeSpaceId = space.id
+    this.spaceId = space.id
     this.incognito = space.incognito === true
     this.privateSpaceId = this.incognito ? space.id : null
     this.privateProfileId = this.incognito ? space.profileId : null
@@ -170,8 +170,9 @@ export class SwyrWindow {
     })
     this.win.on('closed', () => {
       this.closed = true
-      // a private window's notes and canvases go with it (they were never written)
-      if (this.privateProfileId) documents().forgetOwner(this.privateProfileId)
+      // a private window's notes and canvases go with the last window on its space (they were never written)
+      const owner = this.privateProfileId
+      if (owner && !core.windows.some((x) => x !== this && !x.closed && x.privateProfileId === owner)) documents().forgetOwner(owner)
       extensionApis()?.sidePanels.forgetWindow(this.id)
       forgetPermissionPrompts(this)
       forgetDialogs(this)
@@ -202,6 +203,19 @@ export class SwyrWindow {
       this.boundsTimer = null
       this.core.saveWindowBounds(this)
     }, 400)
+  }
+
+  /**
+   * the space this window shows. Every change goes through here: a private window never leaves its own space, and
+   * any other window only ever moves to a regular space that exists (anything else is ignored)
+   */
+  get activeSpaceId(): string {
+    return this.spaceId
+  }
+  set activeSpaceId(id: string) {
+    if (this.incognito) return
+    const space = spaceById(this.core.store.state, id)
+    if (space && !space.incognito) this.spaceId = space.id
   }
 
   space(): Space {

@@ -209,12 +209,17 @@ function checkStateFile(profile) {
   }
 }
 
-/** tabs, spaces and pins as restore should bring them back (private spaces and blank windows excluded) */
+/**
+ * tabs, spaces and pins as restore should bring them back (private spaces and blank windows excluded). Favorites have
+ * no space, so a private window's favorites are told apart by their private profile: they are never saved, by design
+ * (BUGS row 320). One window at least comes back: a launch with none saved opens one (row 323).
+ */
 function snapshot(s) {
   const priv = new Set(s.spaces.filter((x) => x.incognito).map((x) => x.id))
+  const privProfiles = new Set(s.profiles.filter((p) => p.incognito).map((p) => p.id))
   const spaces = s.spaces.filter((x) => !x.incognito).map((x) => `${x.id}|${x.name}|${x.profileId}`)
   const items = s.items
-    .filter((i) => !priv.has(i.spaceId) && i.blankWindow === undefined && ['tab', 'folder', 'split', 'note'].includes(i.kind))
+    .filter((i) => !priv.has(i.spaceId) && !privProfiles.has(i.profileId) && i.blankWindow === undefined && ['tab', 'folder', 'split', 'note'].includes(i.kind))
     .map((i) => `${i.id}|${i.kind}|${i.section}|${i.spaceId}|${i.parentId}|${i.section === 'today' ? '' : (i.pinnedUrl ?? '')}|${i.kind === 'split' ? (i.panes?.itemIds ?? []).join(',') : ''}`)
   return { spaces: spaces.sort(), items: items.sort(), regularWindows: (s.windows ?? []).filter((w) => !w.incognito && !w.blank).length }
 }
@@ -318,7 +323,12 @@ class Session {
   async metrics() {
     const r = await timed(this.t.app.evaluate(() => globalThis.__swyr.appMetrics?.() ?? []), 8000)
     const m = r.v ?? []
-    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers: m.filter((x) => x.type !== 'Browser').length, totalKb: m.reduce((a, x) => a + x.kb, 0) }
+    const helpers = m.filter((x) => x.type !== 'Browser').length
+    // each open window has two pages of its own (sidebar and overlay) and one per loaded tab; what is left is the
+    // baseline (GPU, network, an extension page) plus anything leaked
+    const s = await this.state()
+    const live = (s?.windows ?? []).reduce((a, w) => a + 2 + (w.loaded?.length ?? 0), 0)
+    return { mainKb: m.find((x) => x.type === 'Browser')?.kb ?? 0, helpers, live, unexplained: helpers - live, totalKb: m.reduce((a, x) => a + x.kb, 0) }
   }
   async drainErrors() {
     const r = await timed(this.t.app.evaluate(() => (globalThis.__mk ? globalThis.__mk.errors.splice(0) : [])), 8000)
@@ -399,7 +409,9 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     const m = await session.metrics()
     stats.memory.push({ start: a, end: m, actions: s.actions - a.at })
     if (a.mainKb && m.mainKb > 2 * a.mainKb) record({ kind: 'memory', key: 'main-rss', severity: 3, surface: 'memory', summary: `main process memory grew more than 2x over ${s.actions - a.at} actions in one session (${Math.round(a.mainKb / 1024)} to ${Math.round(m.mainKb / 1024)} MB)`, noReplay: true, detail: { start: a, end: m } }, ctx)
-    if (a.helpers && m.helpers > 2 * a.helpers) record({ kind: 'memory', key: 'helper-count', severity: 3, surface: 'memory', summary: `helper process count grew more than 2x over ${s.actions - a.at} actions in one session (${a.helpers} to ${m.helpers})`, noReplay: true, detail: { start: a, end: m } }, ctx)
+    // more windows and loaded tabs mean more processes (up to the warm cache of tabs per window): only processes no open
+    // window or loaded tab accounts for count (BUGS row 324)
+    if (a.helpers && m.unexplained > Math.max(2 * a.unexplained, a.unexplained + 3)) record({ kind: 'memory', key: 'helper-count', severity: 3, surface: 'memory', summary: `helper processes beyond open windows and loaded tabs grew over ${s.actions - a.at} actions in one session (${a.unexplained} to ${m.unexplained}; ${a.helpers} to ${m.helpers} in all)`, noReplay: true, detail: { start: a, end: m } }, ctx)
   }
 
   const c = {
@@ -464,7 +476,8 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
         const key = 'items:' + sections(d.items.missing) + '>' + sections(d.items.extra)
         record({ kind: 'restore', key, severity: 1, surface: 'session restore', summary: `sidebar items differ after restart (${d.items.missing.length} lost or changed: ${sections(d.items.missing) || 'none'}; ${d.items.extra.length} new or changed: ${sections(d.items.extra) || 'none'})`, detail: d.items }, ctx)
       }
-      if (a.regularWindows !== b.regularWindows) record({ kind: 'restore', key: 'windows', severity: 3, surface: 'session restore', summary: `${a.regularWindows} regular window(s) before restart, ${b.regularWindows} after`, detail: { before: a.regularWindows, after: b.regularWindows } }, ctx)
+      // with no regular window open at the quit (only private or blank ones, or none, as macOS allows) the launch opens one
+      if (Math.max(1, a.regularWindows) !== b.regularWindows) record({ kind: 'restore', key: 'windows', severity: 3, surface: 'session restore', summary: `${a.regularWindows} regular window(s) before restart, ${b.regularWindows} after`, detail: { before: a.regularWindows, after: b.regularWindows } }, ctx)
       return 'restarted'
     }
   }

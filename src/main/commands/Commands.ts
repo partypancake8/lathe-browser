@@ -2,6 +2,7 @@
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { NOT_IN_PRIVATE_WINDOWS } from '@shared/commands'
+import { spaceById } from '@shared/ops'
 
 export interface CommandContext {
   core: Core
@@ -35,6 +36,8 @@ export class Commands {
     const win = w && !w.closed ? w : this.core.current()
     // a private window never makes, orders, deletes or switches to regular spaces or profiles, from any menu, key or call
     if (win?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(name)) return false
+    // a private window whose own space is gone makes nothing more (it would land in a regular space); it can only close
+    if (win?.incognito && !spaceById(this.core.store.state, win.privateSpaceId) && name !== 'window.close') return false
     return handler({ core: this.core, w: win }, p)
   }
 }

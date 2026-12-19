@@ -1,6 +1,7 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
 import type { Rect, SavedWindow } from '@shared/types'
+import { regularSpaces, spaceById } from '@shared/ops'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
 import { registerBuiltins } from '../commands/builtins'
@@ -25,6 +26,8 @@ export class Core {
   readonly windows: SwyrWindow[] = []
   readonly test = process.env.SWYR_TEST === '1'
   private focused: SwyrWindow | null = null
+  /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
+  onPrivateClosed: ((profileId: string) => void) | null = null
   private broadcastQueued = false
   private idleWaiters: Array<() => void> = []
 
@@ -42,6 +45,7 @@ export class Core {
     this.menu = new AppMenu(this)
     this.store.onChange(() => {
       reconcileSplits(this)
+      this.keepWindowsOnSpaces()
       this.scheduleBroadcast()
     })
     nativeTheme.on('updated', () => this.scheduleBroadcast())
@@ -131,7 +135,30 @@ export class Core {
     if (this.focused === w) this.focused = this.first() ?? null
     // a window the person closed does not come back; windows closing because swyr quits do
     if (!appQuitting()) this.rememberWindows()
+    // a private space can be open in more than one window (New Window from a private window): it goes, with its
+    // profile, when the last of them closes, never while another window still shows it
+    const own = w.incognito ? spaceById(this.store.state, w.privateSpaceId) : undefined
+    if (own && !this.windows.some((x) => !x.closed && x.privateSpaceId === own.id)) this.onPrivateClosed?.(own.profileId)
     this.store.flush()
+  }
+
+  /**
+   * every window shows a space that exists: a window left on a deleted space (a blank window, which no space command
+   * moves) goes to the first regular space; a private window whose own space is gone closes, as it can show nothing
+   */
+  private keepWindowsOnSpaces(): void {
+    const s = this.store.state
+    for (const w of [...this.windows]) {
+      if (w.closed || spaceById(s, w.activeSpaceId)) continue
+      if (w.incognito) {
+        if (!w.win.isDestroyed()) w.win.destroy()
+        continue
+      }
+      const target = regularSpaces(s)[0]
+      if (!target) continue
+      if (w.blank) w.activeSpaceId = target.id
+      else w.switchSpace(target.id)
+    }
   }
 
   windowFor(wc: WebContents): { w: SwyrWindow; role: 'shell' | 'overlay' | 'tab' } | undefined {
