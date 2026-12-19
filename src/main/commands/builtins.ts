@@ -123,8 +123,8 @@ export function pagesOf(item: Item): string[] {
 
 /**
  * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, in sidebar order,
- * the way closing a tab asks them; a Stay ends it: that tab and the ones after it stay (and are not asked), the ones
- * before it go. Resolves the ids archived.
+ * the way closing a tab asks them; a Stay keeps only that tab, and every other one goes, all in one archive step
+ * (none when every tab stays). Resolves the ids archived.
  */
 export async function archiveAsking(core: Core, items: Item[], reason: ArchiveReason): Promise<string[]> {
   if (!items.length) return []
@@ -351,7 +351,7 @@ export function registerBuiltins(c: Commands): void {
 
   c.register('tab.archiveAllToday', async ({ core, w }) => {
     if (!w) return 0
-    // a page with unsaved work is asked first; one that gets a Stay keeps its tab
+    // a page with unsaved work is asked first; one that gets a Stay keeps its tab, and the rest are archived
     const today = sectionItems(core.store.state, w.activeSpaceId, 'today')
     return (await archiveAsking(core, today, 'manual')).length
   })

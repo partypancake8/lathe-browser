@@ -392,6 +392,7 @@ let quitAbort: AbortController | null = null
 /** an urgent quit (the system logs out, an update restarts swyr): the quit's question on screen is taken down */
 export function abortQuitQuestions(): void {
   quitAbort?.abort()
+  archiveAbort?.abort()
 }
 
 /**
@@ -555,6 +556,8 @@ export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
   }
   const pages: WebContents[] = []
   for (const w of core.windows) if (!skip.has(w)) askablePages(w, [...w.tabs.mru, ...core.store.state.items.map((i) => i.id)], pages)
+  // an archive question still up is taken down: nothing more is archived than its answers so far allow
+  archiveAbort?.abort()
   if (!pages.length) return true
   quitAsking = true
   quitAbort = new AbortController()
@@ -608,41 +611,64 @@ export function closeAgain(w: SwyrWindow): boolean {
 /** an archive by hand is asking its pages (askPagesBeforeArchive): a second one meanwhile is refused */
 let archiveAskBusy = false
 
+/** the archive question on screen now: a quit takes it down (no answer) */
+let archiveAbort: AbortController | null = null
+
 /**
  * before tabs are archived by hand (Archive All Today Tabs, deleting a space): every page among them the person
  * clicked or typed in since it loaded is asked whether it may go, the way a window close asks, and none is closed
- * here; a page that asks to stay gets the Leave question on its own tab (a test run with no queued answer: Stay).
- * items: each tab's id and the ids of the pages it shows (a split's panes), in the order they are asked. One Stay (or
- * a question taken down unanswered) ends it: nothing more is asked, and that tab and every tab after it stay.
+ * here; a page that asks to stay gets the Leave question on its own tab, one tab after the other (a test run with no
+ * queued answer: Stay). items: each tab's id and the ids of the pages it shows (a split's panes), in the order they
+ * are asked. Each page is asked once at most. A Stay keeps only that tab, and the next tab is asked (with stopAtStay,
+ * for deleting a space, the first Stay ends it and every tab stays). A page that does not answer the check within
+ * CLOSE_WAIT_MS (hung or busy) counts as one that does not ask, and its tab may go. A question taken down unanswered
+ * (a quit, the window closed) ends it: nothing more is asked, and that tab and every tab after it stay.
  * Resolves the ids that stay (every other tab may go), or null when another archive is still asking its pages (the
  * person is answering that one: this one does nothing).
  */
-export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>): Promise<Set<string> | null> {
+export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>, stopAtStay = false): Promise<Set<string> | null> {
   if (archiveAskBusy) return null
   archiveAskBusy = true
   const stays = new Set<string>()
   const abort = new AbortController()
+  archiveAbort = abort
+  // a page shown by more than one tab is asked once, and its answer holds for each of them
+  const answered = new Map<WebContents, boolean>()
   try {
     for (let n = 0; n < items.length; n++) {
       const it = items[n]
       const pages: WebContents[] = []
       for (const w of core.windows) askablePages(w, it.pages, pages)
       for (const wc of pages) {
-        if (!closesAsking(wc)) continue
+        const before = answered.get(wc)
+        if (before === false) {
+          stays.add(it.id)
+          break
+        }
+        if (before === true || !closesAsking(wc)) continue
         actedAt.set(wc, Date.now())
         if (!(await wouldObject(wc)) || wc.isDestroyed()) continue
         const leave = await askLeaveLater(wc, abort.signal, 'archive')
         if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave === true, why: leave === null ? 'taken down unanswered' : 'asked before archiving', at: Date.now() })
         if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
-        if (leave !== true) {
-          for (const rest of items.slice(n)) stays.add(rest.id)
-          return stays
+        if (leave === true) {
+          answered.set(wc, true)
+          continue
         }
+        if (leave === false && !stopAtStay) {
+          // Stay: this tab is kept (its other panes are not asked) and the next tab is asked
+          answered.set(wc, false)
+          stays.add(it.id)
+          break
+        }
+        for (const rest of items.slice(n)) stays.add(rest.id)
+        return stays
       }
     }
     return stays
   } finally {
     archiveAskBusy = false
+    if (archiveAbort === abort) archiveAbort = null
   }
 }
 
@@ -659,6 +685,8 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
   const limit = new AbortController()
   const stop = (): void => limit.abort()
   signal.addEventListener('abort', stop, { once: true })
+  // before an archive: the window closing takes its question down (no answer)
+  if (why === 'archive') owner.win.once('closed', stop)
   askingNow = wc
   // before a window closes: a question that is not on screen within SHEET_SHOW_MS (another sheet holds the window, the
   // sheet failed) is taken down, and the window closes ('unshown'), so a window can always be closed. Only where the
@@ -712,6 +740,7 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
   } finally {
     clearTimeout(showTimer)
     if (!owner.win.isDestroyed()) owner.win.off('sheet-begin', onShown)
+    if (!owner.win.isDestroyed()) owner.win.off('closed', stop)
     signal.removeEventListener('abort', stop)
     if (askingNow === wc) askingNow = null
   }

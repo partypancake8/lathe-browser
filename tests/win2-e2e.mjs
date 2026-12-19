@@ -5,8 +5,11 @@
 //       and never lists the closing window
 //   W3  a page dialog: Escape and Cancel work at once; an Enter held down (auto-repeat) never answers it, a fresh
 //       Enter does
-//   W4  Archive All Today Tabs stops at the first Stay (nothing more asked or archived); a second Archive All or
-//       Delete Space while one is asking does nothing
+//   W4  Archive All Today Tabs: a Stay keeps only that tab, the next tab is still asked and the rest are archived; a
+//       second Archive All or Delete Space while one is asking does nothing
+//   W9  Archive All Today Tabs with Stay answers (BUGS.md rows 560 to 562): only the tabs answered Stay are kept, in
+//       their order, and every other tab goes in one archive step; all Stay archives nothing; a window closed while a
+//       question is up archives nothing more than the answers given
 //   W5  automatic archiving probes a tab with unsaved work at most once an hour, and never probes a tab playing media
 //   W8  (in W3) a Space held down as a dialog appears never presses its button; a fresh Space does
 //   W7  a permission prompt: Escape and Block deny at once; Allow, Enter and a held Enter's auto-repeat do nothing while
@@ -345,7 +348,7 @@ await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter
 })
 
 // ===================================================================================== W4: archive asks once
-await part('W4 Archive All Today Tabs stops at a Stay, and a second archive while one asks does nothing', async () => {
+await part('W4 Archive All Today Tabs keeps only a tab answered Stay, and a second archive while one asks does nothing', async () => {
   const t = await launch({})
   const h = bind(t)
   try {
@@ -365,16 +368,16 @@ await part('W4 Archive All Today Tabs stops at a Stay, and a second archive whil
     let s = await t.state()
     const today = s.items.filter((i) => i.spaceId === s.windows[0].activeSpaceId && i.section === 'today' && !i.parentId).sort((a, b) => a.order - b.order)
     const order = today.map((i) => i.id).filter((id) => [h1, h2, h3].includes(id))
-    // Leave for the first hostile page, Stay for the second: the third is never asked, and stays with the second
+    // Leave for the first hostile page, Stay for the second, Leave for the third: only the second stays
     const log0 = (await h.leaveLog()).length
     await h.leaveAnswers(['leave', 'stay', 'leave'])
     await t.dispatch('tab.archiveAllToday')
     s = await t.state()
     const asked = (await h.leaveLog()).slice(log0).filter((x) => x.asked)
-    assert.equal(asked.length, 2, 'pages asked after a Stay: ' + JSON.stringify(asked))
+    assert.equal(asked.length, 3, 'not every page was asked after a Stay: ' + JSON.stringify(asked))
     assert.ok(!s.items.some((i) => i.id === order[0]), 'the tab answered Leave before the Stay was not archived')
     assert.ok(s.items.some((i) => i.id === order[1]), 'the tab answered Stay was archived')
-    assert.ok(s.items.some((i) => i.id === order[2]), 'a tab after the Stay was archived')
+    assert.ok(!s.items.some((i) => i.id === order[2]), 'the tab answered Leave after the Stay was not archived')
     // two at once: the second does nothing and nothing is asked twice
     const log1 = (await h.leaveLog()).length
     await h.leaveAnswers(['stay', 'stay', 'stay', 'stay'])
@@ -393,6 +396,112 @@ await part('W4 Archive All Today Tabs stops at a Stay, and a second archive whil
     assert.equal(asked3.length, 1, 'two Delete Space at once asked: ' + JSON.stringify(asked3))
     assert.deepEqual(del, [false, false])
     assert.ok((await t.state()).spaces.some((x) => x.id === space), 'the space went after a Stay')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== W9: Stay keeps only that tab
+await part('W9 Archive All Today Tabs keeps only the tabs answered Stay and archives the rest in one step', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const win = s0.windows[0].id
+    const hostile = async (tag) => {
+      const id = await h.open(A('/hostile?' + tag), 'Hostile')
+      await sleep(400)
+      await h.click(win)
+      await sleep(200)
+      return id
+    }
+    const plainA = await h.open(A('/w9a'), 'w9a')
+    const hostA = await hostile('w9a')
+    const plainB = await h.open(A('/w9b'), 'w9b')
+    const hostB = await hostile('w9b')
+    const plainC = await h.open(A('/w9c'), 'w9c')
+    const todayOf = (s) => s.items.filter((i) => i.spaceId === s.windows[0].activeSpaceId && i.section === 'today' && !i.parentId).sort((a, b) => a.order - b.order)
+    let s = await t.state()
+    const before = todayOf(s).map((i) => i.id)
+    const keptOrder = before.filter((id) => id === hostA || id === hostB)
+    const archived0 = s.archive.length
+    // Stay for both pages that ask: both stay, in their order, and every other Today tab goes in one step
+    const log0 = (await h.leaveLog()).length
+    await h.leaveAnswers(['stay', 'stay'])
+    const n = await t.dispatch('tab.archiveAllToday')
+    s = await t.state()
+    const asked = (await h.leaveLog()).slice(log0).filter((x) => x.asked)
+    assert.equal(asked.length, 2, 'pages asked: ' + JSON.stringify(asked))
+    assert.deepEqual(todayOf(s).map((i) => i.id), keptOrder, 'the Today tabs left are not the two answered Stay, in order')
+    for (const id of [plainA, plainB, plainC]) assert.ok(!s.items.some((i) => i.id === id), 'a tab with no question was kept after a Stay')
+    const added = s.archive.slice(archived0)
+    assert.equal(n, before.length - 2, 'Archive All did not report the tabs archived')
+    assert.equal(added.length, before.length - 2, 'archive entries added: ' + added.length)
+    assert.equal(new Set(added.map((a) => a.archivedAt)).size, 1, 'the tabs were not archived in one step')
+    // every page that asks answered Stay and nothing else is left: nothing archived, no archive entry
+    const log1 = (await h.leaveLog()).length
+    await h.leaveAnswers(['stay', 'stay'])
+    assert.equal(await t.dispatch('tab.archiveAllToday'), 0, 'all Stay still archived a tab')
+    s = await t.state()
+    assert.equal((await h.leaveLog()).slice(log1).filter((x) => x.asked).length, 2, 'all Stay: not both pages asked')
+    assert.equal(s.archive.length, archived0 + added.length, 'all Stay added an archive entry')
+    assert.deepEqual(todayOf(s).map((i) => i.id), keptOrder, 'all Stay moved or lost a kept tab')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('W9 a window closed while an archive question is up archives nothing more than the answers given', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  try {
+    const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const first = s0.windows[0].id
+    await t.dispatch('window.new')
+    const second = (await t.waitFor((s) => s.windows.length === 2, 'two windows')).windows.find((w) => w.id !== first).id
+    const openIn = async (url, title) => {
+      const id = await h.ev((_e, a) => globalThis.__swyr.dispatchIn(a.id, 'tab.new', { url: a.url }), { id: second, url })
+      await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === title && !s.windows.find((w) => w.id === second)?.tabs[id]?.loading, 'page ' + title)
+      return id
+    }
+    const hostile = async (tag) => {
+      const id = await openIn(A('/hostile?' + tag), 'Hostile')
+      await sleep(400)
+      await h.click(second)
+      await sleep(200)
+      return id
+    }
+    const hostA = await hostile('w9x')
+    const hostB = await hostile('w9y')
+    const plain = await openIn(A('/w9z'), 'w9z')
+    let s = await t.state()
+    const space = s.windows.find((w) => w.id === second).activeSpaceId
+    const order = s.items
+      .filter((i) => i.spaceId === space && i.section === 'today' && !i.parentId)
+      .sort((a, b) => a.order - b.order)
+      .map((i) => i.id)
+    const firstHost = order.find((id) => id === hostA || id === hostB)
+    const lastHost = firstHost === hostA ? hostB : hostA
+    // Leave for the first page that asks, no answer for the second: the window closes while that question is up
+    const log0 = (await h.leaveLog()).length
+    await h.leaveAnswers(['leave', 'none'])
+    await h.ev((_e, id) => void (globalThis.__w9run = globalThis.__swyr.dispatchIn(id, 'tab.archiveAllToday', {})), second)
+    await h.until(() => h.leaveLog().then((l) => l.slice(log0).filter((x) => x.asked).length), (c) => c >= 1, 'the first answer')
+    await sleep(800)
+    await h.ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.destroy(), second)
+    const n = await h.ev(() => Promise.race([globalThis.__w9run.then((v) => v, (e) => 'threw ' + String(e)), new Promise((r) => setTimeout(() => r('still asking'), 8000))]))
+    s = await t.state()
+    assert.equal(s.windows.length, 1, 'the window did not close')
+    const pos = (id) => order.indexOf(id)
+    // the tabs before the unanswered question (the one answered Leave among them) go; it and every tab after it stay
+    const go = order.filter((id) => pos(id) < pos(lastHost))
+    const stay = order.filter((id) => pos(id) >= pos(lastHost))
+    assert.ok(go.includes(firstHost) && stay.includes(lastHost) && order.includes(plain), 'test setup: ' + JSON.stringify(order))
+    for (const id of go) assert.ok(!s.items.some((i) => i.id === id), 'a tab before the unanswered question was kept: ' + id)
+    for (const id of stay) assert.ok(s.items.some((i) => i.id === id), 'a tab from the unanswered question on was archived: ' + id)
+    assert.equal(n, go.length, 'Archive All result after the window closed: ' + JSON.stringify(n))
+    // the app still answers, and a new Archive All may start
+    assert.equal(typeof (await t.dispatch('tab.archiveAllToday')), 'number', 'a new Archive All after the window closed failed')
   } finally {
     await t.close()
   }
