@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>compare probe</title>
+</head>
+<body>
+<h1>Feature probe</h1>
+<p>Each value is what this browser tells a page. qa/find/compare.mjs loads this page in swyr and in stock Chromium and lists what differs.</p>
+<pre id="out">running</pre>
+<script>
+(async () => {
+  const has = (v) => typeof v !== 'undefined' && v !== null
+  const safe = async (f) => {
+    try {
+      return await f()
+    } catch (e) {
+      return 'error: ' + String((e && e.name) || e).slice(0, 60)
+    }
+  }
+  const perm = (name) => safe(async () => (await navigator.permissions.query({ name })).state)
+  const keySystem = (ks) =>
+    safe(async () => {
+      await navigator.requestMediaKeySystemAccess(ks, [
+        { initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] }
+      ])
+      return 'available'
+    })
+  const video = document.createElement('video')
+  const audio = document.createElement('audio')
+  const play = (el, t) => el.canPlayType(t) || 'no'
+  const mse = (t) => (has(window.MediaSource) ? MediaSource.isTypeSupported(t) : 'missing')
+  const canvas = document.createElement('canvas')
+  const gl = safe(() => {
+    const c = canvas.getContext('webgl2') || canvas.getContext('webgl')
+    if (!c) return 'missing'
+    const ext = c.getExtension('WEBGL_debug_renderer_info')
+    return ext ? 'renderer ' + String(c.getParameter(ext.UNMASKED_RENDERER_WEBGL)).slice(0, 60) : 'available'
+  })
+  const uadKey = Object.getOwnPropertyNames(Navigator.prototype).find((k) => /^userAgentData$/.test(k))
+  const uad = uadKey ? navigator[uadKey] : undefined
+  const r = {
+    // sharing, clipboard, sign-in
+    share: has(navigator.share),
+    canShare: has(navigator.canShare),
+    clipboardApi: has(navigator.clipboard),
+    clipboardWrite: has(navigator.clipboard && navigator.clipboard.write),
+    clipboardItem: has(window.ClipboardItem),
+    credentials: has(navigator.credentials),
+    publicKeyCredential: has(window.PublicKeyCredential),
+    platformAuthenticator: await safe(async () => (has(window.PublicKeyCredential) ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() : 'missing')),
+    conditionalMediation: await safe(async () => (has(window.PublicKeyCredential) && PublicKeyCredential.isConditionalMediationAvailable ? await PublicKeyCredential.isConditionalMediationAvailable() : 'missing')),
+    passwordCredential: has(window.PasswordCredential),
+    federatedCredential: has(window.IdentityCredential),
+    paymentRequest: has(window.PaymentRequest),
+    // permissions
+    notificationPermission: has(window.Notification) ? Notification.permission : 'missing',
+    permNotifications: await perm('notifications'),
+    permGeolocation: await perm('geolocation'),
+    permCamera: await perm('camera'),
+    permMicrophone: await perm('microphone'),
+    permClipboardRead: await perm('clipboard-read'),
+    permPersistentStorage: await perm('persistent-storage'),
+    // graphics
+    webgl: await gl,
+    webgpu: has(navigator.gpu),
+    webgpuAdapter: await safe(async () => (has(navigator.gpu) ? ((await navigator.gpu.requestAdapter()) ? 'available' : 'no adapter') : 'missing')),
+    offscreenCanvas: has(window.OffscreenCanvas),
+    // media
+    videoMp4H264: play(video, 'video/mp4; codecs="avc1.42E01E"'),
+    videoWebmVp9: play(video, 'video/webm; codecs="vp9"'),
+    videoMp4Hevc: play(video, 'video/mp4; codecs="hvc1.1.6.L93.B0"'),
+    videoAv1: play(video, 'video/mp4; codecs="av01.0.05M.08"'),
+    audioAac: play(audio, 'audio/mp4; codecs="mp4a.40.2"'),
+    audioOpus: play(audio, 'audio/webm; codecs="opus"'),
+    audioMp3: play(audio, 'audio/mpeg'),
+    hls: play(video, 'application/vnd.apple.mpegurl'),
+    mseH264: mse('video/mp4; codecs="avc1.42E01E"'),
+    mseVp9: mse('video/webm; codecs="vp9"'),
+    mseAv1: mse('video/mp4; codecs="av01.0.05M.08"'),
+    mseAac: mse('audio/mp4; codecs="mp4a.40.2"'),
+    managedMediaSource: has(window.ManagedMediaSource),
+    emeWidevine: await keySystem('com.widevine.alpha'),
+    emeClearKey: await keySystem('org.w3.clearkey'),
+    mediaCapabilities: has(navigator.mediaCapabilities),
+    pictureInPicture: has(document.pictureInPictureEnabled) ? document.pictureInPictureEnabled : 'missing',
+    documentPictureInPicture: has(window.documentPictureInPicture),
+    mediaSession: has(navigator.mediaSession),
+    getUserMedia: has(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+    getDisplayMedia: has(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
+    speechRecognition: has(window.SpeechRecognition) || has(window.webkitSpeechRecognition),
+    speechSynthesis: has(window.speechSynthesis),
+    // devices and files
+    usb: has(navigator.usb),
+    hid: has(navigator.hid),
+    serial: has(navigator.serial),
+    bluetooth: has(navigator.bluetooth),
+    showOpenFilePicker: has(window.showOpenFilePicker),
+    eyeDropper: has(window.EyeDropper),
+    // storage and workers
+    serviceWorker: has(navigator.serviceWorker),
+    storagePersist: has(navigator.storage && navigator.storage.persist),
+    storageEstimate: await safe(async () => {
+      const e = await navigator.storage.estimate()
+      return e.quota > 1e8 ? 'over 100 MB' : 'quota ' + e.quota
+    }),
+    indexedDB: has(window.indexedDB),
+    requestStorageAccess: has(document.requestStorageAccess),
+    sharedArrayBuffer: has(window.SharedArrayBuffer),
+    // language and formatting
+    intlSegmenter: has(window.Intl && Intl.Segmenter),
+    intlDisplayNames: has(window.Intl && Intl.DisplayNames),
+    intlTimeZone: await safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    intlLocale: await safe(() => Intl.DateTimeFormat().resolvedOptions().locale),
+    languages: navigator.languages.join(','),
+    // css
+    cssHas: CSS.supports('selector(:has(a))'),
+    cssContainer: CSS.supports('container-type: inline-size'),
+    cssNesting: CSS.supports('selector(&)'),
+    cssAnchor: CSS.supports('anchor-name: --a'),
+    cssViewTransition: has(document.startViewTransition),
+    // identity of the browser
+    uaBrands: uad ? uad.brands.map((b) => b.brand).join(', ') : 'missing',
+    uaPlatform: uad ? uad.platform : 'missing',
+    uaMobile: uad ? uad.mobile : 'missing',
+    windowChrome: has(window.chrome) ? Object.keys(window.chrome).sort().join(',') : 'missing',
+    pdfViewerEnabled: navigator.pdfViewerEnabled,
+    plugins: navigator.plugins.length,
+    mimeTypes: navigator.mimeTypes.length,
+    cookieEnabled: navigator.cookieEnabled,
+    doNotTrack: String(navigator.doNotTrack),
+    globalPrivacyControl: has(navigator.globalPrivacyControl) ? navigator.globalPrivacyControl : 'missing',
+    hardwareConcurrency: navigator.hardwareConcurrency > 1,
+    deviceMemory: has(navigator.deviceMemory),
+    onLine: navigator.onLine
+  }
+  window.__probeResult = r
+  document.getElementById('out').textContent = JSON.stringify(r, null, 2)
+})()
+</script>
+</body>
+</html>
