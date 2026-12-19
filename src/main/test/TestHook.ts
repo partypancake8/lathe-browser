@@ -11,6 +11,7 @@ import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
 import { testMenuLog } from '../commands/items'
+import { styleImportTest } from '../commands/pages'
 import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
@@ -59,6 +60,11 @@ export interface SwyrTestHook {
   leaveAnswers?(answers: Array<'leave' | 'stay' | 'none'>): void
   /** every objection of a page to an unload so far: whether the person was asked, and whether it was let through */
   leaveLog?(): Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
+  // style share codes
+  /** answers for the next style install questions, in order (replaces any left over); with none left: Install */
+  styleImportAnswers?(answers: Array<'install' | 'cancel'>): void
+  /** every style install question so far: its text and buttons, and whether the style was installed */
+  styleImportLog?(): Array<{ message: string; detail: string; buttons: string[]; defaultButton: string; installed: boolean }>
   // passkey account choice
   /** answers for the next "Choose a passkey" sheets, in order (an account index, or null for Cancel); none left: Cancel */
   webauthnAnswers?(answers: Array<number | null>): void
@@ -266,6 +272,10 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay' || a === 'none'))
   }
   hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
+  hook.styleImportAnswers = (answers) => {
+    styleImportTest.answers.splice(0, styleImportTest.answers.length, ...answers.filter((a) => a === 'install' || a === 'cancel'))
+  }
+  hook.styleImportLog = () => styleImportTest.log.map((x) => ({ ...x, buttons: [...x.buttons] }))
   hook.webauthnAnswers = (answers) => {
     webauthnTest.answers.splice(0, webauthnTest.answers.length, ...answers.filter((a) => a === null || (typeof a === 'number' && Number.isInteger(a))))
   }

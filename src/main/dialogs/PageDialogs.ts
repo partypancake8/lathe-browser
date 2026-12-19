@@ -100,7 +100,7 @@ export const CLOSE_WAIT_MS = 2000
  * Stay), and every objection is logged with what became of it
  */
 export const leaveTest = {
-  /** 'none': the question is left unanswered (until its time limit, or an urgent quit takes it down) */
+  /** 'none': the question is left unanswered (until an urgent quit takes it down; an ordinary quit waits) */
   answers: [] as Array<'leave' | 'stay' | 'none'>,
   log: [] as Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
 }
@@ -379,11 +379,10 @@ let quitAsking = false
  * on its own tab. A Stay calls the quit off: that page and the ones not reached yet stay exactly as they are (pages
  * already closed by a Leave come back when their tab is shown). Resolves true when the quit may go on.
  */
-/** how long a quit's Leave question may stay unanswered before the quit goes on (the page is left, as with Leave) */
-export const QUIT_QUESTION_MS = TEST && Number(process.env.SWYR_TEST_QUIT_QUESTION_MS) > 0 ? Number(process.env.SWYR_TEST_QUIT_QUESTION_MS) : 30000
 /**
  * pages a quit is closing: their objection is not answered inside the unload (a question there holds the whole app
- * until it is answered) but after it, in a question with a time limit that an urgent quit can take down
+ * until it is answered) but after it, in a sheet on the tab's window that waits for an answer as long as it takes
+ * (the person may have quit and walked away from unsaved work); only an urgent quit takes it down
  */
 const quitObjections = new WeakMap<WebContents, () => void>()
 /** the quit questions on screen now: aborting takes them down (no answer) */
@@ -420,7 +419,7 @@ export async function askPagesBeforeQuit(core: Core): Promise<boolean> {
 
 /**
  * close one page for a quit, the way a tab close is, except that the page's objection gets its question after the
- * unload was held back: Leave (or no answer within QUIT_QUESTION_MS, or an urgent quit) closes it without asking
+ * unload was held back: Leave (or an urgent quit taking the question down) closes it without asking
  * again, Stay keeps it
  */
 function closeForQuit(wc: WebContents, signal: AbortSignal): Promise<'closed' | 'stayed'> {
@@ -444,7 +443,7 @@ function closeForQuit(wc: WebContents, signal: AbortSignal): Promise<'closed' | 
     quitObjections.set(wc, () => {
       clearTimeout(timer)
       void askQuitLeave(wc, signal).then((leave) => {
-        if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'no answer in time' : 'asked', at: Date.now() })
+        if (TEST || coreRef?.test) leaveTest.log.push({ url: committedUrl(wc), asked: true, leave: leave !== false, why: leave === null ? 'taken down unanswered' : 'asked', at: Date.now() })
         if (!wc.isDestroyed()) answeredAt.set(wc, Date.now())
         if (leave === false) {
           revertItemUrl(wc)
@@ -462,15 +461,14 @@ function closeForQuit(wc: WebContents, signal: AbortSignal): Promise<'closed' | 
 }
 
 /**
- * the quit's Leave question about a page, on its tab: true for Leave, false for Stay, null when it went unanswered
- * for QUIT_QUESTION_MS or an urgent quit took it down
+ * the quit's Leave question about a page, on its tab: true for Leave, false for Stay, null when an urgent quit took
+ * it down unanswered. An ordinary quit has no time limit here: the question waits for the person.
  */
 async function askQuitLeave(wc: WebContents, signal: AbortSignal): Promise<boolean | null> {
   const owner = ownerOf(wc)
   if (!owner || owner.win.isDestroyed() || signal.aborted) return null
   owner.show?.()
   const limit = new AbortController()
-  const timer = setTimeout(() => limit.abort(), QUIT_QUESTION_MS)
   const stop = (): void => limit.abort()
   signal.addEventListener('abort', stop, { once: true })
   askingNow = wc
@@ -498,7 +496,6 @@ async function askQuitLeave(wc: WebContents, signal: AbortSignal): Promise<boole
   } catch {
     return null
   } finally {
-    clearTimeout(timer)
     signal.removeEventListener('abort', stop)
     if (askingNow === wc) askingNow = null
   }

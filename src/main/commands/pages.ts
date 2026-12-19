@@ -182,17 +182,119 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
 }
 
 /** the confirmation before a shared style with JavaScript is installed; headless test runs answer yes */
-async function confirmStyleCode(core: Core, w: SwyrWindow | undefined, hostPattern: string): Promise<boolean> {
-  if (core.test) return true
+/** test runs (SWYR_TEST=1) never show the install question: answers come from this queue (none left: Install) */
+export const styleImportTest = {
+  answers: [] as Array<'install' | 'cancel'>,
+  log: [] as Array<{ message: string; detail: string; buttons: string[]; defaultButton: string; installed: boolean }>
+}
+
+/** decode css escapes and drop comments, so an escaped or split url( or @import is still seen */
+function plainCss(css: string): string {
+  return css
+    .replace(/\/\*[\s\S]*?(\*\/|$)/g, ' ')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_m, hex: string) => {
+      const n = parseInt(hex, 16)
+      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd'
+    })
+    .replace(/\\([^\n])/g, '$1')
+}
+
+/**
+ * what a style's css loads from servers (the @import and url( targets, and the files an image-set or src( names) that
+ * are not data: urls; '' for a target that could not be read
+ */
+export function remoteCssTargets(css: string): string[] {
+  const text = plainCss(css)
+  const out: string[] = []
+  const add = (t: string): void => {
+    const v = t.trim().replace(/^["']|["']$/g, '').trim()
+    if (!/^data:/i.test(v)) out.push(v)
+  }
+  for (const m of text.matchAll(/@import\s*(?:url\(\s*)?(["']?)([^"')\s;]*)/gi)) add(m[2])
+  for (const m of text.matchAll(/\b(?:url|src)\(\s*(["']?)([^"')\s]*)/gi)) add(m[2])
+  for (const m of text.matchAll(/image-set\(([^)]*)\)/gi)) for (const q of m[1].matchAll(/(["'])(.*?)\1/g)) add(q[2])
+  return [...new Set(out)]
+}
+
+/** control characters and line breaks, which a value from a code never brings into the question */
+const isControl = (ch: string): boolean => {
+  const c = ch.charCodeAt(0)
+  return c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
+}
+const hasControl = (v: string): boolean => [...v].some(isControl)
+
+/** a value from a code as the question shows it: control characters gone, whitespace collapsed, cut to max */
+function shownValue(v: string, max: number): string {
+  const clean = [...v].map((ch) => (isControl(ch) ? ' ' : ch)).join('').replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max)}...` : clean
+}
+
+/** the longest site pattern a code may carry (a host name is at most 253 characters) */
+const MAX_CODE_PATTERN = 253
+
+/** the server names a style's css loads from, for the question (relative targets load from the site itself) */
+function remoteHosts(targets: string[]): string[] {
+  const hosts = new Set<string>()
+  for (const t of targets) {
+    try {
+      const u = new URL(t.startsWith('//') ? `https:${t}` : t)
+      if (u.host) hosts.add(u.host)
+    } catch {
+      /* relative or unreadable: counted, not named */
+    }
+  }
+  return [...hosts]
+}
+
+/** the longest hidden-element selector a style keeps */
+export const MAX_HIDDEN_SELECTOR = 500
+
+/**
+ * a hidden-element selector from a shared code, kept only when it is a plain selector: no at-rule, declaration or
+ * block characters, no escapes, no comment, nothing that loads a file (url(, src(, image(), at most 500 characters
+ */
+export function safeHiddenSelector(sel: string): boolean {
+  const s = sel.trim()
+  return Boolean(s) && s.length <= MAX_HIDDEN_SELECTOR && !/[@;{}\\]/.test(s) && !/url\(|src\(|image\(|\/\*|\*\//i.test(s)
+}
+
+/**
+ * before a style from a shared code is installed: the question in the window, naming the sites it applies to, and
+ * saying plainly when it runs code there and when its css loads files from other servers. Cancel is the default.
+ */
+async function confirmStyleImport(core: Core, w: SwyrWindow | undefined, hostPattern: string, hasJs: boolean, remote: string[]): Promise<boolean> {
+  // the fixed sentences come first; every value from the code follows them, cleaned and cut short
+  const hosts = remoteHosts(remote)
+  const lines: string[] = []
+  if (hasJs) lines.push('This style runs code.')
+  if (remote.length) lines.push('Its CSS loads files from other servers.')
+  lines.push(`It applies to: ${shownValue(hostPattern, 80)}.`)
+  if (hasJs) lines.push('Its code runs on every page it applies to and can read and change anything there, including what you type.')
+  if (remote.length) {
+    lines.push('Those servers can tell when you open one of those pages.')
+    if (hosts.length) {
+      const shown = hosts.slice(0, 5).map((h) => shownValue(h, 60))
+      lines.push(`Servers: ${shown.join(', ')}${hosts.length > 5 ? ` and ${hosts.length - 5} more` : ''}.`)
+    }
+  }
+  lines.push('Install it only if you trust the person who shared it.')
   const opts = {
-    type: 'warning' as const,
-    buttons: ['Install and Run Code', 'Cancel'],
+    type: hasJs || remote.length ? ('warning' as const) : ('question' as const),
+    buttons: [hasJs ? 'Install and Run Code' : 'Install', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
-    message: `This style runs code on ${hostPattern}`,
-    detail: `Its JavaScript will run on every page of ${hostPattern} and can read and change anything there, including what you type. Install it only if you trust the person who shared it.`
+    noLink: true,
+    message: hasJs ? 'Install a style that runs code?' : 'Install this style?',
+    detail: lines.join(' ')
   }
-  const r = w && !w.closed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
+  if (core.test) {
+    const ok = styleImportTest.answers.shift() !== 'cancel'
+    styleImportTest.log.push({ message: opts.message, detail: opts.detail, buttons: opts.buttons, defaultButton: opts.buttons[opts.defaultId], installed: ok })
+    return ok
+  }
+  // only as a sheet on the window it was asked from; with no window there is no question and nothing is installed
+  if (!w || w.closed || w.win.isDestroyed()) return false
+  const r = await dialog.showMessageBox(w.win, opts)
   return r.response === 0
 }
 
@@ -231,11 +333,17 @@ export function registerPageCommands(c: Commands): void {
     try {
       const data = JSON.parse(Buffer.from(text.slice(STYLE_CODE_PREFIX.length), 'base64url').toString('utf8')) as Record<string, unknown>
       const hostPattern = typeof data.hostPattern === 'string' ? data.hostPattern.trim() : ''
-      // a style with code: say which site it runs on and that it will run there, and install only on a yes
-      if (typeof data.js === 'string' && data.js.trim() && hostPattern) {
-        if (!(await confirmStyleCode(core, w, hostPattern))) return { error: 'Not installed.' }
-      }
-      const style = saveStyle(core, { ...data, id: undefined, enabled: true } as unknown as Record<string, unknown> & { hostPattern: string })
+      if (!hostPattern) return { error: 'That style code has no site.' }
+      // a pattern no site could have is refused outright: no question, nothing installed
+      if (hostPattern.length > MAX_CODE_PATTERN || hasControl(hostPattern)) return { error: 'That style code is damaged.' }
+      // hidden-element selectors from a code are plain selectors only; the others are never saved
+      const hiddenSelectors = Array.isArray(data.hiddenSelectors) ? data.hiddenSelectors.filter((x): x is string => typeof x === 'string' && safeHiddenSelector(x)) : []
+      // always asked first: which sites it applies to, whether it runs code there and whether its css loads files from
+      // other servers; installed only on a yes
+      const hasJs = typeof data.js === 'string' && Boolean(data.js.trim())
+      const remote = typeof data.css === 'string' ? remoteCssTargets(data.css) : []
+      if (!(await confirmStyleImport(core, w, hostPattern, hasJs, remote))) return { error: 'Not installed.' }
+      const style = saveStyle(core, { ...data, hiddenSelectors, id: undefined, enabled: true } as unknown as Record<string, unknown> & { hostPattern: string })
       if (!style) return { error: 'That style code has no site.' }
       w?.toast(`Installed a style for ${style.hostPattern}`)
       return style

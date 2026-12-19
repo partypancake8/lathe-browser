@@ -13,8 +13,13 @@ export const QUIT_WATCHDOG_MS = 4000
 export const URGENT_ASK_MS = 5000
 /** a quit asked for this soon after a Stay goes ahead without asking again */
 export const STAY_REQUIT_MS = 10000
-/** how long a mark that the next quit is urgent holds (the system or the updater quits right after it) */
+/** how long a mark that the next quit is urgent holds (the system quits right after it) */
 export const URGENT_MARK_MS = 60000
+/**
+ * how long the mark for an update restart holds: the updater quits within moments, so a mark with no quit after it
+ * means the install did not go ahead, and a later quit by the person must ask the pages again
+ */
+export const URGENT_UPDATE_MARK_MS = 10000
 /** how long windows get to close normally (pages flush their last edits in beforeunload) before they are destroyed */
 export const QUIT_GRACE_MS = 1500
 /** how long the work that runs before windows close (opts.prepare) may take */
@@ -76,9 +81,15 @@ let urgentHook: (() => void) | null = null
  * restart): it is not held up by the pages' questions. A round of questions under way is cut short.
  */
 export function quitUrgently(why: string, now = Date.now()): void {
-  urgentUntil = now + URGENT_MARK_MS
+  urgentUntil = now + (why === 'update' ? URGENT_UPDATE_MARK_MS : URGENT_MARK_MS)
   urgentWhy = why
   urgentHook?.()
+}
+
+/** the urgent quit marked by quitUrgently is not happening after all (an update install that did not quit) */
+export function clearUrgentQuit(): void {
+  urgentUntil = 0
+  urgentWhy = ''
 }
 
 let quittingNow = false
@@ -103,6 +114,8 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     state.asking = false
     if (!goOn) {
       state.stayedAt = now()
+      // a called-off quit leaves no urgent mark behind for the next one
+      clearUrgentQuit()
       opts.log?.('[swyr] quit called off: a page asked to stay')
       try {
         opts.cancelled?.()

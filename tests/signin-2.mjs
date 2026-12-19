@@ -3,7 +3,8 @@
 //   1  a session-only partitioned cookie (CHIPS) a third-party frame set comes back in its partition after a relaunch;
 //      it is never sent outside that partition, and a private window's cookies are never kept
 //   2  an extension's background service worker presents the same browser as its pages: the same Sec-CH-UA brand
-//      list, platform and mobile hints, full version list and user agent on its requests, and navigator.userAgentData
+//      list, platform and mobile hints, full version list and user agent on its requests, and navigator.userAgentData;
+//      the client hint headers only on https (none on plain http)
 //   3  what else could end a sign-in: (a) cookies set by responses to a service worker's requests (a site's own and an
 //      extension's) and to a credentialed fetch in a third-party frame; (b) SameSite=None cookies across a redirect
 //      chain over three sites with a form POST back to the app; (c) document.requestStorageAccess in an embedded frame;
@@ -11,8 +12,8 @@
 //   4  a dismissed app link prompt stays down through the page's own reloads and same-site navigations; the person's
 //      Reload or another site lets it ask again
 //   5  quitting: a quit asked for again within 10 s of a Stay goes ahead; a system log out or restart is not held up by
-//      a page's question (not asked at all, or one already on screen is cut short); an unanswered question holds a
-//      quit only for its time limit
+//      a page's question (not asked at all, or one already on screen is cut short); an unanswered question at an
+//      ordinary quit waits for an answer with no time limit; an update restart's urgent mark does not outlive it
 // SIGNIN2_ONLY=<n>[,...] runs only those items; every part runs even when an earlier one failed, and the run fails at
 // the end.
 import assert from 'node:assert/strict'
@@ -250,6 +251,22 @@ document.getElementById('d').addEventListener('click', () => {
       assert.deepEqual([...(w.brands ?? [])].sort(), [...pageBrands].sort(), 'navigator.userAgentData in the worker differs from the page')
     })
 
+    await part('2 an extension\'s service worker sends client hints on https only, as its pages do', async () => {
+      const plainUrl = SW_PAGE.replace('/sw-page', '/id-worker-plain')
+      const r = await viaWorker(plainUrl)
+      const r2 = await viaWorker(U('api.example.com', '/id-worker-secure'))
+      assert.ok(r?.ok && r2?.ok, 'the worker fetches failed: ' + JSON.stringify({ r, r2 }))
+      const plainSeen = got('localhost', '/id-worker-plain')
+      const secureSeen = got('api.example.com', '/id-worker-secure')
+      console.log('worker hints', JSON.stringify({ plain: plainSeen, secure: secureSeen }))
+      assert.equal(plainSeen?.ch, null, 'the worker sent sec-ch-ua on plain http: ' + plainSeen?.ch)
+      assert.equal(plainSeen?.platform, null, 'the worker sent sec-ch-ua-platform on plain http')
+      assert.equal(plainSeen?.mobile, null, 'the worker sent sec-ch-ua-mobile on plain http')
+      assert.equal(plainSeen?.ua, secureSeen?.ua, 'the user agent override is not on plain http requests')
+      assert.match(secureSeen?.ch ?? '', /"Google Chrome";v="\d+"/, 'the worker sent no Chrome brand list on https')
+      assert.ok(secureSeen?.platform && secureSeen?.mobile, 'the worker sent no platform or mobile hint on https')
+    })
+
     // ----- sign-in cookies: a partitioned and an unpartitioned one in a third-party frame, a credentialed fetch there
     // and from the page, a site's own service worker, the extension's service worker
     await open(U('app.example.com', '/embed?f=' + encodeURIComponent('/frame-set?p=0')))
@@ -337,6 +354,23 @@ document.getElementById('d').addEventListener('click', () => {
     for (const n of ['chips_priv', 'tp_priv', 'fetchc_priv']) assert.ok(!all.includes(n), `${n} from the private window was saved`)
   })
 
+  // a partitioned cookie whose partition is a plain http site (a copy written by an older build, or edited): never set
+  // back. Added to the saved copy beside the real one, encrypted with the test key the way swyr writes it
+  if (copy) {
+    const chips = copy.list.find((c) => c.name === 'chips')
+    if (chips?.partitionKey?.topLevelSite) {
+      const list = [...copy.list, { ...chips, name: 'chips_http', partitionKey: { ...chips.partitionKey, topLevelSite: chips.partitionKey.topLevelSite.replace(/^https:/, 'http:') } }]
+      for (const p of fs.readdirSync(path.join(userData, 'Partitions'))) {
+        const file = path.join(userData, 'Partitions', p, 'swyr-session-cookies.bin')
+        if (!fs.existsSync(file)) continue
+        const iv = crypto.randomBytes(12)
+        const c = crypto.createCipheriv('aes-256-gcm', cookieKey, iv)
+        const body = Buffer.concat([c.update(JSON.stringify(list), 'utf8'), c.final()])
+        fs.writeFileSync(file, JSON.stringify({ v: 1, mode: 'test', data: Buffer.concat([iv, c.getAuthTag(), body]).toString('base64') }), { mode: 0o600 })
+      }
+    }
+  }
+
   // ----- the relaunch with the same profile folder
   seen.clear()
   t = await launch({ userData, log })
@@ -360,6 +394,26 @@ document.getElementById('d').addEventListener('click', () => {
       assert.ok(!inOther.includes('chips'), 'the partitioned cookie reached the same frame under another site: ' + JSON.stringify(inOther))
       assert.ok(!top.includes('chips'), 'the partitioned cookie was sent top level: ' + JSON.stringify(top))
       assert.ok(!inApp.includes('chips_priv') && !top.includes('tp_priv'), 'a private window\'s cookie came back')
+    })
+    await part('1 a saved partitioned cookie whose partition site is plain http is dropped on restore', async () => {
+      const s1 = await t.state()
+      const prof = s1.profiles.find((p) => !p.incognito)
+      const live = await ev(
+        async ({ session, WebContentsView }, part) => {
+          const v = new WebContentsView({ webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true, javascript: false } })
+          try {
+            v.webContents.debugger.attach('1.3')
+            const r = await v.webContents.debugger.sendCommand('Network.getAllCookies')
+            return r.cookies.filter((c) => c.name === 'chips' || c.name === 'chips_http').map((c) => ({ name: c.name, partitionKey: c.partitionKey ?? null }))
+          } finally {
+            v.webContents.close()
+          }
+        },
+        prof.partition || `persist:profile-${prof.id}`
+      )
+      console.log('partitioned cookies after relaunch', JSON.stringify(live))
+      assert.ok(live.some((c) => c.name === 'chips'), 'the https-partitioned cookie did not come back (the check cannot tell)')
+      assert.ok(!live.some((c) => c.name === 'chips_http'), 'a cookie partitioned under a plain http site was set back: ' + JSON.stringify(live))
     })
     await part('3a cookies from service worker requests and credentialed frame fetches come back after a relaunch', async () => {
       for (const c of ['tp_frame', 'fetchc', 'corsc', 'websw', 'extsw', 'idp_sess']) assert.ok(top.includes(c), `${c} missing after the relaunch: ${JSON.stringify(top)}`)
@@ -539,6 +593,26 @@ if (wants(5)) {
       assert.equal(f.calls.quit, 1)
       clock += 120000
     }
+    // an update restart mark with no quit after it (the install did not go ahead) is gone a few seconds later:
+    // the person's own quit then asks the pages again
+    {
+      const f = make(async () => false)
+      Q.quitUrgently('update', clock)
+      clock += 15000
+      f.emit()
+      assert.equal(f.calls.asked, 1, 'an update mark with no quit after it still skipped the question 15 s later')
+      clock += 120000
+    }
+    // the mark is cleared when the update install does not quit
+    {
+      const f = make(async () => false)
+      Q.quitUrgently('update', clock)
+      assert.equal(typeof Q.clearUrgentQuit, 'function', 'no way to clear the urgent mark when the install does not quit')
+      Q.clearUrgentQuit()
+      f.emit()
+      assert.equal(f.calls.asked, 1, 'a cleared update mark still skipped the question')
+      clock += 120000
+    }
   })
 
   const server = http.createServer((req, res) => {
@@ -618,25 +692,21 @@ if (wants(5)) {
         if (!gone) await h.t.close()
       }
     })
-    await part('5 an unanswered question holds a quit only for its time limit', async () => {
-      const h = await hostile({ SWYR_TEST_QUIT_QUESTION_MS: '3000' })
+    await part('5 an unanswered question during an ordinary quit waits for an answer; an urgent quit still goes through', async () => {
+      // the question must still be open well after the old 30 s limit would have been reached in a short run (3 s)
+      const h = await hostile()
       let gone = false
       try {
         await h.t.app.evaluate(() => globalThis.__swyr.leaveAnswers(['none']))
-        const t0 = Date.now()
         await h.quit()
-        let log = []
-        while (Date.now() - t0 < 15000 && !(await h.exited(0))) {
-          const l = await h.askedLog()
-          if (l && l.length) log = l
-          await sleep(100)
-        }
-        gone = await h.exited(0)
-        const took = Date.now() - t0
-        console.log('unanswered quit took', took, 'ms', JSON.stringify(log.map((x) => x.why)))
-        assert.equal(gone, true, 'the unanswered question held the quit')
-        // the question stayed up, unanswered, for its time limit (3 s here, 30 s outside tests), then the quit went on
-        assert.ok(took >= 2500 && took < 10000, 'the quit did not wait for the unanswered question until its limit (' + took + ' ms)')
+        await sleep(7000)
+        assert.equal(await h.exited(10), false, 'the quit went ahead without an answer to the question (unsaved work lost)')
+        assert.deepEqual(await h.askedLog(), [], 'the question was closed without an answer')
+        const t0 = Date.now()
+        await h.t.app.evaluate(({ powerMonitor }) => powerMonitor.emit('shutdown'))
+        gone = await h.exited(14000)
+        console.log('urgent quit after a long unanswered question took', Date.now() - t0, 'ms')
+        assert.equal(gone, true, 'the unanswered question held an urgent quit')
       } finally {
         if (!gone) await h.t.close()
       }

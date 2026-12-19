@@ -14,7 +14,7 @@
 // may end the sign-in). Each such extension in a profile gets one page-less, hidden view on a resource of its own
 // (its manifest, scripts off) whose DevTools protocol client attaches to the extension's service workers as they start
 // (held until set up): the same user agent and brand list as its pages (navigator.userAgentData in the worker) and
-// the low-entropy client hint headers its pages send (Sec-CH-UA, -Mobile, -Platform). A worker already running when
+// the low-entropy client hint headers its pages send (Sec-CH-UA, -Mobile, -Platform) on its https requests only. A worker already running when
 // the extension loads is set up as soon as it is reached. The view goes when the extension is unloaded. Private
 // windows hold no extensions.
 import { app, WebContentsView, type Session, type WebContents } from 'electron'
@@ -76,9 +76,17 @@ export function installExtensionPageIdentity(isTab: (wc: WebContents) => boolean
 const workerViewsBySession = new WeakMap<Session, Map<string, WebContentsView>>()
 const workerViews = new WeakSet<WebContents>()
 
-/** the client hint headers an extension's pages send on a secure request (the same fixed values as web pages) */
-export function workerHintHeaders(): Record<string, string> {
-  return chromeClientHintHeaders('https://x/', {})
+interface PausedRequest {
+  requestId?: string
+  request?: { url?: string; headers?: Record<string, string> }
+}
+
+/**
+ * the headers an extension service worker's request goes on with: the client hint headers only on https and wss, as
+ * a page's requests get them (none on plain http); everything else as the request had it
+ */
+export function workerRequestHeaders(url: string, headers: Record<string, string>): Record<string, string> {
+  return /^(https|wss):/i.test(url) ? chromeClientHintHeaders(url, headers) : { ...headers }
 }
 
 function hasServiceWorker(ext: Electron.Extension): boolean {
@@ -107,7 +115,8 @@ export function installExtensionWorkerIdentity(ses: Session): void {
       return
     }
     const send = (method: string, params: Record<string, unknown>, sessionId?: string): Promise<unknown> => d.sendCommand(method, params, sessionId).catch(() => undefined)
-    d.on('message', (_e, method, params: { sessionId?: string; targetInfo?: { type?: string; url?: string } }) => {
+    d.on('message', (_e, method, params: { sessionId?: string; targetInfo?: { type?: string; url?: string } }, eventSession?: string) => {
+      if (method === 'Fetch.requestPaused') return void continueWithHints(params as unknown as PausedRequest, eventSession)
       if (method !== 'Target.attachedToTarget' || !params.sessionId) return
       const sid = params.sessionId
       const info = params.targetInfo ?? {}
@@ -116,12 +125,33 @@ export function installExtensionWorkerIdentity(ses: Session): void {
         void send('Runtime.runIfWaitingForDebugger', {}, sid).then(() => send('Target.detachFromTarget', { sessionId: sid }))
         return
       }
-      // the header override needs the network domain on; nothing is buffered (bodies are never read here)
+      // the user agent override needs the network domain on; nothing is buffered (bodies are never read here). The
+      // client hint headers go only on secure requests, as a page's do: the worker's https requests pause before they
+      // are sent and go on with the headers added, plain http ones are never paused
       void send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }, sid)
         .then(() => send('Network.setUserAgentOverride', { userAgent: ua, userAgentMetadata: chromeUserAgentMetadata() }, sid))
-        .then(() => send('Network.setExtraHTTPHeaders', { headers: workerHintHeaders() }, sid))
+        .then(() => send('Fetch.enable', { patterns: [{ urlPattern: 'https://*', requestStage: 'Request' }] }, sid))
         .finally(() => void send('Runtime.runIfWaitingForDebugger', {}, sid))
     })
+    /** a paused worker request goes on at once, with the client hint headers a page would send on it */
+    /**
+     * a paused worker request always goes on: with the client hint headers a page would send on it, or unchanged when
+     * they cannot be built or are refused (a request with no id cannot be named, so there is nothing to continue)
+     */
+    const continueWithHints = (p: PausedRequest, sid?: string): void => {
+      const requestId = p?.requestId
+      if (!requestId) return
+      const bare = (): Promise<unknown> => d.sendCommand('Fetch.continueRequest', { requestId }, sid).catch(() => undefined)
+      let headers: Array<{ name: string; value: string }>
+      try {
+        const h = workerRequestHeaders(String(p.request?.url ?? ''), p.request?.headers ?? {})
+        headers = Object.entries(h).map(([name, value]) => ({ name, value: String(value) }))
+      } catch {
+        void bare()
+        return
+      }
+      void d.sendCommand('Fetch.continueRequest', { requestId, headers }, sid).catch(bare)
+    }
     d.on('detach', () => {
       if (views.get(ext.id) === view) views.delete(ext.id)
       if (!wc.isDestroyed()) wc.close()

@@ -125,7 +125,8 @@ export function restoreDetails(c: SavedCookie): Electron.CookiesSetDetails | nul
  */
 export function restoreParams(c: SavedCookie): Record<string, unknown> | null {
   const pk = c.partitionKey
-  if (!pk || !/^https?:\/\/[^/\s]+$/i.test(pk.topLevelSite)) return null
+  // a partition is an https top-level site only (Chromium partitions cookies only under secure sites)
+  if (!pk || !/^https:\/\/[^/\s]+$/i.test(pk.topLevelSite)) return null
   const d = unpartitionedDetails(c)
   const p: Record<string, unknown> = {
     name: c.name,

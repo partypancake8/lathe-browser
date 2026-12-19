@@ -10,7 +10,7 @@ import electronUpdater, { type AppUpdater } from 'electron-updater'
 import type { UpdateRuntime } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import { REPO_URL } from '../menu/Menu'
-import { quitUrgently } from '../util/QuitGuard'
+import { clearUrgentQuit, quitUrgently } from '../util/QuitGuard'
 
 const TEST = process.env.SWYR_TEST === '1'
 const FIRST_CHECK_MS = 20_000
@@ -76,6 +76,8 @@ function setup(): AppUpdater | null {
   })
   u.on('update-downloaded', (info) => set({ status: 'ready', version: info.version, percent: 100 }))
   u.on('error', (err) => {
+    // an install that failed does not quit: the next quit is an ordinary one again
+    clearUrgentQuit()
     // a failed download or install (Squirrel.Mac refusing the bundle) keeps the version on offer, so the
     // sidebar row and Settings still point at the release page
     if (state.version && (state.status === 'downloading' || state.status === 'available' || state.status === 'ready')) set({ status: 'available', error: message(err), checkedAt: Date.now() })
@@ -148,7 +150,13 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
     // pages asking to stay
     setImmediate(() => {
       quitUrgently('update')
-      updater?.quitAndInstall(false, true)
+      try {
+        updater?.quitAndInstall(false, true)
+      } catch (err) {
+        // the install did not quit: the next quit is an ordinary one again
+        clearUrgentQuit()
+        console.error('[swyr] update install failed', err)
+      }
     })
     return true
   })

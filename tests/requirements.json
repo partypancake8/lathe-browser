@@ -343,7 +343,7 @@
   "requirement": "Style sharing",
   "priority": "P2",
   "status": "done",
-  "evidence": "style.export copies a swyr-style: share code; style.import installs it as a new style that applies (added this round, Library and Styles page buttons)",
+  "evidence": "style.export copies a swyr-style: share code; style.import installs it as a new style that applies (added this round, Library and Styles page buttons); installing from a code always asks first in a sheet on the window, Cancel by default, naming the sites, whether it runs code and the servers its CSS loads from, and hidden selectors that are not plain selectors are never saved (BUGS.md 181, tests/notes-4.mjs 2)",
   "check": "parity:38"
  },
  {
@@ -856,7 +856,7 @@
   "requirement": "A password manager extension installs, reaches its desktop app and fills logins on pages.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/p0-standins.mjs loads a password manager stand-in built the way password managers with a desktop app work: a content script, an inline menu frame from the extension inside the site, and a service worker holding one long-lived native messaging port (connectNative) to a local desktop app host, which Chrome-style lookup finds and starts with the extension origin; the menu lists the login the app holds for the site, one real click in it fills name and password with the input and change events sites listen for, and the site accepts the login. The passkey takeover is tests/passkeys-e2e.mjs, native messaging in the signed app tests/packaged-platform.mjs. Not driven: a real vault, its desktop app and its store install (the store path is EXT-01); an extension's background service worker sends the same client hint brand list, platform hints and user agent as its pages, and its navigator.userAgentData matches (BUGS.md 171, tests/signin-2.mjs 2)",
+  "evidence": "tests/p0-standins.mjs loads a password manager stand-in built the way password managers with a desktop app work: a content script, an inline menu frame from the extension inside the site, and a service worker holding one long-lived native messaging port (connectNative) to a local desktop app host, which Chrome-style lookup finds and starts with the extension origin; the menu lists the login the app holds for the site, one real click in it fills name and password with the input and change events sites listen for, and the site accepts the login. The passkey takeover is tests/passkeys-e2e.mjs, native messaging in the signed app tests/packaged-platform.mjs. Not driven: a real vault, its desktop app and its store install (the store path is EXT-01); an extension's background service worker sends the same client hint brand list, platform hints and user agent as its pages, and its navigator.userAgentData matches (BUGS.md 171, tests/signin-2.mjs 2); the client hint headers go on its https requests only, none on plain http (BUGS.md 183)",
   "check": "tests/p0-standins.mjs: SIGN-10 a password manager extension reaches its desktop app and one click in its menu fills the login"
  },
  {
@@ -874,7 +874,7 @@
   "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after swyr restarts.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy; tests/signin-2.mjs relaunches with a session-only partitioned cookie a third-party frame set over https and finds it sent to that frame again under the same top-level site only, with cookies set by responses to service worker requests and credentialed frame fetches back too (BUGS.md 170)",
+  "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy; tests/signin-2.mjs relaunches with a session-only partitioned cookie a third-party frame set over https and finds it sent to that frame again under the same top-level site only, with cookies set by responses to service worker requests and credentialed frame fetches back too (BUGS.md 170); a saved cookie partitioned under a plain http site is dropped on restore (BUGS.md 182)",
   "check": "tests/requirements-e2e.mjs: SIGN-12 a persistent cookie and localStorage survive a restart"
  },
  {
@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "quitting now asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window and bulk closes still close pages without asking (BUGS.md 29 and 30), and the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out, restart or update restart is not held up by a page's question, and an unanswered question at quit holds it at most 30 s (BUGS.md 173, tests/signin-2.mjs 5)"
+  "evidence": "quitting now asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window and bulk closes still close pages without asking (BUGS.md 29 and 30), and the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out, restart or update restart is not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173 and 180, tests/signin-2.mjs 5)"
  },
  {
   "id": "PAGE-19",
