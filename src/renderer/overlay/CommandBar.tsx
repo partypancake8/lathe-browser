@@ -42,6 +42,14 @@ interface Row {
   url?: string
 }
 
+/**
+ * a tab a window's command bar may offer: never a private window's tab elsewhere, nor a regular one in a private
+ * window, and a blank window's own tab only in that window (picked elsewhere it would load where no sidebar lists it)
+ */
+function offeredHere(state: ViewState['state'], win: ViewState['window'], i: Item): boolean {
+  return (!i.blankWindow || i.blankWindow === win.id) && windowMayShowItem(state, win, i)
+}
+
 export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const [query, setQuery] = useState(initialQuery)
   const input = useRef<HTMLInputElement>(null)
@@ -62,10 +70,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   // open tabs: the most recent ones on an empty query, otherwise only strong matches (every word in title or host)
   // every open tab this window can show: those of every space (not another window's blank-window tabs)
   // a private window lists only its own tabs, a regular window none of a private window's
-  const openTabs = useMemo(
-    () => state.items.filter((i) => i.kind === 'tab' && (!i.blankWindow || i.blankWindow === win.id) && windowMayShowItem(state, win, i)),
-    [state, win]
-  )
+  const openTabs = useMemo(() => state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)), [state, win])
   const tabs = useMemo(() => {
     if (mode === 'tabs') {
       // the overview: all of them, newest first; a query keeps those it matches anywhere in the title or address
@@ -77,7 +82,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
         .map((x) => x.i)
     }
-    const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : '') && windowMayShowItem(state, win, i))
+    const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : '') && offeredHere(state, win, i))
     if (!q) return [...all].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 6)
     const isUrl = resolved?.kind === 'url'
     return all
@@ -163,7 +168,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   // open in this window's own world only: a private window's tabs never hide a regular window's history, nor the reverse
   const history = useMemo(() => {
     if (historyRaw.q !== q) return []
-    const open = new Set(state.items.filter((i) => i.kind === 'tab' && windowMayShowItem(state, win, i)).map((i) => i.url))
+    const open = new Set(state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)).map((i) => i.url))
     return historyRaw.rows.filter((h) => !open.has(h.url)).slice(0, 5)
   }, [historyRaw, q, state, win])
 

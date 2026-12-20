@@ -48,6 +48,9 @@ class SidebarPointerSensor extends PointerSensor {
   ]
 }
 
+/** ends a live sidebar drag the way the drag library's pointer sensor takes a cancel (it listens on the document) */
+const cancelDrag = (): void => void document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, isPrimary: true }))
+
 const SWIPE_THRESHOLD = 110
 const SWIPE_QUIET_MS = 220
 const SWIPE_MIN_GAP_MS = 380
@@ -120,6 +123,31 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
     useView.setState({ draggingItemId: null })
   }
 
+  // a drag always ends cleanly. The drag library keeps its pointer listeners on the document until pointerup, Escape or
+  // pointercancel and has no cleanup when its context unmounts: hiding the sidebar mid-drag would leave the drag (and
+  // the split drop zones it shows) alive, and the release later would run this unmounted sidebar's drop. So a drag is
+  // cancelled the way the library takes it (a pointercancel on the document) when the sidebar goes away or the window
+  // loses focus, and an unmounted sidebar drops nothing
+  const alive = useRef(true)
+  const dragLive = dragging !== null
+  useEffect(() => {
+    if (!dragLive) return
+    window.addEventListener('blur', cancelDrag)
+    return () => window.removeEventListener('blur', cancelDrag)
+  }, [dragLive])
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      if (useDndUi.getState().activeId === null && useView.getState().draggingItemId === null) return
+      cancelDrag()
+      clearExpand()
+      lastDrop.current = null
+      useDndUi.setState({ indicator: null, activeId: null, endedAt: Date.now() })
+      useView.setState({ draggingItemId: null })
+    }
+  }, [])
+
   const onDragStart = (e: DragStartEvent): void => {
     const ev = e.activatorEvent as PointerEvent
     start.current = { x: ev.clientX, y: ev.clientY }
@@ -171,6 +199,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
   }
 
   const onDragEnd = (e: DragEndEvent): void => {
+    if (!alive.current) return resetDrag()
     const data = e.active.data.current as DragData | undefined
     pointer.current = { x: start.current.x + e.delta.x, y: start.current.y + e.delta.y }
     const drop = data?.kind === 'item' ? track(e) : null

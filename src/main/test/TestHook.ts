@@ -38,6 +38,8 @@ export interface SwyrTestHook {
   // round 5
   /** run JavaScript in a main window's shell (the sidebar renderer) and return its result */
   shellEvalIn?(windowId: number, js: string): Promise<unknown>
+  /** run JavaScript in a main window's overlay (command bar, space editor, drop zones) and return its result */
+  overlayEvalIn?(windowId: number, js: string): Promise<unknown>
   /** pretend this app is frontmost when links arrive (Link Rules by source app); null for none, undefined for the real probe */
   setSourceApp?(app: { name: string; bundleId?: string } | null | undefined): void
   /** run the real frontmost-app probe once and report what it saw and how long it took */
@@ -397,6 +399,12 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     const w = core.windows.find((x) => x.id === windowId && !x.closed)
     if (!w || w.shell.webContents.isDestroyed()) throw new Error(`no window ${windowId}`)
     return json(await w.shell.webContents.executeJavaScript(js, true))
+  }
+  hook.overlayEvalIn = async (windowId: number, js: string): Promise<unknown> => {
+    const core = await ready
+    const w = core.windows.find((x) => x.id === windowId && !x.closed)
+    if (!w || w.overlay.webContents.isDestroyed()) throw new Error(`no window ${windowId}`)
+    return json(await w.overlay.webContents.executeJavaScript(js, true))
   }
   const target = (w: SwyrWindow | undefined, which: 'page' | 'shell' | 'overlay'): WebContents | undefined =>
     which === 'page' ? w?.activeContents() : which === 'shell' ? w?.shell.webContents : w?.overlay.webContents

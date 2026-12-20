@@ -52,14 +52,17 @@ function renumber(list: Item[]): void {
   list.forEach((it, i) => (it.order = i))
 }
 
-/** windows whose active item is no longer visible in their space move on to another item */
-function settleWindows(core: Core, movedIds: Set<string>, reloadIds: Set<string>): void {
+/**
+ * windows whose active item is no longer visible in their space move on to another item; a blank window whose own
+ * tab left its list (to a space, Pinned or Favorites: `leftBlank`) moves on to its next tab, or its empty state
+ */
+function settleWindows(core: Core, movedIds: Set<string>, reloadIds: Set<string>, leftBlank?: number): void {
   for (const id of reloadIds) core.destroyItemViews(id)
   for (const w of core.windows) {
     const id = w.activeItemId
     if (!id || !movedIds.has(id)) continue
     const item = core.store.state.items.find((i) => i.id === id)
-    if (item && itemVisibleInSpace(item, w.space())) {
+    if (item && itemVisibleInSpace(item, w.space()) && !(w.blank && w.id === leftBlank)) {
       if (reloadIds.has(id)) w.activate(id, { focus: false })
       continue
     }
@@ -102,6 +105,8 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
   const moved = new Set([item.id])
   const reload = new Set<string>()
   const oldProfile = item.profileId
+  const oldSpaceId = item.spaceId
+  const wasBlank = item.blankWindow
   core.store.update((st: PersistedState) => {
     item.section = section
     item.parentId = parentId
@@ -113,8 +118,10 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
     }
     if (oldProfile !== space.profileId && item.kind === 'tab') reload.add(item.id)
     // a blank window has no Pinned or Favorites: a tab of its own moved there joins the space for good (it was shown
-    // in the regular Favorites and then lost with its window)
-    const keepBlank = section === 'today' ? item.blankWindow : undefined
+    // in the regular Favorites and then lost with its window). Only a move inside its own list (Today, no folder, the
+    // same space) keeps it the window's: one moved to another space joins that space's Today, listed there, and
+    // stays when the blank window closes
+    const keepBlank = section === 'today' && !parentId && space.id === oldSpaceId ? item.blankWindow : undefined
     if (keepBlank === undefined) delete item.blankWindow
     if (item.kind === 'split') {
       // split panes mirror their split's section, space and profile
@@ -141,12 +148,13 @@ export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, targ
         d.section = 'pinned'
       }
     }
-    const others = siblingsOf(st, { section, spaceId: item.spaceId, profileId: item.profileId, parentId }).filter((i) => i.id !== item.id)
+    // (a blank window's own tab is placed among that window's tabs, the positions its sidebar counts in)
+    const others = siblingsOf(st, { section, spaceId: item.spaceId, profileId: item.profileId, parentId, blankWindow: item.blankWindow }).filter((i) => i.id !== item.id)
     const index = Math.max(0, Math.min(others.length, Math.round(target.index ?? others.length)))
     others.splice(index, 0, item)
     renumber(others)
   })
-  settleWindows(core, moved, reload)
+  settleWindows(core, moved, reload, wasBlank !== undefined && item.blankWindow === undefined ? wasBlank : undefined)
   return true
 }
 

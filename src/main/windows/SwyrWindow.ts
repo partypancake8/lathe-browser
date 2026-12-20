@@ -286,6 +286,9 @@ export class SwyrWindow {
     const item = resolved?.item
     // never across the private line: a private window shows nothing regular, a regular window nothing private
     if (item && !this.mayShowItem(item)) return
+    // a blank window's own tab is shown only there: in another window no sidebar would list it, and it would go
+    // with its blank window
+    if (item && item.blankWindow !== undefined && item.blankWindow !== this.id) return
     if (!item || item.kind === 'folder') {
       this.activeItemId = null
     } else {

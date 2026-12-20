@@ -85,8 +85,15 @@ export function useTabDragWatcher(): void {
         overContent = over
       })
     }
+    // the window losing focus or Escape ends a sidebar drag's drop zones too (the sidebar cancels its own drag)
+    const onBlur = (): void => finish()
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') finish()
+    }
     window.addEventListener('swyr:item-drag', onItemDrag)
     window.addEventListener('swyr:item-drop', onItemDrop)
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('keydown', onKey, true)
     document.addEventListener('pointermove', onMove)
     const unsub = useView.subscribe((s, prev) => {
       if (s.draggingItemId === prev.draggingItemId) return
@@ -100,6 +107,8 @@ export function useTabDragWatcher(): void {
       document.removeEventListener('drop', end)
       window.removeEventListener('swyr:item-drag', onItemDrag)
       window.removeEventListener('swyr:item-drop', onItemDrop)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('pointermove', onMove)
       unsub()
       if (raf) cancelAnimationFrame(raf)
@@ -194,6 +203,9 @@ export function SplitDropZones({ hover }: { hover?: Edge | null }): ReactNode {
         if (next !== nativeEdge) setEdge(next)
       }}
       onDragLeave={() => setEdge(null)}
+      // a press here means no sidebar drag is going on (its pointer stays with the shell until released): a click
+      // takes the zones away
+      onPointerDown={() => void invoke('split.dropZones', { show: false })}
       onDrop={(e) => {
         e.preventDefault()
         const id = e.dataTransfer.getData(DRAG_TYPE)

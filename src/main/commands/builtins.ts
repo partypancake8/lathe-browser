@@ -253,6 +253,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('tab.activate', ({ core, w }, p) => {
     const item = findItem(core, p.id, w)
     if (!w || !item) return false
+    // another blank window's own tab is never selected here (SwyrWindow.activate refuses it)
+    if (item.blankWindow !== undefined && item.blankWindow !== w.id) return false
     w.activate(item.id)
     return true
   })
@@ -421,7 +423,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('sidebar.toggle', ({ core }) => {
     core.store.update((s) => (s.settings.sidebarVisible = !s.settings.sidebarVisible))
     for (const win of core.windows) {
-      if (win.overlayState?.kind === 'sidebar') win.closeOverlay(false)
+      // the split drop zones belong to a sidebar drag, which ends when the sidebar goes
+      if (win.overlayState?.kind === 'sidebar' || (!core.store.state.settings.sidebarVisible && win.overlayState?.kind === 'splitDrop')) win.closeOverlay(false)
       win.layout()
     }
     return core.store.state.settings.sidebarVisible

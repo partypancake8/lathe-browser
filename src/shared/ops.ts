@@ -230,10 +230,14 @@ export function depthOf(s: PersistedState, item: Item): number {
   return d
 }
 
-/** the items an item is ordered among: same section and parent, same space (or same profile for favorites) */
-export function siblingsOf(s: PersistedState, where: { section: Section; spaceId: string | null; profileId: string; parentId: string | null }): Item[] {
+/**
+ * the items an item is ordered among: same section and parent, same space (or same profile for favorites); a blank
+ * window's own Today tab among that window's tabs (the list it shows and Next Tab walks)
+ */
+export function siblingsOf(s: PersistedState, where: { section: Section; spaceId: string | null; profileId: string; parentId: string | null; blankWindow?: number }): Item[] {
   if (where.section === 'favorites') return favoritesFor(s, where.profileId)
   if (where.parentId) return childrenOf(s, where.parentId)
+  if (where.section === 'today' && where.blankWindow !== undefined) return blankItems(s, where.blankWindow)
   return sectionItems(s, where.spaceId ?? '', where.section)
 }
 

@@ -2,7 +2,7 @@
 import { pointerWithin, closestCenter, type CollisionDetection } from '@dnd-kit/core'
 import { create } from 'zustand'
 import type { Item, PersistedState, Section, Space } from '@shared/types'
-import { childrenOf, isWithin, siblingsOf } from '@shared/ops'
+import { childrenOf, isContainer, isWithin, siblingsOf } from '@shared/ops'
 
 /** the type a native drag carries (for drop zones outside the sidebar, such as split view) */
 export const ITEM_MIME = 'application/x-swyr-item'
@@ -88,6 +88,7 @@ export interface OverInfo {
   fy: number
 }
 
+/** the position of a drop before `target`, counted in the list the target is shown in (a blank window's own list for its tabs) */
 function indexAmong(s: PersistedState, target: Item, movingId: string): number {
   const sibs = siblingsOf(s, target).filter((i) => i.id !== movingId)
   const i = sibs.findIndex((x) => x.id === target.id)
@@ -109,7 +110,8 @@ function depth(s: PersistedState, item: Item): number {
 /** where a dragged item lands for a given hover, plus the indicator to draw; null when the drop is not allowed */
 export function computeDrop(s: PersistedState, space: Space, moving: Item, over: OverInfo, overDndId: string): { drop: Drop; indicator: Indicator } | null {
   const d = over.data
-  const isFolder = moving.kind === 'folder'
+  // folders and Live Folders live only in Pinned (main refuses either anywhere else): no drop line elsewhere
+  const isFolder = isContainer(moving)
   if (d.kind === 'space') {
     if (d.spaceId === space.id && moving.section !== 'favorites') return null
     return { drop: { type: 'space', spaceId: d.spaceId }, indicator: { overId: overDndId, position: 'inside', depth: 0 } }
@@ -164,7 +166,7 @@ export function computeDrop(s: PersistedState, space: Space, moving: Item, over:
 /** the command payload for a drop */
 export function dropCommand(moving: Item, drop: Drop, space: Space): { command: string; payload: Record<string, unknown> } | null {
   if (drop.type === 'space') {
-    const section: Section = moving.section === 'favorites' || moving.kind === 'folder' ? 'pinned' : moving.section
+    const section: Section = moving.section === 'favorites' || isContainer(moving) ? 'pinned' : moving.section
     return { command: 'tab.move', payload: { itemId: moving.id, section, parentId: null, spaceId: drop.spaceId } }
   }
   const payload: Record<string, unknown> = { itemId: moving.id, section: drop.section, parentId: drop.parentId }

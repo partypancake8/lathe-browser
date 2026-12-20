@@ -3,7 +3,7 @@
 import { app, WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { preloadPath } from './ShellView'
-import { profileSession } from '../profiles/Profiles'
+import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -580,6 +580,7 @@ export class TabViews {
       }
       if (title) setTimeout(() => this.settle(id), 0)
     })
+    let iconAsk = 0
     wc.on('page-favicon-updated', (_e, favicons) => {
       const it = item()
       if (!it) return
@@ -587,6 +588,17 @@ export class TabViews {
       // icon shows instead
       const icon = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA)) ?? null
       const next = icon ?? (favicons.some((f) => /^(https?|data):/.test(f)) ? null : it.favicon)
+      const ask = ++iconAsk
+      // a private tab's web icon is read here through its own session and shown inline (Profiles.privateIcon)
+      if (next && /^https?:/.test(next) && !wc.session.isPersistent()) {
+        void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
+          const now = item()
+          if (ask !== iconAsk || !now || now.favicon === inline) return
+          now.favicon = inline
+          core.store.changed()
+        })
+        return
+      }
       if (it.favicon !== next) {
         it.favicon = next
         core.store.changed()
