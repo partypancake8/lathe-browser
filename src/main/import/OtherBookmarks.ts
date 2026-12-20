@@ -31,13 +31,22 @@ const WEB_URL = /^(https?|ftp):\/\//i
 const countFolders = (list: BookmarkNode[]): number => list.reduce((n, x) => n + (x.kind === 'folder' ? 1 + countFolders(x.children) : 0), 0)
 const countLinks = (list: BookmarkNode[]): number => list.reduce((n, x) => n + (x.kind === 'folder' ? countLinks(x.children) : 1), 0)
 
-/** a temporary copy of a file (and its SQLite sidecars), removed by the returned cleanup */
-function tempCopy(file: string, name: string): { copy: string; cleanup: () => void } {
+/**
+ * a temporary copy of a file (and its SQLite sidecars), removed by the returned cleanup; a copy that fails leaves no
+ * folder behind
+ */
+export function tempCopy(file: string, name: string): { copy: string; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-bookmarks-'))
+  const cleanup = (): void => fs.rmSync(dir, { recursive: true, force: true })
   const copy = path.join(dir, name)
-  fs.copyFileSync(file, copy)
-  for (const ext of ['-wal', '-shm']) if (fs.existsSync(file + ext)) fs.copyFileSync(file + ext, copy + ext)
-  return { copy, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) }
+  try {
+    fs.copyFileSync(file, copy)
+    for (const ext of ['-wal', '-shm']) if (fs.existsSync(file + ext)) fs.copyFileSync(file + ext, copy + ext)
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+  return { copy, cleanup }
 }
 
 // ----- Safari
@@ -80,7 +89,8 @@ export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
     const parsed = walk(child, 1)
     if (!parsed) continue
     const title = isDict(child) && typeof child.Title === 'string' ? child.Title : ''
-    if (parsed.kind === 'folder' && title in SAFARI_ROOTS) {
+    // an own key only: a folder named constructor, toString or __proto__ is an ordinary folder
+    if (parsed.kind === 'folder' && Object.hasOwn(SAFARI_ROOTS, title)) {
       const as = SAFARI_ROOTS[title]
       if (as === null) nodes.push(...parsed.children)
       else nodes.push({ ...parsed, title: as })
@@ -114,7 +124,8 @@ export function parseXmlPlist(xml: string): unknown {
     const selfClosing = tag.endsWith('/>')
     switch (name) {
       case 'dict': {
-        const out: Dict = {}
+        // keys come from the file: one named __proto__ is a key like any other, never the object's prototype
+        const out: Dict = Object.create(null) as Dict
         if (selfClosing) return out
         for (;;) {
           const t = nextTag()
@@ -186,8 +197,9 @@ type Row = Record<string, unknown>
 export function readFirefoxBookmarks(file: string): ParsedBookmarks {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite')
   const { copy, cleanup } = tempCopy(file, 'places.sqlite')
-  const db = new DatabaseSync(copy, { readOnly: true })
+  let db: InstanceType<typeof DatabaseSync> | undefined
   try {
+    db = new DatabaseSync(copy, { readOnly: true })
     const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Row[]).map((r) => String(r.name)))
     if (!tables.has('moz_bookmarks') || !tables.has('moz_places')) throw new Error('not a Firefox places database')
     const rows = db
@@ -232,7 +244,7 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
     }
     return { nodes, links: countLinks(nodes), folders: countFolders(nodes), truncated }
   } finally {
-    db.close()
+    db?.close()
     cleanup()
   }
 }

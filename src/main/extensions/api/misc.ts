@@ -13,7 +13,7 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { requestDownload, requestedFilenameRefusal, type RequestedDownload } from '../../downloads/Downloads'
+import { requestDownload, requestedFilenameRefusal, shownSavePath, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -355,8 +355,10 @@ export class MiscApis {
     this.downloads.set(ses, list)
     const r = ctx.router
     const P = 'downloads'
-    ses.on('will-download', (_e, item) => {
-      const waiting = this.waitingDownloads.get(ses)
+    ses.on('will-download', (_e, item, page) => {
+      // an extension's own download starts on the session with no page (as Downloads.ts matches it): a page's download
+      // of the same address never takes the extension's place
+      const waiting = page ? undefined : this.waitingDownloads.get(ses)
       const i = waiting?.findIndex((w) => w.url === item.getURL() || w.url === item.getURLChain()[0]) ?? -1
       const asked = waiting && i >= 0 ? waiting.splice(i, 1)[0] : undefined
       const rec: DownloadRecord = { id: nextDownloadId++, item, startTime: new Date().toISOString(), last: {}, incognito: !ses.isPersistent(), ...(asked?.shownUrl ? { shownUrl: asked.shownUrl } : {}) }
@@ -403,7 +405,9 @@ export class MiscApis {
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
       const item = this.downloadItem(ses, id)
       if (item.getState() !== 'completed') throw new Error('Download must be complete')
-      await fs.promises.unlink(item.getSavePath()).catch(() => undefined)
+      // where the file is now (a download saved through a save panel was moved from its hidden name)
+      const file = shownSavePath(item)
+      if (file) await fs.promises.unlink(file).catch(() => undefined)
       return undefined
     }, P)
     apiHandler(r, 'downloads.setUiOptions', () => undefined, P)
@@ -437,7 +441,8 @@ export class MiscApis {
     const it = rec.item
     const st = it.getState()
     const state = st === 'completed' ? 'complete' : st === 'progressing' ? 'in_progress' : 'interrupted'
-    const savePath = it.getSavePath()
+    // the path the file has or will have: '' while its save panel waits, never the hidden name it is written under
+    const savePath = shownSavePath(it)
     return {
       id: rec.id,
       url: rec.shownUrl ?? it.getURLChain()[0] ?? it.getURL(),
@@ -531,7 +536,7 @@ export class MiscApis {
     return new Promise((resolve, reject) => {
       const waiting = this.waitingDownloads.get(ses) ?? []
       this.waitingDownloads.set(ses, waiting)
-      const withdraw = requestDownload({ url, ...want })
+      const withdraw = requestDownload({ url, session: ses, ...want })
       const entry = {
         url,
         shownUrl: want.shownUrl,

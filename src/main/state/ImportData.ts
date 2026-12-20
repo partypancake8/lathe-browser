@@ -315,7 +315,8 @@ export function importableCanvas(d: Record<string, unknown>): { elements: Record
     for (const [key, f] of Object.entries(d.files)) {
       if (!isObj(f) || typeof f.dataURL !== 'string' || f.dataURL.length > MAX_CANVAS_FILE || !DATA_IMAGE.test(f.dataURL)) continue
       const mime = /^data:(image\/[a-z]+);/i.exec(f.dataURL)![1].toLowerCase()
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) continue
+      // __proto__ would set the object's prototype rather than add a file
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || key === '__proto__') continue
       files[key] = { id: key, mimeType: mime, dataURL: f.dataURL, created: finite(f.created, Date.now()) }
     }
   }
@@ -325,7 +326,8 @@ export function importableCanvas(d: Record<string, unknown>): { elements: Record
   for (const e of raw) {
     if (!isObj(e) || typeof e.type !== 'string' || !CANVAS_TYPES.has(e.type)) continue
     if (JSON.stringify(e).length > MAX_ELEMENT_JSON) throw new ImportRejected('That file has a canvas larger than swyr can import.')
-    if (e.type === 'image' && (typeof e.fileId !== 'string' || !(e.fileId in files))) continue
+    // the file must be one of this canvas's own (a name such as constructor or toString is no file of it)
+    if (e.type === 'image' && (typeof e.fileId !== 'string' || !Object.hasOwn(files, e.fileId))) continue
     const el: Record<string, unknown> = { ...e }
     // a link on a shape opens on click only; kept for web addresses
     if ('link' in el) el.link = typeof el.link === 'string' && WEB_LINK.test(el.link) ? el.link : null

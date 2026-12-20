@@ -6,6 +6,7 @@ import type { Commands } from '../commands/Commands'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { closeCapture, reopenCapture, type CaptureKinds } from './CaptureGrants'
 import { startNavigation } from '../dialogs/PageDialogs'
+import { noteMediaTracker } from '../test/MediaMarks'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 /** headless test runs keep every page silent (see index.ts): a tab swyr unmutes stays muted underneath */
@@ -134,7 +135,9 @@ export class MediaTracker {
   /** tabs whose page visit was handed the camera, microphone or screen (told by main's grants, CaptureGrants.ts) */
   readonly capture = new Map<string, CaptureState & { fromFrame: boolean }>()
 
-  constructor(private readonly w: SwyrWindow) {}
+  constructor(private readonly w: SwyrWindow) {
+    noteMediaTracker(this)
+  }
 
   wire(id: string, wc: WebContents): void {
     if (this.muted.has(id)) wc.setAudioMuted(true)
@@ -271,6 +274,15 @@ export class MediaTracker {
     return { itemId: id, title: itemTitle(item), playing: this.playing.has(id) }
   }
 
+  /**
+   * mark a tab as sent to picture-in-picture by swyr, only while the page that entered it is still the tab's page: a
+   * tab closed or unloaded while the request was under way (forget() already ran) keeps no mark
+   */
+  markPip(id: string, wc: WebContents): void {
+    if (wc.isDestroyed() || this.w.tabs.get(id)?.webContents !== wc) return
+    this.pip.add(id)
+  }
+
   /** tab views just left or joined the content area */
   onVisibility(hidden: string[], shown: string[]): void {
     const auto = this.w.core.store.state.settings.pipAuto
@@ -286,7 +298,7 @@ export class MediaTracker {
       const wc = this.w.tabs.get(id)?.webContents
       if (!wc || wc.isDestroyed()) continue
       void enterPip(wc).then((ok) => {
-        if (ok) this.pip.add(id)
+        if (ok) this.markPip(id, wc)
       })
     }
   }
@@ -350,7 +362,7 @@ export function registerMediaCommands(c: Commands): void {
     const wc = id ? w?.tabs.get(id)?.webContents : undefined
     if (!w || !id || !wc || wc.isDestroyed()) return false
     const ok = await enterPip(wc)
-    if (ok) w.media.pip.add(id)
+    if (ok) w.media.markPip(id, wc)
     return ok
   })
 }

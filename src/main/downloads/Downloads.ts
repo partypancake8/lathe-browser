@@ -258,6 +258,17 @@ function windowFor(page: WebContents | null | undefined): BaseWindow | null {
   return w && !w.closed && !w.win.isDestroyed() ? w.win : null
 }
 
+/** the hidden file a download waiting for its save panel is written to, and the partial name Chromium may give it */
+function removeHidden(hidden: string): void {
+  for (const f of [hidden, hidden + '.crdownload']) {
+    try {
+      fs.unlinkSync(f)
+    } catch {
+      /* not there */
+    }
+  }
+}
+
 /** move a finished file to where the person chose (another volume: copied, then the hidden one removed) */
 async function moveFile(from: string, to: string): Promise<void> {
   try {
@@ -281,6 +292,8 @@ export class Downloads {
   private readonly restarting: Array<{ ses: Session; url: string; at: number }> = []
   /** save panels per window: the first is on screen, the rest wait their turn (at most SAVE_PANELS_WAITING) */
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
+  /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
+  private readonly hiddenFiles = new Map<string, SaveQuestion>()
 
   constructor(private readonly host: DownloadsHost) {
     app.once('will-quit', () => this.dropWaitingFiles())
@@ -312,6 +325,7 @@ export class Downloads {
     for (const d of gone) {
       const item = this.items.get(d.id)
       if (item && d.state === 'progressing') item.cancel()
+      this.dropEntryFiles(d.id)
       this.items.delete(d.id)
       this.sources.delete(d.id)
     }
@@ -382,6 +396,7 @@ export class Downloads {
       q = { item, entry, suggested: savePath, ext, fallback: item.getFilename(), hidden, win, key, release, log }
       const asked = q
       answeredPaths.set(item, () => (typeof asked.target === 'string' ? asked.target : ''))
+      this.hiddenFiles.set(entry.id, q)
       const queue = this.panels.get(key) ?? []
       this.panels.set(key, queue)
       queue.push(q)
@@ -407,13 +422,20 @@ export class Downloads {
         // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or
         // was cancelled needs no panel any more
         if (state === 'completed') entry.state = 'progressing'
-        else this.dropQuestion(q)
+        else {
+          this.dropQuestion(q)
+          // nothing will use the part written so far (Retry starts afresh once the download is done): it goes
+          this.dropHidden(q)
+        }
       } else if (typeof q.target === 'string') {
         if (state === 'completed') {
           entry.state = 'progressing'
           void this.settleFile(q)
-        } else q.release()
-      }
+        } else {
+          q.release()
+          this.dropHidden(q)
+        }
+      } else this.dropHidden(q)
       this.host.changed()
     })
     this.host.changed()
@@ -460,6 +482,7 @@ export class Downloads {
     if (target === null) {
       if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
       else void fs.promises.unlink(q.hidden).catch(() => undefined)
+      this.hiddenFiles.delete(q.entry.id)
       q.entry.state = 'cancelled'
       q.entry.path = ''
       q.release()
@@ -491,11 +514,16 @@ export class Downloads {
       await fs.promises.unlink(q.hidden).catch(() => undefined)
       q.entry.state = 'interrupted'
     }
+    this.hiddenFiles.delete(q.entry.id)
     q.release()
     this.host.changed()
   }
 
-  /** swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come) */
+  /**
+   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come), and so is
+   * the part of a download under a hidden name that stopped and could still be resumed (nothing resumes it after
+   * the quit)
+   */
   private dropWaitingFiles(): void {
     for (const queue of this.panels.values()) {
       for (const q of queue) {
@@ -507,6 +535,22 @@ export class Downloads {
         }
       }
     }
+    for (const q of [...this.hiddenFiles.values()]) if (q.item.getState() === 'interrupted') this.dropHidden(q)
+  }
+
+  /** the hidden file of a download that will not be moved into place any more (and its partial name) is removed */
+  private dropHidden(q: SaveQuestion): void {
+    if (this.hiddenFiles.get(q.entry.id) !== q) return
+    this.hiddenFiles.delete(q.entry.id)
+    removeHidden(q.hidden)
+  }
+
+  /** an entry leaves the list: a stopped download it wrote under a hidden name is cancelled and that file removed */
+  private dropEntryFiles(id: string): void {
+    const q = this.hiddenFiles.get(id)
+    if (!q) return
+    if (q.item.getState() === 'interrupted') q.item.cancel()
+    if (q.item.getState() !== 'progressing') this.dropHidden(q)
   }
 
   /** a download that ended before its panel was answered (cancelled, failed): its panel is not shown any more */
@@ -551,6 +595,7 @@ export class Downloads {
     const src = this.sources.get(id)
     if (!src || !/^(https?|ftp):/i.test(src.url)) return false
     if (item && item.getState() === 'interrupted') item.cancel()
+    this.dropEntryFiles(id)
     this.items.delete(id)
     this.sources.delete(id)
     const i = this.list.indexOf(d)
@@ -573,7 +618,11 @@ export class Downloads {
   clear(viewer?: { incognito: boolean; profileId: string }, from?: number): number {
     const mine = new Set(this.visibleTo(viewer))
     const keep = this.list.filter((d) => d.state === 'progressing' || !mine.has(d) || (from !== undefined && d.startedAt < from))
-    for (const d of this.list) if (!keep.includes(d)) this.sources.delete(d.id)
+    for (const d of this.list) {
+      if (keep.includes(d)) continue
+      this.sources.delete(d.id)
+      this.dropEntryFiles(d.id)
+    }
     const removed = this.list.length - keep.length
     this.list.splice(0, this.list.length, ...keep)
     this.host.changed()
