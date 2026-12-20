@@ -37,7 +37,7 @@ import { applySettingsInput } from '../state/settingsInput'
 import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
 import { updateRuntime } from '../updates/Updater' // round 7
 import { externalOpenKind } from '../security/urlPolicy'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { startLoad } from '../dialogs/PageDialogs'
 import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
 import { httpsFirstLoadUrl, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
@@ -331,7 +331,7 @@ export function initPlatform(core: Core): void {
       if (!view) throw new Error('tab not created')
       if (external && url) {
         if (item) core.store.update(() => (item.url = url))
-        startNavigation(view.webContents, () => void view.webContents.loadURL(httpsFirstLoadUrl(view.webContents, url)).catch(() => undefined))
+        startLoad(view.webContents, httpsFirstLoadUrl(view.webContents, url))
       }
       return [view.webContents, w.win]
     },
@@ -652,7 +652,7 @@ export function registerPlatformCommands(c: Commands): void {
     const view = w.tabs.get(itemId) ?? (item ? w.tabs.ensure(item) : undefined)
     if (!view || !item) return false
     core.store.update(() => (item.url = url))
-    startNavigation(view.webContents, () => void view.webContents.loadURL(url).catch(() => undefined))
+    startLoad(view.webContents, url)
     return itemId
   })
   /** check the store extensions for updates now (they also check on their own) */

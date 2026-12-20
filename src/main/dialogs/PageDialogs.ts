@@ -343,7 +343,23 @@ export interface AddressLoad {
 /** startNavigation for a plain address load (GET), which is started again when the engine loses it */
 export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'button' = true, options?: Electron.LoadURLOptions): void {
   if (wc.isDestroyed()) return
+  noteFirstLoad(wc, url, options)
   startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson, { url, options })
+}
+
+/** a page's first load is a plain address load swyr made: a reload while its answer is missing loads it afresh */
+function noteFirstLoad(wc: WebContents, url: string, options: Electron.LoadURLOptions | undefined): void {
+  watchFirstCommit(wc)
+  const s = firstCommits.get(wc)
+  if (!s || s.committed) return
+  // counted before it begins: its own start is the next one (the engine may report it before loadURL returns)
+  s.load = options?.postData ? undefined : { url, options, starts: s.starts }
+}
+
+/** the headers a hard reload sends (the engine's own hard reload sends these too), added to a load's own */
+function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.LoadURLOptions {
+  const own = options?.extraHeaders ?? ''
+  return { ...options, extraHeaders: `${own}${own && !own.endsWith('\n') ? '\n' : ''}pragma: no-cache\ncache-control: no-cache\n` }
 }
 
 /**
@@ -355,6 +371,11 @@ export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'but
  * and is never sent again or loaded by address instead). It is dropped when that load ends without a page (a download,
  * a stop, a failure), when anything else begins in the page (another address, swyr's error page), when the page
  * closes, or after FIRST_RELOAD_WAIT_MS; reloads asked for meanwhile make one (a hard one if any was).
+ * One exception: when that first load is a plain address load swyr made (startLoad: GET, never a form) and it has had
+ * no answer for HUNG_FIRST_LOAD_MS since it began, the waiting reload stops it and loads its address afresh (hard: the
+ * request bypasses the cache), at once if the reload is asked that late: a page whose server never answers would
+ * otherwise never load again. A stop and a fresh load is safe in every state of a first load (the reload itself is
+ * not, see above). A first load swyr did not make itself (a pop-up, a form sent into a new tab) always waits.
  * byPerson as in startNavigation; null: made without startNavigation (the extension API, which reloads as the engine
  * itself does).
  */
@@ -368,23 +389,88 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
   if (s.wait) {
     s.wait.hard ||= hard
     if (personRank(byPerson) > personRank(s.wait.byPerson)) s.wait.byPerson = byPerson
-    return
+    return checkHung(wc, s)
   }
   // the first load's own start may still be on its way; any start after it is another navigation
   const timer = setTimeout(() => {
-    if (s.wait?.timer === timer) s.wait = undefined
+    if (s.wait?.timer !== timer) return
+    clearWait(s)
+    // committed meanwhile and its load never ended (the reload was not made): nothing is left to watch
+    if (s.committed) s.end?.()
   }, FIRST_RELOAD_WAIT_MS)
   timer.unref?.()
   s.wait = { hard, byPerson, starts: Math.max(s.starts, 1), timer }
+  checkHung(wc, s)
+}
+
+/** a navigation swyr was asked for in the page (one that may itself wait for the first commit): a reload still waiting is dropped */
+export function dropWaitingReload(wc: WebContents): void {
+  const s = firstCommits.get(wc)
+  if (s) clearWait(s)
 }
 
 /** how long a reload asked for before a page's first commit waits for that first load at most */
 const FIRST_RELOAD_WAIT_MS = 15000
+/** how long swyr's own first address load may go without an answer before a reload waiting for it loads it afresh */
+const HUNG_FIRST_LOAD_MS = 1000
 /** per page: whether anything committed in it yet, its main-frame navigations begun, and a reload waiting */
 interface FirstCommit {
   committed: boolean
   starts: number
-  wait?: { hard: boolean; byPerson: boolean | 'button' | null; starts: number; timer: ReturnType<typeof setTimeout> }
+  /** the first load, when swyr made it by address (startLoad); starts: the starts counted before it, began: when it began */
+  load?: { url: string; options?: Electron.LoadURLOptions; starts: number; began?: number }
+  wait?: {
+    hard: boolean
+    byPerson: boolean | 'button' | null
+    starts: number
+    timer: ReturnType<typeof setTimeout>
+    hung?: ReturnType<typeof setTimeout>
+  }
+  /** ends the watch (all its listeners) */
+  end?: () => void
+}
+
+function clearWait(s: FirstCommit): void {
+  if (s.wait) {
+    clearTimeout(s.wait.timer)
+    clearTimeout(s.wait.hung)
+  }
+  s.wait = undefined
+}
+
+/** swyr's own first address load, if it is the one on its way now: begun, and nothing begun in the main frame after it */
+function ownFirstLoad(s: FirstCommit): FirstCommit['load'] {
+  return s.load && s.load.began !== undefined && s.starts === s.load.starts + 1 ? s.load : undefined
+}
+
+/**
+ * a reload waits for swyr's own first address load: once that load has gone HUNG_FIRST_LOAD_MS without an answer, it
+ * is stopped and loaded afresh (checked again when that time comes, as long as the reload still waits)
+ */
+function checkHung(wc: WebContents, s: FirstCommit): void {
+  const w = s.wait
+  if (!w || wc.isDestroyed() || s.committed) return
+  clearTimeout(w.hung)
+  w.hung = undefined
+  // not swyr's own load, or not begun yet (then looked at again later)
+  const known = s.load && s.starts <= s.load.starts + 1 ? s.load : undefined
+  if (!known) return
+  const load = ownFirstLoad(s)
+  const left = load?.began !== undefined ? load.began + HUNG_FIRST_LOAD_MS - Date.now() : HUNG_FIRST_LOAD_MS
+  if (left > 0 || !load) {
+    w.hung = setTimeout(() => checkHung(wc, s), Math.max(left, 50))
+    w.hung.unref?.()
+    return
+  }
+  // an answer on its way (its response arrived, the commit not yet) is waited for: a stop then would throw it away
+  if (!wc.isLoading() || !wc.isWaitingForResponse()) return
+  clearWait(s)
+  const byPerson = w.byPerson ?? false
+  // the fresh load is again swyr's own first load (a reload asked for while it waits is looked at the same way)
+  s.load = { url: load.url, options: load.options, starts: s.starts }
+  const options = w.hard ? bypassingCache(load.options) : load.options
+  wc.stop()
+  startNavigation(wc, () => void wc.loadURL(load.url, options).catch(() => undefined), byPerson, { url: load.url, options })
 }
 const firstCommits = new WeakMap<WebContents, FirstCommit>()
 const personRank = (b: boolean | 'button' | null): number => (b === true ? 3 : b === 'button' ? 2 : b === false ? 1 : 0)
@@ -405,41 +491,51 @@ export function watchFirstCommit(wc: WebContents): void {
   const s: FirstCommit = { committed: url !== '' && url !== 'about:blank', starts: wc.isLoading() ? 1 : 0 }
   firstCommits.set(wc, s)
   if (s.committed) return
-  const drop = (): void => {
-    if (s.wait) clearTimeout(s.wait.timer)
-    s.wait = undefined
-  }
-  const off = (): void => {
-    drop()
+  // the one way the watch ends, on every exit: the reload made or dropped after the commit, the page gone
+  let ended = false
+  const end = (): void => {
+    if (ended) return
+    ended = true
+    clearWait(s)
+    s.load = undefined
+    s.end = undefined
     if (wc.isDestroyed()) return
     wc.off('did-start-navigation', onStart)
     wc.off('did-navigate', onCommit)
     wc.off('did-stop-loading', onStop)
+    wc.off('destroyed', end)
   }
+  s.end = end
   const onStart = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
     if (!details.isMainFrame || details.isSameDocument) return
     s.starts++
-    if (s.wait && s.starts > s.wait.starts) drop()
+    if (s.load && s.starts === s.load.starts + 1) s.load.began = Date.now()
+    if (s.wait && s.starts > s.wait.starts) clearWait(s)
   }
   const onCommit = (): void => {
     s.committed = true
-    if (!s.wait) off()
+    s.load = undefined
+    if (!s.wait) end()
   }
   const onStop = (): void => {
     const w = s.wait
     if (!w) return
     // the load ended without a page: nothing to reload
-    if (!s.committed) return drop()
-    off()
+    if (!s.committed) return clearWait(s)
+    clearWait(s)
+    // the watch stays on until the reload is made, so a navigation beginning in between still counts
+    const startsNow = s.starts
     setImmediate(() => {
-      if (wc.isDestroyed() || wc.isLoading()) return
+      const newer = s.starts !== startsNow
+      end()
+      if (newer || wc.isDestroyed() || wc.isLoading()) return
       reloadNow(wc, w.hard, w.byPerson)
     })
   }
   wc.on('did-start-navigation', onStart)
   wc.on('did-navigate', onCommit)
   wc.on('did-stop-loading', onStop)
-  wc.once('destroyed', drop)
+  wc.once('destroyed', end)
 }
 
 /** how long a navigation swyr started may still not have begun after a page navigation committed in its place */
@@ -566,6 +662,8 @@ const STOP_SETTLE_MS = 500
 const RESTART_CHECK_MS = 800
 /** how many times a lost address load is made again at most, each only after the one before it never began */
 const RESTART_TRIES = 3
+/** per page: the navigation (its watch token) whose load made again raised the page's Leave question */
+const leaveRaised = new WeakMap<WebContents, number>()
 
 /**
  * stops the lost navigation and, once the page stopped loading, loads its address again, if nothing began in the main
@@ -574,6 +672,9 @@ const RESTART_TRIES = 3
  * frame, whatever becomes of it (a 204 answer, a download, a page). Only when nothing at all began within
  * RESTART_CHECK_MS and the tab is idle (the engine dropped this load too, which can happen just after a stop) is it
  * made once more, RESTART_TRIES loads in all: the server gets at most one request for the person's one load.
+ * A load made again that raises the page's Leave question has not begun either (the page's beforeunload handlers run
+ * first): the question ends it all, whatever the answer (Leave lets that load go on, Stay keeps the page for good),
+ * and nothing is made again while a Leave question about the page is on screen.
  */
 function restartLost(wc: WebContents, token: number, load: AddressLoad, byPerson: boolean | 'button', attempt: number): void {
   let done = false
@@ -583,7 +684,8 @@ function restartLost(wc: WebContents, token: number, load: AddressLoad, byPerson
     if (details.isMainFrame) other = true
   }
   const onStopped = (): void => void setImmediate(go)
-  const current = (): boolean => !wc.isDestroyed() && starts.get(wc) === token && !watches.has(wc)
+  const current = (): boolean =>
+    !wc.isDestroyed() && starts.get(wc) === token && !watches.has(wc) && leaveRaised.get(wc) !== token && askingNow !== wc
   function go(): void {
     if (done) return
     done = true
@@ -597,13 +699,18 @@ function restartLost(wc: WebContents, token: number, load: AddressLoad, byPerson
     const onBegin = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
       if (details.isMainFrame) begun = true
     }
+    // the page objects to this load (a Leave question, asked or not): the sequence ends here
+    const onObjects = (): void => void leaveRaised.set(wc, token)
     let check: ReturnType<typeof setTimeout> | undefined
     const cleanup = (): void => {
       clearTimeout(check)
-      if (!wc.isDestroyed()) wc.off('did-start-navigation', onBegin)
+      if (wc.isDestroyed()) return
+      wc.off('did-start-navigation', onBegin)
+      wc.off('will-prevent-unload', onObjects)
     }
     try {
       wc.on('did-start-navigation', onBegin)
+      wc.on('will-prevent-unload', onObjects)
       begin(wc, () => void wc.loadURL(load.url, load.options).catch(() => undefined), byPerson)
       check = setTimeout(() => {
         cleanup()
