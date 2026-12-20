@@ -1,7 +1,7 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
 import { app, clipboard, shell } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section } from '@shared/types'
-import { nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
+import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { newId } from '../util/id'
@@ -85,7 +85,23 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
 
 function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
   if (!items.length) return
-  const ids = new Set(items.map((i) => i.id))
+  const state = core.store.state
+  const asked = new Set(items.map((i) => i.id))
+  const byId = new Map(state.items.map((i) => [i.id, i]))
+  // an item whose split, folder or Live Folder is archived in the same step goes inside that one's entry, never as an
+  // entry of its own (Delete Space archives a split and its panes, a folder and its tabs): one entry each, no copies
+  const inside = (it: Item): boolean => {
+    let pid = it.parentId
+    for (let guard = 0; pid && guard < 64; guard++) {
+      if (asked.has(pid)) return true
+      pid = byId.get(pid)?.parentId ?? null
+    }
+    return false
+  }
+  const roots = items.filter((it) => !inside(it))
+  // a split, folder or Live Folder keeps everything below it (panes, tabs, inner folders), so it restores whole
+  const below = new Map(roots.map((it) => [it.id, it.kind === 'tab' ? [] : descendantsOf(state, it.id)]))
+  const ids = new Set([...roots.map((i) => i.id), ...[...below.values()].flat().map((i) => i.id)])
   const now = Date.now()
   // windows that show one of these items move on to a neighbor first
   for (const w of core.windows) {
@@ -98,17 +114,20 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
     }
   }
   core.store.update((s) => {
-    for (const it of items) {
+    for (const it of roots) {
       const entry: ArchiveEntry = { id: newId('arch'), item: { ...it }, archivedAt: now, reason }
       // a split keeps its panes (and their order and layout) so it restores as a split
       if (it.kind === 'split' && it.panes) {
         const panes = it.panes.itemIds.map((pid) => s.items.find((i) => i.id === pid)).filter((i): i is Item => Boolean(i))
         entry.item = { ...it, panes: { ...it.panes, itemIds: [...it.panes.itemIds], ratios: [...it.panes.ratios] } }
         entry.children = panes.map((pane) => ({ ...pane }))
+      } else if (it.kind !== 'tab') {
+        const kids = below.get(it.id) ?? []
+        if (kids.length || isContainer(it)) entry.children = kids.map((k) => ({ ...k, ...(k.panes ? { panes: { ...k.panes, itemIds: [...k.panes.itemIds], ratios: [...k.panes.ratios] } } : {}) }))
       }
       s.archive.push(entry)
     }
-    s.items = s.items.filter((i) => !ids.has(i.id) && !(i.parentId && ids.has(i.parentId)))
+    s.items = s.items.filter((i) => !ids.has(i.id))
   })
   for (const id of ids) core.destroyItemViews(id)
   for (const w of core.windows) w.layout()
@@ -210,7 +229,8 @@ export function registerBuiltins(c: Commands): void {
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
     noteTyped(str(p.typed) ?? input, url)
     // round 5: a blank window only has Today tabs, owned by that window
-    const section = w.blank ? 'today' : ((str(p.section) as Section | undefined) ?? 'today')
+    // a section no list shows falls back to Today (an item there would be listed nowhere, and saved for good)
+    const section: Section = w.blank || !isSection(p.section) ? 'today' : p.section
     const item = makeItem(s, {
       url,
       section,
@@ -274,6 +294,10 @@ export function registerBuiltins(c: Commands): void {
       return 'window'
     }
     if (!w || !item) return false
+    // a folder or Live Folder is not a tab: closing one by its id does what the sidebar's own Delete does (a folder
+    // goes and its tabs stay, moved up to where it was; a Live Folder goes with the pages its feed lists)
+    if (item.kind === 'folder') return core.commands.run('folder.delete', { itemId: item.id }, w)
+    if (item.kind === 'liveFolder') return core.commands.run('liveFolder.delete', { itemId: item.id }, w)
     if (item.section === 'favorites' && p.remove !== true) {
       // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
       // archive like a closed Today tab, so Reopen Closed Tab brings it back
@@ -360,7 +384,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('tab.archiveAllToday', async ({ core, w }) => {
     if (!w) return 0
     // a page with unsaved work is asked first; one that gets a Stay keeps its tab, and the rest are archived
-    const today = sectionItems(core.store.state, w.activeSpaceId, 'today')
+    // a blank window's Today list is its own tabs (as Next Tab and Close Tab see it), never the space it came from
+    const today = w.blank ? blankItems(core.store.state, w.id) : sectionItems(core.store.state, w.activeSpaceId, 'today')
     return (await archiveAsking(core, today, 'manual')).length
   })
 

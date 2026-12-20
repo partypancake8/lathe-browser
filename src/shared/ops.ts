@@ -3,6 +3,45 @@ import type { Item, PersistedState, Section, Space } from './types'
 
 export const byOrder = (a: Item, b: Item): number => a.order - b.order
 
+/** the sidebar sections an item may be in */
+export const SECTIONS: readonly Section[] = ['favorites', 'pinned', 'today']
+
+export function isSection(v: unknown): v is Section {
+  return typeof v === 'string' && (SECTIONS as readonly string[]).includes(v)
+}
+
+/**
+ * the section an item of unknown section goes back to: Today, the default for a new tab, or Pinned for a folder or
+ * Live Folder (they are never in Today); an item inside a parent takes its parent's section
+ */
+export function defaultSectionFor(item: Pick<Item, 'kind'>, parent?: Pick<Item, 'section'>): Section {
+  if (parent && isSection(parent.section)) return parent.section
+  return item.kind === 'folder' || item.kind === 'liveFolder' ? 'pinned' : 'today'
+}
+
+/**
+ * load-time repair: every item whose section is not one of the real ones goes to its default section (above), at the
+ * end of that list, so it is listed again. Returns the ids moved.
+ */
+export function repairSections(s: PersistedState): string[] {
+  const moved: string[] = []
+  const byId = new Map(s.items.map((i) => [i.id, i]))
+  for (const it of s.items) {
+    if (isSection(it.section)) continue
+    const parent = it.parentId ? byId.get(it.parentId) : undefined
+    it.section = defaultSectionFor(it, parent)
+    if (it.section === 'favorites') it.spaceId = null
+    if (it.section === 'today' && it.kind === 'tab') it.pinnedUrl = null
+    if (!parent) {
+      it.parentId = null
+      const siblings = s.items.filter((x) => x !== it && !x.parentId && x.section === it.section && x.spaceId === it.spaceId && isSection(x.section))
+      it.order = nextOrder(siblings)
+    }
+    moved.push(it.id)
+  }
+  return moved
+}
+
 export function spaceById(s: PersistedState, id: string | null | undefined): Space | undefined {
   return s.spaces.find((x) => x.id === id)
 }

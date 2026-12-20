@@ -5,7 +5,7 @@ import path from 'node:path'
 import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
 import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
-import { rehomeOrphans } from '@shared/ops'
+import { rehomeOrphans, repairSections } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
 import { purgePrivateEntries } from './privateEntries'
@@ -169,6 +169,8 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     space.id = it.spaceId
     out.spaces.push(space)
   }
+  // an item saved with a section no list shows (an older tab.new took any string) goes back to its default section
+  repairSections(out)
   rehomeOrphans(out)
   if (!out.spaces.length) {
     const space = base.spaces[0]

@@ -223,8 +223,22 @@ COMMANDS.push(
   { name: 'help.reportIssue', title: 'Report an Issue', palette: true }
 )
 
-/** commands a private window never runs or offers: they make, order, delete or switch to regular spaces or profiles */
-export const NOT_IN_PRIVATE_WINDOWS: readonly string[] = ['space.new', 'space.reorder', 'space.delete', 'profile.switch']
+/**
+ * commands a private window never runs or offers: they make, order, delete or switch to regular spaces or profiles, or
+ * replace them (Import swyr Data replaces every regular space, tab and archive entry; a sidebar import makes regular
+ * spaces). History import stays: it only adds visits, to a regular profile, as nothing of a private window is kept
+ */
+export const NOT_IN_PRIVATE_WINDOWS: readonly string[] = [
+  'space.new',
+  'space.reorder',
+  'space.delete',
+  'profile.switch',
+  'profile.new',
+  'profile.rename',
+  'profile.delete',
+  'data.import',
+  'import.arc'
+]
 
 export const COMMAND_TITLES: Record<string, string> = Object.fromEntries(COMMANDS.map((c) => [c.name, c.title]))
 

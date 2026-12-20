@@ -6,7 +6,7 @@ import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSugge
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
-import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel } from '../src/shared/ops.ts'
+import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel, isSection, repairSections } from '../src/shared/ops.ts'
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
@@ -31,6 +31,31 @@ test('ops: a private space is listed only in its own window', () => {
   assert.deepEqual(windowSpaces(st, 'a').map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, null).map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
+})
+
+test('ops: an item with a section no list shows goes back to its default section, at the end of that list', () => {
+  assert.ok(isSection('today') && isSection('pinned') && isSection('favorites'))
+  assert.ok(!isSection('x') && !isSection(undefined) && !isSection(''))
+  const it = (id, kind, section, extra = {}) => ({ id, kind, section, spaceId: 's', profileId: 'p', parentId: null, order: 0, url: 'https://a.test/', pinnedUrl: 'https://a.test/', ...extra })
+  const st = {
+    items: [
+      it('t1', 'tab', 'today', { order: 0, pinnedUrl: null }),
+      it('t2', 'tab', 'today', { order: 1, pinnedUrl: null }),
+      it('bad', 'tab', 'nowhere'),
+      it('f', 'folder', 'pinned'),
+      it('badFolder', 'folder', 'x'),
+      it('badKid', 'tab', 'y', { parentId: 'f', order: 3 })
+    ]
+  }
+  assert.deepEqual(repairSections(st).sort(), ['bad', 'badFolder', 'badKid'])
+  const by = (id) => st.items.find((i) => i.id === id)
+  assert.equal(by('bad').section, 'today')
+  assert.equal(by('bad').order, 2, 'at the end of Today')
+  assert.equal(by('bad').pinnedUrl, null)
+  assert.equal(by('badFolder').section, 'pinned', 'a folder is never in Today')
+  assert.equal(by('badKid').section, 'pinned', 'a child takes its parent section')
+  assert.equal(by('badKid').parentId, 'f')
+  assert.deepEqual(repairSections(st), [], 'nothing left to repair')
 })
 
 test('row labels: app name for inbox titles, site suffix dropped, local address below', () => {

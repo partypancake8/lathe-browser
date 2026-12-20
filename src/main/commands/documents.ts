@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebContents } from 'electron'
 import type { CanvasDocument, DocumentSummary, Item, MediaEntry, NoteDocument, PersistedState, Section, SwyrDocument } from '@shared/types'
-import { childrenOf, itemTitle, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
+import { blankItems, childrenOf, itemTitle, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { newId } from '../util/id'
 import { documents, docIdFromUrl, docUrl, isDocId } from '../documents/DocumentStore'
 import { blankBoardDataUrl } from '../documents/BoardThumb'
@@ -122,7 +122,8 @@ function retitleItems(core: Core, docId: string, title: string): void {
 
 function createDocItem(core: Core, w: SwyrWindow | undefined, kind: 'note' | 'canvas', p: Record<string, unknown>): string | undefined {
   const s = core.store.state
-  const space = w ? w.spaceFor(str(p.spaceId)) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
+  // a blank window makes it in the space under it, as tab.new does (the item is the window's own, see addItemFor)
+  const space = w ? (w.blank ? w.space() : w.spaceFor(str(p.spaceId))) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
   if (!space) return undefined
   const fallback = kind === 'note' ? NOTE_TITLE : CANVAS_TITLE
   const title = (str(p.title) ?? '').trim().slice(0, 300) || fallback
@@ -142,10 +143,15 @@ function createDocItem(core: Core, w: SwyrWindow | undefined, kind: 'note' | 'ca
   return itemId
 }
 
-/** a new sidebar item (Today, or Pinned) that opens a document */
-function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, spaceId: string, section: Section, activate: boolean): string {
+/**
+ * a new sidebar item (Today, or Pinned) that opens a document. In a blank window it is one of that window's own Today
+ * items, as a tab.new there is: listed in its list, never in the space's, and gone with the window
+ */
+function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, spaceId: string, asked: Section, activate: boolean): string {
   const s = core.store.state
-  const space = spaceById(s, spaceId) ?? sortedSpaces(s)[0]
+  const blank = w?.blank ? w.id : undefined
+  const space = (blank !== undefined && w ? w.space() : spaceById(s, spaceId)) ?? sortedSpaces(s)[0]
+  const section: Section = blank !== undefined ? 'today' : asked
   const now = Date.now()
   const url = docUrl(doc.kind, doc.id)
   const item: Item = {
@@ -155,14 +161,15 @@ function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, sp
     parentId: null,
     section,
     kind: doc.kind,
-    order: nextOrder(siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })),
+    order: nextOrder(blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })),
     customTitle: null,
     pinnedUrl: section === 'today' ? null : url,
     url,
     title: doc.title,
     favicon: null,
     createdAt: now,
-    lastActiveAt: now
+    lastActiveAt: now,
+    ...(blank !== undefined ? { blankWindow: blank } : {})
   }
   core.store.update((st) => st.items.push(item))
   if (w && activate) {
@@ -476,7 +483,8 @@ export function registerDocumentCommands(c: Commands): void {
     const doc = docOf(core, p, w)
     if (!doc || !w) return false
     const items = itemsFor(core.store.state, doc.id)
-    const shown = items.filter((i) => w.mayShowItem(i))
+    // an item this window lists: a blank window only its own, any other window none of a blank window's
+    const shown = items.filter((i) => w.mayShowItem(i) && i.blankWindow === (w.blank ? w.id : undefined))
     const here = shown.find((i) => i.spaceId === w.activeSpaceId) ?? (w.incognito ? undefined : shown.find((i) => i.spaceId))
     if (here) {
       w.activate(here.id)

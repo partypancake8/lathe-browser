@@ -1,7 +1,7 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
 import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
-import { childrenOf, descendantsOf, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
+import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
@@ -14,7 +14,6 @@ import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
-const SECTIONS: Section[] = ['favorites', 'pinned', 'today']
 
 /**
  * Navigating a tab whose first page has not committed yet would replace that page's history entry, so Back
@@ -240,7 +239,7 @@ export function registerItemCommands(c: Commands): void {
   c.register('tab.move', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item) return false
-    const section = (SECTIONS as string[]).includes(String(p.section)) ? (p.section as Section) : item.section
+    const section = isSection(p.section) ? p.section : item.section
     const parentId = p.parentId === null ? null : str(p.parentId)
     return moveItem(core, w, item, { section, spaceId: str(p.spaceId), parentId, index: num(p.index) })
   })
@@ -405,24 +404,38 @@ export function registerItemCommands(c: Commands): void {
       : [...archive].sort((a, b) => b.archivedAt - a.archivedAt)[0]
     if (!entry) return false
     const snap = entry.item
+    // a folder or Live Folder comes back to Pinned (it is never in Today) and is not selected; anything else to Today
+    const isFolder = isContainer(snap)
+    // a blank window takes back a tab or split as one of its own; a folder goes to the space under it (a blank window
+    // has no Pinned list), and every other window takes it into its space unmarked, so it is listed where it lands
+    const blank = w.blank && !isFolder ? w.id : undefined
     // back into its own space when this window may show it, else into this window's space (never across the private line)
-    const space = w.spaceFor(snap.spaceId)
-    const isFolder = snap.kind === 'folder'
+    const space = w.blank ? w.space() : w.spaceFor(snap.spaceId)
     const section: Section = isFolder ? 'pinned' : 'today'
-    const siblings = siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })
+    const siblings = blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })
     const now = Date.now()
-    const taken = (x: string): boolean => s.items.some((i) => i.id === x)
-    const item: Item = {
+    const used = new Set<string>()
+    const freshId = (x: string, kind: Item['kind']): string => {
+      const id = s.items.some((i) => i.id === x) || used.has(x) ? newId(kind === 'folder' ? 'folder' : kind === 'liveFolder' ? 'live' : kind === 'split' ? 'split' : kind === 'tab' ? 'tab' : kind) : x
+      used.add(id)
+      return id
+    }
+    const mark = (it: Item): Item => {
+      if (blank === undefined) delete it.blankWindow
+      else it.blankWindow = blank
+      return it
+    }
+    const item: Item = mark({
       ...snap,
-      id: taken(snap.id) ? newId(isFolder ? 'folder' : snap.kind === 'split' ? 'split' : 'tab') : snap.id,
+      id: freshId(snap.id, snap.kind),
       section,
       parentId: null,
       spaceId: space.id,
       profileId: space.profileId,
-      pinnedUrl: null,
+      pinnedUrl: isFolder ? (snap.pinnedUrl ?? null) : null,
       order: nextOrder(siblings),
       lastActiveAt: now
-    }
+    })
     if (item.kind === 'tab' && !item.url) item.url = 'swyr://newtab'
     // an archived split brings its panes back, same order, layout and ratios
     const panes: Item[] = []
@@ -430,9 +443,9 @@ export function registerItemCommands(c: Commands): void {
       const kids = entry.children ?? []
       const ids: string[] = []
       kids.forEach((k, i) => {
-        const pane: Item = {
+        const pane: Item = mark({
           ...k,
-          id: taken(k.id) ? newId('tab') : k.id,
+          id: freshId(k.id, 'tab'),
           parentId: item.id,
           section,
           spaceId: space.id,
@@ -440,7 +453,7 @@ export function registerItemCommands(c: Commands): void {
           pinnedUrl: null,
           order: i,
           lastActiveAt: now
-        }
+        })
         if (!pane.url) pane.url = 'swyr://newtab'
         panes.push(pane)
         ids.push(pane.id)
@@ -457,12 +470,32 @@ export function registerItemCommands(c: Commands): void {
         item.title = only?.title ?? item.title
         panes.length = 0
       }
+    } else if (isFolder) {
+      // a folder or Live Folder brings back everything that was inside it (tabs, inner folders, splits and their
+      // panes, a Live Folder's pages), in place, under new ids where the old ones are taken
+      const kids = entry.children ?? []
+      const ids = new Map<string, string>([[snap.id, item.id]])
+      for (const k of kids) ids.set(k.id, freshId(k.id, k.kind))
+      for (const k of kids) {
+        const child: Item = mark({
+          ...k,
+          id: ids.get(k.id) ?? k.id,
+          parentId: (k.parentId && ids.get(k.parentId)) || item.id,
+          section,
+          spaceId: space.id,
+          profileId: space.profileId,
+          pinnedUrl: k.kind === 'tab' ? (k.pinnedUrl ?? k.url) : (k.pinnedUrl ?? null)
+        })
+        if (child.kind === 'tab' && !child.url) child.url = 'swyr://newtab'
+        if (child.panes) child.panes = { ...child.panes, itemIds: child.panes.itemIds.map((x) => ids.get(x) ?? x), ratios: [...child.panes.ratios] }
+        panes.push(child)
+      }
     }
     core.store.update((st) => {
       st.archive = st.archive.filter((a) => a.id !== entry.id)
       // a tab closed a moment ago (Cmd+W, then Cmd+Shift+T) goes back to the place it was closed from
-      if (entry.reason === 'closed' && !isFolder && snap.section === 'today' && !snap.parentId && snap.spaceId === space.id) {
-        const list = siblingsOf(st, { section, spaceId: space.id, profileId: space.profileId, parentId: null }).sort((a, b) => a.order - b.order)
+      if (entry.reason === 'closed' && !isFolder && snap.section === 'today' && !snap.parentId && snap.spaceId === space.id && snap.blankWindow === blank) {
+        const list = (blank !== undefined ? blankItems(st, blank) : siblingsOf(st, { section, spaceId: space.id, profileId: space.profileId, parentId: null })).sort((a, b) => a.order - b.order)
         list.splice(list.filter((i) => i.order < snap.order).length, 0, item)
         renumber(list)
       }
@@ -470,6 +503,7 @@ export function registerItemCommands(c: Commands): void {
     })
     if (space.id !== w.activeSpaceId) w.switchSpace(space.id)
     if (!isFolder && p.activate !== false) w.activate(item.id)
+    else core.scheduleBroadcast()
     return item.id
   })
 
