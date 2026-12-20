@@ -11,6 +11,7 @@ import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import type { HistoryEntry } from '@shared/types'
 import { displayUrl } from '@shared/url'
+import { isComposingKey } from '@shared/keys'
 import { Button, Card, inputClass } from '../settings/ui'
 import { dayBounds, groupByDay, newestOnly } from './days'
 
@@ -120,8 +121,20 @@ function HistoryPage(): ReactNode {
             {g.rows.map((r) => (
               <div
                 key={`${r.profileId}:${r.url}:${r.visitedAt}`}
-                className="group flex cursor-default items-center gap-3 border-b border-[var(--card-border)] px-4 py-2.5 last:border-b-0 hover:bg-[var(--select)]"
+                className="group flex cursor-default items-center gap-3 border-b border-[var(--card-border)] px-4 py-2.5 outline-none last:border-b-0 hover:bg-[var(--select)] focus-visible:bg-[var(--select)] focus-visible:shadow-[inset_0_0_0_2px_var(--accent)]"
                 onClick={() => void invoke('history.visit', { url: r.url, profileId: r.profileId })}
+                // from the keyboard too: Tab reaches each row, Enter opens it, Delete removes it (keys in its button are the button's)
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || isComposingKey(e)) return
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void invoke('history.visit', { url: r.url, profileId: r.profileId })
+                  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                    e.preventDefault()
+                    void invoke('history.remove', { url: r.url, profileId: r.profileId, ...dayBounds(r.visitedAt) }).then(() => load(query))
+                  }
+                }}
                 title={r.url}
                 data-history-entry=""
                 data-url={r.url}
@@ -136,7 +149,7 @@ function HistoryPage(): ReactNode {
                   </div>
                 </div>
                 <button
-                  className="icon-btn !h-7 !w-7 opacity-0 group-hover:opacity-100"
+                  className="icon-btn !h-7 !w-7 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                   title="Remove from history"
                   onClick={(e) => {
                     e.stopPropagation()

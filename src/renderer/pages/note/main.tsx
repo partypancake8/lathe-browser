@@ -1,6 +1,6 @@
 // swyr://note/<id>: a focused editor for one note. Title on top, rich text below, saved as Markdown 500 ms after each edit.
 import { createRoot } from 'react-dom/client'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
@@ -18,6 +18,7 @@ import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
+import { noteLinkAddress } from '../../common/links'
 
 const DOC_ID = docIdFromLocation()
 const UNTITLED = 'Untitled note'
@@ -111,39 +112,55 @@ function Toolbar({ editor, onLink, onImage }: { editor: Editor; onLink: () => vo
 
 function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }): ReactNode {
   const [href, setHref] = useState(() => String(editor.getAttributes('link').href ?? ''))
+  const [bad, setBad] = useState(false)
   const ref = useRef<HTMLInputElement>(null)
   useEffect(() => ref.current?.focus(), [])
   const apply = (): void => {
     const v = href.trim()
+    // web and mail addresses only (localhost:3000 opens over http); a script, data or app address is refused
+    const url = v ? noteLinkAddress(v) : null
+    if (v && !url) {
+      setBad(true)
+      return
+    }
     const chain = editor.chain().focus().extendMarkRange('link')
-    if (!v) chain.unsetLink().run()
+    if (!url) chain.unsetLink().run()
     else {
-      const url = /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`
       if (editor.state.selection.empty && !editor.isActive('link')) editor.chain().focus().insertContent({ type: 'text', text: v, marks: [{ type: 'link', attrs: { href: url } }] }).run()
       else chain.setLink({ href: url }).run()
     }
     onDone()
   }
   return (
-    <div className="mt-2 flex items-center gap-2">
-      <input
-        ref={ref}
-        value={href}
-        onChange={(e) => setHref(e.target.value)}
-        onKeyDown={(e) => {
-          if (isCommitEnter(e)) apply()
-          if (e.key === 'Escape') onDone()
-        }}
-        placeholder="Paste or type a link"
-        aria-label="Link address"
-        className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2.5 text-[14px] outline-none focus:border-[var(--accent)]"
-      />
-      <button className="h-8 rounded-lg bg-[var(--fg)] px-3 text-[13px] font-semibold text-(color:--content)" onClick={apply}>
-        Apply
-      </button>
-      <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={onDone}>
-        Cancel
-      </button>
+    <div className="mt-2">
+      <div className="flex items-center gap-2">
+        <input
+          ref={ref}
+          value={href}
+          onChange={(e) => {
+            setHref(e.target.value)
+            setBad(false)
+          }}
+          onKeyDown={(e) => {
+            if (isCommitEnter(e)) apply()
+            if (e.key === 'Escape') onDone()
+          }}
+          placeholder="Paste or type a link"
+          aria-label="Link address"
+          className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-2.5 text-[14px] outline-none focus:border-[var(--accent)]"
+        />
+        <button className="h-8 rounded-lg bg-[var(--fg)] px-3 text-[13px] font-semibold text-(color:--content)" onClick={apply}>
+          Apply
+        </button>
+        <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+      {bad && (
+        <p className="mt-1.5 text-[12px] font-semibold" data-link-refused="">
+          Use a web address (https://…) or an email address (mailto:…).
+        </p>
+      )}
     </div>
   )
 }
@@ -155,8 +172,17 @@ function NotePage(): ReactNode {
   const [doc, setDoc] = useState<Loaded>(undefined)
   const [title, setTitle] = useState('')
   const [status, setStatus] = useState<'saved' | 'saving' | 'idle'>('idle')
+  // the note changed elsewhere (a command set its text) while this page held text not yet saved: the editor keeps
+  // that text, autosave waits, and the person picks Keep Mine or Use Other Version
+  const [conflict, setConflict] = useState(false)
   const [linking, setLinking] = useState(false)
   const rev = useRef(0)
+  /** edits made in the page, and how many of them the last accepted save held */
+  const edits = useRef(0)
+  const savedEdits = useRef(0)
+  /** the other version while a conflict is shown */
+  const other = useRef<string | null>(null)
+  const titleRef = useRef('')
   const fileRef = useRef<HTMLInputElement>(null)
 
   const editor = useEditor({
@@ -176,28 +202,58 @@ function NotePage(): ReactNode {
     }
   })
 
+  const showConflict = useCallback((markdown: string, newRev: number | undefined): void => {
+    other.current = markdown
+    rev.current = newRev ?? rev.current
+    setConflict(true)
+  }, [])
   const saver = useMemo(
     () =>
       debounce((markdown: string) => {
+        if (other.current !== null) return
         setStatus('saving')
+        const sent = edits.current
         void invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current }).then((res) => {
           const r = res as { ok?: boolean; rev?: number } | null
           if (r && r.ok === false) {
-            // the note changed elsewhere first: show that version
+            // the note changed elsewhere first: the text here is kept, and the other version is offered beside it
             void invoke('note.get', { docId: DOC_ID }).then((d) => {
               const nd = d as (NoteDocument & { rev?: number }) | null
-              if (nd && editor) {
-                rev.current = nd.rev ?? rev.current
-                editor.commands.setContent(nd.markdown, { contentType: 'markdown', emitUpdate: false })
-              }
+              if (nd) showConflict(nd.markdown, nd.rev)
             })
+            setStatus('idle')
+            return
           }
-          setStatus('saved')
+          if (r?.ok) savedEdits.current = Math.max(savedEdits.current, sent)
+          setStatus(r?.ok ? 'saved' : 'idle')
         })
       }, SAVE_MS),
-    [editor]
+    [showConflict]
   )
   const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300), [])
+
+  /** the page goes with a conflict still open: the text here is kept as a new note, the note keeps the other version */
+  const keepCopy = useCallback((): void => {
+    if (other.current === null || !editor) return
+    other.current = null
+    savedEdits.current = edits.current
+    void invoke('note.new', { title: `${titleRef.current.trim() || UNTITLED} (your copy)`, markdown: editor.getMarkdown(), activate: false })
+  }, [editor])
+  const keepMine = (): void => {
+    if (!editor) return
+    other.current = null
+    setConflict(false)
+    saver.run(editor.getMarkdown())
+    saver.flush()
+  }
+  const takeOther = (): void => {
+    if (!editor || other.current === null) return
+    editor.commands.setContent(other.current, { contentType: 'markdown', emitUpdate: false })
+    other.current = null
+    savedEdits.current = edits.current
+    setConflict(false)
+    setStatus('saved')
+  }
 
   // load the note, then follow changes made outside the page (note.setContent from a command)
   useEffect(() => {
@@ -207,13 +263,20 @@ function NotePage(): ReactNode {
       if (u.flush) {
         saver.flush()
         titleSaver.flush()
+        keepCopy()
         void invoke('document.flushed', { docId: DOC_ID })
         return
       }
       if (typeof u.markdown === 'string') {
-        saver.cancel()
-        rev.current = u.rev ?? rev.current
-        editor.commands.setContent(u.markdown, { contentType: 'markdown', emitUpdate: false })
+        // text typed here and not saved yet is never replaced: the change is offered next to it instead
+        if (other.current !== null || edits.current > savedEdits.current) {
+          saver.cancel()
+          showConflict(u.markdown, u.rev)
+        } else {
+          saver.cancel()
+          rev.current = u.rev ?? rev.current
+          editor.commands.setContent(u.markdown, { contentType: 'markdown', emitUpdate: false })
+        }
       }
       if (typeof u.title === 'string') {
         setTitle(u.title)
@@ -228,12 +291,16 @@ function NotePage(): ReactNode {
       editor.commands.setContent(nd.markdown, { contentType: 'markdown', emitUpdate: false })
       if (!nd.markdown) editor.commands.focus('end')
     })
-    const onUpdate = (): void => saver.run(editor.getMarkdown())
+    const onUpdate = (): void => {
+      edits.current++
+      saver.run(editor.getMarkdown())
+    }
     editor.on('update', onUpdate)
     // the title has its own saver: both are sent before the page goes, as the canvas page does
     const flush = (): void => {
       saver.flush()
       titleSaver.flush()
+      keepCopy()
     }
     window.addEventListener('beforeunload', flush)
     return () => {
@@ -242,9 +309,10 @@ function NotePage(): ReactNode {
       window.removeEventListener('beforeunload', flush)
       flush()
     }
-  }, [editor, saver, titleSaver])
+  }, [editor, saver, titleSaver, keepCopy, showConflict])
 
   useEffect(() => {
+    titleRef.current = title
     document.title = title.trim() || UNTITLED
   }, [title])
 
@@ -265,10 +333,21 @@ function NotePage(): ReactNode {
           <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold">
             <StickyNote size={14} strokeWidth={2} />
             <span>Note</span>
-            <span className="ml-auto tabular-nums" aria-live="polite">
-              {status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
+            <span className="ml-auto tabular-nums" aria-live="polite" data-note-status="">
+              {conflict ? 'Not saved' : status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
             </span>
           </div>
+          {conflict && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]" role="alert" data-note-conflict="">
+              <span className="min-w-0 flex-1 font-semibold">This note changed somewhere else. Your text is still here and not saved.</span>
+              <button className="h-8 rounded-lg bg-[var(--fg)] px-3 text-[13px] font-semibold text-(color:--content)" onClick={keepMine}>
+                Keep Mine
+              </button>
+              <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={takeOther}>
+                Use Other Version
+              </button>
+            </div>
+          )}
           <input
             className="note-title w-full bg-transparent text-[32px] font-bold leading-tight outline-none"
             value={title}

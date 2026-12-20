@@ -8,7 +8,7 @@ import { DOCUMENT_PAGE_COMMANDS } from './commands/documents' // round 3b
 import { APP_PAGE_COMMANDS } from './commands/app'
 import { UPDATE_PAGE_COMMANDS } from './updates/Updater'
 import { MAIN_ONLY_COMMANDS, classify, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
-import { isFile, isScriptUrl } from './security/urlPolicy'
+import { externalOpenKind, isFile, isScriptUrl, schemeOf } from './security/urlPolicy'
 import { historyHas } from './commands/pages'
 import { startNavigation } from './dialogs/PageDialogs'
 import { inputAt } from './security/UserGesture'
@@ -35,6 +35,21 @@ function historyPagePayload(core: Core, sender: Sender, command: string, payload
   if (!isFile(url) || isScriptUrl(url) || !historyHas(core, url)) return null
   const range = command === 'history.remove' ? Object.fromEntries((['from', 'to'] as const).filter((k) => typeof payload[k] === 'number').map((k) => [k, payload[k]])) : {}
   return { url, ...(typeof payload.profileId === 'string' ? { profileId: payload.profileId } : {}), ...range }
+}
+
+/** how soon after a click or key press in a canvas its mailto: link card may hand the address to the mail app */
+const LINK_INPUT_MS = 2000
+
+/**
+ * a mailto: link card clicked on swyr://canvas goes to the mail app the way a mailto: link in a web page does: that
+ * page only, mail addresses only, right after a click or key press in it. Any other scheme or page gets false.
+ */
+function canvasMailLink(core: Core, sender: Sender, payload: unknown): Promise<unknown> | false {
+  if (!/^swyr:\/\/canvas\/[^/?#]/.test(sender.url) || !isRecord(payload) || typeof payload.url !== 'string') return false
+  const url = payload.url
+  if (schemeOf(url) !== 'mailto' || externalOpenKind(url, true) !== 'app') return false
+  if (Date.now() - inputAt(sender.wc) > LINK_INPUT_MS) return false
+  return core.commands.run('link.openExternal', { url }, sender.w)
 }
 
 /** commands an internal page (swyr://newtab, settings, archive) may run */
@@ -105,6 +120,7 @@ export function registerIpc(core: Core): void {
   setGuardCore(core)
   handle('swyr:invoke', ['shell', 'overlay', 'internalPage'], async (sender, command, payload) => {
     if (!isCommandName(command) || MAIN_ONLY_COMMANDS.has(command)) throw new Error('bad command')
+    if (command === 'link.openExternal' && sender.role === 'internalPage') return clone(await canvasMailLink(core, sender, payload))
     if (sender.role === 'internalPage' && !PAGE_COMMANDS.has(command)) throw new Error(`not allowed: ${command}`)
     const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
     // Continue on the "no secure connection" notice: only the page showing that notice, for that very address

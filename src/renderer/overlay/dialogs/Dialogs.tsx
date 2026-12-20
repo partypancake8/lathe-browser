@@ -31,7 +31,9 @@ const danger = 'rounded-lg bg-[#b42318] px-3 py-1.5 text-[13px] font-semibold te
 
 function RenameDialog({ vs, itemId }: { vs: ViewState; itemId: string }): ReactNode {
   const item = vs.state.items.find((i) => i.id === itemId)
-  const [value, setValue] = useState(item ? itemTitle(item) : '')
+  // the name the field started with: the page title can change while the dialog is open
+  const [initial] = useState(item ? itemTitle(item) : '')
+  const [value, setValue] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
   useEffect(() => {
     ref.current?.focus()
@@ -40,8 +42,8 @@ function RenameDialog({ vs, itemId }: { vs: ViewState; itemId: string }): ReactN
   const close = (): void => void invoke('overlay.close')
   if (!item) return null
   const save = async (): Promise<void> => {
-    // a name left as it was is not written: the tab keeps following its page title
-    if (value.trim() !== itemTitle(item).trim()) await invoke('tab.rename', { itemId: item.id, title: value })
+    // a name left as it was is not written: the tab keeps following its page title, also one that changed meanwhile
+    if (value.trim() !== initial.trim()) await invoke('tab.rename', { itemId: item.id, title: value })
     close()
   }
   return (

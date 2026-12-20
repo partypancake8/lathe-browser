@@ -776,6 +776,7 @@ if (failedAsync) {
   const daysM = await load('../src/renderer/pages/history/days.ts')
   const dndM = await load('../src/renderer/shell/sidebar/dnd.ts')
   const searchM = await load('../src/renderer/pages/settings/search.ts')
+  const linksM = await load('../src/renderer/common/links.ts')
   const fails = []
   const hunt = async (name, fn) => {
     try {
@@ -1129,6 +1130,29 @@ if (failedAsync) {
         assert.equal(second[0], 's*', 'as a new sequence')
       }
     )
+  })
+
+  await hunt('ui9-706 a note link typed as host:port opens over http, and only web and mail links are inserted', () => {
+    needs(linksM, 'noteLinkAddress')
+    const f = linksM.noteLinkAddress
+    assert.equal(f('localhost:3000'), 'http://localhost:3000')
+    assert.equal(f('localhost:3000/a?b=1'), 'http://localhost:3000/a?b=1')
+    assert.equal(f('127.0.0.1:8080'), 'http://127.0.0.1:8080')
+    assert.equal(f('example.com:8443/x'), 'https://example.com:8443/x')
+    assert.equal(f('example.com'), 'https://example.com')
+    assert.equal(f(' https://a.example/x '), 'https://a.example/x')
+    assert.equal(f('mailto:someone@example.com'), 'mailto:someone@example.com')
+    for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/hosts', 'vbscript:x', 'tel:123', 'example.com:abc', 'https://', 'a b']) assert.equal(f(bad), null, bad)
+  })
+
+  await hunt('ui9-707 a swyr://styles path with a bad % sequence reads as no style, never an error', () => {
+    needs(linksM, 'pathId')
+    assert.equal(linksM.pathId('/'), '')
+    assert.equal(linksM.pathId(''), '')
+    assert.equal(linksM.pathId('/style_ab12/'), 'style_ab12')
+    assert.equal(linksM.pathId('/a%20b'), 'a b')
+    assert.equal(linksM.pathId('/%E0%A4%A'), null)
+    assert.equal(linksM.pathId('/%'), null)
   })
 
   if (fails.length) {

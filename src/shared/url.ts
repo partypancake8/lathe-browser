@@ -27,7 +27,7 @@ function typedHost(host: string): { host: string; local: boolean } | null {
 }
 
 /** a scheme-less address the person typed (example.com/x, localhost:3000, [::1]:8080), with its URL; null if not one */
-function typedAddress(t: string): string | null {
+export function typedAddress(t: string): string | null {
   const m = TYPED_RE.exec(t)
   if (!m) return null
   const h = typedHost(m[1])

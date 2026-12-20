@@ -1,6 +1,6 @@
 // swyr://styles lists every style (site, on/off, edit, delete); swyr://styles/<id> is the CSS / JS editor.
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowLeft, Paintbrush, Plus, Trash2 } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
@@ -10,6 +10,7 @@ import { activeSpace, useSpaceTheme } from '../../common/theme'
 import type { Style } from '@shared/types'
 import { isCommitEnter } from '@shared/keys'
 import { Button, Card, Toggle, inputClass } from '../settings/ui'
+import { pathId } from '../../common/links'
 
 function describe(s: Style): string {
   const parts: string[] = []
@@ -138,7 +139,26 @@ function Editor({ id }: { id: string }): ReactNode {
   const [draft, setDraft] = useState<{ hostPattern: string; css: string; js: string } | null>(null)
   const [saved, setSaved] = useState<'idle' | 'saved'>('idle')
   const [confirm, setConfirm] = useState(false)
+  // All styles with unsaved changes asks first; once the person chose to go (or deleted the style) nothing asks again
+  const [leaving, setLeaving] = useState(false)
+  const mayLeave = useRef(false)
   if (style && !draft) setDraft({ hostPattern: style.hostPattern, css: style.css, js: style.js })
+  const dirty = Boolean(style && draft && (draft.hostPattern !== style.hostPattern || draft.css !== style.css || draft.js !== style.js))
+  // closing the tab, reloading or going to another address with unsaved changes: swyr asks "Leave this page?"
+  useEffect(() => {
+    if (!dirty) return
+    const ask = (e: BeforeUnloadEvent): void => {
+      if (mayLeave.current) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [dirty])
+  const leave = (): void => {
+    mayLeave.current = true
+    go('')
+  }
 
   if (list && !style) {
     return (
@@ -153,7 +173,6 @@ function Editor({ id }: { id: string }): ReactNode {
     )
   }
   if (!style || !draft) return null
-  const dirty = draft.hostPattern !== style.hostPattern || draft.css !== style.css || draft.js !== style.js
   const save = (): void => {
     void invoke('style.save', { id: style.id, ...draft }).then(() => {
       refresh()
@@ -178,9 +197,19 @@ function Editor({ id }: { id: string }): ReactNode {
   )
   return (
     <div className="mx-auto flex min-h-full max-w-[1200px] flex-col px-6 py-8">
-      <button className="mb-4 flex w-fit items-center gap-1.5 text-[13px] font-semibold" onClick={() => go('')}>
-        <ArrowLeft size={14} /> All styles
-      </button>
+      {leaving && dirty ? (
+        <div className="mb-4 flex flex-wrap items-center gap-2" role="alert" data-styles-leave="">
+          <span className="text-[13px] font-semibold">This style has unsaved changes.</span>
+          <Button onClick={() => setLeaving(false)}>Keep Editing</Button>
+          <Button kind="danger" onClick={leave}>
+            Leave Without Saving
+          </Button>
+        </div>
+      ) : (
+        <button className="mb-4 flex w-fit items-center gap-1.5 text-[13px] font-semibold" onClick={() => (dirty ? setLeaving(true) : leave())}>
+          <ArrowLeft size={14} /> All styles
+        </button>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Paintbrush size={20} strokeWidth={1.9} />
         <input
@@ -197,7 +226,7 @@ function Editor({ id }: { id: string }): ReactNode {
         {confirm ? (
           <>
             <Button onClick={() => setConfirm(false)}>Keep</Button>
-            <Button kind="danger" onClick={() => void invoke('style.delete', { id: style.id }).then(() => go(''))}>
+            <Button kind="danger" onClick={() => void invoke('style.delete', { id: style.id }).then(leave)}>
               Delete
             </Button>
           </>
@@ -227,7 +256,8 @@ function StylesPage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? false)
-  const id = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''))
+  // a path that cannot be read (a bad % sequence) is no style: the list is shown
+  const id = pathId(location.pathname)
   return id ? <Editor id={id} /> : <Manager />
 }
 

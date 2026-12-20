@@ -4,6 +4,7 @@ import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } 
 import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
 import { isCommitEnter } from '@shared/keys'
 import { invoke } from '../../common/store'
+import { Button } from '../settings/ui'
 
 function EmptyCard({ id, title, body }: { id: string; title: string; body: string }): ReactNode {
   return (
@@ -17,6 +18,8 @@ function EmptyCard({ id, title, body }: { id: string; title: string; body: strin
 export function StylesView({ vs }: { vs: ViewState | null }): ReactNode {
   const styles = [...(vs?.state.styles ?? [])].sort((a, b) => a.hostPattern.localeCompare(b.hostPattern))
   const [copied, setCopied] = useState<string | null>(null)
+  // a style holds hand-written CSS and JavaScript and there is no undo: Delete asks first, as swyr://styles does
+  const [confirm, setConfirm] = useState<string | null>(null)
   return (
     <div data-library="styles">
       <div className="mb-1 flex items-center gap-3">
@@ -52,9 +55,24 @@ export function StylesView({ vs }: { vs: ViewState | null }): ReactNode {
                 >
                   <Share2 size={16} strokeWidth={1.9} />
                 </button>
-                <button className="icon-btn" title="Delete style" onClick={() => invoke('style.delete', { id: st.id })}>
-                  <Trash2 size={16} strokeWidth={1.9} />
-                </button>
+                {confirm === st.id ? (
+                  <>
+                    <Button onClick={() => setConfirm(null)}>Keep</Button>
+                    <Button
+                      kind="danger"
+                      onClick={() => {
+                        setConfirm(null)
+                        void invoke('style.delete', { id: st.id })
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  </>
+                ) : (
+                  <button className="icon-btn" title="Delete style" onClick={() => setConfirm(st.id)}>
+                    <Trash2 size={16} strokeWidth={1.9} />
+                  </button>
+                )}
               </div>
             )
           })}

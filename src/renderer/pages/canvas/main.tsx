@@ -371,6 +371,8 @@ function CanvasPage(): ReactNode {
               event.preventDefault()
               const link = element.link
               if (link && /^https?:\/\//i.test(link)) window.open(link, '_blank', 'noopener')
+              // a mail link card goes to the mail app, as a mailto: link in a web page does
+              else if (link && /^mailto:[^/]/i.test(link)) void invoke('link.openExternal', { url: link })
             }}
             UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, toggleTheme: null, export: { saveFileToDisk: true } } }}
           >

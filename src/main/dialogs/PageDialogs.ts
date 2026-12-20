@@ -366,9 +366,14 @@ export function closeUnlessVetoed(wc: WebContents, waitMs = 3000): Promise<boole
   })
 }
 
-/** whether closing this page runs its beforeunload handlers first (every page but swyr's own) */
+/** swyr's own page that keeps typed work until Save (the style editor) asks too; the others save as you type */
+const ASKS_INTERNAL = /^swyr:\/\/styles\/[^/?#]/
+
+/** whether closing this page runs its beforeunload handlers first (every page but swyr's own, except the style editor) */
 export function closesAsking(wc: WebContents | undefined | null): wc is WebContents {
-  return Boolean(wc && !wc.isDestroyed() && !wc.isCrashed() && !isInternalUrl(wc.getURL()) && ownerOf(wc))
+  if (!wc || wc.isDestroyed() || wc.isCrashed()) return false
+  const url = wc.getURL()
+  return Boolean((!isInternalUrl(url) || ASKS_INTERNAL.test(url)) && ownerOf(wc))
 }
 
 /**
