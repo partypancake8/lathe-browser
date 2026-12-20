@@ -5,12 +5,16 @@ import { itemTitle } from '@shared/ops'
 import type { Commands } from '../commands/Commands'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { closeCapture, reopenCapture, type CaptureKinds } from './CaptureGrants'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { reloadPage } from '../dialogs/PageDialogs'
 import { noteMediaTracker } from '../test/MediaMarks'
+import { runAsGesture } from '../security/UserGesture'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 /** headless test runs keep every page silent (see index.ts): a tab swyr unmutes stays muted underneath */
 const SILENT_TEST = process.env.SWYR_TEST === '1' && process.env.SWYR_AUDIO !== '1'
+
+/** whether this frame has a video picture-in-picture would take (asked of every frame, as no user gesture) */
+const PIP_CAN = `(() => document.pictureInPictureEnabled && !document.pictureInPictureElement && [...document.querySelectorAll('video')].some((v) => !v.paused && !v.ended && v.readyState > 2 && !v.disablePictureInPicture))()`
 
 /** request picture-in-picture for the playing video, if any; resolves true when it entered */
 export const PIP_ENTER = `(async () => {
@@ -85,14 +89,18 @@ function framesOf(wc: WebContents): WebFrameMain[] {
 /** how long a frame's answer is waited for: a hung page never answers, and the media bar must not wait on it */
 const FRAME_WAIT_MS = 1500
 
-/** run a script in every frame of a page and collect what each returned (undefined: no answer in FRAME_WAIT_MS) */
-export async function inEveryFrame(wc: WebContents, code: string, userGesture = true): Promise<unknown[]> {
+/**
+ * run a script in every frame of a page and collect what each returned (undefined: no answer in FRAME_WAIT_MS). Never
+ * as a user gesture: that would give every frame, those of other sites included, the engine's user activation (and
+ * with it the pop-up blocker's, see security/PopupEngine). A step that needs one runs in the single frame it is for.
+ */
+export async function inEveryFrame(wc: WebContents, code: string): Promise<unknown[]> {
   if (wc.isDestroyed()) return []
   const frames = framesOf(wc)
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), FRAME_WAIT_MS)))
   try {
-    return await Promise.all(frames.map((f) => Promise.race([f.executeJavaScript(code, userGesture).catch(() => undefined), late])))
+    return await Promise.all(frames.map((f) => Promise.race([f.executeJavaScript(code, false).catch(() => undefined), late])))
   } finally {
     clearTimeout(timer)
   }
@@ -114,13 +122,16 @@ export function recentMedia(): Array<MediaEntry & { playedAt: number }> {
   return recent.map((r) => ({ ...r }))
 }
 
-/** picture-in-picture for the first frame (main frame, then iframes) whose video can enter it */
+/**
+ * picture-in-picture for the first frame (main frame, then iframes) whose video can enter it. Entering needs a user
+ * gesture: only that one frame gets one (asking which frame it is takes none)
+ */
 async function enterPip(wc: WebContents): Promise<boolean> {
-  for (const f of framesOf(wc)) {
-    const ok = await f.executeJavaScript(PIP_ENTER, true).catch(() => false)
-    if (ok === true) return true
-  }
-  return false
+  const frames = framesOf(wc)
+  const can = await inEveryFrame(wc, PIP_CAN)
+  const f = frames[can.findIndex((x) => x === true)]
+  if (!f) return false
+  return (await runAsGesture(wc, PIP_ENTER, { frame: f }).catch(() => false)) === true
 }
 
 export class MediaTracker {
@@ -166,7 +177,7 @@ export class MediaTracker {
     })
     wc.on('media-paused', () => {
       // another frame of the page may still be playing
-      void inEveryFrame(wc, MEDIA_PLAYING, false).then((r) => {
+      void inEveryFrame(wc, MEDIA_PLAYING).then((r) => {
         if (r.some((x) => x === true)) return
         this.playing.delete(id)
         this.w.core.scheduleBroadcast()
@@ -248,7 +259,7 @@ export class MediaTracker {
     } catch {
       /* the page is going away */
     }
-    startNavigation(wc, () => wc.reload())
+    reloadPage(wc, false, true)
     return true
   }
 
@@ -306,8 +317,9 @@ export class MediaTracker {
   async toggle(id: string): Promise<string> {
     const wc = this.w.tabs.get(id)?.webContents
     if (!wc || wc.isDestroyed()) return 'none'
-    // media in iframes counts: pause every frame when any plays, else resume in each frame
-    const answers = await inEveryFrame(wc, MEDIA_PLAYING, false)
+    // media in iframes counts: pause every frame when any plays, else resume in each frame (no user gesture: pages
+    // may play without one, Electron's default autoplay policy)
+    const answers = await inEveryFrame(wc, MEDIA_PLAYING)
     // no frame answered: the page is hung, and a play or pause sent now would land whenever it wakes up
     if (answers.length && answers.every((x) => x === undefined)) return 'none'
     const playing = answers.some((x) => x === true)

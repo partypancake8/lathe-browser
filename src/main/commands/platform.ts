@@ -45,6 +45,7 @@ import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost
 import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
 import { handOffAppLink } from './appLinks'
 import { startPrivacySignals } from '../privacy/PrivacySignals'
+import { runAsGesture } from '../security/UserGesture'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -775,7 +776,7 @@ export function registerPlatformCommands(c: Commands): void {
     const wc = tabContents(w, str(p.itemId))
     const js = typeof p.js === 'string' ? p.js : ''
     if (!wc || !js) return null
-    return wc.executeJavaScript(js, true)
+    return runAsGesture(wc, js)
   })
 
   // ----- link rules

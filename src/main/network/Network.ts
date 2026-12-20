@@ -25,6 +25,7 @@ import { isErrorPageUrl } from '../errorpage/ErrorPage'
 import type { CaptivePortalRuntime, SecureDnsChoice, Settings } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { Commands } from '../commands/Commands'
+import { runAsGesture } from '../security/UserGesture'
 
 // ----- Secure DNS
 
@@ -163,7 +164,7 @@ function reloadErrorTabs(): number {
     if (!target || classify(wc)?.role !== 'internalPage') continue
     n++
     // as the page's own Retry: the error page's entry is replaced, not added to
-    void wc.executeJavaScript(`location.replace(${JSON.stringify(target)})`, true).catch(() => undefined)
+    void runAsGesture(wc, `location.replace(${JSON.stringify(target)})`).catch(() => undefined)
   }
   return n
 }

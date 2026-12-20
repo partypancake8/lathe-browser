@@ -365,21 +365,9 @@ await part('C17 a pop-up whose window closed before its tab was made is closed',
     await h.dispatchIn(second, 'siteSettings.setPermission', { origin: A(''), permission: 'popups', value: 'allow' })
     const opener = await h.waitContents(A('/opener17'))
     // the window closes in the moment between the page's request and the tab for the pop-up (as when a page opens one
-    // from a timer just as its window is closed)
+    // from a timer just as its window is closed): as the engine delivers the pop-up's contents, before swyr judges them
     await h.ev(({ webContents, BaseWindow }, [id, winId]) => {
-      const wc = webContents.fromId(id)
-      const handler = wc._windowOpenHandler
-      wc._windowOpenHandler = (details) => {
-        const r = handler(details)
-        if (r?.action === 'allow' && typeof r.createWindow === 'function') {
-          const make = r.createWindow
-          r.createWindow = (options) => {
-            BaseWindow.fromId(winId)?.destroy()
-            return make(options)
-          }
-        }
-        return r
-      }
+      webContents.fromId(id).prependListener('-add-new-contents', () => BaseWindow.fromId(winId)?.destroy())
     }, [opener, second])
     // the opener goes with its window, so the call may not come back
     await h.js(opener, `window.open(${JSON.stringify(A('/popup17'))}); true`).catch(() => null)

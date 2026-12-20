@@ -22,6 +22,7 @@ import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
+import { runAsGesture } from '../security/UserGesture'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -525,7 +526,7 @@ export function registerBuiltins(c: Commands): void {
     // script, if it runs later or in another page, sees its deadline or the address and changes nothing either
     const deadline = Date.now() + REPLACE_LIMIT_MS
     const args = [query, replacement, p.all === true, deadline, wc.getURL()].map((a) => JSON.stringify(a)).join(', ')
-    const run = wc.executeJavaScript(`(${REPLACE_IN_PAGE})(${args})`, true).catch(() => 0)
+    const run = runAsGesture(wc, `(${REPLACE_IN_PAGE})(${args})`).catch(() => 0)
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<number>((resolve) => (timer = setTimeout(() => resolve(0), REPLACE_LIMIT_MS + REPLACE_GRACE_MS)))
     const n = Number(await Promise.race([run, late]).finally(() => clearTimeout(timer))) || 0

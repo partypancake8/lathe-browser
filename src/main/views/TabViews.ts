@@ -12,7 +12,8 @@ import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
-import { inputAt, takeGesture } from '../security/UserGesture'
+import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
+import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
@@ -618,25 +619,50 @@ export class TabViews {
       // (pinned tabs and favorites navigate like any tab: links, redirects and sign-in round trips stay in the tab)
       if (isInternalUrl(e.url) && !isInternalUrl(wc.getURL())) e.preventDefault()
     })
-    wc.setWindowOpenHandler(({ url, disposition, referrer }) => {
+    // every window the engine makes for this tab is judged when it delivers it, and destroyed unless kept here
+    // (security/PopupEngine): the popup blocker lets a page keep a window only right after a click or key press, one
+    // per click or key press, and only from the frame the person acted in or one of its ancestors (the engine's own
+    // answer for the frame that asked, see UserGesture); a
+    // site the person allowed pop-ups on (from the blocked pop-ups menu or Site Settings) keeps them without one. A
+    // blocked one is kept for this tab and shown in the toolbar only while this tab is in front (see commands/popups)
+    watchEngineActivation(wc, (d) => {
+      const w = this.w
+      // the kinds of window Electron itself would make; anything else is not kept
+      if (d.disposition !== 'foreground-tab' && d.disposition !== 'new-window' && d.disposition !== 'background-tab' && d.disposition !== 'save-to-disk') return false
+      // kept: the engine says the frame that asked has user activation, and the page's one action is live (and used
+      // up by it); or the site may open pop-ups
+      if (!popupsAllowed(core, wc) && !(d.activated && takePopupGesture(wc))) {
+        popupBlocked(w, id, wc, d.url)
+        noteRefused(wc, d.referrer)
+        return false
+      }
+      // a background tab is a new tab of swyr's own, as before; these contents go
+      if (d.disposition === 'background-tab') {
+        void core.commands.run('tab.new', { url: d.url, background: true }, w)
+        return false
+      }
+      // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup (none once the
+      // window has closed)
+      if (w.closed || w.win.isDestroyed()) return false
+      const tab = popupTab(core, w, id, d.url)
+      if (tab.action !== 'allow' || !tab.createWindow) return false
+      tab.createWindow({ webContents: d.guest } as Electron.BrowserWindowConstructorOptions)
+      return true
+    })
+    wc.setWindowOpenHandler(({ url, referrer }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // nor from a beforeunload handler swyr runs to ask the page whether it may go (as inside a real unload)
       if (pageBeingAsked(wc)) return { action: 'deny' }
-      // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
-      // and only from the frame the person acted in or one of its ancestors (see UserGesture); a site the person
-      // allowed pop-ups on (from the blocked pop-ups menu or Site Settings) opens them without one. A blocked one is
-      // kept for this tab and shown in the toolbar only while this tab is in front (see commands/popups)
-      if (!popupsAllowed(core, wc) && !takeGesture(wc, referrer?.url)) {
+      // no contents are made at all without a click or key press in the page, nor for a site of the page whose
+      // windows the engine refused too often with no input in the page since (PopupEngine.refusedForNow)
+      if (!popupsAllowed(core, wc) && (!popupMayAsk(wc) || refusedForNow(wc, referrer?.url ?? '', activatingInputAt(wc), () => takeLimiterPass(wc)))) {
         popupBlocked(this.w, id, wc, url)
         return { action: 'deny' }
       }
-      if (disposition === 'background-tab') {
-        void core.commands.run('tab.new', { url, background: true }, this.w)
-        return { action: 'deny' }
-      }
-      // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup
-      return popupTab(core, this.w, id, url)
+      // the window's preferences; the window itself is only ever made by the judge above, never by Electron
+      const tab = popupTab(core, this.w, id, url)
+      return tab.action === 'allow' ? { ...tab, createWindow: (options): WebContents => (options as { webContents?: WebContents }).webContents as WebContents } : tab
     })
     this.w.media.wire(id, wc)
     // clicking into a pane of the active split focuses that pane

@@ -419,9 +419,10 @@ export class Adblock {
 
   private async frameCosmetics(wc: WebContents, frame: WebFrameMain, url: string): Promise<void> {
     if (wc.isDestroyed() || !this.active(wc.getURL()) || !this.active(url)) return
+    // never as a user gesture: that would give the frame the engine's user activation (pop-ups, UserGesture.ts)
     const run = (code: string): void => {
       try {
-        void frame.executeJavaScript(code, true).catch(() => undefined)
+        void frame.executeJavaScript(code, false).catch(() => undefined)
       } catch {
         /* the frame went away */
       }
@@ -463,7 +464,8 @@ export class Adblock {
         if (first && key) this.earlyScripts.delete(key)
         const scopedSender = {
           insertCSS: (css: string, options?: Electron.InsertCSSOptions) => wc.insertCSS(css, options),
-          executeJavaScript: (code: string, userGesture?: boolean) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), userGesture))
+          // the library asks for a user gesture; the page never gets one from swyr (see frameCosmetics)
+          executeJavaScript: (code: string) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), false))
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
         return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)

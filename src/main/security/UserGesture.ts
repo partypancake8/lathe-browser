@@ -21,6 +21,11 @@
 // referrer; a request that hides its referrer is honoured only when the action was in the top page or a frame of the
 // top page's origin (it could otherwise be a frame next to the one the person clicked in).
 //
+// Pop-ups are judged more strictly (takePopupGesture), on each window the engine makes: the point of a click and the
+// focus are never evidence there, since a page can move or swap frames under the one and move the other. A window is
+// kept only if the engine says the frame that asked for it has user activation (PopupEngine.ts), which no page script
+// can set, move to another frame or prolong, and the page has a live action here, which that window then uses up.
+//
 // Which document it belongs to: an action belongs to the documents that were there when the input arrived. The top
 // document's origin is recorded at that moment; a frame that has committed a new document since (the frame the click
 // landed in included) does not inherit it; and a new document in the top frame (a cross-document navigation, not a
@@ -302,23 +307,70 @@ export function watchGestures(wc: WebContents): void {
   }
   // the top document's widget: clicks, touches and keys there
   wc.on('input-event', (_e, input) => {
+    if (input.type === 'touchEnd') limiterInput(wc, true)
     const m = input as { x?: unknown; y?: unknown }
     if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer', snapshot(), typeof m.x === 'number' && typeof m.y === 'number' ? { x: m.x, y: m.y } : undefined)
     else onKey(input as KeyLike)
   })
   // every mouse event routed into the page, frames from other sites included
   wc.on('before-mouse-event', (_e, mouse) => {
+    if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') limiterInput(wc, mouse.type === 'mouseUp')
     if (mouse.type === 'mouseDown') arm('pointer', snapshot(), mouse)
   })
   // every key event sent to the page, whichever frame has focus
   // (a key swyr keeps for itself, a shortcut, is no action in the page: decided once every listener has run)
   wc.on('before-input-event', (e, input) => {
+    // Enter and Space, not repeats: the keys that activate a link or a button (Enter as it goes down, Space as it
+    // comes up)
+    const down = input.type === 'keyDown' || (input.type as string) === 'rawKeyDown'
+    if ((input.key === 'Enter' || input.key === ' ') && !input.isAutoRepeat && (down || input.type === 'keyUp')) limiterInput(wc, input.key === 'Enter' ? down : !down)
     if (input.type !== 'keyDown' && input.type !== 'rawKeyDown' && input.type !== 'char') return
     const at = snapshot()
     setImmediate(() => {
       if (!(e as { defaultPrevented?: boolean }).defaultPrevented && !wc.isDestroyed()) onKey(input as unknown as KeyLike, at)
     })
   })
+}
+
+/**
+ * real input that can make a page ask for a window, for the pop-up limit only (PopupEngine.refusedForNow), never an
+ * action by itself: a mouse button going down or up, a touch ending, Enter or Space going down or up (no repeats).
+ * Each such input gives LIMITER_PASSES passes the limit lets through within LIMITER_PASS_MS (the first requests after
+ * it take them, whoever asks: a frame asking without a pause often comes first, and with one pass took it from a
+ * held click 3 times in 3, with three it never did); the ones that activate (a button or touch coming up, Enter going down, Space coming up) may also lift
+ * the limit.
+ */
+interface LimiterInputs {
+  /** the last input that activates */
+  activatedAt: number
+  /** the passes: when they were given, and how many are left */
+  passAt: number
+  passes: number
+}
+const LIMITER_PASS_MS = 250
+export const LIMITER_PASSES = 3
+const limiterInputs = new WeakMap<WebContents, LimiterInputs>()
+
+function limiterInput(wc: WebContents, activates: boolean): void {
+  const now = Date.now()
+  const s = limiterInputs.get(wc) ?? { activatedAt: 0, passAt: 0, passes: 0 }
+  if (activates) s.activatedAt = now
+  s.passAt = now
+  s.passes = LIMITER_PASSES
+  limiterInputs.set(wc, s)
+}
+
+/** when the page last got input that activates (0: never) */
+export function activatingInputAt(wc: WebContents): number {
+  return limiterInputs.get(wc)?.activatedAt ?? 0
+}
+
+/** use up one of the passes the last input gave, if any is left and fresh */
+export function takeLimiterPass(wc: WebContents): boolean {
+  const s = limiterInputs.get(wc)
+  if (!s || s.passes <= 0 || Date.now() - s.passAt >= LIMITER_PASS_MS) return false
+  s.passes--
+  return true
 }
 
 function live(wc: WebContents): Activation | undefined {
@@ -343,6 +395,49 @@ export function inputAt(wc: WebContents): number {
  */
 export function takeGesture(wc: WebContents, requesterUrl: string | undefined | null): boolean {
   if (!hasGesture(wc, requesterUrl)) return false
+  last.delete(wc)
+  return true
+}
+
+/**
+ * until when no action counts for pop-ups (runAsGesture): swyr handed page content the engine's activation, which
+ * the engine keeps for GESTURE_MS, so neither the action of that moment nor one that comes while the engine's lasts
+ * may give a window to whatever frame got it
+ */
+const noPopupUntil = new WeakMap<WebContents, number>()
+
+/** the live action, unless swyr has handed page content the engine's activation within GESTURE_MS */
+function livePopupAction(wc: WebContents): Activation | undefined {
+  if (Date.now() < (noPopupUntil.get(wc) ?? 0)) return undefined
+  return live(wc)
+}
+
+/** whether the page has a live user action, the condition for any window it asks for to be made at all */
+export function popupMayAsk(wc: WebContents): boolean {
+  return livePopupAction(wc) !== undefined
+}
+
+/**
+ * run a script in a tab's page (or one frame of it, or an isolated world of its top document) as a user gesture:
+ * swyr itself handing page content the engine's user activation. Every such call goes through here: no action of
+ * the tab counts for pop-ups for GESTURE_MS from now (the action live now, and any a real input arms meanwhile), so a
+ * swyr command never turns into a pop-up for whatever frame the script ran in; the page's requests meanwhile go to
+ * the blocked pop-ups. Other uses of the action, permission prompts and the like, are not affected.
+ */
+export function runAsGesture(wc: WebContents, code: string, where: { frame?: WebFrameMain; world?: number } = {}): Promise<unknown> {
+  noPopupUntil.set(wc, Date.now() + GESTURE_MS)
+  if (where.frame) return where.frame.executeJavaScript(code, true)
+  if (where.world !== undefined) return wc.executeJavaScriptInIsolatedWorld(where.world, [{ code }], true)
+  return wc.executeJavaScript(code, true)
+}
+
+/**
+ * the pop-up blocker's single-use action, for one window the engine made and said its asking frame had activation
+ * for: true, and used up, when the page has a live action (so one press keeps one window, the first the engine
+ * delivers with a yes; when a frame and its ancestor both ask, whichever window arrives first)
+ */
+export function takePopupGesture(wc: WebContents): boolean {
+  if (!livePopupAction(wc)) return false
   last.delete(wc)
   return true
 }

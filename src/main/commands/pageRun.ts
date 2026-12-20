@@ -3,6 +3,7 @@
 // The engine holds a script until the page can run it, so a script that changes the page carries a deadline and the
 // page's address: run late, or in another page, it changes nothing.
 import type { WebContents } from 'electron'
+import { runAsGesture } from '../security/UserGesture'
 
 /** extra time past a limit for an answer already on its way */
 export const PAGE_GRACE_MS = 1000
@@ -62,7 +63,7 @@ export async function runInPage<T = unknown>(wc: WebContents | null | undefined,
   const LATE = Symbol('late')
   let run: Promise<unknown>
   try {
-    run = opts.world !== undefined ? wc.executeJavaScriptInIsolatedWorld(opts.world, [{ code: script }], gesture) : wc.executeJavaScript(script, gesture)
+    run = gesture ? runAsGesture(wc, script, { world: opts.world }) : opts.world !== undefined ? wc.executeJavaScriptInIsolatedWorld(opts.world, [{ code: script }], false) : wc.executeJavaScript(script, false)
   } catch (error) {
     return { ok: false, why: 'error', error }
   }
