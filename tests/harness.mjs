@@ -85,8 +85,50 @@ export function testElectron() {
   return bin
 }
 
+/*
+ * Crashes of the app's main process. The system writes no crash report for most of them and a quit that crashes still
+ * "closes", so every launched app's end is checked here: an app whose main process ended by a signal nobody in this
+ * test process sent it, or with a non-zero exit code, is a crash. It is reported at once ("[harness] app crashed
+ * ..."), makes the harness calls waiting on that app fail with the same line, makes close() throw it, and fails the
+ * test file at exit even when the test went on. Not crashes: a signal this test process sent to the app (through
+ * app.process().kill(), process.kill(pid) or the harness's own stop after a quit that did not finish), and any end
+ * after the test declared one with expectExit: launch({ expectExit: 'killed' }) or t.expectExit('killed').
+ */
+const appPids = new Set()
+/** pid -> signals this test process sent it */
+const sentSignals = new Map()
+const crashLines = []
+const realKill = process.kill.bind(process)
+process.kill = (pid, signal) => {
+  const p = Math.abs(Number(pid))
+  if (appPids.has(p) && signal !== 0) noteSent(p, signal ?? 'SIGTERM')
+  return realKill(pid, signal)
+}
+function noteSent(pid, signal) {
+  if (!sentSignals.has(pid)) sentSignals.set(pid, new Set())
+  sentSignals.get(pid).add(String(signal))
+}
+
+/**
+ * Why an app's main process end is a crash, or null when it is not. end: { code, signal } as the process 'exit'
+ * event gives them; sent: the signals this test process sent it; expected: the test declared an end of its own.
+ */
+export function crashOf(end, { sent = [], expected = false } = {}) {
+  if (!end || expected) return null
+  if (end.signal) return [...sent].length ? null : `signal ${end.signal}`
+  if (typeof end.code === 'number' && end.code !== 0) return `exit code ${end.code}`
+  return null
+}
+
+process.on('exit', () => {
+  if (!crashLines.length) return
+  for (const line of crashLines) console.log(`[harness] FAIL ${line}`)
+  if (!process.exitCode) process.exitCode = 1
+})
+
 // require: modules the main process loads before the app (a test's stand-in for a changed dependency)
-export async function launch({ userData, log, onboarding = false, require: preload = [] } = {}) {
+// expectExit: 'killed' when the test itself ends the app (a kill, a crash it causes on purpose): no end is a crash
+export async function launch({ userData, log, onboarding = false, require: preload = [], expectExit } = {}) {
   const dir = userData ?? tmpDir('swyr-test-')
   const app = await _electron.launch({
     executablePath: testElectron(),
@@ -99,11 +141,54 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     app.process().stdout?.on('data', (d) => process.stdout.write('[main] ' + d))
     app.process().stderr?.on('data', (d) => process.stdout.write('[main:err] ' + d))
   }
+  const proc = app.process()
+  const pid = proc.pid
+  appPids.add(pid)
+  const ownKill = proc.kill.bind(proc)
+  proc.kill = (signal) => {
+    noteSent(pid, signal ?? 'SIGTERM')
+    return ownKill(signal)
+  }
+  const watch = { expected: expectExit === 'killed', end: null, crash: null }
+  /** resolves with the crash line once the process ends by a crash; never for any other end */
+  let onCrash
+  const crashed = new Promise((r) => (onCrash = r))
+  const ended = new Promise((resolve) => {
+    const done = (code, signal) => {
+      if (watch.end) return
+      watch.end = { code, signal }
+      appPids.delete(pid)
+      const why = crashOf(watch.end, { sent: sentSignals.get(pid) ?? [], expected: watch.expected })
+      if (why) {
+        watch.crash = `app crashed (pid ${pid}): ${why}`
+        console.log(`[harness] ${watch.crash}`)
+        crashLines.push(watch.crash)
+        onCrash(watch.crash)
+      }
+      resolve(watch.end)
+    }
+    if (proc.exitCode !== null || proc.signalCode !== null) done(proc.exitCode, proc.signalCode)
+    else proc.once('exit', done)
+  })
+  // the line stays listed for the end of the test file too: a test that catches the error does not hide the crash
+  const crashError = (line) => new Error(line)
   const withTimeout = (p, ms, label) =>
-    Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout: ' + label)), ms))])
+    Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout: ' + label)), ms)),
+      crashed.then((line) => Promise.reject(crashError(line)))
+    ])
   const api = {
     app,
     userData: dir,
+    /** how the app's main process ended ({ code, signal }), null while it runs */
+    get exit() {
+      return watch.end
+    },
+    /** the test ends the app itself from here on (a kill or a crash it causes on purpose): that end is no crash */
+    expectExit(kind = 'killed') {
+      watch.expected = kind === 'killed'
+    },
     state: () => withTimeout(app.evaluate(() => globalThis.__swyr?.getState() ?? null), 10000, 'getState'),
     dispatch: (command, payload) =>
       withTimeout(app.evaluate((_e, [c, p]) => globalThis.__swyr.dispatch(c, p), [command, payload]), 15000, command),
@@ -120,13 +205,18 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     },
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
-      await withTimeout(app.close(), 15000, 'close').catch(async () => {
-        const proc = app.process()
-        const exited = new Promise((r) => (proc.exitCode !== null || proc.signalCode !== null ? r() : proc.once('exit', r)))
-        proc.kill('SIGKILL')
-        await Promise.race([exited, sleep(5000)])
-      })
+      if (!watch.end) {
+        await Promise.race([app.close(), sleep(15000).then(() => Promise.reject(new Error('timeout: close')))]).catch(async () => {
+          if (watch.end) return
+          // the harness's own stop of an app whose quit did not finish: not a crash
+          console.log(`[harness] app (pid ${pid}) did not quit within 15 s; stopping it`)
+          proc.kill('SIGKILL')
+        })
+        // the process 'exit' event can come after the app reports closed: its end is what is judged
+        await Promise.race([ended, sleep(5000)])
+      }
       if (!keepProfile && userData === undefined) removeOwned(dir)
+      if (watch.crash) throw crashError(watch.crash)
     }
   }
   return api
