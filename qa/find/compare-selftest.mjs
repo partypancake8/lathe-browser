@@ -2,18 +2,19 @@
 //
 // Checks the site comparison finder's rule for stable differences (compare.mjs) without loading any public site.
 // Part 1 runs the rule over made-up loads: a difference the stock engine also shows on some loads, one the content
-// blocker explains, one that only one swyr load shows, and a real one. Part 2 (--e2e) runs the whole finder over two
+// blocker explains, one that only one swyr load shows, and a real one. Part 2 (--e2e) runs the whole finder over three
 // local pages on 127.0.0.1: one throws an uncaught error after it loads, only for a browser that sends the privacy signal header (swyr
-// does, the stock engine does not, whatever identity it shows), the other never throws. The planted difference must
-// land in compare.tsv with "swyr 3/3, stock 0/3", the plain page nowhere, and the stock engine must have shown the
+// does, the stock engine does not, whatever identity it shows), one never throws, and one holds a frame whose address
+// redirects to another local site (its response is hidden from the page in both browsers). The planted difference must
+// land in compare.tsv with "swyr 3/3, stock 0/3", the plain and framed pages nowhere, and the stock engine must have shown the
 // local server swyr's user agent and client hints. Part 2 needs a built app (npm run build) and takes several minutes.
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stability } from './compare.mjs'
+import { tmpDir } from '../tmp.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 let failed = 0
@@ -57,15 +58,46 @@ const verdict = (loads) => stability(site, loads).find((k) => k.kind === 'page-e
   check('with one load of each (--no-recheck) the first comparison stands', k?.verdict === 'main', k?.verdict)
 }
 
+{
+  // a frame on the site's own address that a redirect sends to another site: the page's timing hides its response
+  // (status 0, no sizes) in both browsers, while the stock engine's network list has the 302 (bug 1120)
+  const hop = 'https://site.test/auth/frame?silent=1'
+  const withFrame = (adblock = true) => {
+    const l = swyrLoad('', adblock)
+    l.sx.failedResources = [{ url: hop, status: 0, type: 'iframe' }]
+    return l
+  }
+  const stockFrame = (hidden) => {
+    const c = stockLoad('')
+    c.responses = { 'https://site.test/auth/frame': 302 }
+    c.extra.failedResources = hidden ? [{ url: hop, status: 0, type: 'iframe' }] : []
+    return c
+  }
+  const req = (loads) => stability(site, loads).find((k) => k.kind === 'first-party-requests')
+  const k = req({ swyr: [withFrame(), withFrame(), withFrame(false)], stock: [stockFrame(true), stockFrame(true), stockFrame(true)] })
+  check('a redirected frame whose timing the stock page hides too is no finding', !k, k && `${k.verdict}, swyr ${k.swyr.join('/')}, stock ${k.stock.join('/')}`)
+  const real = req({ swyr: [withFrame(), withFrame(), withFrame(false)], stock: [stockFrame(false), stockFrame(false), stockFrame(false)] })
+  check('a frame only swyr\'s page saw fail still stands', real?.verdict === 'main' && real.swyr[0] === 3 && real.stock[0] === 0, real && `${real.verdict}, swyr ${real.swyr.join('/')}`)
+}
+
 // ---------- part 2: the whole finder over two local pages
 
 if (process.argv.includes('--e2e')) {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-selftest-'))
+  const work = tmpDir('compare-selftest-')
   const seen = []
   const text = '<p>' + 'A plain local test page with enough words to count as a drawn page in both browsers. '.repeat(6) + '</p>'
   const server = http.createServer((req, res) => {
     seen.push({ url: req.url, ua: req.headers['user-agent'] ?? '', hints: req.headers['sec-ch-ua'] ?? '', gpc: req.headers['sec-gpc'] ?? '' })
-    if (req.url?.startsWith('/planted') || req.url?.startsWith('/plain')) {
+    if (req.url?.startsWith('/framed')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(`<!doctype html><title>local test page</title><h1>local test page</h1>${text}<iframe src="/hop?silent=1" width="300" height="80"></iframe>`)
+    } else if (req.url?.startsWith('/hop')) {
+      res.writeHead(302, { location: `http://localhost:${server.address().port}/landed`, 'cache-control': 'no-store' })
+      res.end()
+    } else if (req.url?.startsWith('/landed')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end('<!doctype html><p>landed</p>')
+    } else if (req.url?.startsWith('/planted') || req.url?.startsWith('/plain')) {
       const planted = req.url.startsWith('/planted') && req.headers['sec-gpc'] === '1'
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(`<!doctype html><title>local test page</title><h1>local test page</h1>${text}${planted ? '<script>setTimeout(() => { throw new Error("planted difference") }, 1500)</script>' : ''}`)
@@ -77,7 +109,7 @@ if (process.argv.includes('--e2e')) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
   const sites = path.join(work, 'sites.txt')
-  fs.writeFileSync(sites, `${base}/planted\n${base}/plain\n`)
+  fs.writeFileSync(sites, `${base}/planted\n${base}/plain\n${base}/framed\n`)
   const out = path.join(work, 'out')
   const args = [path.join(here, 'compare.mjs'), '--sites', sites, '--out', out, '--work', path.join(work, 'work')]
   const bi = process.argv.indexOf('--browsers')
@@ -96,19 +128,21 @@ if (process.argv.includes('--e2e')) {
   check('the planted difference is in compare.tsv with swyr 3/3, stock 0/3', Boolean(row && row.includes('swyr 3/3, stock 0/3')), row ?? 'no row')
   const all = main + read('compare-unstable.tsv') + read('compare-blocker.tsv')
   check('the plain page is in none of the files', !all.includes('cmp-127.0.0.1-2-'))
+  check('the page with the redirected frame is in none of the files (bug 1120)', !all.includes('cmp-127.0.0.1-3-'), all.split('\n').find((l) => l.startsWith('cmp-127.0.0.1-3-')))
   const summary = JSON.parse(read('compare/summary.json') || '{}')
   const id = summary.identity
   check('the run recorded a matched identity', Boolean(id?.stock?.matched && id?.swyr?.userAgent === id.stock.userAgent), id?.stock?.userAgent)
   // the stock engine never sends the privacy signal header; swyr does. Its page loads must carry swyr's identity
-  const pages = seen.filter((r) => /^\/(planted|plain)/.test(r.url))
+  const pages = seen.filter((r) => /^\/(planted|plain|framed|landed)/.test(r.url))
   const swyrReq = pages.filter((r) => r.gpc === '1')
   const stockReq = pages.filter((r) => r.gpc !== '1')
   const n = (list, p) => list.filter((r) => r.url.startsWith(p)).length
   check(
-    'the planted page loaded 3 times in each browser, the plain one once',
-    n(swyrReq, '/planted') === 3 && n(stockReq, '/planted') === 3 && n(swyrReq, '/plain') === 1 && n(stockReq, '/plain') === 1,
-    `swyr ${n(swyrReq, '/planted')} + ${n(swyrReq, '/plain')}, stock ${n(stockReq, '/planted')} + ${n(stockReq, '/plain')}`
+    'the planted page loaded 3 times in each browser, the plain and framed ones once',
+    n(swyrReq, '/planted') === 3 && n(stockReq, '/planted') === 3 && n(swyrReq, '/plain') === 1 && n(stockReq, '/plain') === 1 && n(swyrReq, '/framed') === 1 && n(stockReq, '/framed') === 1,
+    `swyr ${n(swyrReq, '/planted')} + ${n(swyrReq, '/plain')} + ${n(swyrReq, '/framed')}, stock ${n(stockReq, '/planted')} + ${n(stockReq, '/plain')} + ${n(stockReq, '/framed')}`
   )
+  check('the redirected frame reached the other site in both browsers', n(swyrReq, '/landed') >= 1 && n(stockReq, '/landed') >= 1, `swyr ${n(swyrReq, '/landed')}, stock ${n(stockReq, '/landed')}`)
   check(
     'the stock engine sent swyr\'s user agent and client hint brands',
     stockReq.length > 0 && swyrReq.length > 0 && stockReq.every((r) => r.ua === swyrReq[0].ua && r.hints === swyrReq[0].hints),

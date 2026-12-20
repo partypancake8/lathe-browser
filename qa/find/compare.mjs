@@ -753,8 +753,8 @@ function compareSite(site, s, sx, c) {
   if (sx) {
     const siteHost = siteOf(new URL(sx.href || site.url).hostname)
     const failed = [
-      ...(sx.failedResources ?? []).map((r) => ({ url: r.url, why: r.status ? `HTTP ${r.status}` : 'no response', type: r.type })),
-      ...(sx.failedImages ?? []).map((u) => ({ url: u, why: 'image did not decode', type: 'img' }))
+      ...(sx.failedResources ?? []).map((r) => ({ url: r.url, why: r.status ? `HTTP ${r.status}` : 'no response', type: r.type, status: r.status || 0 })),
+      ...(sx.failedImages ?? []).map((u) => ({ url: u, why: 'image did not decode', type: 'img', status: -1 }))
     ]
     const seen = new Set()
     // evidence written without Chromium's response list: the failures found when it was written stand
@@ -774,6 +774,10 @@ function compareSite(site, s, sx, c) {
       if (cs === undefined || cs >= 400) continue
       if ((c.requestsFailed ?? []).some((r) => urlKey(r.url) === k)) continue
       if ((c.extra?.failedImages ?? []).some((u) => urlKey(u) === k)) continue
+      // the stock page's own timing shows it failed the same way: a frame or request that was redirected to another
+      // site has its response hidden from the page (status 0, no sizes) in both browsers, so the network's 2xx/3xx in
+      // the stock engine is no evidence that swyr fared worse (bug 1120)
+      if ((c.extra?.failedResources ?? []).some((r) => urlKey(r.url) === k && (r.status || 0) === f.status)) continue
       swyrOnly.push(f)
     }
     // an HTTP error is the server refusing swyr; a request with no response at all is most often one the ad blocker
