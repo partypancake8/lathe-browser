@@ -134,6 +134,15 @@
     deviceMemory: has(navigator.deviceMemory),
     onLine: navigator.onLine
   }
+  // the identity this browser shows sites (user agent and client hints); the finder gives the stock engine the same one
+  window.__probeIdentity = await safe(async () => ({
+    userAgent: navigator.userAgent,
+    platform: navigator.platform,
+    languages: [...navigator.languages],
+    hints: uad
+      ? await uad.getHighEntropyValues(['architecture', 'bitness', 'brands', 'fullVersionList', 'mobile', 'model', 'platform', 'platformVersion', 'wow64', 'formFactors'])
+      : null
+  }))
   window.__probeResult = r
   document.getElementById('out').textContent = JSON.stringify(r, null, 2)
 })()

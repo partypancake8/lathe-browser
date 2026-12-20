@@ -1,0 +1,122 @@
+// node qa/find/compare-selftest.mjs [--e2e] [--browsers <dir>]
+//
+// Checks the site comparison finder's rule for stable differences (compare.mjs) without loading any public site.
+// Part 1 runs the rule over made-up loads: a difference the stock engine also shows on some loads, one the content
+// blocker explains, one that only one swyr load shows, and a real one. Part 2 (--e2e) runs the whole finder over two
+// local pages on 127.0.0.1: one throws an uncaught error after it loads, only for a browser that sends the privacy signal header (swyr
+// does, the stock engine does not, whatever identity it shows), the other never throws. The planted difference must
+// land in compare.tsv with "swyr 3/3, stock 0/3", the plain page nowhere, and the stock engine must have shown the
+// local server swyr's user agent and client hints. Part 2 needs a built app (npm run build) and takes several minutes.
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { stability } from './compare.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+let failed = 0
+const check = (name, ok, detail = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`)
+  if (!ok) failed++
+}
+
+// ---------- part 1: the rule over made-up loads
+
+const site = { key: 's0', url: 'https://site.test/', host: 'site.test', idx: 0 }
+const swyrLoad = (error, adblock = true) => ({
+  s: { key: 's0', load: 'ok', httpStatus: 200, textLength: 800, elements: 300, media: 2, snippet: 'a page of text', uncaught: error ? 1 : 0, firstUncaught: error ? `Uncaught Error: ${error} @ https://site.test/app.js:1` : '', blockedHosts: adblock ? ['ads.test'] : [] },
+  sx: { href: 'https://site.test/', visibility: 'visible', raf: true, loadMs: 900, failedResources: [], failedImages: [] },
+  adblock
+})
+const stockLoad = (error) => ({
+  key: 's0', load: 'ok', httpStatus: 200, crashed: '', pageErrors: error ? [error] : [], requestsFailed: [], responses: {},
+  sample: { text: 800, media: 2, elements: 300, url: 'https://site.test/', snippet: 'a page of text' }, extra: { loadMs: 800 }
+})
+const verdict = (loads) => stability(site, loads).find((k) => k.kind === 'page-error')
+
+{
+  const k = verdict({ swyr: [swyrLoad('flaky thing'), swyrLoad('flaky thing'), swyrLoad('flaky thing', false)], stock: [stockLoad(''), stockLoad('flaky thing'), stockLoad('flaky thing')] })
+  check('an error the stock engine shows on 2 of 3 loads is unstable', k?.verdict === 'unstable' && k.stock[0] === 2, k && `${k.verdict}, stock ${k.stock.join('/')}`)
+}
+{
+  const k = verdict({ swyr: [swyrLoad('exporter rejected'), swyrLoad('exporter rejected'), swyrLoad('', false)], stock: [stockLoad(''), stockLoad(''), stockLoad('')] })
+  check('an error gone with the content blocker off is the blocker\'s', k?.verdict === 'blocker' && k.blockerOff === 'gone' && k.blockedHosts.includes('ads.test'), k && `${k.verdict}, off ${k.blockerOff}`)
+}
+{
+  const k = verdict({ swyr: [swyrLoad('once'), swyrLoad(''), swyrLoad('', false)], stock: [stockLoad(''), stockLoad(''), stockLoad('')] })
+  check('an error in 1 of 3 swyr loads is unstable', k?.verdict === 'unstable' && k.swyr[0] === 1, k && `${k.verdict}, swyr ${k.swyr.join('/')}`)
+}
+{
+  const k = verdict({ swyr: [swyrLoad('real fault'), swyrLoad('real fault'), swyrLoad('real fault', false)], stock: [stockLoad(''), stockLoad(''), stockLoad('')] })
+  check('an error in every swyr load, blocker off too, and no stock load stands', k?.verdict === 'main' && k.swyr[0] === 3 && k.stock[0] === 0, k && `${k.verdict}, swyr ${k.swyr.join('/')}, stock ${k.stock.join('/')}`)
+}
+{
+  const k = verdict({ swyr: [swyrLoad('real fault')], stock: [stockLoad('')] })
+  check('with one load of each (--no-recheck) the first comparison stands', k?.verdict === 'main', k?.verdict)
+}
+
+// ---------- part 2: the whole finder over two local pages
+
+if (process.argv.includes('--e2e')) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-selftest-'))
+  const seen = []
+  const text = '<p>' + 'A plain local test page with enough words to count as a drawn page in both browsers. '.repeat(6) + '</p>'
+  const server = http.createServer((req, res) => {
+    seen.push({ url: req.url, ua: req.headers['user-agent'] ?? '', hints: req.headers['sec-ch-ua'] ?? '', gpc: req.headers['sec-gpc'] ?? '' })
+    if (req.url?.startsWith('/planted') || req.url?.startsWith('/plain')) {
+      const planted = req.url.startsWith('/planted') && req.headers['sec-gpc'] === '1'
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(`<!doctype html><title>local test page</title><h1>local test page</h1>${text}${planted ? '<script>setTimeout(() => { throw new Error("planted difference") }, 1500)</script>' : ''}`)
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const sites = path.join(work, 'sites.txt')
+  fs.writeFileSync(sites, `${base}/planted\n${base}/plain\n`)
+  const out = path.join(work, 'out')
+  const args = [path.join(here, 'compare.mjs'), '--sites', sites, '--out', out, '--work', path.join(work, 'work')]
+  const bi = process.argv.indexOf('--browsers')
+  if (bi > 0) args.push('--browsers', process.argv[bi + 1])
+  const t0 = Date.now()
+  const code = await new Promise((resolve) => {
+    const child = execFile(process.execPath, args, { maxBuffer: 64 * 1024 * 1024 }, (err) => resolve(err ? (err.code ?? 1) : 0))
+    child.stdout.on('data', (d) => process.stdout.write(d))
+    child.stderr.on('data', (d) => process.stderr.write(d))
+  })
+  server.close()
+  console.log(`finder exit ${code} after ${Math.round((Date.now() - t0) / 1000)} s; output in ${out}`)
+  const read = (f) => (fs.existsSync(path.join(out, f)) ? fs.readFileSync(path.join(out, f), 'utf8') : '')
+  const main = read('compare.tsv')
+  const row = main.split('\n').find((l) => l.startsWith('cmp-127.0.0.1-page-error\t'))
+  check('the planted difference is in compare.tsv with swyr 3/3, stock 0/3', Boolean(row && row.includes('swyr 3/3, stock 0/3')), row ?? 'no row')
+  const all = main + read('compare-unstable.tsv') + read('compare-blocker.tsv')
+  check('the plain page is in none of the files', !all.includes('cmp-127.0.0.1-2-'))
+  const summary = JSON.parse(read('compare/summary.json') || '{}')
+  const id = summary.identity
+  check('the run recorded a matched identity', Boolean(id?.stock?.matched && id?.swyr?.userAgent === id.stock.userAgent), id?.stock?.userAgent)
+  // the stock engine never sends the privacy signal header; swyr does. Its page loads must carry swyr's identity
+  const pages = seen.filter((r) => /^\/(planted|plain)/.test(r.url))
+  const swyrReq = pages.filter((r) => r.gpc === '1')
+  const stockReq = pages.filter((r) => r.gpc !== '1')
+  const n = (list, p) => list.filter((r) => r.url.startsWith(p)).length
+  check(
+    'the planted page loaded 3 times in each browser, the plain one once',
+    n(swyrReq, '/planted') === 3 && n(stockReq, '/planted') === 3 && n(swyrReq, '/plain') === 1 && n(stockReq, '/plain') === 1,
+    `swyr ${n(swyrReq, '/planted')} + ${n(swyrReq, '/plain')}, stock ${n(stockReq, '/planted')} + ${n(stockReq, '/plain')}`
+  )
+  check(
+    'the stock engine sent swyr\'s user agent and client hint brands',
+    stockReq.length > 0 && swyrReq.length > 0 && stockReq.every((r) => r.ua === swyrReq[0].ua && r.hints === swyrReq[0].hints),
+    stockReq[0] && `${stockReq[0].ua} | ${stockReq[0].hints}`
+  )
+  fs.writeFileSync(path.join(work, 'requests.json'), JSON.stringify(seen, null, 2))
+  console.log(`requests seen: ${path.join(work, 'requests.json')}`)
+}
+
+console.log(failed ? `${failed} check(s) failed` : 'all checks passed')
+process.exit(failed ? 1 : 0)

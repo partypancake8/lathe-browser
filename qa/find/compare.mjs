@@ -1,7 +1,16 @@
 // node qa/find/compare.mjs --sites <file> [--limit N] [--offset N] [--out <dir>] [--sites <file>] [--max-minutes M]
 // node qa/find/compare.mjs --recompare [--recheck] [--out <dir>]: compare again from the evidence a run left, loading
-// nothing; with --recheck the doubtful sites are loaded a second time first. A normal run does that second load itself
-// (skip it with --no-recheck): a finding stands only if the second load of the site shows the same kind of problem.
+// nothing; with --recheck the sites that differ and have only their first loads are loaded again first. A normal run
+// does those loads itself (skip them with --no-recheck).
+//
+// A difference stands only when it is stable and swyr's own: every site that differs on the first comparison is loaded
+// up to 2 more times in each browser (never more than 3 loads of a site per browser per run, one at a time, a pause
+// before each round), and a difference goes in compare.tsv only if at least 2 of the swyr loads show it and none of
+// the stock loads do, with the counts in its row ("swyr 3/3, stock 0/3"). The last swyr load runs with the content
+// blocker off: an error or failed request that every load with the blocker shows and the load without it does not is
+// the blocker's doing (any blocker with the same filter list does the same) and goes in compare-blocker.tsv at
+// severity 4 with the hosts the blocker stopped. Everything else goes in compare-unstable.tsv. The stock engine shows
+// sites the user agent and client hints swyr's probe page saw, so a site serves both browsers the same scripts.
 //
 // A bug finder: loads the same public sites in swyr and in a hidden stock Chromium and lists where swyr does worse.
 // It changes nothing in swyr.
@@ -20,8 +29,9 @@
 // Both sides also load a local feature probe page (qa/find/compare-probe.html) and every value where swyr does
 // worse is a finding.
 //
-// Output: <out>/compare.tsv (id, severity, surface, summary, evidence), raw evidence per site in <out>/compare/,
-// counts in <out>/compare/summary.json. Severity: 1 crash or data loss, 2 broken site or feature, 3 degraded, 4 polish.
+// Output: <out>/compare.tsv (id, severity, surface, summary, evidence), <out>/compare-unstable.tsv and
+// <out>/compare-blocker.tsv (the same columns and one more: why, or the blocked hosts), raw evidence per site in
+// <out>/compare/, counts and the identity used in <out>/compare/summary.json. Severity: 1 crash or data loss, 2 broken site or feature, 3 degraded, 4 polish.
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -136,6 +146,7 @@ const EXTRA = `(async () => {
 })()`
 
 const PROBE_READ = `(() => window.__probeResult ? JSON.parse(JSON.stringify(window.__probeResult)) : null)()`
+const IDENTITY_READ = `(() => window.__probeIdentity && typeof window.__probeIdentity === 'object' ? JSON.parse(JSON.stringify(window.__probeIdentity)) : null)()`
 
 // ---------- helpers
 
@@ -159,7 +170,8 @@ process.on('unhandledRejection', (e) => logLine(`ignored rejection: ${clip(e?.st
 
 function readSites(file) {
   const lines = fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim())
-  const urls = lines.filter((l) => l && !l.startsWith('#') && /^https:\/\//.test(l))
+  // public sites over https; a local page on this machine (the self-test's planted difference) over plain http
+  const urls = lines.filter((l) => l && !l.startsWith('#') && (/^https:\/\//.test(l) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(l)))
   return urls.slice(OFFSET, OFFSET + LIMIT)
 }
 
@@ -256,7 +268,7 @@ function testElectron() {
  * one hidden swyr running the in-process sweep over its share of the sites. Resolves with the sweep rows plus what
  * the test hook read from each page while it settled.
  */
-async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) {
+async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true, onIdentity } = {}) {
   const electron = await testElectron()
   const profile = path.join(WORK, `profile-${tag}-${Date.now()}`)
   fs.mkdirSync(profile, { recursive: true })
@@ -278,7 +290,9 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) 
     SWYR_SITESWEEP: cfg,
     SWYR_EVAL_WAIT_MS: '4000',
     SWYR_WARM_TABS: '2',
-    SWYR_RENDERER_LIMIT: '4'
+    SWYR_RENDERER_LIMIT: '4',
+    // logs each request the content blocker stops, so a difference it explains can name the hosts it blocked
+    SWYR_DEBUG: '1'
   }
   delete env.SWYR_AUDIO // pages stay muted
   const child = spawn(electron, [path.join(repo, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -286,6 +300,7 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) 
   logLine(`swyr ${tag}: pid ${child.pid}, ${list.length} pages, profile ${profile}`)
   const logFile = fs.createWriteStream(path.join(WORK, `swyr-${tag}.log`))
   const extra = new Map() // key -> last page sample from the hook
+  const blockedHosts = new Map() // key -> hosts of requests the content blocker stopped on that site
   const replies = new Map()
   let nextId = 1
   let current = ''
@@ -303,6 +318,12 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) 
       return
     }
     logFile.write(line + '\n')
+    const b = /^\[swyr:adblock\] blocked \S+ (\S+)/.exec(line)
+    if (b && current && current !== '__probe') {
+      const set = blockedHosts.get(current) ?? new Set()
+      if (set.size < 40) set.add(hostOf(b[1]))
+      blockedHosts.set(current, set)
+    }
     const m = line.match(/^\[sitecheck\] (\S+): slot \d+ adblock/)
     if (m) {
       current = m[1]
@@ -355,7 +376,16 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) 
         const r = await call('evalInActiveTab', [key === '__probe' ? PROBE_READ : EXTRA])
         // only samples from the site's own page count (not the start page or a tab still on about:blank)
         if (r && key === current && site) {
-          if (key === '__probe') extra.set(key, r)
+          if (key === '__probe') {
+            extra.set(key, r)
+            if (!extra.has('__identity')) {
+              const id = await call('evalInActiveTab', [IDENTITY_READ])
+              if (id?.userAgent) {
+                extra.set('__identity', id)
+                onIdentity?.(id)
+              }
+            }
+          }
           else if (/^https?:/.test(r.href ?? '')) extra.set(key, { ...r, at: Date.now() })
         }
       }
@@ -399,7 +429,9 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) 
     /* no rows written */
   }
   logLine(`swyr ${tag}: exit ${code}, ${data.rows?.length ?? 0} rows`)
-  return { meta: data.meta ?? {}, rows: data.rows ?? [], extra, code }
+  const rows = (data.rows ?? []).map((r) => ({ ...r, blockedHosts: [...(blockedHosts.get(r.key) ?? [])].sort() }))
+  onIdentity?.(null) // no probe answer: whoever waits stops waiting
+  return { meta: data.meta ?? {}, rows, extra, code }
 }
 
 // ---------- Chromium side
@@ -427,7 +459,39 @@ function readDefault(domain, key) {
   }
 }
 
-async function runChromium(sites, probeUrl, deadline, sample) {
+/**
+ * the identity swyr showed its probe page, as the stock engine's user agent override: the user agent string and the
+ * client hints (brands, full version list, platform, platform version, architecture, model, mobile). The stock build
+ * is often a newer engine than swyr's, and a site that serves each engine version its own scripts then showed errors
+ * in one browser alone (bug 1100). null when swyr's probe gave nothing usable.
+ */
+export function identityOverride(id) {
+  const h = id?.hints
+  if (!id?.userAgent || !h || !Array.isArray(h.brands)) return null
+  const list = (v) => (Array.isArray(v) ? v.map((b) => ({ brand: String(b.brand), version: String(b.version) })) : [])
+  return {
+    userAgent: String(id.userAgent),
+    acceptLanguage: 'en-US',
+    platform: String(id.platform ?? ''),
+    userAgentMetadata: {
+      brands: list(h.brands),
+      fullVersionList: list(h.fullVersionList),
+      platform: String(h.platform ?? ''),
+      platformVersion: String(h.platformVersion ?? ''),
+      architecture: String(h.architecture ?? ''),
+      model: String(h.model ?? ''),
+      mobile: Boolean(h.mobile),
+      bitness: String(h.bitness ?? ''),
+      wow64: Boolean(h.wow64),
+      ...(Array.isArray(h.formFactors) ? { formFactors: h.formFactors.map(String) } : {})
+    }
+  }
+}
+
+/** how long the stock side waits for swyr's probe to report its identity before it loads sites without it */
+const IDENTITY_WAIT_MS = 180_000
+
+async function runChromium(sites, probeUrl, deadline, sample, identity = null) {
   const { chromium } = await import('playwright')
   // the feature probe runs in full Chromium (what a person installs); the site loads run in Chromium's headless shell,
   // because full Chromium in headless mode crashes its renderer on heavy news sites on the development machine
@@ -451,8 +515,17 @@ async function runChromium(sites, probeUrl, deadline, sample) {
   const base = await browser.newContext()
   const p0 = await base.newPage()
   // a plain Chrome user agent: the headless one names itself HeadlessChrome and gets bot walls a person never sees
-  const ua = (await p0.evaluate(() => navigator.userAgent)).replace('HeadlessChrome', 'Chrome')
+  const plainUa = (await p0.evaluate(() => navigator.userAgent)).replace('HeadlessChrome', 'Chrome')
   await base.close()
+  // swyr's own identity when its probe reported one (it may still be on its way: swyr reads its probe page first)
+  let shown = identity
+  if (shown && typeof shown.then === 'function') {
+    logLine('stock: waiting for the identity swyr shows sites')
+    shown = await Promise.race([shown, sleep(IDENTITY_WAIT_MS).then(() => null)])
+  }
+  const override = identityOverride(shown)
+  logLine(override ? `stock: identity of swyr: ${override.userAgent}` : 'stock: no identity from swyr, plain user agent')
+  const ua = override?.userAgent ?? plainUa
   const newContext = () => browser.newContext({ userAgent: ua, viewport: { width: 1280, height: 800 }, locale: 'en-US', ...media })
 
   const rows = new Map()
@@ -462,6 +535,11 @@ async function runChromium(sites, probeUrl, deadline, sample) {
     const row = { key: site.key, url: site.url, load: 'pending', httpStatus: 0, crashed: '', pageErrors: [], consoleErrors: 0, requestsFailed: [], responses: {}, sample: null, extra: null, ms: 0 }
     const ctx = await newContext()
     const page = await ctx.newPage()
+    if (override) {
+      // the client hints too, in headers and in the page's own view of them, before the first request
+      const cdp = await ctx.newCDPSession(page)
+      await cdp.send('Network.setUserAgentOverride', override)
+    }
     page.on('pageerror', (e) => row.pageErrors.length < 30 && row.pageErrors.push(clip(e.message, 220)))
     page.on('console', (m) => m.type() === 'error' && row.consoleErrors++)
     page.on('crash', () => (row.crashed = 'crashed'))
@@ -524,7 +602,7 @@ async function runChromium(sites, probeUrl, deadline, sample) {
     })
   )
   await browser.close()
-  return { version, probe, rows }
+  return { version, probe, rows, identity: override ? { matched: true, ...override } : { matched: false, userAgent: ua } }
 }
 
 // ---------- comparison
@@ -717,6 +795,87 @@ function compareSite(site, s, sx, c) {
   return { findings: out, skipped: '' }
 }
 
+// ---------- stable differences
+
+/** kinds a content blocker can explain: an error or a failed request that follows from a request it stopped */
+const BLOCKER_KINDS = new Set(['page-error', 'first-party-http', 'first-party-requests'])
+/** kinds a stock load that failed outright shows too: it could not load the page either */
+const PAGE_KINDS = new Set(['load-failed', 'hang', 'load-never-finished', 'blank', 'status', 'botwall', 'unsupported'])
+/** at most this many loads of one site per browser per run (the first comparison included) */
+const MAX_LOADS = 3
+/** the pause before a site is loaded again */
+const PAUSE_MS = 10_000
+
+const stockSkipped = (r) => /^chromium (itself failed|did not run)/.test(r?.skipped ?? '')
+
+/**
+ * which differences of one site are stable. loads: { swyr: [{ s, sx, adblock }], stock: [c] }, the first comparison's
+ * loads first. Every swyr load is compared with every stock load. A swyr load shows a kind when it differs that way
+ * from at least one usable stock load; a stock load shows it too when no swyr load that shows it differs from that
+ * stock load in that way (the stock engine had the same error or failure). A stock load that failed outright counts
+ * as showing a page-level problem and is left out for the others.
+ *
+ * verdict per kind: 'main' when swyr shows it in at least 2 loads and no stock load does (or, with only one load of
+ * each, as before: the first comparison stands); 'blocker' when it is an error or failed request that every swyr load
+ * with the content blocker on shows and the load with the blocker off does not; otherwise 'unstable' (bug 1101, 1102).
+ */
+export function stability(site, loads) {
+  const sw = loads.swyr ?? []
+  const st = loads.stock ?? []
+  const cell = sw.map((l) => st.map((c) => (l?.s ? compareSite(site, structuredClone(l.s), l.sx ?? null, c) : { findings: [], skipped: 'swyr did not reach this site' })))
+  const colSkipped = st.map((_, j) => cell.some((row) => stockSkipped(row[j])))
+  const first = new Map()
+  for (const row of cell) for (const r of row) for (const f of r.findings) if (!first.has(f.kind)) first.set(f.kind, f)
+  const more = sw.length > 1 || st.length > 1
+  const out = []
+  for (const [kind, finding] of first) {
+    const has = (i, j) => cell[i][j].findings.some((f) => f.kind === kind)
+    const shownBy = new Set(sw.map((_, i) => i).filter((i) => st.some((_, j) => !colSkipped[j] && has(i, j))))
+    let stockShown = 0
+    let stockN = 0
+    st.forEach((_, j) => {
+      if (colSkipped[j]) {
+        if (PAGE_KINDS.has(kind)) {
+          stockN++
+          stockShown++
+        }
+        return
+      }
+      stockN++
+      if (shownBy.size && [...shownBy].every((i) => !has(i, j))) stockShown++
+    })
+    const on = sw.map((l, i) => i).filter((i) => sw[i]?.adblock !== false)
+    const off = sw.findIndex((l) => l?.adblock === false)
+    let verdict = 'main'
+    if (more) {
+      if (stockShown > 0) verdict = 'unstable'
+      else if (BLOCKER_KINDS.has(kind) && off >= 0 && sw[off]?.s && !shownBy.has(off) && on.length >= 2 && on.every((i) => shownBy.has(i))) verdict = 'blocker'
+      else if (shownBy.size >= 2) verdict = 'main'
+      else verdict = 'unstable'
+    }
+    // the finding as the first comparison wrote it when that one showed it; an error or failed request that stays with
+    // the content blocker off is told as that load saw it, so its example is not one the blocker alone explains
+    let own = cell[0]?.[0]?.findings.find((f) => f.kind === kind) ?? finding
+    if (verdict === 'main' && more && BLOCKER_KINDS.has(kind) && shownBy.has(off)) {
+      const j = st.findIndex((_, j) => !colSkipped[j] && has(off, j))
+      const f = cell[off][j].findings.find((x) => x.kind === kind)
+      if (f) own = { ...f, summary: `${f.summary} [with the content blocker off]` }
+    }
+    out.push({
+      kind,
+      verdict,
+      finding: own,
+      swyr: [shownBy.size, sw.length],
+      stock: [stockShown, stockN],
+      blockerOff: off >= 0 ? (sw[off]?.s ? (shownBy.has(off) ? 'shown' : 'gone') : 'no load') : 'not loaded',
+      blockedHosts: [...new Set(on.flatMap((i) => sw[i]?.s?.blockedHosts ?? []))].sort()
+    })
+  }
+  return out
+}
+
+const countText = (k) => `swyr ${k.swyr[0]}/${k.swyr[1]}, stock ${k.stock[0]}/${k.stock[1]}`
+
 // ---------- main
 
 async function main() {
@@ -741,21 +900,25 @@ async function main() {
   const sample = sweepSample()
   const halfA = sites.filter((_, i) => i % 2 === 0)
   const halfB = sites.filter((_, i) => i % 2 === 1)
+  // swyr's first copy reads its probe page first and hands the identity it showed to the stock side
+  let gotIdentity = () => undefined
+  const identity = new Promise((resolve) => (gotIdentity = resolve))
   const [swA, swB, chrome] = await Promise.all([
-    runSwyr('a', halfA, probeUrl, deadline),
+    runSwyr('a', halfA, probeUrl, deadline, { onIdentity: gotIdentity }),
     runSwyr('b', halfB, null, deadline),
-    runChromium(sites, probeUrl, deadline, sample)
+    runChromium(sites, probeUrl, deadline, sample, identity)
   ])
   server.close()
   const swRows = new Map([...swA.rows, ...swB.rows].map((r) => [r.key, r]))
   const swExtra = new Map([...swA.extra, ...swB.extra])
-  const second = process.argv.includes('--no-recheck') ? new Map() : await recheck(sites, swRows, swExtra, chrome.rows, sample)
+  const loads = new Map(sites.map((site) => [site.key, { swyr: [{ s: swRows.get(site.key) ?? null, sx: swExtra.get(site.key) ?? null, adblock: true }], stock: [chrome.rows.get(site.key) ?? null] }]))
+  if (!process.argv.includes('--no-recheck')) await extraRounds(sites, loads, sample, swExtra.get('__identity') ?? null)
   report({
     startedAt,
     sites,
     swRows,
     swExtra,
-    second,
+    loads,
     chrome,
     swyrApps: [
       { tag: 'a', exit: swA.code, rows: swA.rows.length, adblockLists: swA.meta.lists ?? null, timedOut: Boolean(swA.meta.timedOut) },
@@ -765,35 +928,52 @@ async function main() {
 }
 
 const chromiumBad = (c) => !c || c.error || Boolean(c.crashed) || !c.sample
-/** the sites worth a second load: any finding above polish, or a Chromium load that crashed or never answered */
-function needsRecheck(site, s, sx, c) {
+/** the sites worth more loads: any difference at all, or a stock load that crashed or never answered */
+function needsMore(site, l) {
+  const { s, sx } = l.swyr[0] ?? {}
+  const c = l.stock[0]
   if (chromiumBad(c)) return true
-  return compareSite(site, structuredClone(s ?? null) ?? undefined, sx, c).findings.some((f) => f.severity <= 3)
+  return compareSite(site, structuredClone(s ?? null) ?? undefined, sx ?? null, c).findings.length > 0
 }
 
 /**
- * load the doubtful sites once more in both browsers. A finding stands only if the second load shows the same kind of
- * problem, so one slow network moment or one bad Chromium renderer does not make a row.
+ * load the sites that differ again, up to MAX_LOADS loads per browser in all: a second round with the content blocker
+ * on, then, for sites where some difference can still stand, a third with swyr's content blocker off (the sweep's own
+ * switch). One site is never loaded twice at once, and a pause comes before each round.
  */
-async function recheck(sites, swRows, swExtra, chromeRows, sample) {
-  const list = sites.filter((site) => needsRecheck(site, swRows.get(site.key), swExtra.get(site.key) ?? null, chromeRows.get(site.key)))
-  const out = new Map()
-  if (!list.length) return out
-  const deadline = Date.now() + (10 + list.length) * 60_000
-  logLine(`recheck: ${list.length} sites loaded again in both browsers`)
-  const [a, b, c] = await Promise.all([
-    runSwyr('recheck-a', list.filter((_, i) => i % 2 === 0), null, deadline),
-    runSwyr('recheck-b', list.filter((_, i) => i % 2 === 1), null, deadline),
-    runChromium(list, null, deadline, sample)
-  ])
-  const rows = new Map([...a.rows, ...b.rows].map((r) => [r.key, r]))
-  const extra = new Map([...a.extra, ...b.extra])
-  for (const site of list) out.set(site.key, { s: rows.get(site.key) ?? null, sx: extra.get(site.key) ?? null, c: c.rows.get(site.key) ?? null })
-  return out
+async function extraRounds(sites, loads, sample, identity) {
+  const round = async (n, list, adblock) => {
+    await sleep(PAUSE_MS)
+    const deadline = Date.now() + (10 + list.length) * 60_000
+    logLine(`round ${n}: ${list.length} site(s) loaded again in both browsers, content blocker ${adblock ? 'on' : 'off'} in swyr`)
+    const none = { rows: [], extra: new Map() }
+    const halfA = list.filter((_, i) => i % 2 === 0)
+    const halfB = list.filter((_, i) => i % 2 === 1)
+    const [a, b, c] = await Promise.all([
+      halfA.length ? runSwyr(`round${n}-a`, halfA, null, deadline, { adblock }) : none,
+      halfB.length ? runSwyr(`round${n}-b`, halfB, null, deadline, { adblock }) : none,
+      runChromium(list, null, deadline, sample, identity)
+    ])
+    const rows = new Map([...a.rows, ...b.rows].map((r) => [r.key, r]))
+    const extra = new Map([...a.extra, ...b.extra])
+    for (const site of list) {
+      const l = loads.get(site.key)
+      l.swyr.push({ s: rows.get(site.key) ?? null, sx: extra.get(site.key) ?? null, adblock })
+      l.stock.push(c.rows.get(site.key) ?? null)
+    }
+  }
+  const room = (site) => loads.get(site.key).swyr.length < MAX_LOADS && loads.get(site.key).stock.length < MAX_LOADS
+  let list = sites.filter((site) => loads.get(site.key).swyr.length === 1 && room(site) && needsMore(site, loads.get(site.key)))
+  if (!list.length) return
+  await round(2, list, true)
+  // a third load only where a difference can still stand: none of the stock loads so far showed it too
+  list = list.filter((site) => room(site) && stability(site, loads.get(site.key)).some((k) => k.stock[0] === 0))
+  if (!list.length) return
+  await round(3, list, false)
 }
 
-/** compare what both browsers recorded and write compare.tsv, the evidence files and summary.json */
-function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome, swyrApps, ranAt }) {
+/** compare what both browsers recorded and write compare.tsv, compare-unstable.tsv, compare-blocker.tsv, the evidence files and summary.json */
+function report({ startedAt, sites, swRows, swExtra, loads, chrome, swyrApps, ranAt }) {
   const electronChrome = (() => {
     try {
       const v = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/electron/package.json'), 'utf8')).version
@@ -804,7 +984,9 @@ function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome,
   })()
 
   const findings = []
-  const counts = { sitesListed: sites.length, sitesTried: 0, sitesOkBoth: 0, chromiumFailed: 0, swyrMissing: 0, findingsByKind: {}, findingsBySeverity: { 1: 0, 2: 0, 3: 0, 4: 0 } }
+  const unstable = []
+  const blocker = []
+  const counts = { sitesListed: sites.length, sitesTried: 0, sitesOkBoth: 0, chromiumFailed: 0, swyrMissing: 0, findingsByKind: {}, findingsBySeverity: { 1: 0, 2: 0, 3: 0, 4: 0 }, sitesLoadedAgain: 0, unstable: 0, blockerExplained: 0 }
   const push = (host, f, evidence) => {
     findings.push({ id: `cmp-${host}-${f.kind}`, severity: f.severity, surface: f.surface, summary: f.summary, evidence })
     counts.findingsByKind[f.kind] = (counts.findingsByKind[f.kind] ?? 0) + 1
@@ -813,56 +995,70 @@ function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome,
 
   // feature probe
   const probeSwyr = swExtra.get('__probe') ?? null
+  const identity = { swyr: swExtra.get('__identity') ?? null, stock: chrome.identity ?? null }
   const probe = compareProbe(probeSwyr, chrome.probe, chrome.version, electronChrome)
   const probeFile = path.join(EVIDENCE, 'probe.json')
-  fs.writeFileSync(probeFile, JSON.stringify({ swyr: probeSwyr, chromium: chrome.probe, chromiumVersion: chrome.version, differences: probe.diffs, note: probe.note ?? '' }, null, 2) + '\n')
+  fs.writeFileSync(probeFile, JSON.stringify({ swyr: probeSwyr, chromium: chrome.probe, chromiumVersion: chrome.version, differences: probe.diffs, note: probe.note ?? '', identity }, null, 2) + '\n')
   for (const f of probe.findings) push('probe', f, probeFile)
 
   for (const site of sites) {
-    const s = swRows.get(site.key)
-    const sx = swExtra.get(site.key) ?? null
-    const again = second.get(site.key)
-    // a Chromium load that crashed or never answered is replaced by its second load when that one worked
-    const c = again && chromiumBad(chrome.rows.get(site.key)) && !chromiumBad(again.c) ? { ...again.c, replacedFirst: chrome.rows.get(site.key)?.load ?? 'missing' } : chrome.rows.get(site.key)
+    const l = loads.get(site.key) ?? { swyr: [{ s: swRows.get(site.key) ?? null, sx: swExtra.get(site.key) ?? null, adblock: true }], stock: [chrome.rows.get(site.key) ?? null] }
+    const s = l.swyr[0]?.s ?? null
+    const sx = l.swyr[0]?.sx ?? null
+    const c = l.stock[0] ?? null
     if (!s && !c) continue
     counts.sitesTried++
-    const r = compareSite(site, s, sx, c)
-    if (again) {
-      // keep only the kinds of problem the second load shows too
-      let r2 = again.s && again.c ? compareSite(site, structuredClone(again.s), again.sx, again.c) : { findings: [], skipped: 'chromium itself failed: no second load' }
-      // when Chromium failed on the second load, swyr's second load is held against Chromium's good first one
-      if (/^chromium itself failed/.test(r2.skipped ?? '') && again.s && !chromiumBad(c)) {
-        r2 = { ...compareSite(site, structuredClone(again.s), again.sx, c), against: 'first chromium load' }
-        // unless Chromium's second load failed with the very error swyr's did: the site refused both (bug 760)
-        const err = /^fail /.test(again.s.load ?? '') ? netError(again.s.load) : ''
-        if (err && err === netError(again.c?.load)) r2 = { ...r2, findings: r2.findings.filter((f) => f.kind !== 'load-failed'), against: `first chromium load; the second failed with ${err} as swyr's did` }
-      }
-      const kinds = new Set(r2.findings.map((f) => f.kind))
-      const dropped = r.findings.filter((f) => !kinds.has(f.kind))
-      r.findings = r.findings.filter((f) => kinds.has(f.kind))
-      r.recheck = { kinds: [...kinds], dropped: dropped.map((f) => f.kind), skipped: r2.skipped ?? '', against: r2.against ?? 'second chromium load' }
-      counts.droppedOnRecheck = (counts.droppedOnRecheck ?? 0) + dropped.length
-      counts.sitesRechecked = (counts.sitesRechecked ?? 0) + 1
-    }
+    // the first comparison, kept in the evidence as it was (it also notes swyr's own failures on the row)
+    const r = compareSite(site, s ?? undefined, sx, c)
+    const more = l.swyr.length > 1 || l.stock.length > 1
+    if (more) counts.sitesLoadedAgain++
+    const kinds = stability(site, l)
     if (!s) counts.swyrMissing++
     if (/^chromium itself failed/.test(r.skipped)) counts.chromiumFailed++
     const file = path.join(EVIDENCE, `${site.host}.json`)
+    const kept = kinds.filter((k) => k.verdict === 'main')
     const bothOk = s && c && !r.skipped && loadOk(s.load) && !s.crashed && !s.blank && loadOk(c.load)
-    if (bothOk && r.findings.length === 0) counts.sitesOkBoth++
+    if (bothOk && kept.length === 0) counts.sitesOkBoth++
     fs.writeFileSync(
       file,
       JSON.stringify(
-        { site: site.url, host: site.host, key: site.key, findings: r.findings, skipped: r.skipped, recheck: r.recheck ?? null, swyr: { row: s ?? null, page: sx }, chromium: c ?? null, second: again ?? null },
+        {
+          site: site.url,
+          host: site.host,
+          key: site.key,
+          findings: kept.map((k) => ({ ...k.finding, counts: countText(k) })),
+          skipped: r.skipped,
+          stability: kinds.map(({ finding, ...k }) => ({ ...k, severity: finding.severity, counts: countText(k) })),
+          swyr: { row: s, page: sx },
+          chromium: c,
+          extraLoads: more ? { swyr: l.swyr.slice(1), stock: l.stock.slice(1) } : null
+        },
         null,
         2
       ) + '\n'
     )
-    for (const f of r.findings) push(site.host, f, file)
+    for (const k of kinds) {
+      const f = { ...k.finding, summary: `${k.finding.summary} (${countText(k)})` }
+      if (k.verdict === 'main') push(site.host, f, file)
+      else if (k.verdict === 'blocker') {
+        counts.blockerExplained++
+        blocker.push({ id: `cmp-${site.host}-${k.kind}`, severity: 4, surface: f.surface, summary: `${f.summary}; gone with the content blocker off`, evidence: file, why: k.blockedHosts.join(' ') || 'hosts not seen' })
+      } else {
+        counts.unstable++
+        unstable.push({ id: `cmp-${site.host}-${k.kind}`, severity: f.severity, surface: f.surface, summary: f.summary, evidence: file, why: k.stock[0] > 0 ? 'the stock engine showed it too' : 'not in 2 of the swyr loads' })
+      }
+    }
   }
 
-  findings.sort((a, b) => a.severity - b.severity || a.id.localeCompare(b.id))
+  const byRank = (a, b) => a.severity - b.severity || a.id.localeCompare(b.id)
+  findings.sort(byRank)
+  unstable.sort(byRank)
+  blocker.sort(byRank)
   const tsv = ['id\tseverity\tsurface\tsummary\tevidence', ...findings.map((f) => [f.id, f.severity, f.surface, clip(f.summary, 300), f.evidence].join('\t'))]
   fs.writeFileSync(path.join(OUT, 'compare.tsv'), tsv.join('\n') + '\n')
+  const side = (rows, last) => [`id\tseverity\tsurface\tsummary\tevidence\t${last}`, ...rows.map((f) => [f.id, f.severity, f.surface, clip(f.summary, 300), f.evidence, clip(f.why, 300)].join('\t'))].join('\n') + '\n'
+  fs.writeFileSync(path.join(OUT, 'compare-unstable.tsv'), side(unstable, 'why'))
+  fs.writeFileSync(path.join(OUT, 'compare-blocker.tsv'), side(blocker, 'blocked hosts'))
   const summary = {
     ranAt: ranAt ?? new Date(startedAt).toISOString(),
     durationS: ranAt ? undefined : Math.round((Date.now() - startedAt) / 1000),
@@ -871,6 +1067,7 @@ function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome,
     offset: OFFSET,
     chromium: chrome.version,
     swyrEngine: electronChrome,
+    identity,
     swyrApps,
     chromiumRows: chrome.rows.size,
     ...counts,
@@ -878,11 +1075,12 @@ function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome,
     notMeasured: [
       'swyr console errors are counted by the in-app sweep and include network messages Chromium does not report as console errors, so only uncaught errors are compared',
       'failed requests in swyr are what the page itself sees (resource timing and images): cross-origin failures without CORS and requests the ad blocker cancels are invisible to it',
-      'the swyr per-site limit is the in-app sweep\'s own (25 s load, 7 s settle, about 57 s hard), not 45 s'
+      'the swyr per-site limit is the in-app sweep\'s own (25 s load, 7 s settle, about 57 s hard), not 45 s',
+      'the stock engine shows sites swyr\'s user agent and client hints (identity), but its own engine version runs the pages'
     ]
   }
   fs.writeFileSync(path.join(EVIDENCE, 'summary.json'), JSON.stringify(summary, null, 2) + '\n')
-  logLine(`compare: ${counts.sitesTried} sites tried, ${counts.sitesOkBoth} ok in both, ${findings.length} findings (sev1 ${counts.findingsBySeverity[1]}, sev2 ${counts.findingsBySeverity[2]}, sev3 ${counts.findingsBySeverity[3]}, sev4 ${counts.findingsBySeverity[4]}) -> ${path.join(OUT, 'compare.tsv')}`)
+  logLine(`compare: ${counts.sitesTried} sites tried, ${counts.sitesOkBoth} ok in both, ${findings.length} findings (sev1 ${counts.findingsBySeverity[1]}, sev2 ${counts.findingsBySeverity[2]}, sev3 ${counts.findingsBySeverity[3]}, sev4 ${counts.findingsBySeverity[4]}), ${unstable.length} unstable, ${blocker.length} explained by the content blocker -> ${path.join(OUT, 'compare.tsv')}`)
 }
 
 /** --recompare: run the comparison again over the evidence a finished run left in <out>/compare/, loading nothing */
@@ -892,8 +1090,9 @@ async function recompare() {
   const sites = []
   const swRows = new Map()
   const swExtra = new Map([['__probe', probe.swyr]])
+  if (old.identity?.swyr) swExtra.set('__identity', old.identity.swyr)
   const rows = new Map()
-  const second = new Map()
+  const loads = new Map()
   for (const name of fs.readdirSync(EVIDENCE).sort()) {
     if (!name.endsWith('.json') || name === 'summary.json' || name === 'probe.json') continue
     const e = JSON.parse(fs.readFileSync(path.join(EVIDENCE, name), 'utf8'))
@@ -901,16 +1100,26 @@ async function recompare() {
     sites.push({ key, url: e.site, host: e.host, idx: Number(String(key).slice(1)) || 0 })
     if (e.swyr?.row) swRows.set(key, e.swyr.row)
     if (e.swyr?.page) swExtra.set(key, e.swyr.page)
-    // the first Chromium load stays the first; a replaced one is kept beside it
-    if (e.chromium) rows.set(key, e.chromium.replacedFirst && e.second ? { load: e.chromium.replacedFirst, crashed: 'replaced', sample: null } : e.chromium)
-    if (e.second) second.set(key, e.second)
+    // the first stock load stays the first; one an older run replaced is kept beside it
+    const c = e.chromium ? (e.chromium.replacedFirst && e.second ? { load: e.chromium.replacedFirst, crashed: 'replaced', sample: null } : e.chromium) : null
+    if (c) rows.set(key, c)
+    const l = { swyr: [{ s: e.swyr?.row ?? null, sx: e.swyr?.page ?? null, adblock: true }], stock: [c] }
+    if (e.extraLoads) {
+      l.swyr.push(...e.extraLoads.swyr)
+      l.stock.push(...e.extraLoads.stock)
+    } else if (e.second) {
+      // evidence from before the third load: its one second load of each
+      l.swyr.push({ s: e.second.s ?? null, sx: e.second.sx ?? null, adblock: true })
+      l.stock.push(e.second.c ?? null)
+    }
+    loads.set(key, l)
   }
   sites.sort((a, b) => a.idx - b.idx)
   if (process.argv.includes('--recheck')) {
     fs.mkdirSync(WORK, { recursive: true })
-    for (const [k, v] of await recheck(sites, swRows, swExtra, rows, sweepSample())) second.set(k, v)
+    await extraRounds(sites, loads, sweepSample(), swExtra.get('__identity') ?? null)
   }
-  report({ startedAt: Date.now(), ranAt: old.ranAt, sites, swRows, swExtra, second, chrome: { version: old.chromium, probe: probe.chromium, rows }, swyrApps: old.swyrApps })
+  report({ startedAt: Date.now(), ranAt: old.ranAt, sites, swRows, swExtra, loads, chrome: { version: old.chromium, probe: probe.chromium, rows, identity: old.identity?.stock ?? null }, swyrApps: old.swyrApps })
 }
 
 export { compareSite, runChromium, runSwyr, sweepSample }
