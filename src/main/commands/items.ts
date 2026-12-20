@@ -9,7 +9,7 @@ import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { startLoad } from '../dialogs/PageDialogs'
 import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
 // a cycle (ipc.ts -> documents.ts -> builtins.ts -> this file): safe, runAsSender is only called when an entry is clicked
 import { runAsSender } from '../ipc'
@@ -22,7 +22,7 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
  * could not return to it. Wait for the first commit (capped at 1.5 s) and then load.
  */
 function loadAfterFirstCommit(wc: Electron.WebContents, url: string): void {
-  const load = (): void => startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined))
+  const load = (): void => startLoad(wc, httpsFirstLoadUrl(wc, url))
   if (wc.getURL() !== '' || !wc.isLoading()) return load()
   let done = false
   const go = (): void => {

@@ -328,7 +328,218 @@ function watch(wc: WebContents): void {
  * page, a reload after a crash or a style change). 'button': the mouse Back or Forward button in the page; its click
  * already counts as the person acting in the page, and the page is the one on screen.
  */
-export function startNavigation(wc: WebContents, run: () => void, byPerson: boolean | 'button' = true): void {
+export function startNavigation(wc: WebContents, run: () => void, byPerson: boolean | 'button' = true, load?: AddressLoad): void {
+  if (wc.isDestroyed()) return
+  watchStart(wc, byPerson, load && !load.options?.postData ? load : undefined)
+  begin(wc, run, byPerson)
+}
+
+/** a plain address load: the only kind of navigation swyr starts again when the engine lost it */
+export interface AddressLoad {
+  url: string
+  options?: Electron.LoadURLOptions
+}
+
+/** startNavigation for a plain address load (GET), which is started again when the engine loses it */
+export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'button' = true, options?: Electron.LoadURLOptions): void {
+  if (wc.isDestroyed()) return
+  startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson, { url, options })
+}
+
+/** how long a navigation swyr started may still not have begun after a page navigation committed in its place */
+export const LOST_START_MS = 400
+/** how long the page gets to show it is idle (not running its beforeunload handlers) before a lost navigation is ended */
+const IDLE_PING_MS = 300
+/** how long a navigation swyr started is watched for that at most */
+const START_WATCH_MS = 15000
+/** the latest navigation swyr started in each page (an older one's watch ends when a newer one starts) */
+const starts = new WeakMap<WebContents, number>()
+/** the watch on in each page (one at a time), and the sessions whose downloads end it */
+const watches = new WeakMap<WebContents, () => void>()
+const downloadSessions = new WeakSet<Electron.Session>()
+/** when each page last had a navigation turn into a download */
+const downloadedAt = new WeakMap<WebContents, number>()
+
+/** resolves true when the page's main frame runs a script within ms (it is not busy in its own handlers) */
+function pageIdle(wc: WebContents, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    try {
+      wc.mainFrame.executeJavaScript('0').then(
+        () => {
+          clearTimeout(timer)
+          resolve(true)
+        },
+        () => {
+          clearTimeout(timer)
+          resolve(false)
+        }
+      )
+    } catch {
+      clearTimeout(timer)
+      resolve(false)
+    }
+  })
+}
+
+/**
+ * A navigation swyr starts in the moment a page's own navigation (a form sent, a link followed by script) is about to
+ * commit is lost by the engine: the page's navigation commits, swyr's never begins (no request is made, no load
+ * fails) and the tab stays loading for ever, as if waiting for a response. swyr's navigation is watched until it
+ * begins. It counts as lost only when another navigation committed after it was asked for, nothing at all began in
+ * the main frame since it was asked for, the tab is still loading and waiting LOST_START_MS after the commit, swyr
+ * started nothing newer there, and the page itself is idle (a page still running slow beforeunload handlers is left to
+ * finish). A lost plain address load is then stopped and loaded again (restartLost, at most one request reaches the
+ * server); a lost reload, Back or Forward is only stopped (it would act on the page that committed in its place: a
+ * reload could send that page's form again, Back would go to the wrong entry), so the tab stays on the page the page
+ * itself went to. Any navigation beginning in the main frame (swyr's own, a link the person clicked, the page
+ * navigating, an anchor), a download, a Leave question or a newer navigation from swyr ends the watch without
+ * touching anything.
+ */
+function watchStart(wc: WebContents, byPerson: boolean | 'button', load: AddressLoad | undefined): void {
+  watches.get(wc)?.()
+  const token = (starts.get(wc) ?? 0) + 1
+  starts.set(wc, token)
+  const ses = wc.session
+  if (!downloadSessions.has(ses)) {
+    downloadSessions.add(ses)
+    // a navigation that turns into a download ends the watch of its page
+    ses.on('will-download', (_e, _item, source) => {
+      if (!source) return
+      downloadedAt.set(source, Date.now())
+      watches.get(source)?.()
+    })
+  }
+  let check: ReturnType<typeof setTimeout> | undefined
+  const off = (): void => {
+    clearTimeout(check)
+    clearTimeout(cap)
+    if (watches.get(wc) === off) watches.delete(wc)
+    if (wc.isDestroyed()) return
+    wc.off('did-start-navigation', onStart)
+    wc.off('did-navigate', onCommit)
+    wc.off('will-prevent-unload', off)
+    wc.off('destroyed', off)
+  }
+  const onStart = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+    // any navigation beginning in the main frame ends the watch: swyr's own (it was not lost), or another one (a link
+    // the person clicked, the page navigating), before or after the commit, which is never stopped for an older load.
+    // The page's navigation that commits in swyr's place began before swyr's was asked for (a navigation the page
+    // starts while swyr's waits is held back: see will-navigate below)
+    if (details.isMainFrame) off()
+  }
+  const lost = (): boolean => !wc.isDestroyed() && starts.get(wc) === token && wc.isLoading() && wc.isWaitingForResponse()
+  const onCommit = (): void => {
+    clearTimeout(check)
+    check = setTimeout(() => {
+      try {
+        if (!lost()) return off()
+        void pageIdle(wc, IDLE_PING_MS).then((idle) => {
+          // the watch is still on only while nothing started in the main frame
+          const on = watches.get(wc) === off
+          off()
+          try {
+            if (!idle || !on || !lost()) return
+            // the lost navigation holds the tab (a new load would wait behind it), so it is stopped. A lost reload,
+            // Back or Forward stays stopped; an address load starts again once the stop has settled (a load started
+            // while it settles is dropped with it), unless something else began meanwhile
+            if (!load) return wc.stop()
+            restartLost(wc, token, load, byPerson, 1)
+          } catch {
+            /* the page went away meanwhile */
+          }
+        })
+      } catch {
+        off()
+      }
+    }, LOST_START_MS)
+  }
+  const cap = setTimeout(off, START_WATCH_MS)
+  cap.unref?.()
+  wc.on('did-start-navigation', onStart)
+  wc.on('did-navigate', onCommit)
+  watches.set(wc, off)
+  // the page objects: the Leave question decides, and Stay keeps the page as it is
+  wc.once('will-prevent-unload', off)
+  wc.once('destroyed', off)
+}
+
+/** how long a stopped page gets to settle before a lost address load is started again anyway */
+const STOP_SETTLE_MS = 500
+/** how long a load made again gets to begin before it counts as dropped too */
+const RESTART_CHECK_MS = 800
+/** how many times a lost address load is made again at most, each only after the one before it never began */
+const RESTART_TRIES = 3
+
+/**
+ * stops the lost navigation and, once the page stopped loading, loads its address again, if nothing began in the main
+ * frame meanwhile and swyr started nothing newer there. A navigation sends no request before it begins (its
+ * did-start-navigation comes first), so the load made again is final as soon as any navigation begins in the main
+ * frame, whatever becomes of it (a 204 answer, a download, a page). Only when nothing at all began within
+ * RESTART_CHECK_MS and the tab is idle (the engine dropped this load too, which can happen just after a stop) is it
+ * made once more, RESTART_TRIES loads in all: the server gets at most one request for the person's one load.
+ */
+function restartLost(wc: WebContents, token: number, load: AddressLoad, byPerson: boolean | 'button', attempt: number): void {
+  let done = false
+  let other = false
+  let settle: ReturnType<typeof setTimeout> | undefined
+  const onStartWhileStopping = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+    if (details.isMainFrame) other = true
+  }
+  const onStopped = (): void => void setImmediate(go)
+  const current = (): boolean => !wc.isDestroyed() && starts.get(wc) === token && !watches.has(wc)
+  function go(): void {
+    if (done) return
+    done = true
+    clearTimeout(settle)
+    if (wc.isDestroyed()) return
+    wc.off('did-start-navigation', onStartWhileStopping)
+    wc.off('did-stop-loading', onStopped)
+    if (other || !current() || wc.isLoading()) return
+    // any navigation beginning in the main frame from here on makes this load final
+    let begun = false
+    const onBegin = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+      if (details.isMainFrame) begun = true
+    }
+    let check: ReturnType<typeof setTimeout> | undefined
+    const cleanup = (): void => {
+      clearTimeout(check)
+      if (!wc.isDestroyed()) wc.off('did-start-navigation', onBegin)
+    }
+    try {
+      wc.on('did-start-navigation', onBegin)
+      begin(wc, () => void wc.loadURL(load.url, load.options).catch(() => undefined), byPerson)
+      check = setTimeout(() => {
+        cleanup()
+        try {
+          if (begun || attempt >= RESTART_TRIES || !current() || wc.isLoading()) return
+          restartLost(wc, token, load, byPerson, attempt + 1)
+        } catch {
+          /* the page went away meanwhile */
+        }
+      }, RESTART_CHECK_MS)
+    } catch {
+      cleanup()
+    }
+  }
+  try {
+    settle = setTimeout(go, STOP_SETTLE_MS)
+    wc.on('did-start-navigation', onStartWhileStopping)
+    wc.once('did-stop-loading', onStopped)
+    if (wc.isLoading()) wc.stop()
+    else setImmediate(go)
+  } catch {
+    clearTimeout(settle)
+    done = true
+    if (!wc.isDestroyed()) {
+      wc.off('did-start-navigation', onStartWhileStopping)
+      wc.off('did-stop-loading', onStopped)
+    }
+  }
+}
+
+function begin(wc: WebContents, run: () => void, byPerson: boolean | 'button'): void {
+  if (wc.isDestroyed()) return
   quietCloses.delete(wc)
   // a page waiting on its own alert, confirm or prompt cannot run its unload handlers: the question goes first
   cancelJsDialogs(wc)

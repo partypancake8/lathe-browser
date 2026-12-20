@@ -26,7 +26,7 @@
 // the http page without the notice (Network.ts). Settings > Network turns it off (settings.httpsFirst, on when unset).
 import { app, session, webContents, type Session, type WebContents } from 'electron'
 import { isInternalHost } from '../extensions/api/patterns'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { startLoad } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
 import { ERROR_PAGE, isErrorPageUrl } from '../errorpage/ErrorPage'
 import { captiveExempt, captiveFallBack } from './Network'
@@ -255,7 +255,7 @@ function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, na
   log(direct ? 'http' : 'interstitial', httpUrl, name)
   setImmediate(() => {
     if (wc.isDestroyed()) return
-    startNavigation(wc, () => void wc.loadURL(target).catch(() => undefined), false)
+    startLoad(wc, target, false)
   })
 }
 
@@ -272,7 +272,7 @@ function watchTab(wc: WebContents): void {
     log('upgrade', e.url, 'before-request')
     begin(wc, wc.session, e.url, httpsUrl)
     setImmediate(() => {
-      if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+      if (!wc.isDestroyed()) startLoad(wc, httpsUrl, false)
     })
   })
   wc.on('did-start-navigation', (d) => {
@@ -290,7 +290,7 @@ function watchTab(wc: WebContents): void {
       log('upgrade', d.url, 'started')
       begin(wc, wc.session, d.url, httpsUrl)
       setImmediate(() => {
-        if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+        if (!wc.isDestroyed()) startLoad(wc, httpsUrl, false)
       })
       return
     }
@@ -323,7 +323,7 @@ function watchTab(wc: WebContents): void {
     log('upgrade', e.url, 'redirect')
     begin(wc, wc.session, e.url, httpsUrl)
     setImmediate(() => {
-      if (!wc.isDestroyed()) startNavigation(wc, () => void wc.loadURL(httpsUrl).catch(() => undefined), false)
+      if (!wc.isDestroyed()) startLoad(wc, httpsUrl, false)
     })
   })
   wc.on('did-redirect-navigation', (d) => {

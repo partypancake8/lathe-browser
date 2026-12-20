@@ -11,7 +11,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { CHROME_BOOKMARKS_PATH, readChromeBookmarks, type BookmarkNode } from './ChromeBookmarks'
 import { SAFARI_BOOKMARKS_PATH, firefoxPlacesPath, readFirefoxBookmarks, readSafariBookmarks, type ParsedBookmarks } from '../import/OtherBookmarks'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { startLoad } from '../dialogs/PageDialogs'
 
 export const ONBOARDING_URL = 'swyr://onboarding'
 const NEWTAB_URL = 'swyr://newtab'
@@ -122,7 +122,7 @@ export function registerOnboardingCommands(c: Commands): void {
       })
       for (const win of core.windows) {
         const view = win.tabs.get(item.id)
-        if (view && !view.webContents.isDestroyed()) startNavigation(view.webContents, () => void view.webContents.loadURL(NEWTAB_URL).catch(() => undefined))
+        if (view && !view.webContents.isDestroyed()) startLoad(view.webContents, NEWTAB_URL)
       }
     }
     for (const win of core.windows) {

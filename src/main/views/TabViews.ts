@@ -14,7 +14,7 @@ import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, noteHung, pageBeingAsked, startNavigation, wasClosedHung } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -211,11 +211,11 @@ export class TabViews {
         // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
         // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
         const now = this.w.core.store.state.items.find((i) => i.id === item.id)
-        if (!wc.isDestroyed() && now?.url === url) startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
+        if (!wc.isDestroyed() && now?.url === url) startLoad(wc, httpsFirstLoadUrl(wc, url), false)
       })
       return
     }
-    startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
+    startLoad(wc, httpsFirstLoadUrl(wc, url), false)
   }
 
   /** a loaded tab's history, or the history kept for it while unloaded */
@@ -559,7 +559,7 @@ export class TabViews {
       core.store.changed()
       setImmediate(() => {
         if (wc.isDestroyed() || wc.getURL() || item()?.url !== 'swyr://newtab') return
-        startNavigation(wc, () => void wc.loadURL('swyr://newtab').catch(() => undefined), false)
+        startLoad(wc, 'swyr://newtab', false)
       })
     })
     wc.on('did-start-loading', syncNav)
@@ -700,7 +700,7 @@ export class TabViews {
       return
     }
     this.revived.set(id, [...recent, now])
-    startNavigation(wc, () => void wc.loadURL(httpsFirstLoadUrl(wc, url)).catch(() => undefined), false)
+    startLoad(wc, httpsFirstLoadUrl(wc, url), false)
   }
 
   /** attach the given ids at the given rects, detach every other tab view */
