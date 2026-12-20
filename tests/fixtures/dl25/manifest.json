@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "swyr dl25",
+  "version": "1.0",
+  "description": "tests/dl25-e2e.mjs: downloads whose server answers with an error status.",
+  "permissions": ["downloads"],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "host_permissions": ["http://127.0.0.1/*"]
+}

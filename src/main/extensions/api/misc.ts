@@ -740,6 +740,19 @@ export class MiscApis {
       if (!res) throw new Error('Too many redirects.')
       const answer = res
       const header = (name: string): string | null => [answer.headers[name]].flat()[0] ?? null
+      if (answer.statusCode < 200 || answer.statusCode > 299) {
+        // an error answer (400 to 599), or a 3xx with nothing to follow (a 304, a redirect without Location): a failed
+        // download, as the engine's own download reports one. Its body (an error page) is never read: the request
+        // ends here, and the engine is handed a local address with nothing behind it, so the download is created and
+        // ends interrupted at once (listed, an id for the extension, no file written), as a GET it fetches itself does
+        clearTimeout(timer)
+        live?.()
+        live = undefined
+        ;(answer as unknown as Readable).destroy()
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-download-'))
+        const missing = pathToFileURL(path.join(dir, 'none')).href
+        return await this.startDownload(ses, missing, { ...want, filename: want.filename ?? postFilename(null, at), shownUrl: url }, () => ses.downloadURL(missing), cleanup)
+      }
       const declared = Number(header('content-length') ?? NaN)
       if (Number.isFinite(declared) && declared > limits.bytes) throw new Error('The download is too large.')
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-download-'))
