@@ -456,7 +456,9 @@ function installPermissions(ctx: LibraryContext, router: RouterInternals, deps: 
     let allow: boolean
     try {
       const label = host.extensionLabel(ses, e.extension.id)
-      allow = await host.askOptionalPermissions(ses, { id: e.extension.id, name: label.name, iconDataUrl: label.iconDataUrl }, [...added.permissions, ...added.origins])
+      // the extension's own page or popup that asked (a worker has none): the prompt goes to its window
+      const from = e.type === 'frame' ? (e.sender as unknown as Electron.WebContents) : undefined
+      allow = await host.askOptionalPermissions(ses, { id: e.extension.id, name: label.name, iconDataUrl: label.iconDataUrl }, [...added.permissions, ...added.origins], from)
     } finally {
       asking.delete(e.extension.id)
     }

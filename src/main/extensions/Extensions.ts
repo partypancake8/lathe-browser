@@ -54,8 +54,14 @@ const cleanText = (v: unknown, max: number): string => {
   return t.length > max ? t.slice(0, max - 1) + '…' : t
 }
 
-/** the sites an extension asks to read, from its manifest: host permissions, match patterns and content script matches */
-export function manifestSites(manifest: unknown): string[] {
+/** how many sites an install question lists by name (the rest are counted: "and N more") */
+const SITES_SHOWN = 20
+
+/**
+ * every site pattern an extension asks to read, from its manifest: host permissions, match patterns and content script
+ * matches, exactly as written (no cap, nothing shortened): ['all sites'] for every site. Decisions use this list.
+ */
+function manifestSitePatterns(manifest: unknown): string[] {
   const m = (manifest ?? {}) as { host_permissions?: unknown; permissions?: unknown; content_scripts?: unknown }
   const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
   const patterns = [
@@ -63,8 +69,14 @@ export function manifestSites(manifest: unknown): string[] {
     ...list(m.permissions).filter((p) => p === '<all_urls>' || p.includes('://')),
     ...(Array.isArray(m.content_scripts) ? m.content_scripts.flatMap((c) => list((c as { matches?: unknown })?.matches)) : [])
   ]
-  const out = [...new Set(patterns.map((p) => cleanText(p, 120)).filter(Boolean))]
-  return out.some((p) => p === '<all_urls>' || p === '*://*/*') ? ['all sites'] : out.slice(0, 20)
+  const out = [...new Set(patterns.map((p) => p.trim()).filter(Boolean))]
+  return out.some((p) => p === '<all_urls>' || p === '*://*/*') ? ['all sites'] : out
+}
+
+/** the sites an extension asks to read, as a question shows them: the first SITES_SHOWN, each cleaned and capped */
+export function manifestSites(manifest: unknown): string[] {
+  const all = manifestSitePatterns(manifest)
+  return [...new Set(all.slice(0, SITES_SHOWN).map((p) => cleanText(p, 120)).filter(Boolean))]
 }
 
 /** the IPC channels the store library answers for the store page (all registered by its installChromeWebStore) */
@@ -195,12 +207,24 @@ function checkStoreChannels(): boolean {
  * chromewebstore.google.com.<anything> passed) and trusts the name the page gives, so anything else is refused here
  * without a question. The question is a sheet on the tab's window naming the extension and the sites it can read.
  */
-async function confirmStoreInstall(details: { id: string; localizedName: string; manifest: unknown; frame: WebFrameMain }, test: boolean, extensionsDir: string): Promise<{ action: 'allow' | 'deny' }> {
+async function confirmStoreInstall(
+  details: { id: string; localizedName: string; manifest: unknown; frame: WebFrameMain },
+  test: boolean,
+  extensionsDir: string,
+  ses: Session,
+  installed: (id: string) => boolean
+): Promise<{ action: 'allow' | 'deny' }> {
   const m = (details.manifest ?? {}) as { name?: unknown }
-  const name = cleanText(details.localizedName, 80) || cleanText(m.name, 80) || details.id
+  // the id comes from the page: anything but an extension id is refused before it names a folder or an address
+  const validId = STORE_EXTENSION_ID.test(String(details.id))
+  const name = cleanText(details.localizedName, 80) || cleanText(m.name, 80) || (validId ? details.id : '')
   const sites = manifestSites(details.manifest)
   const record = (q: Omit<StoreInstallQuestion, 'id' | 'name' | 'sites'> & { name?: string; sites?: string[] }): void => {
-    if (test) storeInstallTest.log.push({ id: details.id, name, sites, ...q })
+    if (test) storeInstallTest.log.push({ id: cleanText(details.id, 80), name, sites, ...q })
+  }
+  if (!validId) {
+    record({ how: 'refused', added: false, why: 'not an extension id' })
+    return { action: 'deny' }
   }
   const page = storePage(details.frame)
   const why = !storeGuard.available ? 'store unavailable' : 'why' in page ? page.why : ''
@@ -209,7 +233,12 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
     record({ how: 'refused', added: false, why: why || 'not a tab' })
     return { action: 'deny' }
   }
-  const reads = (list: string[]): string => (list.length === 0 ? 'It asks to read no sites.' : list[0] === 'all sites' ? 'It can read and change data on all sites.' : `It can read and change data on: ${list.join(', ')}.`)
+  const reads = (list: string[], total = list.length): string => {
+    if (list.length === 0) return 'It asks to read no sites.'
+    if (list[0] === 'all sites') return 'It can read and change data on all sites.'
+    const more = total > list.length ? ` and ${total - list.length} more` : ''
+    return `It can read and change data on: ${list.join(', ')}${more}.`
+  }
   /** one question: Add or Cancel (test runs: the next scripted answer) */
   const ask = async (message: string, detail: string): Promise<boolean> => {
     if (test) {
@@ -225,7 +254,7 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
     const after = storePage(details.frame)
     return !storeGuard.available ? 'store unavailable' : 'why' in after ? after.why : ''
   }
-  const added = await ask(`Add "${name}" to swyr?`, `${reads(sites)} You can remove it any time in Extensions.`)
+  const added = await ask(`Add "${name}" to swyr?`, `${reads(sites, manifestSitePatterns(details.manifest).length)} You can remove it any time in Extensions.`)
   // Add counts only if the asker is still the store's own page in a tab, by the same test as before
   if (added) {
     const changed = changedSince()
@@ -238,38 +267,70 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
     record({ how: 'asked', added: false })
     return { action: 'deny' }
   }
-  // the question named what the store page sent; the package itself is downloaded now, before anything is loaded,
-  // and its own manifest is compared with what was shown
-  const pkg = await storePackage(details.id, extensionsDir)
+  // the question named what the store page sent; the package itself is downloaded now into a staging folder the
+  // launch never loads from, and its own manifest is compared with what was shown
+  const pkg = await storePackage(details.id, extensionsDir, installed(details.id))
   if ('why' in pkg) {
     record({ how: 'asked', added: false, why: `the package could not be read: ${pkg.why}` })
     return { action: 'deny' }
   }
+  /** approved: a staged package moves into the profile's extensions folder and loads (an installed copy loads as it is) */
+  const approve = async (q: Parameters<typeof record>[0]): Promise<{ action: 'allow' | 'deny' }> => {
+    if (!pkg.staged) {
+      record(q)
+      return { action: 'allow' }
+    }
+    const placed = await placeStaged(pkg, extensionsDir, details.id)
+    if ('why' in placed) {
+      record({ ...q, added: false, why: `the package could not be installed: ${placed.why}` })
+      return { action: 'deny' }
+    }
+    try {
+      // loaded here, from the folder that was compared, so the store library (which loads the newest copy of the id
+      // it finds) has nothing left to choose
+      await ses.extensions.loadExtension(placed.dir)
+    } catch (err) {
+      await fs.promises.rm(placed.dir, { recursive: true, force: true }).catch(() => undefined)
+      record({ ...q, added: false, why: `the package could not be loaded: ${cleanText((err as Error)?.message, 200)}` })
+      return { action: 'deny' }
+    }
+    record(q)
+    return { action: 'allow' }
+  }
   const differs = packageDiffers(details.manifest, name, pkg)
+  if (!differs.length) return approve({ how: 'asked', added: true })
   record({ how: 'asked', added: true })
-  if (!differs.length) return { action: 'allow' }
   // the package asks for more than the question showed: the question again, with the package's own name and sites
   const realName = cleanText(pkg.names[0], 80) || details.id
   const realSites = manifestSites(pkg.manifest)
   const again = await ask(
     `"${realName}" is not what the store page showed. Add it anyway?`,
-    `The downloaded package differs from what the store page showed: ${differs.join('; ')}. ${reads(realSites)} You can remove it any time in Extensions.`
+    `The downloaded package differs from what the store page showed: ${differs.join('; ')}. ${reads(realSites, manifestSitePatterns(pkg.manifest).length)} You can remove it any time in Extensions.`
   )
   const changed = again ? changedSince() : ''
   const keep = again && !changed
-  record({ how: 'asked again', added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) })
-  if (keep) return { action: 'allow' }
-  // declined: the files this install unpacked go (an earlier install of the same extension is left alone)
-  if (pkg.fresh) await removePackage(pkg.dir)
+  const q = { how: 'asked again' as const, added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) }
+  if (keep) return approve(q)
+  record(q)
+  // declined: the staged files go (an installed copy of the same extension is left alone)
+  if (pkg.staged) await dropStaged(pkg.staged)
   return { action: 'deny' }
 }
 
-/** a store package on disk: its manifest, the names it gives itself (every locale), where it is, whether this install unpacked it */
+/** a store extension id: exactly 32 letters a to p */
+const STORE_EXTENSION_ID = /^[a-p]{32}$/
+/** a package version as Chrome reads one: one to four dot-separated numbers */
+const PACKAGE_VERSION = /^\d{1,9}(\.\d{1,9}){0,3}$/
+
+/**
+ * a store package on disk: its manifest, the names it gives itself (every locale), where it is, and for one downloaded
+ * for this question the staging folder swyr made for it (null: an installed copy, already in the extensions folder)
+ */
 interface StorePackage {
   manifest: Record<string, unknown>
   names: string[]
   dir: string
-  fresh: boolean
+  staged: string | null
 }
 
 /** test runs: the store packages swyr downloaded for an install question (their folders), in order */
@@ -296,6 +357,7 @@ function packageNames(dir: string, manifest: Record<string, unknown>): string[] 
 
 /** the newest store package of `id` already in `extensionsDir` (the one the store library would load), or null */
 function existingPackage(id: string, extensionsDir: string): StorePackage | null {
+  if (!STORE_EXTENSION_ID.test(id)) return null
   const root = path.join(extensionsDir, id)
   let best: StorePackage | null = null
   let bestVersion: number[] = []
@@ -313,7 +375,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
         if (!manifest.key) continue
         const v = parts(manifest.version)
         if (!best || newer(v, bestVersion)) {
-          best = { manifest, names: packageNames(dir, manifest), dir, fresh: false }
+          best = { manifest, names: packageNames(dir, manifest), dir, staged: null }
           bestVersion = v
         }
       } catch {
@@ -326,24 +388,126 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
   return best
 }
 
-/** the store package an install will load: one already on disk, else downloaded and unpacked now (not loaded) */
-async function storePackage(id: string, extensionsDir: string): Promise<StorePackage | { why: string }> {
-  const existing = existingPackage(id, extensionsDir)
-  if (existing) return existing
+// ----- staging: a package downloaded for an install question waits outside the extensions folder (the launch loads
+// every store package in that folder), in a folder of its own that swyr made and recorded; it moves in only once the
+// person approved it. A launch removes every recorded staging folder: an install a quit or a crash interrupted is gone.
+
+/** where a profile's packages wait for approval: <user data>/extension-staging/<profile id> (beside extensions/<id>) */
+export function stagingRoot(extensionsDir: string): string {
+  const dir = path.resolve(extensionsDir)
+  return path.join(path.dirname(path.dirname(dir)), 'extension-staging', path.basename(dir))
+}
+
+const STAGING_RECORD = 'pending.json'
+/** a staging folder's name: a UUID swyr made (the record never names anything else) */
+const STAGING_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function readStagingRecord(root: string): string[] {
   try {
-    const dir = await downloadExtension(id, extensionsDir)
+    const v = JSON.parse(fs.readFileSync(path.join(root, STAGING_RECORD), 'utf8')) as unknown
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && STAGING_NAME.test(x)) : []
+  } catch {
+    return []
+  }
+}
+
+function writeStagingRecord(root: string, names: string[]): void {
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, STAGING_RECORD), JSON.stringify(names))
+}
+
+/** a new, recorded staging folder (recorded before anything is written into it) */
+function newStaging(extensionsDir: string): string {
+  const root = stagingRoot(extensionsDir)
+  const name = crypto.randomUUID()
+  writeStagingRecord(root, [...readStagingRecord(root), name])
+  const dir = path.join(root, name)
+  fs.mkdirSync(dir)
+  return dir
+}
+
+/** remove one staging folder swyr made, and its record (only a recorded name directly inside the staging root) */
+async function dropStaged(dir: string): Promise<void> {
+  const root = path.dirname(dir)
+  const name = path.basename(dir)
+  if (!STAGING_NAME.test(name) || !readStagingRecord(root).includes(name)) return
+  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  writeStagingRecord(
+    root,
+    readStagingRecord(root).filter((x) => x !== name)
+  )
+}
+
+/**
+ * at launch, before the profile's extensions load: every staging folder still recorded belonged to an install that never
+ * finished (swyr quit or crashed during its question); each goes, by its recorded name, and the record with them
+ */
+export function clearStaging(extensionsDir: string): string[] {
+  const root = stagingRoot(extensionsDir)
+  const names = readStagingRecord(root)
+  for (const name of names) {
+    try {
+      fs.rmSync(path.join(root, name), { recursive: true, force: true })
+    } catch {
+      /* already gone */
+    }
+  }
+  if (names.length || fs.existsSync(path.join(root, STAGING_RECORD))) {
+    try {
+      fs.rmSync(path.join(root, STAGING_RECORD), { force: true })
+    } catch {
+      /* nothing recorded */
+    }
+  }
+  return names.map((n) => path.join(root, n))
+}
+
+/**
+ * the store package an install will load: the copy of an installed extension (turned off, say) as it is on disk; for
+ * anything else a fresh download, unpacked into a staging folder (never a copy left on disk by an earlier install that
+ * is not installed now: that is not trusted, and it is left where it is)
+ */
+async function storePackage(id: string, extensionsDir: string, isInstalled: boolean): Promise<StorePackage | { why: string }> {
+  if (isInstalled) {
+    const existing = existingPackage(id, extensionsDir)
+    if (existing) return existing
+  }
+  let staged: string | null = null
+  try {
+    staged = newStaging(extensionsDir)
+    const dir = path.resolve(await downloadExtension(id, staged))
     if (process.env.SWYR_TEST === '1') storePackageTest.downloaded.push(dir)
+    // the library names the folder after the package's id and version: it must be <staging>/<id>/<something>
+    if (path.dirname(path.dirname(dir)) !== path.resolve(staged) || path.basename(path.dirname(dir)) !== id) throw new Error('the package unpacked somewhere unexpected')
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>
-    return { manifest, names: packageNames(dir, manifest), dir, fresh: true }
+    return { manifest, names: packageNames(dir, manifest), dir, staged }
   } catch (err) {
+    if (staged) await dropStaged(staged)
     return { why: cleanText((err as Error)?.message, 200) || 'error' }
   }
 }
 
-/** remove an unpacked package this install made, and its extension's folder when nothing else is in it */
-async function removePackage(dir: string): Promise<void> {
-  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined)
-  await fs.promises.rmdir(path.dirname(dir)).catch(() => undefined)
+/**
+ * move an approved staged package into <extensions>/<id>/<version>_<n>: a folder name no other copy uses (a copy left
+ * there earlier stays as it is), then the staging folder goes
+ */
+async function placeStaged(pkg: StorePackage, extensionsDir: string, id: string): Promise<{ dir: string } | { why: string }> {
+  const staged = pkg.staged as string
+  try {
+    const version = typeof pkg.manifest.version === 'string' ? pkg.manifest.version : ''
+    if (!PACKAGE_VERSION.test(version)) throw new Error('the package has no valid version')
+    const root = path.join(extensionsDir, id)
+    await fs.promises.mkdir(root, { recursive: true })
+    let n = 0
+    while (fs.existsSync(path.join(root, `${version}_${n}`))) n++
+    const dir = path.join(root, `${version}_${n}`)
+    await fs.promises.rename(pkg.dir, dir)
+    return { dir }
+  } catch (err) {
+    return { why: cleanText((err as Error)?.message, 200) || 'error' }
+  } finally {
+    await dropStaged(staged)
+  }
 }
 
 /** API permissions a manifest asks for (host patterns are sites: manifestSites) */
@@ -363,9 +527,13 @@ function packageDiffers(shownManifest: unknown, shownName: string, pkg: { manife
   const perms = new Set(apiPermissions(shownManifest))
   const morePerms = apiPermissions(pkg.manifest).filter((x) => !perms.has(x))
   if (morePerms.length) out.push(`it also asks for ${morePerms.map((x) => cleanText(x, 60)).join(', ')}`)
-  const shownSites = manifestSites(shownManifest)
-  const moreSites = shownSites[0] === 'all sites' ? [] : manifestSites(pkg.manifest).filter((x) => !shownSites.includes(x))
-  if (moreSites.length) out.push(`it can also read ${moreSites.join(', ')}`)
+  // every pattern on both sides, not only the ones a question lists
+  const shownSites = manifestSitePatterns(shownManifest)
+  const moreSites = shownSites[0] === 'all sites' ? [] : manifestSitePatterns(pkg.manifest).filter((x) => !shownSites.includes(x))
+  if (moreSites.length) {
+    const named = moreSites.slice(0, SITES_SHOWN).map((x) => cleanText(x, 120))
+    out.push(`it can also read ${named.join(', ')}${moreSites.length > named.length ? ` and ${moreSites.length - named.length} more` : ''}`)
+  }
   return out
 }
 
@@ -729,6 +897,9 @@ export class Extensions {
 
   private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
+    // a store install interrupted during its question (swyr quit or crashed) left its package in staging: it goes
+    // before anything loads, and the package never loads
+    clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
     const off = new Set(this.host.settings().filter((x) => x.profileId === profile.id && !x.enabled && x.source === 'store').map((x) => x.id))
@@ -761,7 +932,7 @@ export class Extensions {
         allowUnpackedExtensions: false,
         // store extensions update on swyr's own schedule (startUpdateChecks), which tests can run
         autoUpdate: false,
-        beforeInstall: (details) => confirmStoreInstall(details, this.host.test, dir)
+        beforeInstall: (details) => confirmStoreInstall(details, this.host.test, dir, ses, (id) => Boolean(ses.extensions.getExtension(id)) || this.host.settings().some((x) => x.id === id && x.profileId === profile.id))
       }).then(() => (setUp = true))
     } catch (err) {
       console.warn('[swyr] web store setup failed', (err as Error).message)

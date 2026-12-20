@@ -8,6 +8,7 @@
 // PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
 // A prompt is on screen only while the tab that asked is in front in its window: a background tab's question waits
 // for the person to go to that tab (its time limit starts then), and goes away when that tab navigates or closes.
+// An extension's question about its optional permissions is the exception: its time limit runs from when it was asked.
 // A local file's answer is never stored for "file://" (every local file): it holds for that tab's document of that
 // exact file only.
 import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
@@ -398,7 +399,8 @@ export function askExtension(
   extension: { id: string; name: string; iconDataUrl?: string },
   perm: SitePermission,
   remember: (allow: boolean) => void,
-  callback: (allow: boolean) => void
+  callback: (allow: boolean) => void,
+  opts?: { deadline?: boolean }
 ): void {
   if (w.closed || wc.isDestroyed()) return callback(false)
   const origin = `chrome-extension://${extension.id}`
@@ -422,6 +424,12 @@ export function askExtension(
   }
   q.push(prompt)
   queues.set(w, q)
+  // a prompt not tied to what its tab is doing (an extension's optional permissions) has its time limit from now: it
+  // is refused and removed when nobody answers, even if it never came on screen (its tab went to the background)
+  if (opts?.deadline) {
+    prompt.timer = setTimeout(() => timedOut(w, prompt), promptTimeoutMs())
+    prompt.timer.unref?.()
+  }
   if (!watched.has(wc)) {
     watched.add(wc)
     wc.once('destroyed', () => dropFor((p) => p.wc === wc))

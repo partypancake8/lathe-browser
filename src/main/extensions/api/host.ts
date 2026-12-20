@@ -67,10 +67,13 @@ export interface ExtensionApiHost {
   grantedPermissions(ses: Electron.Session, extensionId: string): GrantedPermissions | undefined
   setGrantedPermissions(ses: Electron.Session, extensionId: string, granted: GrantedPermissions | undefined): void
   /**
-   * ask the person, in the permission prompt of the window in front, whether an extension may have the optional
-   * permissions and sites it lists; resolves true when allowed (test runs answer through permission.respond)
+   * ask the person, in the permission prompt, whether an extension may have the optional permissions and sites it
+   * lists; resolves true when allowed, false when declined or unanswered for the prompt time limit (test runs answer
+   * through permission.respond). The prompt shows in the window of the extension page or popup that asked (from), or
+   * else the window the person is in or another window of the extension's profile; the window must show that profile
+   * and be on screen, or the request is refused (rejects with Chrome's error). No window is brought to the front.
    */
-  askOptionalPermissions(ses: Electron.Session, ext: { id: string; name: string; iconDataUrl?: string }, asks: string[]): Promise<boolean>
+  askOptionalPermissions(ses: Electron.Session, ext: { id: string; name: string; iconDataUrl?: string }, asks: string[], from?: Electron.WebContents): Promise<boolean>
   /** the extension's display name and toolbar icon */
   extensionLabel(ses: Electron.Session, extensionId: string): { name: string; iconDataUrl?: string }
   /** keyboard shortcuts typed in an extension's side panel reach swyr like in a tab */

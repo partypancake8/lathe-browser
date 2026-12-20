@@ -179,17 +179,23 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
       })
       notify()
     },
-    askOptionalPermissions(ses, ext, asks) {
-      // a window of the extension's own profile (never a private window), the one in front if it is one, on its tab
-      // in front
+    askOptionalPermissions(ses, ext, asks, from) {
+      // the window of the extension page or popup that asked, and no other; a worker (no page) asks in the window the
+      // person is in, or else another window of the profile. The window must show the extension's own profile (never
+      // a private window) and be on screen; no window is brought to the front for the question.
+      const self = from && !from.isDestroyed() ? extensionApis()?.contexts.self(from) : undefined
+      const onScreen = (x: SwyrWindow): boolean => !x.win.isDestroyed() && !x.win.isMinimized() && (core.test || x.win.isVisible())
+      const fits = (x: SwyrWindow | undefined): x is SwyrWindow => Boolean(x) && !x!.closed && !x!.incognito && x!.space().profileId === profileOf(ses)?.id && onScreen(x!)
       const front = core.current()
-      const w = [...(front ? [front] : []), ...live()].find((x) => !x.closed && x.activeContents()?.session === ses)
-      const tab = w?.activeContents()
-      if (!w || !tab) return Promise.resolve(false)
+      const w = (self && self.windowId >= 0 ? [live().find((x) => x.id === self.windowId)] : [front, ...live()]).find(fits)
+      // the prompt hangs on the asking page's tab, or the window's tab in front
+      const tab = w ? (self?.type === 'tab' ? from : w.activeContents()) : undefined
+      if (!w || !tab || tab.isDestroyed() || tab.session !== ses) return Promise.reject(new Error('Could not find an active window.'))
       // the prompt kind is outside SitePermission: nothing about it is remembered per site, the extension keeps it
-      // the prompt shows what it asks for (PermissionOverlay.extension.asks)
+      // the prompt shows what it asks for (PermissionOverlay.extension.asks); unanswered, it is refused when its time
+      // is up, counted from now (not from when it first shows)
       const shown = { ...ext, name: capExtensionName(ext.name), asks }
-      return new Promise((resolve) => askExtension(w, tab, shown, EXTENSION_PERMISSIONS_PROMPT as unknown as SitePermission, () => undefined, resolve))
+      return new Promise((resolve) => askExtension(w, tab, shown, EXTENSION_PERMISSIONS_PROMPT as unknown as SitePermission, () => undefined, resolve, { deadline: true }))
     },
     extensionPermission(of, id, permission) {
       const ses = (of as WebContents).session ?? (of as Electron.Session)
