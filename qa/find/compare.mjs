@@ -14,13 +14,15 @@
 // bot-wall or unsupported-browser text. Pages render off screen (SWYR_TEST_VISIBLE_PAGES=1), so sites see a visible
 // page that gets animation frames, as in a shown window; no window is shown.
 // Chromium side: Playwright's bundled Chromium, headless, a fresh context per site, two sites at a time, the same
-// sample scripts after the same load wait and settle.
+// sample scripts after the same load wait and settle. Headless Chromium does not read the system's display settings,
+// so its pages are told the ones swyr's pages see from the system (reduced motion, dark appearance, more contrast):
+// a site that renders differently under them (a hydration mismatch with reduced motion on) does so in both.
 // Both sides also load a local feature probe page (qa/find/compare-probe.html) and every value where swyr does
 // worse is a finding.
 //
 // Output: <out>/compare.tsv (id, severity, surface, summary, evidence), raw evidence per site in <out>/compare/,
 // counts in <out>/compare/summary.json. Severity: 1 crash or data loss, 2 broken site or feature, 3 degraded, 4 polish.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -39,10 +41,6 @@ function arg(name, fallback) {
 if (arg('--browsers', '')) process.env.PLAYWRIGHT_BROWSERS_PATH = path.resolve(arg('--browsers', ''))
 const OUT = path.resolve(arg('--out', path.join(repo, 'qa/out/find')))
 const SITES_ARG = arg('--sites', '')
-if (!SITES_ARG && !process.argv.includes('--recompare')) {
-  console.error('usage: node qa/find/compare.mjs --sites <file> [--limit N] [--offset N] [--out <dir>] [--work <dir>] [--browsers <dir>] [--max-minutes M]')
-  process.exit(2)
-}
 const SITES_FILE = SITES_ARG ? path.resolve(SITES_ARG) : ''
 const OFFSET = Number(arg('--offset', '0')) || 0
 const LIMIT = Number(arg('--limit', '0')) || Infinity
@@ -107,6 +105,12 @@ const EXTRA = `(async () => {
     if (failedResources.length >= 80) break
   }
   const nav = performance.getEntriesByType('navigation')[0]
+  // the display settings the page renders by; both sides should agree (see chromiumMedia)
+  const media = {
+    reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    dark: matchMedia('(prefers-color-scheme: dark)').matches,
+    moreContrast: matchMedia('(prefers-contrast: more)').matches
+  }
   const head = (document.title + '\\n' + text.slice(0, 3000))
   const bot = head.match(new RegExp(${JSON.stringify(BOT_RE)}, 'i'))
   const unsupported = head.match(new RegExp(${JSON.stringify(UNSUPPORTED_RE)}, 'i'))
@@ -126,7 +130,8 @@ const EXTRA = `(async () => {
     dclMs: nav && nav.domContentLoadedEventEnd > 0 ? Math.round(nav.domContentLoadedEventEnd) : 0,
     bot: bot ? bot[0] : '',
     unsupported: unsupported ? unsupported[0] : '',
-    adwall: adwall ? adwall[0] : ''
+    adwall: adwall ? adwall[0] : '',
+    media
   }
 })()`
 
@@ -251,7 +256,7 @@ function testElectron() {
  * one hidden swyr running the in-process sweep over its share of the sites. Resolves with the sweep rows plus what
  * the test hook read from each page while it settled.
  */
-async function runSwyr(tag, sites, probeUrl, deadline) {
+async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true } = {}) {
   const electron = await testElectron()
   const profile = path.join(WORK, `profile-${tag}-${Date.now()}`)
   fs.mkdirSync(profile, { recursive: true })
@@ -259,7 +264,7 @@ async function runSwyr(tag, sites, probeUrl, deadline) {
   const file = path.join(WORK, `sweep-${tag}-rows.json`)
   const list = sites.map((s) => ({ key: s.key, kind: 'compare', url: s.url }))
   if (probeUrl) list.unshift({ key: '__probe', kind: 'probe', url: probeUrl })
-  fs.writeFileSync(cfg, JSON.stringify({ sites: list, adblock: true, slots: 1 }))
+  fs.writeFileSync(cfg, JSON.stringify({ sites: list, adblock, slots: 1 }))
   fs.writeFileSync(file, '')
   const env = {
     ...process.env,
@@ -399,15 +404,39 @@ async function runSwyr(tag, sites, probeUrl, deadline) {
 
 // ---------- Chromium side
 
+/**
+ * the display settings swyr's pages see, as Playwright context options. swyr (like Chrome) takes reduced motion,
+ * dark appearance and more contrast from the system; headless Chromium does not, and pages there always saw full
+ * motion and a light theme. A site whose server markup assumes full motion and whose scripts read the setting then
+ * failed to hydrate in swyr alone (bug 761). macOS keeps them in its defaults; elsewhere Chromium's defaults stay.
+ */
+export function chromiumMedia(read = readDefault) {
+  if (process.platform !== 'darwin' && read === readDefault) return {}
+  return {
+    reducedMotion: read('com.apple.universalaccess', 'reduceMotion') === '1' ? 'reduce' : 'no-preference',
+    colorScheme: /dark/i.test(read('-g', 'AppleInterfaceStyle')) ? 'dark' : 'light',
+    contrast: read('com.apple.universalaccess', 'increaseContrast') === '1' ? 'more' : 'no-preference'
+  }
+}
+
+function readDefault(domain, key) {
+  try {
+    return execFileSync('defaults', ['read', domain, key], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim()
+  } catch {
+    return '' // not set: the system's default
+  }
+}
+
 async function runChromium(sites, probeUrl, deadline, sample) {
   const { chromium } = await import('playwright')
   // the feature probe runs in full Chromium (what a person installs); the site loads run in Chromium's headless shell,
   // because full Chromium in headless mode crashes its renderer on heavy news sites on the development machine
   let probe = null
+  const media = chromiumMedia()
   if (probeUrl) {
     const full = await chromium.launch({ headless: true, channel: 'chromium', args: ['--mute-audio'] })
     try {
-      const ctx = await full.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' })
+      const ctx = await full.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US', ...media })
       const page = await ctx.newPage()
       await page.goto(probeUrl, { waitUntil: 'load', timeout: 20_000 })
       await page.waitForFunction('Boolean(window.__probeResult)', null, { timeout: 15_000 })
@@ -424,7 +453,7 @@ async function runChromium(sites, probeUrl, deadline, sample) {
   // a plain Chrome user agent: the headless one names itself HeadlessChrome and gets bot walls a person never sees
   const ua = (await p0.evaluate(() => navigator.userAgent)).replace('HeadlessChrome', 'Chrome')
   await base.close()
-  const newContext = () => browser.newContext({ userAgent: ua, viewport: { width: 1280, height: 800 }, locale: 'en-US' })
+  const newContext = () => browser.newContext({ userAgent: ua, viewport: { width: 1280, height: 800 }, locale: 'en-US', ...media })
 
   const rows = new Map()
   let next = 0
@@ -501,6 +530,8 @@ async function runChromium(sites, probeUrl, deadline, sample) {
 // ---------- comparison
 
 const statusClass = (s) => (s ? Math.floor(s / 100) : 0)
+/** the network error a load or request failed with: "fail -101 ERR_CONNECTION_RESET" gives ERR_CONNECTION_RESET */
+const netError = (text) => (/\bERR_[A-Z0-9_]+/.exec(String(text ?? '')) ?? [''])[0]
 const loadOk = (load) => load === 'ok' || /^http [23]/.test(load ?? '')
 
 /** how well a probe value serves a page: 0 missing or refused, 1 partly, 2 there */
@@ -578,12 +609,22 @@ function compareSite(site, s, sx, c) {
   const HIDDEN_NOTE = ' [swyr page was in a hidden test window with no animation frames; confirm on screen]'
   const ownError = /application error|client-side exception|something went wrong|an error occurred|failed to load/i.test(s.snippet ?? '') || ((s.uncaught ?? 0) > 0 && !(c.pageErrors ?? []).length)
   const hung = /still loading|timed out/.test(sLoad) || s.note === 'page did not answer the sample script'
+  let siteRefused = ''
   if (!s.crashed && hung && !sx?.loadMs) {
     // the page drawn but its load event never came is a lesser fault than a tab that shows nothing
     if (sText >= Math.min(200, cText * 0.7)) add('load-never-finished', hidden ? 4 : 3, 'page', `${host}: the page shows (${sText} characters) but swyr never reports it loaded (${sLoad || s.note}); stock Chromium fired load at ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
     else add('hang', 2, 'page', `${host}: swyr never finished loading the page (${sLoad || s.note}) and shows ${sText} characters; stock Chromium loaded it in ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
   }
-  else if (/^fail /.test(sLoad)) add('load-failed', 2, 'page', `${host}: swyr's main document failed (${sLoad}) where stock Chromium got HTTP ${c.httpStatus}`)
+  else if (/^fail /.test(sLoad)) {
+    // a site that cut Chromium's own requests to it with the same error in that load (a server resetting or refusing
+    // connections under load) failed swyr for the same reason, not for anything swyr sent (bug 760)
+    const err = netError(sLoad)
+    const siteHost = siteOf(hostOf(site.url))
+    const sameInChromium =
+      err && !/^ERR_(ABORTED|BLOCKED_BY_CLIENT)$/.test(err) && (c.requestsFailed ?? []).some((r) => netError(r.error) === err && siteOf(hostOf(r.url)) === siteHost)
+    if (sameInChromium) siteRefused = err
+    else add('load-failed', 2, 'page', `${host}: swyr's main document failed (${sLoad}) where stock Chromium got HTTP ${c.httpStatus}`)
+  }
 
   const sStatus = s.httpStatus || sx?.navStatus || 0
   if (!/^fail /.test(sLoad) && sStatus && statusClass(sStatus) !== statusClass(c.httpStatus) && statusClass(sStatus) >= 4)
@@ -599,9 +640,16 @@ function compareSite(site, s, sx, c) {
   const swyrWall = sx?.adwall || (wallText.exec(`${s.finalUrl ?? ''}\n${s.snippet ?? ''}`) ?? [''])[0]
   const chromeWall = c.extra?.adwall || (wallText.exec(`${c.sample?.url ?? ''}\n${c.sample?.snippet ?? ''}`) ?? [''])[0]
   if (swyrWall && !chromeWall) add('adblock-wall', 3, 'page', `${host}: the site shows swyr an ad blocker wall ("${swyrWall}", ${clip(s.finalUrl, 60)}) instead of the page`)
-  const explained = out.some((f) => ['crash', 'hang', 'load-never-finished', 'load-failed', 'status', 'botwall', 'unsupported', 'adblock-wall'].includes(f.kind))
+  // (a load the site refused both browsers is explained too: its error page is not a blank page)
+  const explained = Boolean(siteRefused) || out.some((f) => ['crash', 'hang', 'load-never-finished', 'load-failed', 'status', 'botwall', 'unsupported', 'adblock-wall'].includes(f.kind))
   const cMedia = c.sample?.media ?? 0
-  if (!explained && cText >= 200 && sText < cText * 0.3 && (s.media ?? 0) <= cMedia)
+  // the same page with a notice the ad blocker hid (a cookie banner): swyr's text is the start of Chromium's, nearly as
+  // many elements drew, and the blocker acted on the page; less text, but not a blank page (bug 762)
+  const flat = (t) => String(t ?? '').replace(/\s+/g, ' ').trim()
+  const sSnip = flat(s.snippet)
+  const cSnip = flat(c.sample?.snippet)
+  const noticeHidden = (s.blocked ?? 0) > 0 && (s.elements ?? 0) >= (c.sample?.elements ?? 0) * 0.8 && sSnip.length >= 20 && cSnip.startsWith(sSnip.slice(0, cSnip.length))
+  if (!explained && !noticeHidden && cText >= 200 && sText < cText * 0.3 && (s.media ?? 0) <= cMedia)
     add('blank', hidden && !ownError ? 3 : 2, 'page', `${host}: swyr shows ${sText} characters of text where stock Chromium shows ${cText} (${s.blank ? 'blank' : s.spinner ? 'stuck on a spinner' : 'mostly empty'}; "${clip(s.snippet, 70)}")${hidden && !ownError ? HIDDEN_NOTE : ''}`)
 
   // uncaught errors only swyr hit, by message kind; error kinds Chromium also hit are dropped
@@ -783,7 +831,12 @@ function report({ startedAt, sites, swRows, swExtra, second = new Map(), chrome,
       // keep only the kinds of problem the second load shows too
       let r2 = again.s && again.c ? compareSite(site, structuredClone(again.s), again.sx, again.c) : { findings: [], skipped: 'chromium itself failed: no second load' }
       // when Chromium failed on the second load, swyr's second load is held against Chromium's good first one
-      if (/^chromium itself failed/.test(r2.skipped ?? '') && again.s && !chromiumBad(c)) r2 = { ...compareSite(site, structuredClone(again.s), again.sx, c), against: 'first chromium load' }
+      if (/^chromium itself failed/.test(r2.skipped ?? '') && again.s && !chromiumBad(c)) {
+        r2 = { ...compareSite(site, structuredClone(again.s), again.sx, c), against: 'first chromium load' }
+        // unless Chromium's second load failed with the very error swyr's did: the site refused both (bug 760)
+        const err = /^fail /.test(again.s.load ?? '') ? netError(again.s.load) : ''
+        if (err && err === netError(again.c?.load)) r2 = { ...r2, findings: r2.findings.filter((f) => f.kind !== 'load-failed'), against: `first chromium load; the second failed with ${err} as swyr's did` }
+      }
       const kinds = new Set(r2.findings.map((f) => f.kind))
       const dropped = r.findings.filter((f) => !kinds.has(f.kind))
       r.findings = r.findings.filter((f) => kinds.has(f.kind))
@@ -860,6 +913,15 @@ async function recompare() {
   report({ startedAt: Date.now(), ranAt: old.ranAt, sites, swRows, swExtra, second, chrome: { version: old.chromium, probe: probe.chromium, rows }, swyrApps: old.swyrApps })
 }
 
-if (process.argv.includes('--recompare')) await recompare()
-else await main()
-process.exit(0)
+export { compareSite, runChromium, runSwyr, sweepSample }
+
+// run as a script; imported (by a test) it only lends its parts
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (!SITES_ARG && !process.argv.includes('--recompare')) {
+    console.error('usage: node qa/find/compare.mjs --sites <file> [--limit N] [--offset N] [--out <dir>] [--work <dir>] [--browsers <dir>] [--max-minutes M]')
+    process.exit(2)
+  }
+  if (process.argv.includes('--recompare')) await recompare()
+  else await main()
+  process.exit(0)
+}
