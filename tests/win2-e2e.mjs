@@ -397,6 +397,9 @@ await part('W4 Archive All Today Tabs keeps only a tab answered Stay, and a seco
     assert.deepEqual(del, [false, false])
     assert.ok((await t.state()).spaces.some((x) => x.id === space), 'the space went after a Stay')
   } finally {
+    // the Stay answers queued above and not used would answer the quit's own question about the pages still asking to
+    // stay, and a Stay calls the quit off (as a person's Stay does): with nothing queued a test quit takes Leave
+    await h.leaveAnswers([]).catch(() => undefined)
     await t.close()
   }
 })

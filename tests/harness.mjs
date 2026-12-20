@@ -120,15 +120,25 @@ export function crashOf(end, { sent = [], expected = false } = {}) {
   return null
 }
 
+/*
+ * Quits that do not finish. close() asks the app to quit and gives it QUIT_LIMIT_MS; an app still running then is
+ * stopped (SIGKILL, not a crash) and, unless the test declared a slow quit (launch({ slowQuit: true }) or
+ * t.expectSlowQuit()), that fails the test file the way a crash does: close() throws the line, and the line is listed
+ * again as the file ends with a non-zero exit code. A quit that hangs is a hung app at shutdown for a real person.
+ */
+export const QUIT_LIMIT_MS = 15000
+const slowQuitLines = []
+
 process.on('exit', () => {
-  if (!crashLines.length) return
-  for (const line of crashLines) console.log(`[harness] FAIL ${line}`)
+  if (!crashLines.length && !slowQuitLines.length) return
+  for (const line of [...crashLines, ...slowQuitLines]) console.log(`[harness] FAIL ${line}`)
   if (!process.exitCode) process.exitCode = 1
 })
 
 // require: modules the main process loads before the app (a test's stand-in for a changed dependency)
 // expectExit: 'killed' when the test itself ends the app (a kill, a crash it causes on purpose): no end is a crash
-export async function launch({ userData, log, onboarding = false, require: preload = [], expectExit } = {}) {
+// slowQuit: true when the test makes the app's quit hang on purpose: the harness's stop after QUIT_LIMIT_MS is no failure
+export async function launch({ userData, log, onboarding = false, require: preload = [], expectExit, slowQuit = false } = {}) {
   const dir = userData ?? tmpDir('swyr-test-')
   const app = await _electron.launch({
     executablePath: testElectron(),
@@ -149,7 +159,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     noteSent(pid, signal ?? 'SIGTERM')
     return ownKill(signal)
   }
-  const watch = { expected: expectExit === 'killed', end: null, crash: null }
+  const watch = { expected: expectExit === 'killed', end: null, crash: null, slowQuit: slowQuit === true, stuck: null }
   /** resolves with the crash line once the process ends by a crash; never for any other end */
   let onCrash
   const crashed = new Promise((r) => (onCrash = r))
@@ -189,6 +199,10 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     expectExit(kind = 'killed') {
       watch.expected = kind === 'killed'
     },
+    /** the test makes this app's quit hang on purpose from here on: the harness's stop at close() is no failure */
+    expectSlowQuit(yes = true) {
+      watch.slowQuit = yes === true
+    },
     state: () => withTimeout(app.evaluate(() => globalThis.__swyr?.getState() ?? null), 10000, 'getState'),
     dispatch: (command, payload) =>
       withTimeout(app.evaluate((_e, [c, p]) => globalThis.__swyr.dispatch(c, p), [command, payload]), 15000, command),
@@ -206,10 +220,16 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
       if (!watch.end) {
-        await Promise.race([app.close(), sleep(15000).then(() => Promise.reject(new Error('timeout: close')))]).catch(async () => {
+        await Promise.race([app.close(), sleep(QUIT_LIMIT_MS).then(() => Promise.reject(new Error('timeout: close')))]).catch(async () => {
           if (watch.end) return
-          // the harness's own stop of an app whose quit did not finish: not a crash
-          console.log(`[harness] app (pid ${pid}) did not quit within 15 s; stopping it`)
+          // the harness's own stop of an app whose quit did not finish: not a crash, but a failure unless declared
+          if (watch.slowQuit) {
+            console.log(`[harness] app (pid ${pid}) quit slowly as the test declared; stopping it`)
+          } else {
+            watch.stuck = `app (pid ${pid}) did not quit within ${QUIT_LIMIT_MS / 1000} s`
+            console.log(`[harness] ${watch.stuck}; stopping it`)
+            slowQuitLines.push(watch.stuck)
+          }
           proc.kill('SIGKILL')
         })
         // the process 'exit' event can come after the app reports closed: its end is what is judged
@@ -217,6 +237,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
       }
       if (!keepProfile && userData === undefined) removeOwned(dir)
       if (watch.crash) throw crashError(watch.crash)
+      if (watch.stuck) throw new Error(watch.stuck)
     }
   }
   return api
