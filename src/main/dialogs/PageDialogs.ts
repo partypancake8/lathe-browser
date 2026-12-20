@@ -346,6 +346,102 @@ export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'but
   startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson, { url, options })
 }
 
+/**
+ * Reload and hard reload, safe in a page that has not shown anything yet. The engine crashes the new renderer when a
+ * reload is asked for while a page's very first navigation is between its response and its commit (every time in
+ * that moment, any page, also in a bare engine app with no swyr code); once anything committed in the page a reload is
+ * safe, during later loads too. A reload asked for before the first commit therefore waits for that first load to end
+ * and is then made as asked (a form sent into a new tab then gets the engine's own handling of a reload after a form,
+ * and is never sent again or loaded by address instead). It is dropped when that load ends without a page (a download,
+ * a stop, a failure), when anything else begins in the page (another address, swyr's error page), when the page
+ * closes, or after FIRST_RELOAD_WAIT_MS; reloads asked for meanwhile make one (a hard one if any was).
+ * byPerson as in startNavigation; null: made without startNavigation (the extension API, which reloads as the engine
+ * itself does).
+ */
+export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'button' | null = true): void {
+  if (wc.isDestroyed()) return
+  watchFirstCommit(wc)
+  const s = firstCommits.get(wc)
+  if (!s || s.committed) return reloadNow(wc, hard, byPerson)
+  // no first load on its way: safe as it is (a pop-up's blank page), or nothing to reload at all (no address yet)
+  if (!wc.isLoading()) return void (wc.getURL() && reloadNow(wc, hard, byPerson))
+  if (s.wait) {
+    s.wait.hard ||= hard
+    if (personRank(byPerson) > personRank(s.wait.byPerson)) s.wait.byPerson = byPerson
+    return
+  }
+  // the first load's own start may still be on its way; any start after it is another navigation
+  const timer = setTimeout(() => {
+    if (s.wait?.timer === timer) s.wait = undefined
+  }, FIRST_RELOAD_WAIT_MS)
+  timer.unref?.()
+  s.wait = { hard, byPerson, starts: Math.max(s.starts, 1), timer }
+}
+
+/** how long a reload asked for before a page's first commit waits for that first load at most */
+const FIRST_RELOAD_WAIT_MS = 15000
+/** per page: whether anything committed in it yet, its main-frame navigations begun, and a reload waiting */
+interface FirstCommit {
+  committed: boolean
+  starts: number
+  wait?: { hard: boolean; byPerson: boolean | 'button' | null; starts: number; timer: ReturnType<typeof setTimeout> }
+}
+const firstCommits = new WeakMap<WebContents, FirstCommit>()
+const personRank = (b: boolean | 'button' | null): number => (b === true ? 3 : b === 'button' ? 2 : b === false ? 1 : 0)
+
+function reloadNow(wc: WebContents, hard: boolean, byPerson: boolean | 'button' | null): void {
+  const run = (): void => (hard ? wc.reloadIgnoringCache() : wc.reload())
+  if (byPerson === null) run()
+  else startNavigation(wc, run, byPerson)
+}
+
+/**
+ * watch a page from its creation (TabViews, before its first load) until its first commit, for reloadPage. A page
+ * first seen later counts as committed once it shows an address other than the initial blank one.
+ */
+export function watchFirstCommit(wc: WebContents): void {
+  if (wc.isDestroyed() || firstCommits.has(wc)) return
+  const url = wc.getURL()
+  const s: FirstCommit = { committed: url !== '' && url !== 'about:blank', starts: wc.isLoading() ? 1 : 0 }
+  firstCommits.set(wc, s)
+  if (s.committed) return
+  const drop = (): void => {
+    if (s.wait) clearTimeout(s.wait.timer)
+    s.wait = undefined
+  }
+  const off = (): void => {
+    drop()
+    if (wc.isDestroyed()) return
+    wc.off('did-start-navigation', onStart)
+    wc.off('did-navigate', onCommit)
+    wc.off('did-stop-loading', onStop)
+  }
+  const onStart = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+    if (!details.isMainFrame || details.isSameDocument) return
+    s.starts++
+    if (s.wait && s.starts > s.wait.starts) drop()
+  }
+  const onCommit = (): void => {
+    s.committed = true
+    if (!s.wait) off()
+  }
+  const onStop = (): void => {
+    const w = s.wait
+    if (!w) return
+    // the load ended without a page: nothing to reload
+    if (!s.committed) return drop()
+    off()
+    setImmediate(() => {
+      if (wc.isDestroyed() || wc.isLoading()) return
+      reloadNow(wc, w.hard, w.byPerson)
+    })
+  }
+  wc.on('did-start-navigation', onStart)
+  wc.on('did-navigate', onCommit)
+  wc.on('did-stop-loading', onStop)
+  wc.once('destroyed', drop)
+}
+
 /** how long a navigation swyr started may still not have begun after a page navigation committed in its place */
 export const LOST_START_MS = 400
 /** how long the page gets to show it is idle (not running its beforeunload handlers) before a lost navigation is ended */

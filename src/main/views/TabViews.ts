@@ -14,7 +14,7 @@ import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { inputAt, takeGesture } from '../security/UserGesture'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -504,6 +504,8 @@ export class TabViews {
   private wire(id: string, view: WebContentsView): void {
     const wc = view.webContents
     const core = this.w.core
+    // a reload before the page's first commit waits for its first load (reloadPage)
+    watchFirstCommit(wc)
     // contents that went away while the view is still this tab's: the dead view leaves at once. An unloaded tab
     // stays (and loads again in place if it was selected meanwhile); a popup closed by script takes its tab along;
     // a page closed after its beforeunload ran leaves the closing to whoever asked (PageDialogs.closeAsking)

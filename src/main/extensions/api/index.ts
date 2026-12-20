@@ -7,6 +7,7 @@
 // every tabs and windows call and for the tabs, windows, action, context menu and command events, library ones
 // included (their results and events are filtered here, per extension).
 import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, WebContents } from 'electron'
+import { reloadPage } from '../../dialogs/PageDialogs'
 import { ActionApi } from './action'
 import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
@@ -184,6 +185,17 @@ export class ExtensionApis {
   private guardTabs(ctx: LibraryContext): void {
     const ses = ctx.session
     const router = ctx.router as Router & { handlers?: Map<string, { callback: (e: { extension?: Electron.Extension }, ...a: unknown[]) => unknown }>; listeners?: Map<string, Array<{ extensionId: string }>> }
+    // tabs.reload as the library makes it (tab id and bypassCache read the same way), through reloadPage: a reload
+    // before a tab's first commit waits for its first load instead of crashing the page
+    const reload = router.handlers?.get('tabs.reload')
+    if (reload) {
+      reload.callback = (_e, a, b) => {
+        const tabId = typeof a === 'number' ? a : undefined
+        const props = isRecord(a) ? a : isRecord(b) ? b : {}
+        const tab = tabId ? ctx.store.getTabById(tabId) : ctx.store.getActiveTabOfCurrentWindow()
+        if (tab && !tab.isDestroyed()) reloadPage(tab, props.bypassCache === true, null)
+      }
+    }
     for (const [name, idsOf] of Object.entries(TAB_ID_CALLS)) {
       const h = router.handlers?.get(name)
       if (!h) continue

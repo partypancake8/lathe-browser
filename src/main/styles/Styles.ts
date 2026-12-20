@@ -7,7 +7,7 @@ import type { Style, StyleSavePayload } from '@shared/types'
 import { newId } from '../util/id'
 import type { Core } from '../windows/WindowManager'
 import { patternNamesSite, sitePattern, styleCss, stylesFor } from './match'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { reloadPage } from '../dialogs/PageDialogs'
 
 interface Applied {
   /** style id -> inserted css key and the css it carries */
@@ -102,7 +102,7 @@ export class StyleApplier {
       if ([...doc.ran].some((tag) => !wantTags.has(tag))) {
         doc.ran.clear()
         doc.ready = false
-        if (!wc.isDestroyed()) startNavigation(wc, () => wc.reload(), false)
+        if (!wc.isDestroyed()) reloadPage(wc, false, false)
         return
       }
     }

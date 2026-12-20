@@ -21,7 +21,7 @@ import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
 import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
-import { askPagesBeforeArchive, closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
+import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -345,7 +345,7 @@ export function registerBuiltins(c: Commands): void {
       if (item && w) w.activate(item.id)
       return Boolean(item)
     }
-    startNavigation(wc, () => (p.hard === true ? wc.reloadIgnoringCache() : wc.reload()))
+    reloadPage(wc, p.hard === true)
     return true
   })
   c.register('tab.hardReload', ({ core, w }) => core.commands.run('tab.reload', { hard: true }, w))

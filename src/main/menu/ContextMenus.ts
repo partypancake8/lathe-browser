@@ -5,7 +5,7 @@ import { resolveWithSettings } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { schemeOf, webContentMayOpen, webImageKind } from '../security/urlPolicy'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { reloadPage, startNavigation } from '../dialogs/PageDialogs'
 import { extensionsService } from '../extensions/Extensions'
 import { saveLinkAs } from '../downloads/Downloads'
 
@@ -176,7 +176,7 @@ export class ContextMenus {
     t.push(
       { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: live(() => startNavigation(wc, () => wc.navigationHistory.goBack())) },
       { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: live(() => startNavigation(wc, () => wc.navigationHistory.goForward())) },
-      { label: 'Reload', click: live(() => startNavigation(wc, () => wc.reload())) },
+      { label: 'Reload', click: live(() => reloadPage(wc)) },
       sep,
       { label: 'Inspect', click: live(() => wc.inspectElement(params.x, params.y)) }
     )

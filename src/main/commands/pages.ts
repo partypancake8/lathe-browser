@@ -23,7 +23,7 @@ import { blockedOnTab, platformRuntime } from './platform'
 import { certificateExceptionFor } from '../security/CertErrors'
 import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
-import { startNavigation } from '../dialogs/PageDialogs'
+import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
 import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
 
@@ -462,7 +462,7 @@ export function registerPageCommands(c: Commands): void {
     if (want === on) return on
     if (!want) {
       // the reload ends Reader (see did-navigate above); a page that asks to stay and is kept stays in Reader
-      startNavigation(wc, () => wc.reload())
+      reloadPage(wc)
       return false
     }
     if (!/^(https?|file):/i.test(wc.getURL())) {
