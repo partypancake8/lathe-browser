@@ -116,20 +116,27 @@ const clone = (result: unknown): unknown => {
   }
 }
 
+/**
+ * a command a renderer asked for, with every check swyr:invoke makes: the name, main-only commands, the commands an
+ * internal page may run, and the payload (no local paths, no refused URLs). Also used for the entries of a menu a
+ * renderer built (menu.popup), so a menu entry is never a way around these checks
+ */
+export async function runAsSender(core: Core, sender: Sender, command: unknown, payload: unknown): Promise<unknown> {
+  if (!isCommandName(command) || MAIN_ONLY_COMMANDS.has(command)) throw new Error('bad command')
+  if (command === 'link.openExternal' && sender.role === 'internalPage') return clone(await canvasMailLink(core, sender, payload))
+  if (sender.role === 'internalPage' && !PAGE_COMMANDS.has(command)) throw new Error(`not allowed: ${command}`)
+  const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
+  // Continue on the "no secure connection" notice: only the page showing that notice, for that very address
+  if (command === 'httpsFirst.continue') return sender.role === 'internalPage' && httpsFirstContinue(sender.wc, typeof p.url === 'string' ? p.url : '')
+  // the certificate error page: what it may show, and Proceed; only that page, for its own address and certificate
+  if (command === 'cert.info') return sender.role === 'internalPage' ? clone(await certInfoForPage(sender.wc, typeof p.url === 'string' ? p.url : '')) : { overridable: false, reason: 'unknown' }
+  if (command === 'cert.proceed') return sender.role === 'internalPage' && (await certProceedFromPage(sender.wc, typeof p.url === 'string' ? p.url : '', p.fingerprint))
+  return clone(await core.commands.run(command, p, sender.w))
+}
+
 export function registerIpc(core: Core): void {
   setGuardCore(core)
-  handle('swyr:invoke', ['shell', 'overlay', 'internalPage'], async (sender, command, payload) => {
-    if (!isCommandName(command) || MAIN_ONLY_COMMANDS.has(command)) throw new Error('bad command')
-    if (command === 'link.openExternal' && sender.role === 'internalPage') return clone(await canvasMailLink(core, sender, payload))
-    if (sender.role === 'internalPage' && !PAGE_COMMANDS.has(command)) throw new Error(`not allowed: ${command}`)
-    const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
-    // Continue on the "no secure connection" notice: only the page showing that notice, for that very address
-    if (command === 'httpsFirst.continue') return sender.role === 'internalPage' && httpsFirstContinue(sender.wc, typeof p.url === 'string' ? p.url : '')
-    // the certificate error page: what it may show, and Proceed; only that page, for its own address and certificate
-    if (command === 'cert.info') return sender.role === 'internalPage' ? clone(await certInfoForPage(sender.wc, typeof p.url === 'string' ? p.url : '')) : { overridable: false, reason: 'unknown' }
-    if (command === 'cert.proceed') return sender.role === 'internalPage' && (await certProceedFromPage(sender.wc, typeof p.url === 'string' ? p.url : '', p.fingerprint))
-    return clone(await core.commands.run(command, p, sender.w))
-  })
+  handle('swyr:invoke', ['shell', 'overlay', 'internalPage'], (sender, command, payload) => runAsSender(core, sender, command, payload))
   // page preload: mouse back/forward buttons, from tab pages only; the sender navigates its own
   // history, so a split pane goes back in that pane. Only right after a real click in that page (its mouse-down
   // reaches main as input): a page cannot fake the button to start navigations of its own from main

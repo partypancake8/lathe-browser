@@ -241,11 +241,11 @@ export interface ExtensionsHost {
   extensionsDir(profileId: string): string
   settings(): ExtensionSetting[]
   saveSettings(list: ExtensionSetting[]): void
-  /** open a tab for an extension (chrome.tabs.create); returns its contents and window */
-  createTab(url: string | undefined, active: boolean): Promise<[WebContents, BaseWindow]>
+  /** open a tab for an extension of the profile of ses (chrome.tabs.create); returns its contents and window */
+  createTab(url: string | undefined, active: boolean, ses: Session): Promise<[WebContents, BaseWindow]>
   selectTab(wc: WebContents): void
   closeTab(wc: WebContents): void
-  createWindow(url: string | undefined): Promise<BaseWindow>
+  createWindow(url: string | undefined, ses: Session): Promise<BaseWindow>
   changed(): void
   /** windows and tabs for the extension API layer (side panel, debugger, tab groups...) */
   api: ExtensionApiHost
@@ -524,7 +524,7 @@ export class Extensions {
     ses.extensions.setMaxListeners(Math.max(ses.extensions.getMaxListeners(), 40))
     const ece = new ElectronChromeExtensions({
       session: ses,
-      createTab: async (details) => host.createTab(details.url, details.active !== false),
+      createTab: async (details) => host.createTab(details.url, details.active !== false, ses),
       selectTab: (wc) => {
         // ignore the echo of our own tabSelected call
         if (!this.selecting) host.selectTab(wc)
@@ -534,7 +534,7 @@ export class Extensions {
       removeTab: (wc) => {
         if (!this.releasing.has(wc)) host.closeTab(wc)
       },
-      createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url),
+      createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url, ses),
       assignTabDetails: (details, tab) => this.apis.assignTabDetails(details as unknown as Record<string, unknown>, tab)
     })
     this.apis.install(ece)

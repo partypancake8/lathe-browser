@@ -1155,6 +1155,38 @@ if (failedAsync) {
     assert.equal(linksM.pathId('/%'), null)
   })
 
+  await hunt('cmd10 a command name registered twice is caught: test runs throw, a release build logs it', async () => {
+    const { Commands } = await import('../src/main/commands/Commands.ts')
+    const handler = () => 1
+    const strict = new Commands({ test: true })
+    strict.register('x.one', handler)
+    assert.throws(() => strict.register('x.one', () => 2), /registered twice: x\.one/)
+    assert.equal(strict.wrap('x.one', (prev) => () => prev() + 10), true, 'a deliberate wrap is allowed')
+    assert.equal(strict.wrap('x.none', (prev) => prev), false)
+    const env = process.env.SWYR_TEST
+    delete process.env.SWYR_TEST
+    const logged = []
+    const err = console.error
+    console.error = (...a) => logged.push(a.join(' '))
+    try {
+      const loose = new Commands({ test: false })
+      loose.register('x.two', handler)
+      loose.register('x.two', handler)
+    } finally {
+      console.error = err
+      if (env !== undefined) process.env.SWYR_TEST = env
+    }
+    assert.ok(logged.some((l) => /registered twice: x\.two/.test(l)), 'logged: ' + JSON.stringify(logged))
+  })
+
+  await hunt('cmd10 a page script carries its deadline and address', async () => {
+    const { guardedScript } = await import('../src/main/commands/pageRun.ts')
+    const run = (code, deadline, href, at) => vm.runInNewContext(guardedScript(code, deadline, href), { Date: { now: () => at }, location: { href: 'https://a.test/' } })
+    assert.equal(run('41 + 1', 1000, 'https://a.test/', 999), 42, 'in time, on its page: runs')
+    assert.notEqual(run('41 + 1', 1000, 'https://a.test/', 1001), 42, 'late: changes nothing')
+    assert.notEqual(run('41 + 1', 1000, 'https://b.test/', 999), 42, 'another page: changes nothing')
+  })
+
   if (fails.length) {
     console.log(`unit: ${fails.length} failed: ${fails.join(' | ')}`)
     process.exit(1)

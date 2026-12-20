@@ -15,10 +15,37 @@ export type CommandHandler = (ctx: CommandContext, payload: Record<string, unkno
 export class Commands {
   private readonly handlers = new Map<string, CommandHandler>()
 
-  constructor(private readonly core: Core) {}
+  /** throw on a name registered twice (test runs and development builds) */
+  private readonly strict: boolean
 
+  private readonly core: Core
+
+  constructor(core: Core) {
+    this.core = core
+    // test runs, and development (electron-vite's dev server gives the renderer address)
+    this.strict = Boolean(core.test) || process.env.SWYR_TEST === '1' || Boolean(process.env.ELECTRON_RENDERER_URL)
+  }
+
+  /**
+   * adds a command. A name registered twice is a mistake (the later one silently won and the earlier became dead
+   * code): test runs and development builds throw, and a release build says so loudly and keeps the later one.
+   * A deliberate change of an existing command goes through wrap()
+   */
   register(name: string, handler: CommandHandler): void {
+    if (this.handlers.has(name)) {
+      const msg = `command registered twice: ${name}`
+      if (this.strict) throw new Error(msg)
+      console.error(`[swyr] ${msg}`)
+    }
     this.handlers.set(name, handler)
+  }
+
+  /** replaces a registered command with one built around it (the old handler is passed in); false when there is none */
+  wrap(name: string, make: (previous: CommandHandler) => CommandHandler): boolean {
+    const previous = this.handlers.get(name)
+    if (!previous) return false
+    this.handlers.set(name, make(previous))
+    return true
   }
 
   has(name: string): boolean {

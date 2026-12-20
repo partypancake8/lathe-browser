@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import type { WebContents } from 'electron'
+import { runInPage, withinLimit } from '../commands/pageRun'
 
 /** isolated world id for reader code (the page cannot see its globals) */
 export const READER_WORLD = 1031
@@ -139,14 +140,21 @@ function readerScript(): string {
 })()`
 }
 
-/** extract the article and show the reader template in place; false when the page cannot be read */
-export async function showReader(wc: WebContents): Promise<boolean> {
-  if (wc.isDestroyed()) return false
-  const result = (await wc.executeJavaScriptInIsolatedWorld(READER_WORLD, [{ code: readerScript() }], true).catch((err) => {
-    console.error('[swyr] reader failed', err)
-    return null
-  })) as { ok?: boolean } | null
-  if (!result?.ok) return false
-  await wc.insertCSS(READER_CSS, { cssOrigin: 'author' }).catch(() => undefined)
+/** how long Reader waits for the page to make the reader view */
+export const READER_LIMIT_MS = 8000
+
+/**
+ * extract the article and show the reader template in place: true when shown, false when the page has no article
+ * to show, 'no page' or 'late' when the page could not be asked or did not answer in time (a page asleep, loading,
+ * hung or crashed); the script, if it runs after that or in another page, changes nothing
+ */
+export async function showReader(wc: WebContents): Promise<boolean | 'no page' | 'late'> {
+  const r = await runInPage<{ ok?: boolean } | null>(wc, readerScript(), { limitMs: READER_LIMIT_MS, changesPage: true, world: READER_WORLD, gesture: true })
+  if (!r.ok) {
+    if (r.why === 'error') console.error('[swyr] reader failed', r.error)
+    return r.why === 'error' ? false : r.why
+  }
+  if (!r.value?.ok || wc.isDestroyed()) return false
+  await withinLimit(wc.insertCSS(READER_CSS, { cssOrigin: 'author' }), 2000, undefined).catch(() => undefined)
   return true
 }

@@ -1,5 +1,5 @@
-// Round 3a page commands: Styles, Site Settings, Reader, History, copy as Markdown, capture, view source,
-// print and save. registerPageCommands runs from the builtins; 'pages.start' wires the services to every
+// Round 3a page commands: Styles, Site Settings, Reader, History, capture, print and save (copy as Markdown
+// and view source are in app.ts). registerPageCommands runs from the builtins; 'pages.start' wires the services to every
 // web contents (styles, history, reader state) and to every profile session (permissions).
 import { app, clipboard, ClipboardItem, dialog, type WebContents } from 'electron'
 import fs from 'node:fs'
@@ -24,6 +24,7 @@ import { certificateExceptionFor } from '../security/CertErrors'
 import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
+import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -54,6 +55,12 @@ const readers = new WeakSet<WebContents>()
 /** main-frame navigations of each web contents so far: Reader, turned on after a wait, checks the page is the same */
 const navigations = new WeakMap<WebContents, number>()
 const PICKER_WORLD = 1032
+/** how long Capture waits for the page's picture, and Save Page As for the page to be written */
+const CAPTURE_LIMIT_MS = 10000
+const SAVE_LIMIT_MS = 30000
+/** the element picker must start this soon; then it waits for the click (or Escape) up to the longer limit */
+const PICKER_START_MS = 5000
+const PICKER_LIMIT_MS = 10 * 60 * 1000
 const STYLE_CODE_PREFIX = 'swyr-style:'
 
 export function historyService(): History | null {
@@ -365,7 +372,8 @@ export function registerPageCommands(c: Commands): void {
     if (!w || !wc || !/^(https?|file):/i.test(url)) return null
     if (w.overlayState && w.overlayState.kind !== 'toast') w.closeOverlay()
     wc.focus()
-    const selector = (await wc.executeJavaScriptInIsolatedWorld(PICKER_WORLD, [{ code: PICKER_SCRIPT }], true).catch(() => null)) as string | null
+    const picked = await runInPage<string | null>(wc, PICKER_SCRIPT, { limitMs: PICKER_LIMIT_MS, startLimitMs: PICKER_START_MS, changesPage: true, world: PICKER_WORLD, gesture: true })
+    const selector = picked.ok ? picked.value : null
     if (typeof selector !== 'string' || !selector) return null
     const style = siteStyle(core, url)
     if (!style) return null
@@ -466,6 +474,10 @@ export function registerPageCommands(c: Commands): void {
     if (core.test && Number(process.env.SWYR_TEST_READER_WAIT_MS) > 0) await new Promise((r) => setTimeout(r, Number(process.env.SWYR_TEST_READER_WAIT_MS)))
     // the page navigated (or went) while Reader was being made: the new page is not in Reader and keeps its styles
     if (wc.isDestroyed() || (navigations.get(wc) ?? 0) !== nav) return false
+    if (ok === 'no page' || ok === 'late') {
+      w.toast('This page did not answer; try Reader again once it has loaded')
+      return false
+    }
     if (!ok) {
       w.toast('This page has no article to show in Reader')
       return false
@@ -477,21 +489,12 @@ export function registerPageCommands(c: Commands): void {
   })
 
   // ----- page actions
-  c.register('page.copyUrlMarkdown', async ({ w }) => {
-    const { item } = active(w)
-    if (!item || !w) return false
-    const title = (itemTitle(item) || item.url).replace(/([[\]\\])/g, '\\$1')
-    const url = item.url.replace(/[()]/g, (ch) => encodeURIComponent(ch))
-    const md = `[${title}](${url})`
-    await clipboard.writeText(md)
-    w.toast('Copied link as Markdown')
-    return md
-  })
   c.register('page.capture', async ({ core, w }, p) => {
     const { wc } = active(w)
-    if (!w || !wc || wc.isDestroyed()) return false
-    const image = await wc.capturePage(undefined, { stayHidden: true })
-    if (image.isEmpty()) return false
+    if (!w || !pageCanAnswer(wc)) return false
+    // a page asleep, hung or crashed meanwhile gives no picture in time: nothing is saved or copied
+    const image = await withinLimit(wc.capturePage(undefined, { stayHidden: true }), CAPTURE_LIMIT_MS, null).catch(() => null)
+    if (!image || image.isEmpty()) return false
     const toClipboard = p.toClipboard === true
     let file: string | null = null
     if (str(p.path) || !toClipboard) {
@@ -502,11 +505,6 @@ export function registerPageCommands(c: Commands): void {
     if (toClipboard) await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' }) })])
     w.toast(file && toClipboard ? 'Capture saved and copied' : file ? `Capture saved to ${path.basename(path.dirname(file))}` : 'Capture copied')
     return file ?? true
-  })
-  c.register('page.viewSource', ({ core, w }) => {
-    const url = pageUrl(w)
-    if (!w || !/^(https?|file):/i.test(url)) return false
-    return core.commands.run('tab.new', { url: `view-source:${url}` }, w)
   })
   c.register('page.print', ({ core, w }) => {
     const { wc } = active(w)
@@ -519,7 +517,7 @@ export function registerPageCommands(c: Commands): void {
   })
   c.register('page.saveAs', async ({ core, w }, p) => {
     const { item, wc } = active(w)
-    if (!wc || !item) return false
+    if (!w || !wc || !item || !pageCanAnswer(wc)) return false
     let file = str(p.path)
     if (!file) {
       if (core.test) return 'skipped in test mode'
@@ -529,8 +527,22 @@ export function registerPageCommands(c: Commands): void {
       file = res.filePath
     }
     const target = path.resolve(file.replace(/^~(?=$|\/)/, os.homedir()))
-    await wc.savePage(target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete')
-    w?.toast('Page saved')
+    // the page may have gone, crashed or stopped answering while the panel was open; a save that fails, does not
+    // finish in time, or reports success without writing the file (a folder that cannot be made) says so instead
+    // of leaving the command unanswered or claiming a saved page
+    let saved: boolean
+    try {
+      saved = !wc.isDestroyed() && (await withinLimit(wc.savePage(target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete').then(() => true), SAVE_LIMIT_MS, false))
+      saved &&= fs.existsSync(target)
+    } catch (err) {
+      if (!core.test) console.error('[swyr] save page failed', err)
+      saved = false
+    }
+    if (!saved) {
+      if (!w.win.isDestroyed()) w.toast('The page could not be saved')
+      return false
+    }
+    w.toast('Page saved')
     return target
   })
 

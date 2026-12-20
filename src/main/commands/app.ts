@@ -1,14 +1,14 @@
 // Round 3c app commands: onboarding, window bounds and window chrome, the shortcut table (list, set, record,
 // reset), the About panel, and the page commands of the full shortcut table that no other module owns.
-// Registered after the platform commands, so shortcuts.record and shortcuts.reset here replace the earlier ones.
-import { app, clipboard, dialog, Menu } from 'electron'
-import path from 'node:path'
+// Every command name is registered once (the registry refuses a second registration of a name).
+import { app, clipboard, Menu } from 'electron'
 import { itemTitle } from '@shared/ops'
 import type { CommandContext, Commands } from './Commands'
 import { registerOnboardingCommands } from '../onboarding/Onboarding'
 import { acceleratorFromInput } from './platform'
 import { ISSUES_URL } from '../menu/Menu'
 import { aboutPanelOptions } from '../menu/About'
+import { runInPage } from './pageRun'
 
 /** commands the internal pages (swyr://onboarding, swyr://settings, swyr://newtab) may run over IPC */
 export const APP_PAGE_COMMANDS = [
@@ -29,6 +29,10 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
 const SKIPPED = 'skipped in test mode'
+
+/** how long Jump to Selection waits for the page */
+const JUMP_LIMIT_MS = 3000
+const JUMP_TO_SELECTION = `(() => { const s = getSelection(); if (!s || !s.rangeCount || s.isCollapsed) return false; const n = s.getRangeAt(0).startContainer; const el = n.nodeType === 1 ? n : n.parentElement; if (!el) return false; el.scrollIntoView({ block: 'center' }); return true })()`
 
 function contents({ w }: CommandContext): Electron.WebContents | undefined {
   return w?.activeContents()
@@ -159,38 +163,10 @@ export function registerAppCommands(c: Commands): void {
     w.toast('Copied URL as Markdown')
     return text
   })
-  c.register('page.saveAs', async (ctx, p) => {
-    const wc = contents(ctx)
-    if (!wc) return false
-    let file = str(p.path)
-    if (!file) {
-      if (ctx.core.test) return SKIPPED
-      const name = (wc.getTitle() || 'page').replace(/[/:\\?*"<>|]+/g, ' ').trim().slice(0, 120) || 'page'
-      const res = await dialog.showSaveDialog({
-        title: 'Save Page As',
-        defaultPath: path.join(app.getPath('downloads'), `${name}.html`),
-        filters: [{ name: 'Web Page, Complete', extensions: ['html'] }]
-      })
-      if (res.canceled || !res.filePath) return false
-      file = res.filePath
-    }
-    await wc.savePage(file, 'HTMLComplete')
-    return file
-  })
-  c.register('page.print', (ctx) => {
-    const wc = contents(ctx)
-    if (!wc) return false
-    if (ctx.core.test) return SKIPPED
-    wc.print({}, () => undefined)
-    return true
-  })
   c.register('page.jumpToSelection', async (ctx) => {
-    const wc = contents(ctx)
-    if (!wc) return false
-    return wc
-      .executeJavaScript(
-        `(() => { const s = getSelection(); if (!s || !s.rangeCount || s.isCollapsed) return false; const n = s.getRangeAt(0).startContainer; const el = n.nodeType === 1 ? n : n.parentElement; if (!el) return false; el.scrollIntoView({ block: 'center' }); return true })()`
-      )
-      .catch(() => false)
+    // a tab with no page, a crashed page, or one that does not run the script in time (asleep, loading, hung, held
+    // by a dialog) jumps nowhere and answers false; the script, run late or in another page, scrolls nothing
+    const r = await runInPage<boolean>(contents(ctx), JUMP_TO_SELECTION, { limitMs: JUMP_LIMIT_MS, changesPage: true })
+    return r.ok && r.value === true
   })
 }

@@ -11,6 +11,8 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
+// a cycle (ipc.ts -> documents.ts -> builtins.ts -> this file): safe, runAsSender is only called when an entry is clicked
+import { runAsSender } from '../ipc'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -209,10 +211,19 @@ function buildMenu(core: Core, w: SwyrWindow, entries: MenuEntry[]): MenuItemCon
     if (Array.isArray(e.submenu)) opt.submenu = buildMenu(core, w, e.submenu)
     else if (typeof e.command === 'string' && e.command !== 'menu.popup') {
       const command = e.command
-      opt.click = () => void core.commands.run(command, e.payload, w).catch((err) => console.error('[swyr]', command, err))
+      opt.click = () => void runMenuEntry(core, w, command, e.payload).catch((err) => console.error('[swyr]', command, err))
     }
     return opt
   })
+}
+
+/**
+ * a chosen entry of a menu a renderer built runs as that renderer asking for it over IPC (swyr's shell or overlay,
+ * the only callers of menu.popup): the same checks of the name, the main-only commands and the payload
+ */
+function runMenuEntry(core: Core, w: SwyrWindow, command: string, payload: unknown): Promise<unknown> {
+  const wc = w.shell.webContents
+  return runAsSender(core, { role: 'shell', wc, url: wc.isDestroyed() ? '' : wc.getURL(), w }, command, payload)
 }
 
 function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise<unknown> | unknown {
@@ -230,6 +241,8 @@ function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise
 
 /** menus a test run would have shown (test runs never pop one up), newest last */
 export const testMenuLog: string[][] = []
+/** test runs: the last menu built, never shown, so an entry can be chosen by its label */
+let testLastMenu: Electron.Menu | null = null
 
 const LIBRARY_SECTIONS = new Set(['archive', 'bookmarks', 'spaces', 'downloads', 'notes', 'canvases', 'styles', 'media'])
 const DIALOGS = new Set<DialogKind>(['rename', 'confirmDeleteSpace', 'confirmClearArchive'])
@@ -545,11 +558,20 @@ export function registerItemCommands(c: Commands): void {
     if (core.test) {
       const labels = entries.map((e) => e.label ?? '-')
       testMenuLog.push(labels)
+      testLastMenu = Menu.buildFromTemplate(buildMenu(core, w, entries))
       return labels
     }
     const x = num(p.x)
     const y = num(p.y)
     Menu.buildFromTemplate(buildMenu(core, w, entries)).popup({ window: w.win, ...(x !== undefined && y !== undefined ? { x: Math.round(x), y: Math.round(y) } : {}) })
+    return true
+  })
+  // test runs: choose an entry of the last menu.popup menu by its label, as a click on it would
+  c.register('menu.clickLast', ({ core }, p) => {
+    if (!core.test || !testLastMenu || typeof p.label !== 'string') return false
+    const entry = testLastMenu.items.find((m) => m.label === p.label)
+    if (!entry || !entry.enabled) return false
+    entry.click()
     return true
   })
 }

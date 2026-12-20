@@ -213,11 +213,8 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 export function registerExtensionApiCommands(c: Commands): void {
   // swyr's own zoom commands: extensions hear the change through tabs.onZoomChange (the commands are registered
   // before this runs; each is wrapped, not replaced)
-  const handlers = (c as unknown as { handlers: Map<string, CommandHandler> }).handlers
   for (const name of ['zoom.in', 'zoom.out', 'zoom.reset']) {
-    const run = handlers.get(name)
-    if (!run) continue
-    c.register(name, async (ctx, p) => {
+    c.wrap(name, (run: CommandHandler) => async (ctx, p) => {
       extensionApis()?.zoom.sync()
       const r = await run(ctx, p)
       extensionApis()?.zoom.sync()

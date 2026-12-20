@@ -6,7 +6,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
-import { resolveBindings } from '@shared/commands'
 import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
@@ -24,6 +23,7 @@ import {
   onProfileSession,
   partitionFor,
   partitionOf,
+  profileOf,
   profileSession,
   regularProfiles
 } from '../profiles/Profiles'
@@ -279,6 +279,32 @@ function normalizeSettings(core: Core): void {
   })
 }
 
+/** a regular space of the profile an extension session belongs to (a private profile's extension has none) */
+function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space | undefined {
+  const profile = profileOf(ses)
+  if (!profile || profile.incognito) return undefined
+  const spaces = sortedSpaces(core.store.state).filter((x) => !x.incognito && x.profileId === profile.id)
+  return spaces.find((x) => x.id === prefer) ?? spaces[0]
+}
+
+/**
+ * the window an extension's new tab opens in, as Chrome picks it: the focused window when it shows the extension's
+ * own profile and is not private, else the newest such window, else a new window on a space of that profile. An
+ * extension never opens a tab in a private window, nor in a window of another profile
+ */
+export function extensionWindow(core: Core, ses: Session): SwyrWindow {
+  const profile = profileOf(ses)
+  if (!profile || profile.incognito) throw new Error('No window for this extension.')
+  const fits = (w: SwyrWindow | undefined): boolean => !!w && !w.gone() && !w.incognito && w.space().profileId === profile.id
+  const focused = core.current()
+  if (focused && fits(focused)) return focused
+  const newest = [...core.windows].reverse().find(fits)
+  if (newest) return newest
+  const space = extensionSpace(core, ses, focused?.incognito ? undefined : focused?.activeSpaceId)
+  if (!space) throw new Error('No window for this extension.')
+  return core.createWindow({ spaceId: space.id })
+}
+
 export function initPlatform(core: Core): void {
   if (P) return
   normalizeSettings(core)
@@ -295,8 +321,8 @@ export function initPlatform(core: Core): void {
     extensionsDir: (profileId) => path.join(userData, 'extensions', profileId),
     settings: () => core.store.state.settings.extensions ?? [],
     saveSettings: (list: ExtensionSetting[]) => core.store.update((s) => (s.settings.extensions = list)),
-    createTab: async (url, active) => {
-      const w = core.current() ?? core.createWindow()
+    createTab: async (url, active, ses) => {
+      const w = extensionWindow(core, ses)
       const external = url && /^chrome-extension:/i.test(url)
       const id = (await core.commands.run('tab.new', { url: external ? 'about:blank' : url, background: !active }, w)) as string
       const item = core.store.state.items.find((i) => i.id === id)
@@ -323,8 +349,12 @@ export function initPlatform(core: Core): void {
         if (id) return void core.commands.run('tab.close', { id }, w)
       }
     },
-    createWindow: async (url) => {
-      const w = core.createWindow({ spaceId: core.current()?.activeSpaceId })
+    createWindow: async (url, ses) => {
+      // only a space of the extension's own profile: with none (a new profile, or its last space deleted) the window
+      // would open on another profile's space, so the call is refused as for a new tab
+      const space = extensionSpace(core, ses)
+      if (!space) throw new Error('No window for this extension.')
+      const w = core.createWindow({ spaceId: space.id })
       if (url) await core.commands.run('tab.new', { url }, w)
       return w.win
     },
@@ -611,7 +641,11 @@ export function registerPlatformCommands(c: Commands): void {
     if (profile.incognito) return false
     const url = P.extensions.optionsUrl(ses, id)
     if (!url) return false
-    if (w.space().profileId !== profile.id) await core.commands.run('profile.switch', { id: profile.id }, w)
+    // a window that cannot show the extension's profile (a private one) is refused the switch: no options page then
+    if (w.space().profileId !== profile.id) {
+      const switched = await core.commands.run('profile.switch', { id: profile.id }, w)
+      if (switched === false || w.gone() || w.incognito || w.space().profileId !== profile.id) return false
+    }
     const itemId = (await core.commands.run('tab.new', { url: 'about:blank' }, w)) as string
     const item = core.store.state.items.find((i) => i.id === itemId)
     const view = w.tabs.get(itemId) ?? (item ? w.tabs.ensure(item) : undefined)
@@ -995,8 +1029,22 @@ export function registerPlatformCommands(c: Commands): void {
     for (const it of items) core.destroyItemViews(it.id)
     const spaces = s.spaces.filter((x) => x.profileId === profile.id)
     core.store.update((st) => {
+      // Favorites are one list per profile: the deleted profile's go after the fallback's own, numbered on from them,
+      // and a page the list already has (the same address) is not added twice; the fallback keeps its own tile
+      const own = favoritesFor(st, fallback.id)
+      const moved = favoritesFor(st, profile.id)
+      const address = (i: Item): string => i.pinnedUrl ?? i.url
+      const seen = new Set(own.filter((i) => i.kind === 'tab').map(address))
+      const drop = new Set<string>()
+      for (const f of moved) {
+        if (f.kind !== 'tab') continue
+        if (seen.has(address(f)) && !st.items.some((i) => i.parentId === f.id)) drop.add(f.id)
+        else seen.add(address(f))
+      }
       for (const it of items) it.profileId = fallback.id
       for (const sp of spaces) sp.profileId = fallback.id
+      if (drop.size) st.items = st.items.filter((i) => !drop.has(i.id))
+      ;[...own, ...moved.filter((f) => !drop.has(f.id))].forEach((f, i) => (f.order = i))
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
       st.settings.extensions = (st.settings.extensions ?? []).filter((x) => x.profileId !== profile.id)
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
@@ -1041,45 +1089,5 @@ export function registerPlatformCommands(c: Commands): void {
     const url = str(p.url)
     if (url) await core.commands.run('tab.new', { url }, w)
     return w.id
-  })
-
-  // ----- shortcuts
-  c.register('shortcuts.record', ({ core, w }, p) => {
-    const id = str(p.id)
-    const wc = w?.activeContents()
-    if (!id || !wc || !resolveBindings(undefined).some((b) => b.id === id)) return null
-    return new Promise<string | null>((resolve) => {
-      const shortcuts = core.shortcuts as unknown as { raw: unknown[] }
-      shortcuts.raw = [] // pause the raw (non-menu) bindings while recording
-      const done = (accel: string | null): void => {
-        clearTimeout(timer)
-        if (!wc.isDestroyed()) wc.off('before-input-event', onInput)
-        if (accel) core.store.update((s) => (s.settings.shortcuts = { ...s.settings.shortcuts, [id]: accel }))
-        core.shortcuts.reloadBindings()
-        resolve(accel)
-      }
-      const onInput = (e: Electron.Event, input: Electron.Input): void => {
-        if (input.type !== 'keyDown') return
-        e.preventDefault() // also keeps menu accelerators from firing
-        if (input.code === 'Escape' && !input.meta && !input.control && !input.alt) return done(null)
-        const accel = acceleratorFromInput(input)
-        if (accel) done(accel)
-      }
-      const timer = setTimeout(() => done(null), 15000)
-      wc.prependListener('before-input-event', onInput)
-    })
-  })
-  c.register('shortcuts.reset', ({ core }, p) => {
-    const id = str(p.id)
-    core.store.update((s) => {
-      if (!id) s.settings.shortcuts = {}
-      else {
-        const next = { ...s.settings.shortcuts }
-        delete next[id]
-        s.settings.shortcuts = next
-      }
-    })
-    core.shortcuts.reloadBindings()
-    return true
   })
 }

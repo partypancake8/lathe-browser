@@ -1,5 +1,5 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
-import { app, clipboard, shell } from 'electron'
+import { app, clipboard } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section } from '@shared/types'
 import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
@@ -21,7 +21,6 @@ import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
 import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
-import { applySettingsInput } from '../state/settingsInput'
 import { askPagesBeforeArchive, closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
@@ -392,15 +391,6 @@ export function registerBuiltins(c: Commands): void {
   c.register('archive.open', (ctx) => openInternal(ctx, 'swyr://archive'))
   c.register('settings.open', (ctx) => openInternal(ctx, 'swyr://settings'))
 
-  c.register('settings.set', ({ core }, p) => {
-    // secrets never go through settings: the GitHub token is set with liveFolder.setToken, which encrypts it
-    if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
-    // each key checked as Settings makes it (state/settingsInput.ts); platform.ts registers the same over this one
-    core.store.update((s) => void applySettingsInput(s.settings, p))
-    core.shortcuts.reloadBindings()
-    return core.store.state.settings
-  })
-
   // ----- spaces
   c.register('space.switch', ({ core, w }, p) => {
     if (!w) return false
@@ -617,13 +607,6 @@ export function registerBuiltins(c: Commands): void {
   })
   c.register('app.quit', () => {
     app.quit()
-    return true
-  })
-
-  c.register('downloads.open', ({ core }) => {
-    // the downloads panel arrives with the downloads module; until then reveal the folder
-    if (core.test) return 'skipped in test mode'
-    void shell.openPath(app.getPath('downloads'))
     return true
   })
 
