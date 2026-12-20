@@ -67,6 +67,12 @@ export interface QuitGuardOptions {
   committed?: () => void
   /** an asking round is cut short (an urgent quit): whatever question it has on screen is taken down */
   abortAsk?: () => void
+  /**
+   * asked right after the quit has closed the windows: true when a window that closes at once (one with no page that
+   * runs anything as it closes) is still open, so it refused its close and the quit stopped; everything is torn down
+   * then, without waiting out the grace period, and the quit made again
+   */
+  refused?: () => boolean
   /** the clock (tests) */
   now?: () => number
   log?: (msg: string) => void
@@ -209,6 +215,17 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
       done = true
       closeWindows()
       app.quit()
+      // a refused close stopped the quit for good: nothing in the grace period would close that window
+      let refused: boolean
+      try {
+        refused = !state.tornDown && opts.refused?.() === true
+      } catch {
+        refused = false
+      }
+      if (refused) {
+        opts.log?.('[swyr] a window refused to close at the quit; closing every window now')
+        teardown(true)
+      }
     }
     setTimer(goOn, opts.prepareMs ?? QUIT_PREPARE_MS)
     let work: Promise<unknown>

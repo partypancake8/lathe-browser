@@ -1,5 +1,5 @@
 // swyr main process: lifecycle, protocol, windows, menus, test hook.
-import { app, BrowserWindow, powerMonitor, webContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, powerMonitor, webContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { registerSchemePrivileges } from './protocol/Protocol'
@@ -224,7 +224,8 @@ installQuitGuard(app, {
     core?.store.flush()
     documents().flush()
     let left = 0
-    for (const win of BrowserWindow.getAllWindows()) {
+    // every window: swyr's own windows are BaseWindows, which BrowserWindow.getAllWindows() does not list
+    for (const win of BaseWindow.getAllWindows()) {
       if (win.isDestroyed()) continue
       left++
       win.destroy()
@@ -235,6 +236,9 @@ installQuitGuard(app, {
     documents().flush()
     return left
   },
+  // swyr's own windows close at once when the quit closes them (no page of theirs runs anything first): one still
+  // open right after refused its close. A window in fullscreen may close only once its animation ends: it waits.
+  refused: () => BaseWindow.getAllWindows().some((w) => !w.isDestroyed() && !(w instanceof BrowserWindow) && !w.isFullScreen()),
   log: (msg) => console.warn(msg)
 })
 

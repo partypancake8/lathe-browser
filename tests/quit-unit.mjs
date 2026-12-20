@@ -108,6 +108,20 @@ test('quit guard: a throwing teardown still leaves the watchdog in place', () =>
   n++
   console.log('ok quit guard: work that hangs is cut off at its time limit')
 }
+for (const refusing of [true, false]) {
+  // a window still open right after the quit closed the windows refused its close: torn down at once, quit made again
+  const f = fakeApp()
+  const order = []
+  installQuitGuard(f.app, { teardown: () => (order.push('teardown'), refusing ? 1 : 0), setTimer: f.setTimer, prepare: () => Promise.resolve(), refused: () => refusing })
+  f.emit('before-quit', { preventDefault: () => {} })
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(order, refusing ? ['teardown'] : [], refusing ? 'torn down without waiting out the grace period' : 'nothing refused: the grace period stands')
+  assert.equal(f.calls.quit, refusing ? 2 : 1, 'the quit is made again after the teardown')
+  f.fire(QUIT_GRACE_MS)
+  assert.deepEqual(order, ['teardown'], 'the teardown runs once')
+  n++
+  console.log(`ok quit guard: a refused close ${refusing ? 'tears everything down at once' : 'is not assumed when nothing refused'}`)
+}
 
 test('board thumbnail: a valid RGB PNG of the board size, big enough to be real image data', () => {
   const png = blankBoardPng()
