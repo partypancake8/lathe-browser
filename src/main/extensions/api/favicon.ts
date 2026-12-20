@@ -9,15 +9,13 @@
 // extension holds "favicon", much as a browser loads every tab's favicon). An extension's request reads that memory and
 // nothing else: the same page first, else a tab of the same site, else the default globe. It never starts a network
 // request, whatever pageUrl it names.
-// The read itself requests nothing on this machine or the local network except the tab's own host (every hop is
-// checked by name and by the addresses it resolves to, and the request goes to the address that was checked), and images above MAX_ICON_BYTES or MAX_ICON_PX a side, or of
-// a kind it does not know (SVG included), are never decoded. A failed read is tried again after RETRY_FAILED_MS.
+// The read itself goes through the profile's session and its proxy, and requests nothing on this machine or the local
+// network except the tab's own host when that host is local by its name (every hop is checked by name and by the
+// addresses it resolves to, and a direct request goes to the address that was checked: network/IconRead.ts), and
+// images above MAX_ICON_BYTES or MAX_ICON_PX a side, or of a kind it does not know (SVG included), are never decoded. A failed read is tried again after RETRY_FAILED_MS.
 import { app, nativeImage, type NativeImage, type Session, type WebContents } from 'electron'
-import http from 'node:http'
-import https from 'node:https'
-import { isIP } from 'node:net'
 import { apiHandler, isRecord, type LibraryContext } from './common'
-import { iconRequestHost, isInternalAddress, isInternalHost } from './patterns'
+import { readIconBytes } from '../../network/IconRead'
 
 const DEFAULT_SIZE = 16
 const MAX_SIZE = 256
@@ -86,134 +84,15 @@ function retryFailedMs(): number {
   return Number.isFinite(n) && n > 0 ? n : 5 * 60_000
 }
 
-/**
- * test runs only (SWYR_TEST_FAVICON_DNS, JSON of host -> addresses): the reader's lookups of those hosts answer with
- * the listed addresses one per lookup, the last one repeating; every lookup is recorded in globalThis.__swyrFaviconDns
- */
-function testAnswer(host: string): string[] | null {
-  const raw = process.env.SWYR_TEST === '1' ? process.env.SWYR_TEST_FAVICON_DNS : undefined
-  if (!raw) return null
-  let script: Record<string, string[]>
-  try {
-    script = JSON.parse(raw) as Record<string, string[]>
-  } catch {
-    return null
-  }
-  const list = script[host]
-  if (!Array.isArray(list) || !list.length) return null
-  const g = globalThis as unknown as { __swyrFaviconDns?: { lookups: string[]; connects: string[] } }
-  const log = (g.__swyrFaviconDns ??= { lookups: [], connects: [] })
-  const n = log.lookups.filter((h) => h === host).length
-  log.lookups.push(host)
-  return [list[Math.min(n, list.length - 1)]]
-}
-
-/** the addresses a host resolves to, through the profile's resolver */
-async function lookupHost(ses: Session, host: string): Promise<string[]> {
-  return testAnswer(host) ?? (await ses.resolveHost(host)).endpoints.map((e) => e.address)
-}
-
-/**
- * the address the reader may connect to for `url`, or null: http(s) without credentials, on the tab's own host, or on
- * a host that is not on this machine or the local network by its name and by every address it resolves to. The host
- * is looked up once; the request then goes to this address, so a later answer cannot move it elsewhere.
- */
-async function hopAddress(ses: Session, url: string, pageHost: string): Promise<string | null> {
-  const host = iconRequestHost(url)
-  if (!host) return null
-  const own = host === pageHost
-  if (!own && isInternalHost(host)) return null
-  try {
-    const addresses = isIP(host) ? [host] : await lookupHost(ses, host)
-    if (!addresses.length || (!own && addresses.some((a) => isInternalAddress(a)))) return null
-    return addresses[0]
-  } catch {
-    return null
-  }
-}
-
-/** test runs never connect to the documentation range (192.0.2.0/24) a scripted lookup hands out: recorded, refused */
-function testRefusesConnect(address: string): boolean {
-  if (process.env.SWYR_TEST !== '1' || !address.startsWith('192.0.2.')) return false
-  const g = globalThis as unknown as { __swyrFaviconDns?: { lookups: string[]; connects: string[] } }
-  ;(g.__swyrFaviconDns ??= { lookups: [], connects: [] }).connects.push(address)
-  return true
-}
-
-/**
- * one request to `address` for `url` (its Host header and TLS name stay the URL's host), without cookies, credentials
- * or a cache, and without following redirects: the body (up to MAX_ICON_BYTES) or the redirect target
- */
-function requestOnce(ses: Session, url: string, address: string): Promise<{ body: Buffer } | { redirect: string } | null> {
-  return new Promise((resolve) => {
-    if (testRefusesConnect(address)) return resolve(null)
-    let done = false
-    const u = new URL(url)
-    const family = isIP(address)
-    // every connection of this request goes to the checked address
-    const lookup = (_host: string, opts: { all?: boolean }, cb: (...a: unknown[]) => void): void => {
-      if (opts?.all) cb(null, [{ address, family }])
-      else cb(null, address, family)
-    }
-    const options: https.RequestOptions = {
-      method: 'GET',
-      headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': ses.getUserAgent() },
-      agent: false,
-      lookup: lookup as unknown as https.RequestOptions['lookup']
-    }
-    let req: http.ClientRequest
-    const finish = (v: { body: Buffer } | { redirect: string } | null): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      req.destroy()
-      resolve(v)
-    }
-    const timer = setTimeout(() => finish(null), ICON_TIMEOUT_MS)
-    try {
-      req = (u.protocol === 'https:' ? https : http).request(u, options, (res) => {
-        const status = res.statusCode ?? 0
-        if (status >= 300 && status < 400 && typeof res.headers.location === 'string') return finish({ redirect: res.headers.location })
-        if (status < 200 || status >= 300) return finish(null)
-        const declared = Number(res.headers['content-length'])
-        if (Number.isFinite(declared) && declared > MAX_ICON_BYTES) return finish(null)
-        const parts: Buffer[] = []
-        let size = 0
-        res.on('data', (chunk: Buffer) => {
-          if (done) return
-          size += chunk.length
-          if (size > MAX_ICON_BYTES) return finish(null)
-          parts.push(chunk)
-        })
-        res.on('end', () => finish(size ? { body: Buffer.concat(parts) } : null))
-        res.on('error', () => finish(null))
-        res.on('aborted', () => finish(null))
-      })
-    } catch {
-      clearTimeout(timer)
-      return resolve(null)
-    }
-    req.on('error', () => finish(null))
-    req.end()
-  })
-}
-
-/** the bytes of an http(s) icon URL: every hop, the first and each of at most MAX_REDIRECTS redirects, is checked and pinned (hopAddress) */
+/** the bytes of an http(s) icon URL, through the profile's session and its rules (network/IconRead.ts) */
 async function fetchIcon(ses: Session, iconUrl: string, pageHost: string): Promise<Buffer | null> {
-  let url = iconUrl
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const address = await hopAddress(ses, url, pageHost)
-    if (!address) return null
-    const r = await requestOnce(ses, url, address)
-    if (!r) return null
-    if ('body' in r) return r.body
-    try {
-      url = new URL(r.redirect, url).href
-    } catch {
-      return null
-    }
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), ICON_TIMEOUT_MS)
+  try {
+    return await readIconBytes(ses, iconUrl, pageHost, { maxBytes: MAX_ICON_BYTES, maxRedirects: MAX_REDIRECTS, signal: ctl.signal })
+  } finally {
+    clearTimeout(timer)
   }
-  return null
 }
 
 /** width and height from an image's header (PNG, GIF, JPEG, BMP, ICO, WebP); null for anything else, SVG included */

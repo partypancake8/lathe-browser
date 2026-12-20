@@ -5,7 +5,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ElectronChromeExtensions } from 'electron-chrome-extensions'
-import { installChromeWebStore, loadAllExtensions, uninstallExtension, updateExtensions } from 'electron-chrome-web-store'
+import { downloadExtension, installChromeWebStore, loadAllExtensions, uninstallExtension, updateExtensions } from 'electron-chrome-web-store'
 import type { ExtensionRuntime, ExtensionSetting, Profile } from '@shared/types'
 import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
@@ -18,14 +18,19 @@ import { classify } from '../security/IpcGuard'
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 const WEB_STORE_ORIGIN = 'https://chromewebstore.google.com'
 
-/** one Add to Chrome press: asked (the person chose), or refused without a question (not the store's own page in a tab) */
+/**
+ * one Add to Chrome press: asked (the person chose), or refused without a question (not the store's own page in a tab);
+ * 'asked again' is the second question, with the downloaded package's own name and sites, when the package differs
+ * from what the store page showed (differs: what it adds)
+ */
 export interface StoreInstallQuestion {
   id: string
   name: string
   sites: string[]
-  how: 'asked' | 'refused'
+  how: 'asked' | 'refused' | 'asked again'
   added: boolean
   why?: string
+  differs?: string[]
 }
 
 /**
@@ -190,11 +195,11 @@ function checkStoreChannels(): boolean {
  * chromewebstore.google.com.<anything> passed) and trusts the name the page gives, so anything else is refused here
  * without a question. The question is a sheet on the tab's window naming the extension and the sites it can read.
  */
-async function confirmStoreInstall(details: { id: string; localizedName: string; manifest: unknown; frame: WebFrameMain }, test: boolean): Promise<{ action: 'allow' | 'deny' }> {
+async function confirmStoreInstall(details: { id: string; localizedName: string; manifest: unknown; frame: WebFrameMain }, test: boolean, extensionsDir: string): Promise<{ action: 'allow' | 'deny' }> {
   const m = (details.manifest ?? {}) as { name?: unknown }
   const name = cleanText(details.localizedName, 80) || cleanText(m.name, 80) || details.id
   const sites = manifestSites(details.manifest)
-  const record = (q: Omit<StoreInstallQuestion, 'id' | 'name' | 'sites'>): void => {
+  const record = (q: Omit<StoreInstallQuestion, 'id' | 'name' | 'sites'> & { name?: string; sites?: string[] }): void => {
     if (test) storeInstallTest.log.push({ id: details.id, name, sites, ...q })
   }
   const page = storePage(details.frame)
@@ -204,36 +209,164 @@ async function confirmStoreInstall(details: { id: string; localizedName: string;
     record({ how: 'refused', added: false, why: why || 'not a tab' })
     return { action: 'deny' }
   }
-  let added: boolean
-  if (test) {
-    const answer = storeInstallTest.answers.shift()
-    if (answer === 'add-held') await new Promise<void>((resolve) => storeInstallTest.held.push(resolve))
-    added = answer === 'add' || answer === 'add-held'
-  } else {
-    const reads = sites.length === 0 ? 'It asks to read no sites.' : sites[0] === 'all sites' ? 'It can read and change data on all sites.' : `It can read and change data on: ${sites.join(', ')}.`
-    const { response } = await dialog.showMessageBox(win as BrowserWindow, {
-      type: 'question',
-      buttons: ['Add Extension', 'Cancel'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-      message: `Add "${name}" to swyr?`,
-      detail: `${reads} You can remove it any time in Extensions.`
-    })
-    added = response === 0
+  const reads = (list: string[]): string => (list.length === 0 ? 'It asks to read no sites.' : list[0] === 'all sites' ? 'It can read and change data on all sites.' : `It can read and change data on: ${list.join(', ')}.`)
+  /** one question: Add or Cancel (test runs: the next scripted answer) */
+  const ask = async (message: string, detail: string): Promise<boolean> => {
+    if (test) {
+      const answer = storeInstallTest.answers.shift()
+      if (answer === 'add-held') await new Promise<void>((resolve) => storeInstallTest.held.push(resolve))
+      return answer === 'add' || answer === 'add-held'
+    }
+    const { response } = await dialog.showMessageBox(win as BrowserWindow, { type: 'question', buttons: ['Add Extension', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true, message, detail })
+    return response === 0
   }
-  // the page may have changed while the question was open (navigated, closed, the store unavailable): Add counts
-  // only if the asker is still the store's own page in a tab, by the same test as before
-  if (added) {
+  /** the page may have changed while a question was open (navigated, closed, the store unavailable): why, or '' */
+  const changedSince = (): string => {
     const after = storePage(details.frame)
-    const changed = !storeGuard.available ? 'store unavailable' : 'why' in after ? after.why : ''
+    return !storeGuard.available ? 'store unavailable' : 'why' in after ? after.why : ''
+  }
+  const added = await ask(`Add "${name}" to swyr?`, `${reads(sites)} You can remove it any time in Extensions.`)
+  // Add counts only if the asker is still the store's own page in a tab, by the same test as before
+  if (added) {
+    const changed = changedSince()
     if (changed) {
       record({ how: 'asked', added: false, why: `the store page changed during the question: ${changed}` })
       return { action: 'deny' }
     }
   }
-  record({ how: 'asked', added })
-  return { action: added ? 'allow' : 'deny' }
+  if (!added) {
+    record({ how: 'asked', added: false })
+    return { action: 'deny' }
+  }
+  // the question named what the store page sent; the package itself is downloaded now, before anything is loaded,
+  // and its own manifest is compared with what was shown
+  const pkg = await storePackage(details.id, extensionsDir)
+  if ('why' in pkg) {
+    record({ how: 'asked', added: false, why: `the package could not be read: ${pkg.why}` })
+    return { action: 'deny' }
+  }
+  const differs = packageDiffers(details.manifest, name, pkg)
+  record({ how: 'asked', added: true })
+  if (!differs.length) return { action: 'allow' }
+  // the package asks for more than the question showed: the question again, with the package's own name and sites
+  const realName = cleanText(pkg.names[0], 80) || details.id
+  const realSites = manifestSites(pkg.manifest)
+  const again = await ask(
+    `"${realName}" is not what the store page showed. Add it anyway?`,
+    `The downloaded package differs from what the store page showed: ${differs.join('; ')}. ${reads(realSites)} You can remove it any time in Extensions.`
+  )
+  const changed = again ? changedSince() : ''
+  const keep = again && !changed
+  record({ how: 'asked again', added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) })
+  if (keep) return { action: 'allow' }
+  // declined: the files this install unpacked go (an earlier install of the same extension is left alone)
+  if (pkg.fresh) await removePackage(pkg.dir)
+  return { action: 'deny' }
+}
+
+/** a store package on disk: its manifest, the names it gives itself (every locale), where it is, whether this install unpacked it */
+interface StorePackage {
+  manifest: Record<string, unknown>
+  names: string[]
+  dir: string
+  fresh: boolean
+}
+
+/** test runs: the store packages swyr downloaded for an install question (their folders), in order */
+export const storePackageTest = { downloaded: [] as string[] }
+
+/** the names a manifest gives its extension: its name, or each locale's message for a __MSG_x__ name */
+function packageNames(dir: string, manifest: Record<string, unknown>): string[] {
+  const raw = typeof manifest.name === 'string' ? manifest.name : ''
+  const msg = /^__MSG_(\w+)__$/.exec(raw)?.[1]?.toLowerCase()
+  if (!msg) return [raw]
+  const names: string[] = []
+  const locales = path.join(dir, '_locales')
+  const order = [typeof manifest.default_locale === 'string' ? manifest.default_locale : '', ...(fs.existsSync(locales) ? fs.readdirSync(locales) : [])]
+  for (const loc of [...new Set(order.filter(Boolean))]) {
+    try {
+      const messages = JSON.parse(fs.readFileSync(path.join(locales, path.basename(loc), 'messages.json'), 'utf8')) as Record<string, { message?: unknown }>
+      for (const [k, v] of Object.entries(messages)) if (k.toLowerCase() === msg && typeof v?.message === 'string') names.push(v.message)
+    } catch {
+      /* a locale without messages */
+    }
+  }
+  return names.length ? names : [raw]
+}
+
+/** the newest store package of `id` already in `extensionsDir` (the one the store library would load), or null */
+function existingPackage(id: string, extensionsDir: string): StorePackage | null {
+  const root = path.join(extensionsDir, id)
+  let best: StorePackage | null = null
+  let bestVersion: number[] = []
+  const parts = (v: unknown): number[] => String(v ?? '').split('.').map((x) => Number(x) || 0)
+  const newer = (a: number[], b: number[]): boolean => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+    return false
+  }
+  try {
+    for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue
+      const dir = path.join(root, e.name)
+      try {
+        const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>
+        if (!manifest.key) continue
+        const v = parts(manifest.version)
+        if (!best || newer(v, bestVersion)) {
+          best = { manifest, names: packageNames(dir, manifest), dir, fresh: false }
+          bestVersion = v
+        }
+      } catch {
+        /* not a package */
+      }
+    }
+  } catch {
+    return null
+  }
+  return best
+}
+
+/** the store package an install will load: one already on disk, else downloaded and unpacked now (not loaded) */
+async function storePackage(id: string, extensionsDir: string): Promise<StorePackage | { why: string }> {
+  const existing = existingPackage(id, extensionsDir)
+  if (existing) return existing
+  try {
+    const dir = await downloadExtension(id, extensionsDir)
+    if (process.env.SWYR_TEST === '1') storePackageTest.downloaded.push(dir)
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>
+    return { manifest, names: packageNames(dir, manifest), dir, fresh: true }
+  } catch (err) {
+    return { why: cleanText((err as Error)?.message, 200) || 'error' }
+  }
+}
+
+/** remove an unpacked package this install made, and its extension's folder when nothing else is in it */
+async function removePackage(dir: string): Promise<void> {
+  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  await fs.promises.rmdir(path.dirname(dir)).catch(() => undefined)
+}
+
+/** API permissions a manifest asks for (host patterns are sites: manifestSites) */
+function apiPermissions(manifest: unknown): string[] {
+  const p = (manifest as { permissions?: unknown } | null)?.permissions
+  return Array.isArray(p) ? p.filter((x): x is string => typeof x === 'string' && x !== '<all_urls>' && !x.includes('://')) : []
+}
+
+/**
+ * what the package adds to what the question showed: another name, a permission or a site the store page's manifest
+ * did not list. Empty when the package is what was shown.
+ */
+function packageDiffers(shownManifest: unknown, shownName: string, pkg: { manifest: unknown; names: string[] }): string[] {
+  const out: string[] = []
+  const shownRaw = cleanText((shownManifest as { name?: unknown } | null)?.name, 80)
+  if (!pkg.names.some((n) => cleanText(n, 80) === shownName || (shownRaw && cleanText(n, 80) === shownRaw))) out.push(`its name is "${cleanText(pkg.names[0], 80)}"`)
+  const perms = new Set(apiPermissions(shownManifest))
+  const morePerms = apiPermissions(pkg.manifest).filter((x) => !perms.has(x))
+  if (morePerms.length) out.push(`it also asks for ${morePerms.map((x) => cleanText(x, 60)).join(', ')}`)
+  const shownSites = manifestSites(shownManifest)
+  const moreSites = shownSites[0] === 'all sites' ? [] : manifestSites(pkg.manifest).filter((x) => !shownSites.includes(x))
+  if (moreSites.length) out.push(`it can also read ${moreSites.join(', ')}`)
+  return out
 }
 
 export interface ExtensionsHost {
@@ -628,7 +761,7 @@ export class Extensions {
         allowUnpackedExtensions: false,
         // store extensions update on swyr's own schedule (startUpdateChecks), which tests can run
         autoUpdate: false,
-        beforeInstall: (details) => confirmStoreInstall(details, this.host.test)
+        beforeInstall: (details) => confirmStoreInstall(details, this.host.test, dir)
       }).then(() => (setUp = true))
     } catch (err) {
       console.warn('[swyr] web store setup failed', (err as Error).message)

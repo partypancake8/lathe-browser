@@ -1,14 +1,14 @@
 // One session per profile, with Chrome's user agent and client hints (ChromeIdentity) and the swyr:// protocol.
 // Persistent profiles use persist:profile-<id>; private windows use an in-memory incognito-<n> partition.
-import { app, nativeImage, net, session, type ClientRequest, type Session } from 'electron'
+import { app, nativeImage, session, type Session } from 'electron'
 import type { PersistedState, Profile } from '@shared/types'
 import { handleProtocol } from '../protocol/Protocol'
 import { newId } from '../util/id'
 import { applyChromeIdentity, chromeLikeUserAgent } from './ChromeIdentity'
 import { attachUiPermissions } from '../sitesettings/PermissionPrompts'
 import { discardSessionCookies, trackSessionCookies } from './SessionCookies'
-import { iconRequestHost, isInternalAddress, isInternalHost } from '../extensions/api/patterns'
-import { isIP } from 'node:net'
+import { iconRequestHost } from '../extensions/api/patterns'
+import { readIconBytes } from '../network/IconRead'
 
 export { chromeLikeUserAgent } from './ChromeIdentity'
 
@@ -78,6 +78,7 @@ export async function forgetProfileSession(profileId: string, clear: boolean, pa
   let ses = sessions.get(profileId)
   sessions.delete(profileId)
   profilesById.delete(profileId)
+  if (ses) disposePrivateIcons(ses)
   if (!ses && clear && partition?.startsWith('persist:')) {
     try {
       ses = session.fromPartition(partition)
@@ -146,99 +147,11 @@ function iconType(b: Buffer): string | null {
   return null
 }
 
-/**
- * whether the reader may ask for `url`: the extension icon reader's rule (extensions/api/favicon.ts). Nothing on this
- * machine or the local network, by its name and by every address it resolves to, except the host of the tab's own page
- */
-async function iconHostAllowed(ses: Session, url: string, pageHost: string): Promise<boolean> {
-  const host = iconRequestHost(url)
-  if (!host) return false
-  if (host === pageHost) return true
-  if (isInternalHost(host)) return false
-  if (isIP(host)) return true
+/** the icon's bytes through the tab's own session, by the rules every icon read of swyr's follows (network/IconRead.ts) */
+async function readPrivateIcon(ses: Session, url: string, pageHost: string, signal: AbortSignal): Promise<string | null> {
   try {
-    const addresses = (await ses.resolveHost(host)).endpoints.map((e) => e.address)
-    return addresses.length > 0 && !addresses.some((a) => isInternalAddress(a))
-  } catch {
-    return false
-  }
-}
-
-/**
- * one request for `url` through the tab's own in-memory session, without cookies or credentials either way and without
- * a cache, never following a redirect itself: the body (read as it arrives and cut off the moment it passes
- * PRIVATE_ICON_BYTES, whatever its content-length says) or the redirect target
- */
-function requestIconOnce(ses: Session, url: string, signal: AbortSignal): Promise<{ body: Buffer } | { redirect: string } | null> {
-  return new Promise((resolve) => {
-    let req: ClientRequest
-    let settled = false
-    const finish = (v: { body: Buffer } | { redirect: string } | null): void => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', stop)
-      if (!v || !('body' in v)) {
-        try {
-          req.abort()
-        } catch {
-          /* already over */
-        }
-      }
-      resolve(v)
-    }
-    const stop = (): void => finish(null)
-    if (signal.aborted) return resolve(null)
-    try {
-      req = net.request({ url, session: ses, credentials: 'omit', useSessionCookies: false, redirect: 'manual', cache: 'no-store' })
-    } catch {
-      return resolve(null)
-    }
-    signal.addEventListener('abort', stop)
-    req.on('redirect', (_status, _method, next) => finish({ redirect: next }))
-    req.on('response', (res) => {
-      if (res.statusCode < 200 || res.statusCode >= 300) return finish(null)
-      const declared = Number([res.headers['content-length']].flat()[0])
-      if (declared > PRIVATE_ICON_BYTES) return finish(null)
-      const parts: Buffer[] = []
-      let size = 0
-      res.on('data', (chunk: Buffer) => {
-        if (settled) return
-        size += chunk.length
-        if (size > PRIVATE_ICON_BYTES) return finish(null)
-        parts.push(chunk)
-      })
-      res.on('end', () => finish({ body: Buffer.concat(parts) }))
-      res.on('error', () => finish(null))
-      res.on('aborted', () => finish(null))
-    })
-    req.on('error', () => finish(null))
-    req.on('abort', () => finish(null))
-    req.end()
-  })
-}
-
-/** the icon's bytes, every redirect (at most PRIVATE_ICON_REDIRECTS) followed here with each hop checked; null when it may not or cannot be read */
-async function fetchPrivateIcon(ses: Session, url: string, pageHost: string, signal: AbortSignal): Promise<Buffer | null> {
-  let at = url
-  for (let hop = 0; hop <= PRIVATE_ICON_REDIRECTS; hop++) {
-    if (!(await iconHostAllowed(ses, at, pageHost)) || signal.aborted) return null
-    const r = await requestIconOnce(ses, at, signal)
-    if (!r) return null
-    if ('body' in r) return r.body
-    try {
-      at = new URL(r.redirect, at).href
-    } catch {
-      return null
-    }
-  }
-  return null
-}
-
-async function readPrivateIcon(ses: Session, url: string, pageHost: string, ctl: AbortController): Promise<string | null> {
-  const timer = setTimeout(() => ctl.abort(), PRIVATE_ICON_TIMEOUT_MS)
-  try {
-    const buf = await fetchPrivateIcon(ses, url, pageHost, ctl.signal)
-    if (!buf?.length) return null
+    const buf = await readIconBytes(ses, url, pageHost, { maxBytes: PRIVATE_ICON_BYTES, maxRedirects: PRIVATE_ICON_REDIRECTS, signal })
+    if (!buf?.length || signal.aborted) return null
     const type = iconType(buf)
     if (!type) return null
     const inline = `data:${type};base64,${buf.toString('base64')}`
@@ -250,9 +163,13 @@ async function readPrivateIcon(ses: Session, url: string, pageHost: string, ctl:
     return small.length <= PRIVATE_ICON_DATA ? small : null
   } catch {
     return null
-  } finally {
-    clearTimeout(timer)
   }
+}
+
+/** how long one private icon read may hold its slot (test runs may shorten it: SWYR_TEST_ICON_TIMEOUT_MS) */
+function privateIconTimeoutMs(): number {
+  const n = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_ICON_TIMEOUT_MS) : NaN
+  return Number.isFinite(n) && n > 0 ? n : PRIVATE_ICON_TIMEOUT_MS
 }
 
 interface IconJob {
@@ -263,14 +180,20 @@ interface IconJob {
   done: (v: string | null) => void
 }
 
-/** one private session's icon reads: a few at once, the newest icon of each tab waiting, the icons read kept */
+/**
+ * one private session's icon reads: a few at once, the newest icon of each tab waiting, the icons read kept until the
+ * session is let go (disposePrivateIcons). A read holds its slot until it ends, is replaced by a newer icon of its tab
+ * or its time is up, whichever comes first: the slot is freed then, whatever the lookup or connection is still doing.
+ */
 class IconLane {
   private readonly cache = new Map<string, string>()
   private readonly running = new Set<IconJob>()
   private readonly waiting = new Map<number, IconJob>()
+  private disposed = false
   constructor(private readonly ses: Session) {}
 
   ask(tab: number, url: string, pageHost: string): Promise<string | null> {
+    if (this.disposed) return Promise.resolve(null)
     // a tab's newer icon replaces its older one, read or waiting
     for (const j of this.running) if (j.tab === tab) j.ctl.abort()
     this.waiting.get(tab)?.done(null)
@@ -288,15 +211,37 @@ class IconLane {
     })
   }
 
+  /** the session is gone: every read stops, nothing waits, nothing is kept */
+  dispose(): void {
+    this.disposed = true
+    for (const j of this.running) j.ctl.abort()
+    for (const j of this.waiting.values()) j.done(null)
+    this.waiting.clear()
+    this.cache.clear()
+  }
+
+  /** icons kept (test runs read it) */
+  get kept(): number {
+    return this.cache.size
+  }
+
   private pump(): void {
-    while (this.running.size < PRIVATE_ICON_READS && this.waiting.size) {
+    while (!this.disposed && this.running.size < PRIVATE_ICON_READS && this.waiting.size) {
       const [tab, job] = this.waiting.entries().next().value as [number, IconJob]
       this.waiting.delete(tab)
       this.running.add(job)
-      void readPrivateIcon(this.ses, job.url, job.pageHost, job.ctl).then((v) => {
-        this.running.delete(job)
+      const timer = setTimeout(() => job.ctl.abort(), privateIconTimeoutMs())
+      // the slot is freed the moment the job is aborted (time up, a newer icon, the session gone), not when the read
+      // under it gives up
+      const aborted = new Promise<null>((resolve) => {
+        if (job.ctl.signal.aborted) resolve(null)
+        else job.ctl.signal.addEventListener('abort', () => resolve(null), { once: true })
+      })
+      void Promise.race([readPrivateIcon(this.ses, job.url, job.pageHost, job.ctl.signal), aborted]).then((v) => {
+        clearTimeout(timer)
+        if (!this.running.delete(job)) return
         const value = job.ctl.signal.aborted ? null : v
-        if (value !== null) {
+        if (value !== null && !this.disposed) {
           const key = `${job.pageHost} ${job.url}`
           this.cache.set(key, value)
           if (this.cache.size > PRIVATE_ICON_CACHE) this.cache.delete(this.cache.keys().next().value as string)
@@ -309,6 +254,19 @@ class IconLane {
 }
 
 const iconLanes = new WeakMap<Session, IconLane>()
+/** test runs: every lane made, to read how many icons each keeps after its session is let go */
+const testLanes: Array<WeakRef<IconLane>> = []
+
+/** the icons a private session's reader keeps go with the session (a private window closed) */
+function disposePrivateIcons(ses: Session): void {
+  iconLanes.get(ses)?.dispose()
+  iconLanes.delete(ses)
+}
+
+/** test runs: how many icons each private icon reader made so far still keeps */
+export function privateIconsKept(): number[] {
+  return testLanes.map((r) => r.deref()?.kept ?? 0)
+}
 
 /**
  * a private tab's icon as an inline (data:) address, read in the main process through the tab's own in-memory
@@ -319,6 +277,9 @@ const iconLanes = new WeakMap<Session, IconLane>()
  */
 export function privateIcon(ses: Session, url: string, pageUrl: string, tab: number): Promise<string | null> {
   let lane = iconLanes.get(ses)
-  if (!lane) iconLanes.set(ses, (lane = new IconLane(ses)))
+  if (!lane) {
+    iconLanes.set(ses, (lane = new IconLane(ses)))
+    if (process.env.SWYR_TEST === '1') testLanes.push(new WeakRef(lane))
+  }
   return lane.ask(tab, url, iconRequestHost(pageUrl) ?? '')
 }

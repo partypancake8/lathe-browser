@@ -4,12 +4,13 @@
 // A tab's url, pendingUrl, title and favIconUrl reach an extension only with the "tabs" permission, a host
 // permission for the page or an activeTab grant on it, as in Chrome (TabAccess in index.ts); tabs.query by url or
 // title matches only tabs the extension may read, so it cannot probe for the others either.
-import { Notification, WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
+import { net, Notification, WebContentsView, type DownloadItem, type IncomingMessage, type Session, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import { isIP } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable, Transform } from 'node:stream'
+import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
@@ -19,7 +20,7 @@ import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
 import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
-import { downloadFilenameRefusal, downloadMatchesQuery, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
+import { downloadFilenameRefusal, downloadMatchesQuery, isInternalAddress, isInternalHost, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
 
 const WINDOW_ID_CURRENT = -2
 
@@ -69,6 +70,87 @@ function postFilename(disposition: string | null, url: string): string {
     }
   }
   return name && !downloadFilenameRefusal(name) ? name : 'download'
+}
+
+/** the redirects a POST download follows, each one checked */
+const MAX_POST_REDIRECTS = 5
+
+/** a host permission that names a host (not <all_urls> nor a pattern for every host) */
+function namesHost(pattern: string): boolean {
+  if (pattern === '<all_urls>') return false
+  const host = /^[^:]+:\/\/([^/]*)/.exec(pattern)?.[1]?.replace(/:(\d+|\*)$/, '')
+  return Boolean(host) && host !== '*'
+}
+
+/**
+ * why an extension's download request for `url` is refused, null when it may go on. A request with a body or another
+ * method than GET needs a host permission for its host (it carries the profile's cookies and a body the extension
+ * chose); a host on this machine or the local network, by its name or by any address the profile's resolver gives
+ * for it, needs a host permission that names that host (<all_urls> and *://*\/* are not enough). Anything else, an
+ * ordinary GET of a public file, needs no host permission, as in Chrome.
+ */
+async function downloadRefusal(ext: Electron.Extension, ses: Session, url: string, withBody: boolean): Promise<string | null> {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return 'Invalid URL'
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+  const perms = hostPermissions(ext)
+  if (withBody && !perms.some((p) => matchesPattern(p, url))) return `Cannot download "${url}": a request with a body or another method than GET needs a host permission for this host.`
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  let local = isInternalHost(host)
+  if (!local && !isIP(host)) {
+    try {
+      local = (await ses.resolveHost(host)).endpoints.some((x) => isInternalAddress(x.address))
+    } catch {
+      /* no answer: the download fails on its own */
+    }
+  }
+  if (local && !perms.some((p) => namesHost(p) && matchesPattern(p, url))) return `Cannot download "${url}": it is on this machine or the local network, and the extension has no host permission for this host.`
+  return null
+}
+
+/**
+ * one hop of a POST download through the profile's session, with its cookies: the answer, or where it redirects (the
+ * redirect is not followed here: the caller checks the next hop first)
+ */
+function postHop(ses: Session, url: string, method: string, body: string | undefined, headers: Record<string, string> | undefined, signal: AbortSignal): Promise<{ res: IncomingMessage } | { redirect: string; status: number }> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('The download timed out.'))
+    let settled = false
+    const req = net.request({ url, method, session: ses, useSessionCookies: true, credentials: 'include', redirect: 'manual' })
+    const done = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', stop)
+      fn()
+    }
+    const stop = (): void =>
+      done(() => {
+        req.abort()
+        reject(new Error('The download timed out.'))
+      })
+    signal.addEventListener('abort', stop, { once: true })
+    for (const [k, v] of Object.entries(headers ?? {})) {
+      try {
+        req.setHeader(k, v)
+      } catch {
+        /* a header the network stack does not take is left out */
+      }
+    }
+    req.on('redirect', (status, _method, next) =>
+      done(() => {
+        req.abort()
+        resolve({ redirect: next, status })
+      })
+    )
+    req.on('response', (res) => done(() => resolve({ res })))
+    req.on('error', (err) => done(() => reject(err)))
+    if (body !== undefined) req.write(body)
+    req.end()
+  })
 }
 
 /** the time one downloads.search may spend on its regular expressions, all of them together */
@@ -488,6 +570,9 @@ export class MiscApis {
     // forbidden and credential headers (Cookie, Authorization, Host, Origin, Referer...) are dropped
     const headers = safeDownloadHeaders(opts.headers)
     const want = { filename: opts.filename as string | undefined, conflict: conflict as 'uniquify' | 'overwrite' | 'prompt', saveAs: opts.saveAs === true }
+    const withBody = method !== 'GET' || opts.body !== undefined
+    const refusal = await downloadRefusal(e.extension, ses, url, withBody)
+    if (refusal) throw new Error(refusal)
     if (method === 'GET') return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
     // POST: the response is fetched with the profile's cookies, then saved through the downloads path like any
     // other file (from a private copy that is removed once the download ends)
@@ -506,8 +591,31 @@ export class MiscApis {
       void (c ? fs.promises.unlink(c).catch(() => undefined) : Promise.resolve()).finally(() => fs.promises.rmdir(d).catch(() => undefined))
     }
     try {
-      const res = await ses.fetch(url, { method: 'POST', body: typeof opts.body === 'string' ? opts.body : undefined, headers, credentials: 'include', redirect: 'follow', signal: abort.signal })
-      const declared = Number(res.headers.get('content-length') ?? NaN)
+      // redirects are followed here, each hop checked as the first one was (a 307 or 308 keeps the method and body,
+      // any other redirect goes on as a GET without one, as fetch does)
+      let at = url
+      let hopMethod: string = method
+      let hopBody = typeof opts.body === 'string' ? opts.body : undefined
+      let res: IncomingMessage | undefined
+      for (let hop = 0; hop <= MAX_POST_REDIRECTS && !res; hop++) {
+        if (hop > 0) {
+          const again = await downloadRefusal(e.extension, ses, at, hopMethod !== 'GET' || hopBody !== undefined)
+          if (again) throw new Error(again)
+        }
+        const r = await postHop(ses, at, hopMethod, hopBody, headers, abort.signal)
+        if ('res' in r) res = r.res
+        else {
+          at = new URL(r.redirect, at).href
+          if (!/^https?:/i.test(at)) throw new Error('Invalid URL')
+          if (r.status !== 307 && r.status !== 308) {
+            hopMethod = 'GET'
+            hopBody = undefined
+          }
+        }
+      }
+      if (!res) throw new Error('Too many redirects.')
+      const header = (name: string): string | null => [res.headers[name]].flat()[0] ?? null
+      const declared = Number(header('content-length') ?? NaN)
       if (Number.isFinite(declared) && declared > limits.bytes) throw new Error('The download is too large.')
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-download-'))
       copy = path.join(dir, 'body')
@@ -519,9 +627,9 @@ export class MiscApis {
         }
       })
       // streamed to the private copy, never held in memory
-      await pipeline(res.body ? Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]) : Readable.from([]), counter, fs.createWriteStream(copy), { signal: abort.signal })
+      await pipeline(res as unknown as Readable, counter, fs.createWriteStream(copy), { signal: abort.signal })
       clearTimeout(timer)
-      const fallback = postFilename(res.headers.get('content-disposition'), res.url || url)
+      const fallback = postFilename(header('content-disposition'), at)
       const fileUrl = pathToFileURL(copy).href
       return await this.startDownload(ses, fileUrl, { ...want, filename: want.filename ?? fallback, shownUrl: url }, () => ses.downloadURL(fileUrl), cleanup)
     } catch (err) {

@@ -7,7 +7,7 @@ import { TAB_RADIUS } from '../views/TabViews'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { activePartition, platformRuntime, setTestDefaultBrowser, testAppLinks, testShellLog } from '../commands/platform'
-import { partitionOf } from '../profiles/Profiles'
+import { partitionOf, privateIconsKept } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 import { leaveTest } from '../dialogs/PageDialogs'
 import { requestDownload, saveAsTest } from '../downloads/Downloads'
@@ -17,7 +17,7 @@ import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
-import { storeGuardState, storeInstallTest, type StoreInstallQuestion } from '../extensions/Extensions'
+import { storeGuardState, storeInstallTest, storePackageTest, type StoreInstallQuestion } from '../extensions/Extensions'
 import { installSecretsHook } from './SecretsHook'
 import { savePageTest } from '../commands/savePage'
 import { pageLeaveWaits } from '../commands/pageRun'
@@ -109,6 +109,10 @@ export interface SwyrTestHook {
   storeInstallLog?(): StoreInstallQuestion[]
   /** the store channels limited to the store's exact origin, and whether store installs are available */
   storeGuard?(): { wrapped: string[]; expected: number; available: boolean }
+  /** how many icons each private icon reader made so far still keeps */
+  privateIconsKept?(): number[]
+  /** the store packages downloaded for an install question (their folders), in order */
+  storePackagesDownloaded?(): string[]
   // default browser
   /** what the system answers for "is swyr the default browser" from now on (another app took it, or gave it back) */
   setDefaultBrowser?(v: boolean): void
@@ -455,6 +459,8 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   hook.storeInstallRelease = () => storeInstallTest.release()
   hook.storeInstallHeld = () => storeInstallTest.held.length
   hook.storeGuard = () => storeGuardState()
+  hook.privateIconsKept = () => privateIconsKept()
+  hook.storePackagesDownloaded = () => [...storePackageTest.downloaded]
   hook.setDefaultBrowser = (v) => setTestDefaultBrowser(v)
   hook.menuLog = () => testMenuLog.map((m) => [...m])
   hook.storeInstallLog = () => storeInstallTest.log.map((x) => ({ ...x, sites: [...x.sites] }))

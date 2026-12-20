@@ -2,11 +2,14 @@
   "manifest_version": 3,
   "name": "swyr gates2 dl",
   "version": "1.0",
-  "description": "Declares downloads.",
+  "description": "Declares downloads, and a host permission for the local test server (a download from this machine needs one).",
   "permissions": [
     "downloads"
   ],
   "background": {
     "service_worker": "sw.js"
-  }
+  },
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ]
 }
