@@ -92,6 +92,8 @@ if (TEST && process.env.SWYR_AUDIO !== '1') {
 }
 
 let core: Core | null = null
+/** what each window showed when a quit began asking its pages (see the quit guard below) */
+let quitShown: ReturnType<Core['shownNow']> | null = null
 const pendingUrls: Array<{ url: string; source: Promise<SourceApp | null> }> = []
 let markReady: (c: Core) => void = () => undefined
 const ready = new Promise<Core>((resolve) => (markReady = resolve))
@@ -194,13 +196,23 @@ app.on('before-quit', () => {
 installQuitGuard(app, {
   // pages holding unsaved work get their leave question first; a Stay calls the quit off, and swyr goes on as before
   // (windows closed after that are forgotten one by one again, as without a quit)
-  ask: () => (core ? askPagesBeforeQuit(core) : Promise.resolve(true)),
+  // what each window shows is noted first: a page that asks to stay is brought to the front for its question, and the
+  // next launch opens on the tab the person left, not that one
+  ask: () => {
+    if (!core) return Promise.resolve(true)
+    const shown = core.shownNow()
+    return askPagesBeforeQuit(core).then((goes) => {
+      quitShown = goes ? shown : null
+      return goes
+    })
+  },
   // an urgent quit (the system, an update restart) takes down a question still on screen
   abortAsk: () => abortQuitQuestions(),
   // every open window comes back at the next launch, with the space and tab it shows now: written once, when the quit
   // is really going ahead (never for a quit that was called off)
   committed: () => {
-    core?.rememberWindows()
+    core?.rememberWindows(quitShown ?? undefined)
+    quitShown = null
     core?.store.flush()
     // from here on a note or canvas change is written the moment it arrives: the process may end any time
     documents().setQuitting()

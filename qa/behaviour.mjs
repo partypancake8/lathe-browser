@@ -36,7 +36,7 @@ const expectedExits = new WeakSet()
 function watchExit(handle, label) {
   const proc = handle.app.process()
   const close = handle.close
-  handle.close = () => (expectedExits.add(proc), close())
+  handle.close = (opts) => (expectedExits.add(proc), close(opts))
   handle.expectExit = () => expectedExits.add(proc)
   proc.once('exit', (code, signal) => {
     if (!expectedExits.has(proc) && !unexpectedExit) unexpectedExit = { label, pid: proc.pid, code, signal }
@@ -255,7 +255,21 @@ try {
 
   await check('keyboard', 'find bar: typing keeps the text and Enter cycles matches', async () => {
     await open(A('/find'))
-    await press('page', 'F', ['meta'], (s) => win(s).overlay?.kind === 'find', 'cmd+f opens find')
+    // Cmd+F goes to the page first (pageFirst, as in other browsers, so a page with its own find keeps it); a press the page
+    // leaves unhandled reaches the menu bar, whose Find… item opens swyr's bar. A synthetic press carries no NSEvent,
+    // so it never reaches the menu bar: the press is sent to the page, then that last hop is run as the menu bar would
+    // (tests/find-page-first.mjs does the same)
+    await tabEval(`window.__findKeys = []; addEventListener('keydown', (e) => window.__findKeys.push(e.key + ':' + e.defaultPrevented)); true`)
+    assert.ok(await send('page', key('F', ['meta'])), 'page ready for cmd+f')
+    for (let i = 0; i < 40 && !(await tabEval('window.__findKeys.length')); i++) await sleep(100)
+    assert.deepEqual(await tabEval('window.__findKeys'), ['f:false'], 'cmd+f reached the page and the page left it unhandled')
+    const findItem = await ev(({ Menu }) => {
+      const it = Menu.getApplicationMenu().items.find((m) => m.label === 'Edit').submenu.items.find((x) => x.label === 'Find…')
+      return it && { accelerator: it.accelerator, registered: it.registerAccelerator !== false, enabled: it.enabled }
+    })
+    assert.deepEqual(findItem, { accelerator: 'Cmd+F', registered: true, enabled: true }, 'Find… holds Cmd+F as a live menu key')
+    await ev(({ Menu }) => Menu.getApplicationMenu().items.find((m) => m.label === 'Edit').submenu.items.find((x) => x.label === 'Find…').click())
+    await t.waitFor((s) => win(s).overlay?.kind === 'find', 'cmd+f opens find', 4000)
     await sleep(400)
     // type one key at a time, like a person, with state pushes coming back between keys
     for (const ch of 'apple') {
@@ -910,8 +924,17 @@ try {
   await check('dialogs', 'prompt(): a page asking for text gets an answer instead of an exception', async () => {
     await open(A('/prompt'))
     await clickPage('#go')
+    // swyr asks on its own sheet (the page waits for the answer, as in other browsers): type into it and press OK
+    s = await t.waitFor((s) => dialogOn('jsDialog')(s) && win(s).overlay.jsKind === 'prompt', 'the prompt sheet', 8000)
+    assert.equal(win(s).overlay.message, 'Your name?')
+    await sleep(700) // the sheet takes input once armed (a click meant for the page does not answer it)
+    await send('overlay', typeText('Ada'))
+    await sleep(200)
+    assert.equal(await overlayJs(`document.querySelector('input[aria-label="Answer"]').value`), 'Ada', 'the answer field took the typing')
+    await clickOverlayButton('OK')
     s = await t.waitFor((s) => /^prompt/.test(active(s)?.title ?? ''), 'the page got a result', 8000)
-    assert.ok(!/threw/.test(active(s).title), active(s).title)
+    assert.equal(active(s).title, 'prompt:Ada', 'the page got the typed answer')
+    await t.waitFor((s) => win(s).overlay === null, 'the sheet closed', 4000)
   })
 
   await check('dialogs', 'permission prompt: clicking Block denies it and the answer sticks', async () => {
@@ -1238,9 +1261,27 @@ try {
   })
 
   await check('media', 'mute tab: a playing tab can be muted from swyr', async () => {
-    const cmds = await t.dispatch('shortcuts.list').catch(() => null)
-    const has = JSON.stringify(cmds ?? '').toLowerCase().includes('mute')
-    assert.ok(has, 'swyr has a mute tab command')
+    // Tabs > Mute Tab (tab.toggleMute, also in the command bar and the tab row's menu; as in other browsers it has no default key,
+    // so shortcuts.list, which lists key bindings, does not name it)
+    const id = await open(A('/audio'))
+    await clickPage('#play')
+    await t.waitFor((s) => JSON.stringify(win(s).media ?? '').includes(id), 'the tab is playing', 6000)
+    const tabsMenu = (label) =>
+      ev(({ Menu }, l) => {
+        const it = Menu.getApplicationMenu().items.find((m) => m.label === 'Tabs').submenu.items.find((x) => x.label === l)
+        if (it?.enabled) it.click()
+        return Boolean(it?.enabled)
+      }, label)
+    // test runs keep every page's sound off at the engine (SILENT_TEST in src/main/media/Media.ts), so the mute is read
+    // from the tab's state, which drives the speaker mark in the sidebar and the menu label
+    assert.notEqual(win(await t.state()).tabs[id]?.muted, true, 'not muted to begin with')
+    assert.ok(await tabsMenu('Mute Tab'), 'swyr has a mute tab command (Tabs > Mute Tab)')
+    await t.waitFor((s) => win(s).tabs[id]?.muted === true, 'the tab shows as muted', 4000)
+    assert.equal(await tabEval(`document.getElementById('a').paused`), false, 'it keeps playing, silently')
+    await sleep(300) // the menu is rebuilt with the new label
+    assert.ok(await tabsMenu('Unmute Tab'), 'the item now reads Unmute Tab')
+    await t.waitFor((s) => !win(s).tabs[id]?.muted, 'unmuted', 4000)
+    await tabEval(`document.getElementById('a').pause(); true`)
   })
 
   await check('media', 'HTML fullscreen: a click enters it, Esc leaves it and the layout comes back', async () => {
@@ -1431,19 +1472,35 @@ try {
     assert.ok((await activeUrl()).includes('/link?href='), 'the page stayed')
   })
 
-  // last of the in-app checks: in a hidden test window the native alert runs modal and is dismissed at once, and
-  // the window refuses to enter fullscreen after it (an artifact of hidden windows, not seen on screen)
+  // last of the in-app checks: page dialogs are swyr's own sheets now (no native alert), kept last all the same
   await check('dialogs', 'alert loop: a page that calls alert() 30 times after a click leaves swyr responsive', async () => {
     await open(A('/alertloop'))
     await clickPage('#go')
     const t0 = Date.now()
+    // each alert() is a sheet swyr shows and the page waits on (as in other browsers); from the second one the sheet offers
+    // "Don't let this page show more dialogs": a person answers OK once, ticks that box and answers OK, and the
+    // page's remaining alerts are answered at once
+    s = await t.waitFor((s) => dialogOn('jsDialog')(s) && win(s).overlay.jsKind === 'alert', 'the first alert sheet', 8000)
+    assert.ok(!win(s).overlay.offerSuppress, 'the first sheet does not offer to stop dialogs yet')
+    const firstId = win(s).overlay.promptId
+    await sleep(700) // armed
+    await clickOverlayButton('OK')
+    s = await t.waitFor((s) => dialogOn('jsDialog')(s) && win(s).overlay.promptId !== firstId, 'the second alert sheet', 8000)
+    assert.ok(win(s).overlay.offerSuppress, 'the second sheet offers to stop the page\'s dialogs')
+    await sleep(700)
+    const box = await overlayJs(`(() => { const a = document.querySelector('[data-js-suppress]').getBoundingClientRect(); return { x: Math.round(a.x + a.width / 2), y: Math.round(a.y + a.height / 2) } })()`)
+    await clickAt('overlay', box)
+    await sleep(200)
+    assert.equal(await overlayJs(`document.querySelector('[data-js-suppress]').checked`), true, 'the box is ticked')
+    await clickOverlayButton('OK')
     await t.waitFor((s) => active(s)?.title === 'loop done', 'the loop finished', 20000)
+    assert.ok(!dialogOn('jsDialog')(await t.state()), 'no further alert sheet')
     // swyr still answers keys: Cmd+T opens the bar and Esc closes it
     await press('page', 'T', ['meta'], (s) => win(s).overlay?.kind === 'commandbar', 'cmd+t still works')
     await sleep(300)
     await send('overlay', escape())
     await t.waitFor((s) => win(s).overlay === null, 'esc closed it', 4000)
-    return `loop took ${Date.now() - t0} ms (headless runs answer alerts at once)`
+    return `loop took ${Date.now() - t0} ms with two sheets answered`
   })
 
   // ----- session: set up what a relaunch must bring back
@@ -1476,7 +1533,8 @@ try {
   checks.push({ name: 'suite ran to the end', group: 'session', pass: false, detail: String(err?.stack ?? err).slice(0, 500) })
   save()
 } finally {
-  await t.close()
+  // the session checks relaunch this profile: keep it (the harness removes it when this script exits)
+  await t.close({ keepProfile: true })
 }
 
 // ===================================================================== session: relaunch the same profile
@@ -1509,7 +1567,8 @@ if (sessionBefore) {
     const { t2, s } = await relaunch('clean')
     try {
       sameSession(sessionBefore, s)
-      assert.equal(s.windows[0].activeItemId, activeBefore, 'the active tab')
+      const desc = (st) => JSON.stringify(st.windows.map((w) => ({ id: w.id, kind: w.kind, space: w.activeSpaceId, active: w.activeItemId, url: st.items.find((i) => i.id === w.activeItemId)?.url })))
+      assert.equal(s.windows[0].activeItemId, activeBefore, `the active tab: before ${desc(sessionBefore)} after ${desc(s)}`)
       // the split row comes back as a split that can be shown
       const split = s.items.find((i) => i.kind === 'split')
       await t2.dispatch('tab.activate', { id: split.id })

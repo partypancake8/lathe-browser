@@ -100,14 +100,28 @@ export class Core {
     return out
   }
 
-  /** keep the list of open main windows for the next launch (not while quitting: windows closing then still count) */
-  rememberWindows(): void {
+  /** each open window's space and tab, as the person left them (taken before a quit asks pages, see rememberWindows) */
+  shownNow(): Map<SwyrWindow, { spaceId: string; activeItemId: string | null }> {
+    return new Map(this.windows.filter((w) => !w.closed).map((w) => [w, { spaceId: w.activeSpaceId, activeItemId: w.activeItemId }]))
+  }
+
+  /**
+   * keep the list of open main windows for the next launch (not while quitting: windows closing then still count).
+   * shown: what each window showed before a quit asked its pages; a page asking to stay is shown on its own tab for
+   * the question, and that switch is not the tab the person left the window on
+   */
+  rememberWindows(shown?: Map<SwyrWindow, { spaceId: string; activeItemId: string | null }>): void {
+    const { items, spaces } = this.store.state
     const list: SavedWindow[] = this.windows
       .filter((w) => !w.closed && !w.incognito && !w.blank && !w.win.isDestroyed())
       .sort((a, b) => (a === this.focused ? -1 : b === this.focused ? 1 : 0))
       .map((w) => {
         const b = w.win.getNormalBounds()
-        return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId: w.activeSpaceId, ...(w.activeItemId ? { activeItemId: w.activeItemId } : {}) }
+        const before = shown?.get(w)
+        const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
+        const spaceId = keep ? before.spaceId : w.activeSpaceId
+        const activeItemId = keep ? before.activeItemId : w.activeItemId
+        return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
       })
     const prev = this.store.state.settings.windows
     if (JSON.stringify(prev ?? []) === JSON.stringify(list)) return

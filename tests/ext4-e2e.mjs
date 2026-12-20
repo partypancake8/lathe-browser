@@ -182,11 +182,19 @@ try {
   assert.equal(await t.dispatch('extensions.openPopup', { id: framesId }), true, 'popup opened')
   const popupWc = await waitWc(`${origin}popup.html`)
   const tab = await send(drv, { type: 'open-tab' })
-  const tabWc = await waitWc(`${origin}page.html`).then(async () => {
-    // the tab, not the hidden page with the same address
-    const ids = await ev(({ webContents }, u) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).map((w) => w.id), `${origin}page.html`)
-    return ids.find((i) => i === tab?.id) ?? -1
-  })
+  // the tab itself, not the hidden page with the same address (which is already loaded, so waiting for the address
+  // alone could return before the tab got there: a race lost on a busy machine)
+  const tabWc = await (async () => {
+    for (let i = 0; i < 75; i++) {
+      const at = await ev(({ webContents }, [id, u]) => {
+        const w = webContents.fromId(id)
+        return Boolean(w && !w.isDestroyed() && w.getURL() === u)
+      }, [tab?.id, `${origin}page.html`])
+      if (at && (await inWc(tab.id, 'document.readyState').catch(() => '')) === 'complete') return tab.id
+      await sleep(200)
+    }
+    return -1
+  })()
   const panel = await send(drv, { type: 'open-panel' })
   const off = await send(drv, { type: 'open-offscreen' })
   await waitWc(`${origin}panel.html`).catch(() => -1)
