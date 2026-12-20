@@ -70,6 +70,16 @@ export interface RequestedDownload {
   saveAs?: boolean
   shownUrl?: string
   session?: Session
+  /**
+   * every address the download may pass through (its redirects, each one checked before it starts): a download whose
+   * own redirect chain has any other address is cancelled before it is written anywhere
+   */
+  chain?: string[]
+}
+
+/** an extension's download went through an address that was not checked before it started */
+export function leftCheckedChain(item: DownloadItem, chain: string[] | undefined): boolean {
+  return Boolean(chain) && item.getURLChain().some((u) => !chain?.includes(u))
 }
 const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
@@ -349,6 +359,11 @@ export class Downloads {
     if (own >= 0) this.restarting.splice(own, 1)
     // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
     const ext = own >= 0 ? undefined : takeRequested(first, ses, page)
+    // an extension's download that was redirected anywhere not checked before it started: cancelled, nothing listed
+    if (ext && leftCheckedChain(item, ext.chain)) {
+      event.preventDefault()
+      return
+    }
     const asked = this.askWhere.get(first)
     this.askWhere.delete(first)
     const saveAs = (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'

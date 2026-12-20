@@ -24,6 +24,7 @@ import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
 import { flushDocumentPages } from './commands/documents'
+import { sweepSaveStages } from './commands/savePage'
 import { documents } from './documents/DocumentStore'
 import { installErrorLog } from './util/errorLog'
 
@@ -148,6 +149,8 @@ if (!gotLock) {
     // round 3c: About panel and the dock icon in development (swyr is a login item only when the person turns that on in Settings)
     setupAppIdentity(TEST)
     setupDefaultSession()
+    // Save Page As folders a crash left in the folders people saved to (recorded paths only, see savePage.ts)
+    sweepSaveStages()
     core = new Core()
     initPlatform(core)
     installPageDialogs(core)

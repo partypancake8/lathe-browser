@@ -8,7 +8,9 @@
 //   loaded from there. A public-looking name gets no exception: swyr cannot tell which address its page was loaded
 //   from, and the name may now answer with a local one.
 // - a direct hop (no proxy) is looked up once and the connection goes to the address that was checked, so a later
-//   answer cannot move it elsewhere. A hop through a proxy goes through the session (Chromium's network stack, the
+//   answer cannot move it elsewhere; when the first address cannot be reached the next ones are tried (at most
+//   MAX_DIRECT_ADDRESSES, each one of the checked list: an address that failed the check never gets that far, the
+//   whole list is refused). A hop through a proxy goes through the session (Chromium's network stack, the
 //   proxy applied); the proxy resolves the name itself, so only the name and the local answer (when there is one)
 //   are checked there.
 // - redirects are followed here, each hop checked; the body is cut off the moment it passes maxBytes, whatever its
@@ -19,7 +21,12 @@ import https from 'node:https'
 import { isIP } from 'node:net'
 import { iconRequestHost, isInternalAddress, isInternalHost } from '../extensions/api/patterns'
 
-type Hop = { body: Buffer } | { redirect: string } | null
+type Hop = { body: Buffer } | { redirect: string } | { unreachable: true } | null
+
+/** the addresses of one checked lookup a direct hop tries in turn when one cannot be reached */
+const MAX_DIRECT_ADDRESSES = 3
+/** how long a direct hop waits for its connection to one address before it tries the next (the last one: no limit) */
+const CONNECT_MS = 4000
 
 /**
  * test runs only (SWYR_TEST_FAVICON_DNS, JSON of host -> addresses): lookups of those hosts answer with the listed
@@ -43,12 +50,17 @@ function testAnswer(host: string): string[] | null {
   return [list[Math.min(n, list.length - 1)]]
 }
 
-/** test runs never connect to the documentation range (192.0.2.0/24) a scripted lookup hands out: recorded, refused */
-function testRefusesConnect(address: string): boolean {
-  if (process.env.SWYR_TEST !== '1' || !address.startsWith('192.0.2.')) return false
+/**
+ * test runs never connect to the documentation range (192.0.2.0/24) a scripted lookup hands out: recorded, refused
+ * as unreachable. The one address SWYR_TEST_FAVICON_REACH names is recorded too and reached on 127.0.0.1 instead (a
+ * public address standing in for a server that answers).
+ */
+function testConnect(address: string): { refuse: boolean; to: string } {
+  if (process.env.SWYR_TEST !== '1' || !address.startsWith('192.0.2.')) return { refuse: false, to: address }
   const g = globalThis as unknown as { __swyrFaviconDns?: { lookups: string[]; connects: string[] } }
   ;(g.__swyrFaviconDns ??= { lookups: [], connects: [] }).connects.push(address)
-  return true
+  if (process.env.SWYR_TEST_FAVICON_REACH === address) return { refuse: false, to: '127.0.0.1' }
+  return { refuse: true, to: address }
 }
 
 /** `p`, or undefined as soon as `signal` aborts (whatever `p` does after that is ignored) */
@@ -85,7 +97,7 @@ export function mayAskHost(host: string, pageHost: string, addresses: string[]):
 }
 
 /** where one hop goes: a checked address (direct) or the session's network stack (through its proxy); null: refused */
-async function hopRoute(ses: Session, url: string, pageHost: string, signal: AbortSignal): Promise<{ address: string } | { session: true } | null> {
+async function hopRoute(ses: Session, url: string, pageHost: string, signal: AbortSignal): Promise<{ addresses: string[] } | { session: true } | null> {
   const host = iconRequestHost(url)
   if (!host || !mayAskHost(host, pageHost, [])) return null
   let route: string | undefined
@@ -103,22 +115,30 @@ async function hopRoute(ses: Session, url: string, pageHost: string, signal: Abo
     addresses = []
   }
   if (signal.aborted || !mayAskHost(host, pageHost, addresses)) return null
-  if (direct) return addresses.length ? { address: addresses[0] } : null
+  // every address here passed the check above (one that fails it refuses the whole hop): the first few, in order
+  if (direct) return addresses.length ? { addresses: addresses.slice(0, MAX_DIRECT_ADDRESSES) } : null
   // through a proxy: the proxy resolves the name (no local answer is not a refusal), every local answer was checked
   return { session: true }
 }
 
-/** one direct request to `address` for `url` (its Host header and TLS name stay the URL's host), never following a redirect */
-function requestDirect(ses: Session, url: string, address: string, maxBytes: number, signal: AbortSignal): Promise<Hop> {
+/**
+ * one direct request to `address` for `url` (its Host header and TLS name stay the URL's host), never following a
+ * redirect; { unreachable } when no connection was made (refused, no route, or none within connectMs when given)
+ */
+function requestDirect(ses: Session, url: string, address: string, maxBytes: number, signal: AbortSignal, connectMs?: number): Promise<Hop> {
   return new Promise((resolve) => {
-    if (signal.aborted || testRefusesConnect(address)) return resolve(null)
+    if (signal.aborted) return resolve(null)
+    const test = testConnect(address)
+    if (test.refuse) return resolve({ unreachable: true })
     let done = false
+    let connected = false
     const u = new URL(url)
-    const family = isIP(address)
+    const to = test.to
+    const family = isIP(to)
     // every connection of this request goes to the checked address
     const lookup = (_host: string, opts: { all?: boolean }, cb: (...a: unknown[]) => void): void => {
-      if (opts?.all) cb(null, [{ address, family }])
-      else cb(null, address, family)
+      if (opts?.all) cb(null, [{ address: to, family }])
+      else cb(null, to, family)
     }
     const options: https.RequestOptions = {
       method: 'GET',
@@ -127,15 +147,18 @@ function requestDirect(ses: Session, url: string, address: string, maxBytes: num
       lookup: lookup as unknown as https.RequestOptions['lookup']
     }
     let req: http.ClientRequest | undefined
+    let connectTimer: ReturnType<typeof setTimeout> | undefined
     const finish = (v: Hop): void => {
       if (done) return
       done = true
+      clearTimeout(connectTimer)
       signal.removeEventListener('abort', stop)
       req?.destroy()
       resolve(v)
     }
     const stop = (): void => finish(null)
     signal.addEventListener('abort', stop, { once: true })
+    if (connectMs !== undefined) connectTimer = setTimeout(() => (connected ? undefined : finish({ unreachable: true })), connectMs)
     try {
       req = (u.protocol === 'https:' ? https : http).request(u, options, (res) => {
         const status = res.statusCode ?? 0
@@ -158,7 +181,16 @@ function requestDirect(ses: Session, url: string, address: string, maxBytes: num
     } catch {
       return finish(null)
     }
-    req.on('error', () => finish(null))
+    req.on('socket', (sock) => {
+      const up = (): void => {
+        connected = true
+        clearTimeout(connectTimer)
+      }
+      if (!sock.connecting) up()
+      else sock.once(u.protocol === 'https:' ? 'secureConnect' : 'connect', up)
+    })
+    // an error before any connection was made: this address cannot be reached (the next one may be)
+    req.on('error', () => finish(connected ? null : { unreachable: true }))
     req.end()
   })
 }
@@ -221,8 +253,16 @@ export async function readIconBytes(ses: Session, url: string, pageHost: string,
   for (let hop = 0; hop <= opts.maxRedirects; hop++) {
     const route = await hopRoute(ses, at, pageHost, opts.signal)
     if (!route || opts.signal.aborted) return null
-    const r = 'address' in route ? await requestDirect(ses, at, route.address, opts.maxBytes, opts.signal) : await requestThroughSession(ses, at, opts.maxBytes, opts.signal)
-    if (!r) return null
+    let r: Hop = null
+    if ('addresses' in route) {
+      // the checked addresses in turn while one cannot be reached (each but the last with a connection time limit;
+      // the read's own time limit, the signal, still bounds the whole)
+      for (let i = 0; i < route.addresses.length; i++) {
+        r = await requestDirect(ses, at, route.addresses[i], opts.maxBytes, opts.signal, i < route.addresses.length - 1 ? CONNECT_MS : undefined)
+        if (!r || !('unreachable' in r) || opts.signal.aborted) break
+      }
+    } else r = await requestThroughSession(ses, at, opts.maxBytes, opts.signal)
+    if (!r || 'unreachable' in r) return null
     if ('body' in r) return r.body
     try {
       at = new URL(r.redirect, at).href

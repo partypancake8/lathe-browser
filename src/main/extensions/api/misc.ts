@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { requestDownload, requestedFilenameRefusal, shownSavePath, type RequestedDownload } from '../../downloads/Downloads'
+import { leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -40,6 +40,8 @@ interface DownloadRecord {
   last: Record<string, unknown>
   /** the address the extension asked for, when the download itself runs from a local copy (POST) */
   shownUrl?: string
+  /** the address the extension asked for, when its checked redirects led the download to start at another one */
+  firstUrl?: string
   incognito?: boolean
 }
 
@@ -116,7 +118,14 @@ async function downloadRefusal(ext: Electron.Extension, ses: Session, url: strin
  * one hop of a POST download through the profile's session, with its cookies: the answer, or where it redirects (the
  * redirect is not followed here: the caller checks the next hop first)
  */
-function postHop(ses: Session, url: string, method: string, body: string | undefined, headers: Record<string, string> | undefined, signal: AbortSignal): Promise<{ res: IncomingMessage } | { redirect: string; status: number }> {
+function postHop(
+  ses: Session,
+  url: string,
+  method: string,
+  body: string | undefined,
+  headers: Record<string, string> | undefined,
+  signal: AbortSignal
+): Promise<{ res: IncomingMessage; abort: () => void } | { redirect: string; status: number }> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('The download timed out.'))
     let settled = false
@@ -146,11 +155,59 @@ function postHop(ses: Session, url: string, method: string, body: string | undef
         resolve({ redirect: next, status })
       })
     )
-    req.on('response', (res) => done(() => resolve({ res })))
+    // the caller ends the request (abort) on every way out once it has the answer
+    req.on('response', (res) =>
+      done(() =>
+        resolve({
+          res,
+          abort: () => {
+            try {
+              req.abort()
+            } catch {
+              /* already over */
+            }
+          }
+        })
+      )
+    )
     req.on('error', (err) => done(() => reject(err)))
     if (body !== undefined) req.write(body)
     req.end()
   })
+}
+
+/** a GET download's redirects, followed by hand and each one checked before it is asked, before the download starts */
+const GET_CHECK_MS = 30_000
+
+/**
+ * the addresses a GET download goes through, each hop asked here with redirects not followed (the profile's cookies
+ * and the extension's headers, as the download sends them) and checked by the same rule as the first address and as
+ * a POST download's hops; the answer of the last one is not read. Throws the refusal of a hop that fails the rule.
+ */
+async function checkedGetChain(ext: Electron.Extension, ses: Session, url: string, headers: Record<string, string> | undefined): Promise<string[]> {
+  const chain = [url]
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), GET_CHECK_MS)
+  try {
+    for (let hop = 0; hop <= MAX_POST_REDIRECTS; hop++) {
+      const at = chain[chain.length - 1]
+      if (hop > 0) {
+        const again = await downloadRefusal(ext, ses, at, false)
+        if (again) throw new Error(again)
+      }
+      const r = await postHop(ses, at, 'GET', undefined, headers, abort.signal)
+      if ('res' in r) {
+        r.abort()
+        return chain
+      }
+      const next = new URL(r.redirect, at).href
+      if (!/^https?:/i.test(next)) throw new Error('Invalid URL')
+      chain.push(next)
+    }
+    throw new Error('Too many redirects.')
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** the time one downloads.search may spend on its regular expressions, all of them together */
@@ -201,7 +258,10 @@ export class MiscApis {
   readonly state: MiscState = { notifications: [] }
   private readonly notes = new Map<string, NotificationRecord>()
   private readonly downloads = new Map<Session, Map<number, DownloadRecord>>()
-  private readonly waitingDownloads = new Map<Session, Array<{ url: string; shownUrl?: string; done?: () => void; resolve: (id: number) => void }>>()
+  private readonly waitingDownloads = new Map<
+    Session,
+    Array<{ url: string; shownUrl?: string; firstUrl?: string; chain?: string[]; done?: () => void; resolve: (id: number) => void; refuse: (err: Error) => void }>
+  >()
   /** extension id -> badge text colour per tab id ('all' for every tab) */
   private readonly badgeTextColors = new Map<string, Map<number | 'all', number[]>>()
 
@@ -443,7 +503,22 @@ export class MiscApis {
       const waiting = page ? undefined : this.waitingDownloads.get(ses)
       const i = waiting?.findIndex((w) => w.url === item.getURL() || w.url === item.getURLChain()[0]) ?? -1
       const asked = waiting && i >= 0 ? waiting.splice(i, 1)[0] : undefined
-      const rec: DownloadRecord = { id: nextDownloadId++, item, startTime: new Date().toISOString(), last: {}, incognito: !ses.isPersistent(), ...(asked?.shownUrl ? { shownUrl: asked.shownUrl } : {}) }
+      // redirected anywhere that was not checked before it started (the server answered differently this time): the
+      // download is cancelled before anything is written (Downloads.ts lists nothing either) and the call fails
+      if (asked && leftCheckedChain(item, asked.chain)) {
+        _e.preventDefault()
+        asked.refuse(new Error(`Cannot download "${asked.firstUrl ?? asked.url}": it was redirected to an address that was not checked.`))
+        return
+      }
+      const rec: DownloadRecord = {
+        id: nextDownloadId++,
+        item,
+        startTime: new Date().toISOString(),
+        last: {},
+        incognito: !ses.isPersistent(),
+        ...(asked?.shownUrl ? { shownUrl: asked.shownUrl } : {}),
+        ...(asked?.firstUrl ? { firstUrl: asked.firstUrl } : {})
+      }
       list.set(rec.id, rec)
       rec.last = this.downloadDetails(rec)
       r.broadcastEvent('downloads.onCreated', rec.last)
@@ -527,7 +602,7 @@ export class MiscApis {
     const savePath = shownSavePath(it)
     return {
       id: rec.id,
-      url: rec.shownUrl ?? it.getURLChain()[0] ?? it.getURL(),
+      url: rec.shownUrl ?? rec.firstUrl ?? it.getURLChain()[0] ?? it.getURL(),
       finalUrl: rec.shownUrl ?? it.getURL(),
       referrer: '',
       filename: savePath,
@@ -573,7 +648,15 @@ export class MiscApis {
     const withBody = method !== 'GET' || opts.body !== undefined
     const refusal = await downloadRefusal(e.extension, ses, url, withBody)
     if (refusal) throw new Error(refusal)
-    if (method === 'GET') return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
+    if (method === 'GET') {
+      if (!/^https?:/i.test(url)) return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
+      // every redirect is checked before the download starts, by the same rule as the first address; the download
+      // then starts at the last address, and one whose own redirects go anywhere else is cancelled before it is
+      // written (will-download here and in Downloads.ts)
+      const chain = await checkedGetChain(e.extension, ses, url, headers)
+      const last = chain[chain.length - 1]
+      return this.startDownload(ses, last, { ...want, chain, ...(last !== url ? { firstUrl: url } : {}) }, () => ses.downloadURL(last, headers ? { headers } : undefined))
+    }
     // POST: the response is fetched with the profile's cookies, then saved through the downloads path like any
     // other file (from a private copy that is removed once the download ends)
     if (!/^https?:/i.test(url)) throw new Error('Invalid URL')
@@ -583,6 +666,9 @@ export class MiscApis {
     const timer = setTimeout(() => abort.abort(new Error('The download timed out.')), limits.ms)
     let dir: string | undefined
     let copy: string | undefined
+    // the request whose answer arrived: ended on every way out (too large, an error, the time limit), never left open
+    let live: (() => void) | undefined
+    let res: IncomingMessage | undefined
     const cleanup = (): void => {
       if (!dir) return
       const d = dir
@@ -596,15 +682,16 @@ export class MiscApis {
       let at = url
       let hopMethod: string = method
       let hopBody = typeof opts.body === 'string' ? opts.body : undefined
-      let res: IncomingMessage | undefined
       for (let hop = 0; hop <= MAX_POST_REDIRECTS && !res; hop++) {
         if (hop > 0) {
           const again = await downloadRefusal(e.extension, ses, at, hopMethod !== 'GET' || hopBody !== undefined)
           if (again) throw new Error(again)
         }
         const r = await postHop(ses, at, hopMethod, hopBody, headers, abort.signal)
-        if ('res' in r) res = r.res
-        else {
+        if ('res' in r) {
+          res = r.res
+          live = r.abort
+        } else {
           at = new URL(r.redirect, at).href
           if (!/^https?:/i.test(at)) throw new Error('Invalid URL')
           if (r.status !== 307 && r.status !== 308) {
@@ -614,7 +701,8 @@ export class MiscApis {
         }
       }
       if (!res) throw new Error('Too many redirects.')
-      const header = (name: string): string | null => [res.headers[name]].flat()[0] ?? null
+      const answer = res
+      const header = (name: string): string | null => [answer.headers[name]].flat()[0] ?? null
       const declared = Number(header('content-length') ?? NaN)
       if (Number.isFinite(declared) && declared > limits.bytes) throw new Error('The download is too large.')
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-ext-download-'))
@@ -634,13 +722,16 @@ export class MiscApis {
       return await this.startDownload(ses, fileUrl, { ...want, filename: want.filename ?? fallback, shownUrl: url }, () => ses.downloadURL(fileUrl), cleanup)
     } catch (err) {
       clearTimeout(timer)
+      live?.()
+      ;(res as unknown as Readable | undefined)?.destroy()
       cleanup()
       throw abort.signal.aborted ? new Error('The download timed out.') : err
     }
   }
 
   /** start one download and resolve with its id once swyr's downloads have taken it */
-  private startDownload(ses: Session, url: string, want: Omit<RequestedDownload, 'url'>, start: () => void, done?: () => void): Promise<number> {
+  private startDownload(ses: Session, url: string, wanted: Omit<RequestedDownload, 'url'> & { firstUrl?: string }, start: () => void, done?: () => void): Promise<number> {
+    const { firstUrl, ...want } = wanted
     return new Promise((resolve, reject) => {
       const waiting = this.waitingDownloads.get(ses) ?? []
       this.waitingDownloads.set(ses, waiting)
@@ -648,7 +739,15 @@ export class MiscApis {
       const entry = {
         url,
         shownUrl: want.shownUrl,
+        firstUrl,
+        chain: want.chain,
         done,
+        refuse: (err: Error) => {
+          clearTimeout(timer)
+          withdraw()
+          done?.()
+          reject(err)
+        },
         resolve: (id: number) => {
           clearTimeout(timer)
           resolve(id)

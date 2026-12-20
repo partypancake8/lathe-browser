@@ -226,6 +226,12 @@ async function confirmStoreInstall(
     record({ how: 'refused', added: false, why: 'not an extension id' })
     return { action: 'deny' }
   }
+  // a private window's session cannot hold extensions (they never run in private windows): the install is refused
+  // before any question, download or folder, and the store page gets the library's normal "cancelled" answer
+  if (!ses.isPersistent()) {
+    record({ how: 'refused', added: false, why: 'private window' })
+    return { action: 'deny' }
+  }
   const page = storePage(details.frame)
   const why = !storeGuard.available ? 'store unavailable' : 'why' in page ? page.why : ''
   const win = 'win' in page ? page.win : null
@@ -241,6 +247,8 @@ async function confirmStoreInstall(
   }
   /** one question: Add or Cancel (test runs: the next scripted answer) */
   const ask = async (message: string, detail: string): Promise<boolean> => {
+    // the store tab's window closed meanwhile (during the download, say): no question, it counts as Cancel
+    if (!win || win.isDestroyed()) return false
     if (test) {
       const answer = storeInstallTest.answers.shift()
       if (answer === 'add-held') await new Promise<void>((resolve) => storeInstallTest.held.push(resolve))
@@ -274,47 +282,58 @@ async function confirmStoreInstall(
     record({ how: 'asked', added: false, why: `the package could not be read: ${pkg.why}` })
     return { action: 'deny' }
   }
-  /** approved: a staged package moves into the profile's extensions folder and loads (an installed copy loads as it is) */
-  const approve = async (q: Parameters<typeof record>[0]): Promise<{ action: 'allow' | 'deny' }> => {
-    if (!pkg.staged) {
+  // from here on the staged folder never outlives this install, whatever happens (a question that throws included):
+  // placeStaged moves the package out and drops the folder, every other way out drops it here (dropStaged does
+  // nothing for a folder already dropped)
+  try {
+    /** approved: a staged package moves into the profile's extensions folder and loads (an installed copy loads as it is) */
+    const approve = async (q: Parameters<typeof record>[0]): Promise<{ action: 'allow' | 'deny' }> => {
+      if (!pkg.staged) {
+        record(q)
+        return { action: 'allow' }
+      }
+      const placed = await placeStaged(pkg, extensionsDir, details.id)
+      if ('why' in placed) {
+        record({ ...q, added: false, why: `the package could not be installed: ${placed.why}` })
+        return { action: 'deny' }
+      }
+      try {
+        // loaded here, from the folder that was compared, so the store library (which loads the newest copy of the id
+        // it finds) has nothing left to choose
+        await ses.extensions.loadExtension(placed.dir)
+      } catch (err) {
+        await fs.promises.rm(placed.dir, { recursive: true, force: true }).catch(() => undefined)
+        record({ ...q, added: false, why: `the package could not be loaded: ${cleanText((err as Error)?.message, 200)}` })
+        return { action: 'deny' }
+      }
       record(q)
       return { action: 'allow' }
     }
-    const placed = await placeStaged(pkg, extensionsDir, details.id)
-    if ('why' in placed) {
-      record({ ...q, added: false, why: `the package could not be installed: ${placed.why}` })
+    const differs = packageDiffers(details.manifest, name, pkg)
+    if (!differs.length) return approve({ how: 'asked', added: true })
+    record({ how: 'asked', added: true })
+    // the package asks for more than the question showed: the question again, with the package's own name and sites
+    const realName = cleanText(pkg.names[0], 80) || details.id
+    const realSites = manifestSites(pkg.manifest)
+    // the store tab's window closed during the download: no second question, the install is refused (Cancel)
+    if (!win || win.isDestroyed()) {
+      record({ how: 'refused', added: false, name: realName, sites: realSites, differs, why: 'the window closed before the second question' })
       return { action: 'deny' }
     }
-    try {
-      // loaded here, from the folder that was compared, so the store library (which loads the newest copy of the id
-      // it finds) has nothing left to choose
-      await ses.extensions.loadExtension(placed.dir)
-    } catch (err) {
-      await fs.promises.rm(placed.dir, { recursive: true, force: true }).catch(() => undefined)
-      record({ ...q, added: false, why: `the package could not be loaded: ${cleanText((err as Error)?.message, 200)}` })
-      return { action: 'deny' }
-    }
+    const again = await ask(
+      `"${realName}" is not what the store page showed. Add it anyway?`,
+      `The downloaded package differs from what the store page showed: ${differs.join('; ')}. ${reads(realSites, manifestSitePatterns(pkg.manifest).length)} You can remove it any time in Extensions.`
+    )
+    const changed = again ? changedSince() : ''
+    const keep = again && !changed
+    const q = { how: 'asked again' as const, added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) }
+    if (keep) return approve(q)
     record(q)
-    return { action: 'allow' }
+    // declined: the staged files go (an installed copy of the same extension is left alone)
+    return { action: 'deny' }
+  } finally {
+    if (pkg.staged) await dropStaged(pkg.staged)
   }
-  const differs = packageDiffers(details.manifest, name, pkg)
-  if (!differs.length) return approve({ how: 'asked', added: true })
-  record({ how: 'asked', added: true })
-  // the package asks for more than the question showed: the question again, with the package's own name and sites
-  const realName = cleanText(pkg.names[0], 80) || details.id
-  const realSites = manifestSites(pkg.manifest)
-  const again = await ask(
-    `"${realName}" is not what the store page showed. Add it anyway?`,
-    `The downloaded package differs from what the store page showed: ${differs.join('; ')}. ${reads(realSites, manifestSitePatterns(pkg.manifest).length)} You can remove it any time in Extensions.`
-  )
-  const changed = again ? changedSince() : ''
-  const keep = again && !changed
-  const q = { how: 'asked again' as const, added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) }
-  if (keep) return approve(q)
-  record(q)
-  // declined: the staged files go (an installed copy of the same extension is left alone)
-  if (pkg.staged) await dropStaged(pkg.staged)
-  return { action: 'deny' }
 }
 
 /** a store extension id: exactly 32 letters a to p */
@@ -919,7 +938,8 @@ export class Extensions {
         storeSetupFailedOnce = true
         throw new Error('test: store setup failed')
       }
-      fs.mkdirSync(dir, { recursive: true })
+      // a private profile keeps nothing on disk: no extensions folder (its store installs are refused)
+      if (!profile.incognito) fs.mkdirSync(dir, { recursive: true })
       // the store channels are wrapped as the library registers them (synchronously, before its first await); without
       // the wrap the library is never set up: installed store extensions still load, the store gets no install API
       if (!captureStoreChannels()) {
