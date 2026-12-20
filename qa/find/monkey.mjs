@@ -451,6 +451,8 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
   let restartForced = false
   // states in a row the app did not give (a dead or stuck app is started again on the same profile)
   let noState = 0
+  // the app lost (dead, or stuck past three states) and started again in this seed; past three the seed ends
+  let lost = 0
   const half = Math.floor(ACTIONS / 2)
   const deadline = Date.now() + LIMIT_MIN * 60000
 
@@ -569,7 +571,8 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
     }
     const s = await session.state()
     if (!s) {
-      record({ kind: 'hang', key: 'getState', severity: 2, surface: 'app', summary: 'the main process did not answer for 10 s' }, ctx)
+      // one finding for each stretch the app gives no state, however many turns the stretch lasts
+      if (noState === 0) record({ kind: 'hang', key: 'getState', severity: 2, surface: 'app', summary: 'the main process did not answer for 10 s' }, ctx)
       // an app that went away without saying (a restart that ran past its time) or stays stuck: started again, so the
       // run neither spins on a dead app nor ends early
       let proc = null
@@ -582,7 +585,14 @@ async function runSteps({ seed, profile, ctx, guard, fx, fixedSteps }) {
       if (gone || ++noState >= 3) {
         if (!gone) proc.kill('SIGKILL')
         noState = 0
-        session = await new Session(profile, ctx, guard).start()
+        // an app that cannot be kept running ends this seed with one finding, never a loop of launches or states
+        let started = null
+        if (++lost <= 3) started = await new Session(profile, ctx, guard).start().catch((err) => ({ err }))
+        if (!started || started.err) {
+          record({ kind: 'hang', key: 'app-lost', severity: 2, surface: 'app', summary: started?.err ? `the app did not start again after it went away: ${String(started.err?.message ?? started.err).split('\n')[0].slice(0, 100)}` : 'the app went away or stopped answering more than 3 times; this seed ended early' }, ctx)
+          break
+        }
+        session = started
       } else await sleep(1000)
       continue
     }

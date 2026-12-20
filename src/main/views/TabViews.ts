@@ -1,6 +1,6 @@
 // One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
 // unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
-import { app, WebContentsView, type NavigationEntry, type WebContents } from 'electron'
+import { app, WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { preloadPath } from './ShellView'
 import { profileSession } from '../profiles/Profiles'
@@ -19,6 +19,21 @@ import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../netwo
 import { certificateExceptionFor } from '../security/CertErrors'
 
 export const WARM_CACHE = 8
+/**
+ * a tab navigation that turns into a download never commits: each tab's page says here what then happens to its tab
+ * (see wire), from one will-download listener per session
+ */
+const onDownload = new WeakMap<WebContents, (dl: DownloadItem) => void>()
+const downloadSessions = new WeakSet<Session>()
+function watchDownloads(wc: WebContents): void {
+  const ses = wc.session
+  if (downloadSessions.has(ses)) return
+  downloadSessions.add(ses)
+  ses.on('will-download', (_e, dl, source) => {
+    if (source && !source.isDestroyed()) onDownload.get(source)?.(dl)
+  })
+}
+
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
 const WARM_LIMIT = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_WARM_TABS) > 0 ? Math.floor(Number(process.env.SWYR_WARM_TABS)) : WARM_CACHE
 export const TAB_RADIUS = 10
@@ -517,6 +532,29 @@ export class TabViews {
       }
       syncNav()
     }
+    // a tab sent to an address the server hands over as a file stays on the page it shows, as the address bar does:
+    // the download address is not kept as the tab's, so a restart (or a reload after an unload) neither fetches the
+    // file again nor restores a tab whose page never loads; a tab that never showed a page goes to the new tab page
+    watchDownloads(wc)
+    onDownload.set(wc, (dl) => {
+      const it = item()
+      if (!it || appQuitting()) return
+      const chain = dl.getURLChain()
+      if (!chain.some((u) => u === it.url || u.replace(/^https:/, 'http:') === it.url)) return
+      const shown = wc.getURL()
+      if (shown === it.url || isErrorPageUrl(shown)) return
+      if (shown) {
+        it.url = shown
+        core.store.changed()
+        return syncNav()
+      }
+      it.url = 'swyr://newtab'
+      core.store.changed()
+      setImmediate(() => {
+        if (wc.isDestroyed() || wc.getURL() || item()?.url !== 'swyr://newtab') return
+        startNavigation(wc, () => void wc.loadURL('swyr://newtab').catch(() => undefined), false)
+      })
+    })
     wc.on('did-start-loading', syncNav)
     wc.on('did-stop-loading', () => {
       syncNav()
