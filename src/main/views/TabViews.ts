@@ -807,8 +807,11 @@ export class TabViews {
     clearInterval(this.unloadTimer)
     for (const [id, v] of this.views) {
       forgetBlocked(id)
-      extensionsService()?.tabRemoved(v.webContents) // round 2c
-      if (!v.webContents.isDestroyed()) v.webContents.close()
+      // a page the quit's teardown already closed: its view has no webContents any more
+      const wc = v.webContents as WebContents | undefined
+      if (!wc) continue
+      extensionsService()?.tabRemoved(wc) // round 2c
+      if (!wc.isDestroyed()) wc.close()
     }
     this.views.clear()
     this.runtime.clear()

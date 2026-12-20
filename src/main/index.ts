@@ -19,7 +19,8 @@ import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
 import { installCertErrors } from './security/CertErrors'
-import { installQuitGuard, quitUrgently } from './util/QuitGuard'
+import { destroyEach, installQuitGuard, quitUrgently } from './util/QuitGuard'
+import { runQuitCleanup } from './util/QuitCleanup'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
 import { openLocalFiles } from './commands/files'
@@ -223,14 +224,19 @@ installQuitGuard(app, {
   teardown: () => {
     core?.store.flush()
     documents().flush()
-    let left = 0
-    // every window: swyr's own windows are BaseWindows, which BrowserWindow.getAllWindows() does not list
-    for (const win of BaseWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue
-      left++
-      win.destroy()
+    // every window: swyr's own windows are BaseWindows, which BrowserWindow.getAllWindows() does not list; each on its
+    // own, so one that throws does not keep the rest open until the watchdog
+    const left = destroyEach(BaseWindow.getAllWindows(), (msg) => console.warn(msg))
+    // one that could not be destroyed counts as closed from here on: its pages are closed next, and nothing sends to
+    // them any more (their views have no webContents then)
+    for (const w of core?.windows ?? []) w.closed = true
+    for (const wc of webContents.getAllWebContents()) {
+      try {
+        if (!wc.isDestroyed()) wc.close()
+      } catch {
+        /* the next one all the same */
+      }
     }
-    for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed()) wc.close()
     // and once more after the windows went: whatever their pages sent while closing
     core?.store.flush()
     documents().flush()
@@ -239,8 +245,12 @@ installQuitGuard(app, {
   // swyr's own windows close at once when the quit closes them (no page of theirs runs anything first): one still
   // open right after refused its close. A window in fullscreen may close only once its animation ends: it waits.
   refused: () => BaseWindow.getAllWindows().some((w) => !w.isDestroyed() && !(w instanceof BrowserWindow) && !w.isFullScreen()),
+  // the watchdog ends a quit that did not finish: app.exit emits no will-quit, so its last work runs here, bounded
+  forcedExit: () => void runQuitCleanup({ forced: true, log: (msg) => console.warn(msg) }),
   log: (msg) => console.warn(msg)
 })
+// a normal quit's last work, after the windows closed (the same steps the watchdog runs, with no time cap)
+app.on('will-quit', () => void runQuitCleanup({ forced: false, log: (msg) => console.warn(msg) }))
 
 if (process.env.SWYR_DEBUG === '1') {
   for (const ev of ['before-quit', 'will-quit', 'quit', 'window-all-closed'] as const) {

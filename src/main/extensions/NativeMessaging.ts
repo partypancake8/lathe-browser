@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { callerIs, hasPermission, type ApiEvent as CallerEvent } from './api/common'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 export const NATIVE_ERROR_KEY = '__swyrNativeError'
 export const NATIVE_DISCONNECT_KEY = '__swyrNativeDisconnect'
@@ -62,14 +63,21 @@ const liveHosts = new Set<NativeHost>()
 let quitWired = false
 
 /**
- * every host ends with swyr: at will-quit each is closed and its group asked to stop (SIGTERM), and as the process
+ * every host ends with swyr: at will-quit (or as the quit watchdog ends the process) each is closed and its group asked to stop (SIGTERM), and as the process
  * exits every group still listed is stopped (SIGKILL)
  */
 function endHostsAtQuit(): void {
   if (quitWired) return
   quitWired = true
-  app.on('will-quit', () => {
-    for (const h of [...liveHosts]) h.close()
+  // at the quit, also one the quit watchdog ends
+  onQuitCleanup('native hosts', () => {
+    for (const h of [...liveHosts]) {
+      try {
+        h.close()
+      } catch {
+        /* its group is still signalled below */
+      }
+    }
     for (const pid of liveGroups) signalGroup(pid, 'SIGTERM')
   })
   process.once('exit', () => {

@@ -73,9 +73,36 @@ export interface QuitGuardOptions {
    * then, without waiting out the grace period, and the quit made again
    */
   refused?: () => boolean
+  /**
+   * the watchdog ends the process: runs right before app.exit, which emits no will-quit, so the last work will-quit
+   * does runs here instead. Must be synchronous and bounded; a throw is logged and the exit goes ahead.
+   */
+  forcedExit?: () => void
   /** the clock (tests) */
   now?: () => number
   log?: (msg: string) => void
+}
+
+/**
+ * destroys every item still alive, each on its own: one whose destroy throws is logged and the rest are destroyed all
+ * the same. Returns how many were still alive.
+ */
+export function destroyEach(items: Iterable<{ isDestroyed(): boolean; destroy(): void }>, log?: (msg: string) => void): number {
+  let left = 0
+  for (const item of items) {
+    try {
+      if (item.isDestroyed()) continue
+      left++
+      item.destroy()
+    } catch (err) {
+      try {
+        log?.(`[swyr] quit teardown: a window could not be destroyed: ${err instanceof Error ? err.message : String(err)}`)
+      } catch {
+        /* the next one all the same */
+      }
+    }
+  }
+  return left
 }
 
 let urgentUntil = 0
@@ -196,6 +223,12 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     // the watchdog is armed first, so nothing below (or anything that hangs later) can keep the process alive
     setTimer(() => {
       opts.log?.('[swyr] quit did not finish in time; exiting')
+      // the bounded last work of the quit (no will-quit comes on this path); the exit follows whatever it does
+      try {
+        opts.forcedExit?.()
+      } catch (err) {
+        opts.log?.(`[swyr] quit cleanup failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
       app.exit(0)
     }, ms)
     try {

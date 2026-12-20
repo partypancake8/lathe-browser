@@ -182,7 +182,11 @@ export class SwyrWindow {
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
       try {
         this.tabs.releaseAll()
-        for (const v of [this.shell, this.overlay]) if (!v.webContents.isDestroyed()) v.webContents.close()
+        // (a view whose page the quit's teardown already closed has no webContents any more)
+        for (const v of [this.shell, this.overlay]) {
+          const wc = v.webContents as WebContents | undefined
+          if (wc && !wc.isDestroyed()) wc.close()
+        }
       } catch (err) {
         console.error('[swyr] window cleanup failed', err)
       }

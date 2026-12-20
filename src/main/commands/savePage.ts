@@ -11,6 +11,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { withinLimit } from './pageRun'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 export type SavePageResult = 'saved' | 'failed' | 'late'
 
@@ -98,7 +99,8 @@ function dropStage(stage: string, recorded: boolean): void {
 function makeStage(dir: string, recorded: boolean): string {
   if (!quitHooked) {
     quitHooked = true
-    app.once('will-quit', () => {
+    // at the quit, also one the quit watchdog ends
+    onQuitCleanup('save page stages', () => {
       for (const stage of [...live]) removeStage(stage)
       const gone = [...live].filter((s) => !fs.existsSync(s))
       writeRecord(readRecord().filter((p) => !gone.includes(p)))
