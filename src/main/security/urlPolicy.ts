@@ -180,5 +180,11 @@ function sameOrigin(a: string, b: string): boolean {
  */
 export const DANGEROUS_DOWNLOAD =
   /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jxa|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|prefpane|osax|mobileconfig|configprofile|shortcut|service|xip|saver|plugin|bundle|kext|dylib|qlgenerator|mdimporter)$/i
-/** the name as macOS will treat it: dots and spaces at the end do not count (`setup.pkg. .` is a pkg) */
-export const isDangerousDownload = (filename: string): boolean => DANGEROUS_DOWNLOAD.test(filename.replace(/[\s.]+$/, '').trim())
+/**
+ * a file name without what trails it unseen: spaces of any kind, invisible format characters (zero-width, direction
+ * marks) and control characters, and dots among them
+ */
+// eslint-disable-next-line no-control-regex
+export const trimHiddenTail = (filename: string): string => filename.replace(/[\s.\p{Zs}\p{Cf}\u0000-\u001f\u007f-\u009f]+$/u, '')
+/** the name as macOS will treat it: dots, spaces and invisible characters at the end do not count (`setup.pkg. .` is a pkg) */
+export const isDangerousDownload = (filename: string): boolean => DANGEROUS_DOWNLOAD.test(trimHiddenTail(filename).trim())

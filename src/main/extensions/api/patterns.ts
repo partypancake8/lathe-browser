@@ -540,14 +540,21 @@ function ipv6Groups(h: string): number[] | null {
   return all.map((g) => parseInt(g, 16))
 }
 
-function internalV4([a, b]: number[]): boolean {
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+function internalV4([a, b, c]: number[]): boolean {
+  return (
+    a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+    // protocol assignments (192.0.0.0/24), multicast (224.0.0.0/4), reserved and broadcast (240.0.0.0/4)
+    (a === 192 && b === 0 && c === 0) || a >= 224
+  )
 }
 
 /**
- * whether an IP address is on this machine or the local network: loopback, private, link-local, carrier-grade NAT and
- * unspecified IPv4 addresses; the IPv6 loopback, unspecified, unique-local and link-local ranges, and IPv6 forms that
- * carry an IPv4 address (mapped, compatible, NAT64, 6to4) judged by that address. Not an address: false.
+ * whether an IP address is on this machine or the local network: loopback, private, link-local, carrier-grade NAT,
+ * unspecified, protocol-assignment, multicast, reserved and broadcast IPv4 addresses; the IPv6 loopback, unspecified,
+ * unique-local, link-local and multicast ranges, and IPv6 forms that carry an IPv4 address (mapped, compatible,
+ * NAT64, 6to4) judged by that address. The documentation and benchmarking ranges are not counted: they are never
+ * routed on the internet, the benchmarking range is what proxies that answer every name with a stand-in address hand
+ * out for public sites, and test runs use the documentation range as their public stand-in. Not an address: false.
  */
 export function isInternalAddress(address: string): boolean {
   const h = address.toLowerCase().replace(/^\[|\]$/g, '')
@@ -562,7 +569,7 @@ export function isInternalAddress(address: string): boolean {
   if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0 || g[5] === 0xffff)) return internalV4(v4(g[6], g[7]))
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return internalV4(v4(g[6], g[7]))
   if (g[0] === 0x2002) return internalV4(v4(g[1], g[2]))
-  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00
 }
 
 /**

@@ -17,7 +17,8 @@
 // relaunch can read the file) or a per-run key.
 // A cookie already in the store at launch (same name, domain and path) is never replaced by the copy. The copy is
 // removed when it cannot be kept current (no encryption); when the live cookies could not be read, the last good copy
-// stays and the read is tried again later.
+// stays and the read is tried again later, unless a session cookie in it was removed since (a sign-out, site data
+// cleared): then the copy is removed, so the next launch never brings that cookie back.
 import { safeStorage, WebContentsView, type Session, type WebContents } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -194,9 +195,12 @@ class Tracker {
   constructor(private readonly ses: Session) {
     this.file = path.join(ses.getStoragePath() ?? '', FILE_NAME)
     this.restored = this.restore()
-    ses.cookies.on('changed', (_e, cookie) => {
+    ses.cookies.on('changed', (_e, cookie, cause, removed) => {
       // only session-only cookies are kept (one replaced by a persistent cookie is reported as removed)
-      if (cookie.session) this.schedule()
+      if (!cookie.session) return
+      // a session cookie that went away (not one replaced by a new value): the copy must not outlive it
+      if (removed && cause !== 'overwrite') this.removedSinceCopy = true
+      this.schedule()
     })
   }
 
@@ -295,9 +299,15 @@ class Tracker {
     await this.restored
     const r = await this.send('Network.getAllCookies')
     // the live cookies could not be read (another protocol client holds the page-less view, the engine is busy): the
-    // last good copy stays as it is, and the read is tried again a little later, waiting longer each time
-    if (!r || !Array.isArray(r.cookies)) return this.retryLater()
+    // last good copy stays as it is, and the read is tried again a little later, waiting longer each time. A copy
+    // holding a session cookie removed since (a sign-out) is removed instead: a quit before the next good read would
+    // otherwise bring that cookie back at the next launch.
+    if (!r || !Array.isArray(r.cookies)) {
+      if (this.removedSinceCopy) await this.remove()
+      return this.retryLater()
+    }
     this.failures = 0
+    this.removedSinceCopy = false
     const kept = (r.cookies as Array<Record<string, unknown>>)
       .map(keepCookie)
       .filter((c): c is SavedCookie => c !== null)
@@ -307,6 +317,9 @@ class Tracker {
     if (!enc) return this.remove()
     await writePrivate(this.file, JSON.stringify(enc))
   }
+
+  /** a session cookie was removed (not overwritten) since the copy was last brought up to date */
+  private removedSinceCopy = false
 
   /** reads that failed in a row (write), for the wait before the next try */
   private failures = 0

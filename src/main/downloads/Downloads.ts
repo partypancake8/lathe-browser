@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
-import { isDangerousDownload } from '../security/urlPolicy'
+import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
 
 /** who a session belongs to, for tagging its downloads */
@@ -41,9 +41,13 @@ export function reservePath(p: string): () => void {
   }
 }
 
-/** a free file name in dir: "name.ext", then "name (1).ext", ... (a path held by a download under way is not free) */
+/**
+ * a free file name in dir: "name.ext", then "name (1).ext", ... (a path held by a download under way is not free).
+ * Invisible characters, spaces and dots at the end are dropped, so the type the file is saved as is the one the
+ * dangerous-file check saw.
+ */
 export function uniquePath(dir: string, filename: string, exists: (p: string) => boolean = takenOrReserved): string {
-  const clean = filename.replace(/[/\\:]/g, '_').replace(/^\.+/, '') || 'download'
+  const clean = trimHiddenTail(filename.replace(/[/\\:]/g, '_').replace(/^\.+/, '')) || 'download'
   const ext = path.extname(clean)
   const base = clean.slice(0, clean.length - ext.length)
   let candidate = path.join(dir, clean)
@@ -185,7 +189,7 @@ export function requestedFilenameRefusal(filename: string): string | null {
  */
 export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string, create = true): string {
   if (!r.filename) return uniquePath(dir, fallback)
-  const name = path.basename(r.filename)
+  const name = trimHiddenTail(path.basename(r.filename)) || 'download'
   const parent = folderInside(dir, r.filename, create)
   if (!parent) return uniquePath(dir, name)
   const target = path.join(parent, name)

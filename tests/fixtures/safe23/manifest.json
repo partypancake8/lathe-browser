@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "swyr safe23",
+  "version": "1.0",
+  "description": "tests/safe23-e2e.mjs: downloads with its own headers and redirects, and identity sign-in start addresses.",
+  "permissions": ["downloads", "identity"],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "host_permissions": ["http://127.0.0.1/*"]
+}

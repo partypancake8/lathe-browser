@@ -179,12 +179,31 @@ function postHop(
 /** a GET download's redirects, followed by hand and each one checked before it is asked, before the download starts */
 const GET_CHECK_MS = 30_000
 
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
 /**
- * the addresses a GET download goes through, each hop asked here with redirects not followed (the profile's cookies
- * and the extension's headers, as the download sends them) and checked by the same rule as the first address and as
- * a POST download's hops; the answer of the last one is not read. Throws the refusal of a hop that fails the rule.
+ * the extension's own headers for a request at the end of `chain`: only while every address so far is on the origin
+ * the download started at. A redirect to another origin drops them for the rest of the way, so a token meant for
+ * one server never reaches another.
  */
-async function checkedGetChain(ext: Electron.Extension, ses: Session, url: string, headers: Record<string, string> | undefined): Promise<string[]> {
+function sameOriginHeaders(chain: string[], headers: Record<string, string> | undefined): Record<string, string> | undefined {
+  const first = originOf(chain[0])
+  return chain.every((u) => originOf(u) === first) ? headers : undefined
+}
+
+/**
+ * the addresses a GET download (one without the extension's own headers) goes through, each hop asked here with GET
+ * and redirects not followed (the profile's cookies, as the download sends them) and checked by the same rule as the
+ * first address and as a POST download's hops; the answer of the last one is not read. Throws the refusal of a hop
+ * that fails the rule. The file address is asked twice (here and by the download): a link that works only once fails.
+ */
+async function checkedGetChain(ext: Electron.Extension, ses: Session, url: string): Promise<string[]> {
   const chain = [url]
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), GET_CHECK_MS)
@@ -195,7 +214,7 @@ async function checkedGetChain(ext: Electron.Extension, ses: Session, url: strin
         const again = await downloadRefusal(ext, ses, at, false)
         if (again) throw new Error(again)
       }
-      const r = await postHop(ses, at, 'GET', undefined, headers, abort.signal)
+      const r = await postHop(ses, at, 'GET', undefined, undefined, abort.signal)
       if ('res' in r) {
         r.abort()
         return chain
@@ -208,6 +227,19 @@ async function checkedGetChain(ext: Electron.Extension, ses: Session, url: strin
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** a launchWebAuthFlow start address: https, or http on this machine's loopback address or name */
+function webAuthStartAllowed(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  if (u.protocol === 'https:') return true
+  const h = u.hostname.toLowerCase()
+  return u.protocol === 'http:' && (h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(h))
 }
 
 /** the time one downloads.search may spend on its regular expressions, all of them together */
@@ -648,17 +680,20 @@ export class MiscApis {
     const withBody = method !== 'GET' || opts.body !== undefined
     const refusal = await downloadRefusal(e.extension, ses, url, withBody)
     if (refusal) throw new Error(refusal)
-    if (method === 'GET') {
-      if (!/^https?:/i.test(url)) return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
+    if (method === 'GET' && !/^https?:/i.test(url)) return this.startDownload(ses, url, want, () => ses.downloadURL(url, headers ? { headers } : undefined))
+    if (method === 'GET' && !headers) {
       // every redirect is checked before the download starts, by the same rule as the first address; the download
       // then starts at the last address, and one whose own redirects go anywhere else is cancelled before it is
       // written (will-download here and in Downloads.ts)
-      const chain = await checkedGetChain(e.extension, ses, url, headers)
+      const chain = await checkedGetChain(e.extension, ses, url)
       const last = chain[chain.length - 1]
-      return this.startDownload(ses, last, { ...want, chain, ...(last !== url ? { firstUrl: url } : {}) }, () => ses.downloadURL(last, headers ? { headers } : undefined))
+      return this.startDownload(ses, last, { ...want, chain, ...(last !== url ? { firstUrl: url } : {}) }, () => ses.downloadURL(last))
     }
-    // POST: the response is fetched with the profile's cookies, then saved through the downloads path like any
-    // other file (from a private copy that is removed once the download ends)
+    // POST, and a GET with the extension's own headers: the response is fetched here with the profile's cookies, each
+    // redirect checked before it is asked (the engine follows a download's redirects by itself, where nothing can stop
+    // a hop or drop a header before it is sent), then saved through the downloads path like any other file (from a
+    // private copy that is removed once the download ends). The extension's headers go only while the redirects stay
+    // on the first origin, and the file address is asked once.
     if (!/^https?:/i.test(url)) throw new Error('Invalid URL')
     // the whole fetch and copy has a time limit and a size limit; whatever fails, the private copy goes
     const limits = postLimits()
@@ -682,12 +717,14 @@ export class MiscApis {
       let at = url
       let hopMethod: string = method
       let hopBody = typeof opts.body === 'string' ? opts.body : undefined
+      const passed = [url]
       for (let hop = 0; hop <= MAX_POST_REDIRECTS && !res; hop++) {
         if (hop > 0) {
           const again = await downloadRefusal(e.extension, ses, at, hopMethod !== 'GET' || hopBody !== undefined)
           if (again) throw new Error(again)
+          passed.push(at)
         }
-        const r = await postHop(ses, at, hopMethod, hopBody, headers, abort.signal)
+        const r = await postHop(ses, at, hopMethod, hopBody, sameOriginHeaders(passed, headers), abort.signal)
         if ('res' in r) {
           res = r.res
           live = r.abort
@@ -808,6 +845,9 @@ export class MiscApis {
   private webAuthFlow(e: ApiEvent, ctx: LibraryContext, details: unknown): Promise<string> {
     if (!isRecord(details) || typeof details.url !== 'string' || !/^https?:\/\//i.test(details.url)) throw new Error('Authorization page could not be loaded.')
     const start = details.url
+    // a sign-in page over plain http could be read or changed on the way: https only, except on this machine itself
+    // (a sign-in server under development), as other browsers allow
+    if (!webAuthStartAllowed(start)) throw new Error('Authorization page could not be loaded: it must use https (plain http only on this machine).')
     // the extension's own redirect origin, exactly
     const ownHost = `${e.extension.id}.chromiumapp.org`
     const isRedirect = (url: string): boolean => {
