@@ -98,6 +98,9 @@ function readerScript(): string {
   const site = (article && article.siteName) || location.hostname || ''
   const byline = article && article.byline ? article.byline : ''
   const docTitle = document.title
+  // the extraction took its time: past the deadline the command has already answered, and in another page it was
+  // never meant for this one, so the page is left as it is
+  if (swyrPageLate()) return swyrPageSkipped
   // replace the document without navigating
   for (const a of [...document.documentElement.attributes]) document.documentElement.removeAttribute(a.name)
   document.head.replaceChildren()

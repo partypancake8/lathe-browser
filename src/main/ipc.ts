@@ -48,9 +48,14 @@ function canvasMailLink(core: Core, sender: Sender, payload: unknown): Promise<u
   if (!/^swyr:\/\/canvas\/[^/?#]/.test(sender.url) || !isRecord(payload) || typeof payload.url !== 'string') return false
   const url = payload.url
   if (schemeOf(url) !== 'mailto' || externalOpenKind(url, true) !== 'app') return false
-  if (Date.now() - inputAt(sender.wc) > LINK_INPUT_MS) return false
+  // one click or key press opens one mail link: the input is used up here, and a later ask needs a newer one
+  const at = inputAt(sender.wc)
+  if (Date.now() - at > LINK_INPUT_MS || at <= (mailInputUsed.get(sender.wc) ?? 0)) return false
+  mailInputUsed.set(sender.wc, at)
   return core.commands.run('link.openExternal', { url }, sender.w)
 }
+/** the input (its time) each canvas page last spent on a mail link */
+const mailInputUsed = new WeakMap<Sender['wc'], number>()
 
 /** commands an internal page (swyr://newtab, settings, archive) may run */
 export const PAGE_COMMANDS = new Set([

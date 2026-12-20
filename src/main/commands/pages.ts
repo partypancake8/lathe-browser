@@ -25,6 +25,7 @@ import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { startNavigation } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
+import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -529,21 +530,20 @@ export function registerPageCommands(c: Commands): void {
     const target = path.resolve(file.replace(/^~(?=$|\/)/, os.homedir()))
     // the page may have gone, crashed or stopped answering while the panel was open; a save that fails, does not
     // finish in time, or reports success without writing the file (a folder that cannot be made) says so instead
-    // of leaving the command unanswered or claiming a saved page
-    let saved: boolean
+    // of leaving the command unanswered or claiming a saved page. A save past its limit is stopped and leaves no
+    // file (see savePage.ts); the person is told once
+    let result: SavePageResult
     try {
-      saved = !wc.isDestroyed() && (await withinLimit(wc.savePage(target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete').then(() => true), SAVE_LIMIT_MS, false))
-      saved &&= fs.existsSync(target)
+      const limit = core.test && Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) > 0 ? Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) : SAVE_LIMIT_MS
+      result = wc.isDestroyed() ? 'failed' : await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit)
     } catch (err) {
       if (!core.test) console.error('[swyr] save page failed', err)
-      saved = false
+      result = 'failed'
     }
-    if (!saved) {
-      if (!w.win.isDestroyed()) w.toast('The page could not be saved')
-      return false
-    }
-    w.toast('Page saved')
-    return target
+    const told = result === 'saved' ? 'Page saved' : result === 'late' ? 'The page did not finish saving, so nothing was saved' : 'The page could not be saved'
+    if (core.test) savePageTest.log.push({ target, result, told })
+    if (!w.win.isDestroyed()) w.toast(told)
+    return result === 'saved' ? target : false
   })
 
   // ----- History

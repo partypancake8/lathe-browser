@@ -19,6 +19,8 @@ import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 import { storeGuardState, storeInstallTest, type StoreInstallQuestion } from '../extensions/Extensions'
 import { installSecretsHook } from './SecretsHook'
+import { savePageTest } from '../commands/savePage'
+import { pageLeaveWaits } from '../commands/pageRun'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -121,6 +123,10 @@ export interface SwyrTestHook {
   requestDownload?(r: { url: string; filename?: string; conflict?: 'uniquify' | 'overwrite' | 'prompt'; saveAs?: boolean; partition?: string }): boolean
   /** the address of the page whose Leave question is on screen now, or null */
   leaveAsking?(): string | null
+  /** Save Page As so far: each save's result and what the person was told, and how a late save's folder ended */
+  savePageLog?(): Array<{ target: string; result: string; told?: string; lateEnded?: boolean; folderLeft?: boolean }>
+  /** the first window's active page: waits sharing its listener set, and its listener counts for those events */
+  pageWaits?(): { waits: number; didNavigate: number; processGone: number; destroyed: number } | null
 }
 
 export interface ProcessInventory {
@@ -420,6 +426,12 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     return { hold: saveAsTest.hold, log: saveAsTest.log.map((x) => ({ ...x })), open: saveAsTest.open.map((x) => ({ window: x.window, suggested: x.suggested })) }
   }
   hook.answerSavePanel = (answer) => saveAsTest.answer(answer)
+  hook.savePageLog = () => savePageTest.log.map((x) => ({ ...x }))
+  hook.pageWaits = () => {
+    const wc = current()?.first()?.activeContents()
+    if (!wc || wc.isDestroyed()) return null
+    return { waits: pageLeaveWaits(wc), didNavigate: wc.listenerCount('did-navigate'), processGone: wc.listenerCount('render-process-gone'), destroyed: wc.listenerCount('destroyed') }
+  }
   hook.requestDownload = (r) => {
     const ses = typeof r.partition === 'string' ? session.fromPartition(r.partition) : undefined
     requestDownload({ url: r.url, filename: r.filename, conflict: r.conflict, saveAs: r.saveAs, ...(ses ? { session: ses } : {}) })

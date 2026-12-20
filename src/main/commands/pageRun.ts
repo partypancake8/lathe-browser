@@ -44,9 +44,13 @@ export interface RunInPageOptions {
 
 const SKIPPED = '__swyr_page_script_skipped__'
 
-/** the script wrapped in the deadline and address check (code must be an expression) */
+/**
+ * the script wrapped in the deadline and address check (code must be an expression). A script that takes its time
+ * before it changes the page checks again right before it does: `if (swyrPageLate()) return swyrPageSkipped`
+ */
 export function guardedScript(code: string, deadline: number, href: string): string {
-  return `(() => { if (Date.now() > ${JSON.stringify(deadline)} || location.href !== ${JSON.stringify(href)}) return ${JSON.stringify(SKIPPED)}; return (${code}) })()`
+  const late = `() => Date.now() > ${JSON.stringify(deadline)} || location.href !== ${JSON.stringify(href)}`
+  return `(() => { const swyrPageLate = ${late}; const swyrPageSkipped = ${JSON.stringify(SKIPPED)}; if (swyrPageLate()) return swyrPageSkipped; return (${code}) })()`
 }
 
 /** runs an expression in the page and answers within the limit, whatever state the page is in */
@@ -66,9 +70,7 @@ export async function runInPage<T = unknown>(wc: WebContents | null | undefined,
   // longer come from the page that was asked, so nothing is held until the limit
   let leave: () => void = () => undefined
   const left = new Promise<typeof LATE>((resolve) => (leave = () => resolve(LATE)))
-  wc.on('did-navigate', leave)
-  wc.on('render-process-gone', leave)
-  wc.once('destroyed', leave)
+  const stopWatching = watchPageLeave(wc, leave)
   try {
     const value = await withinLimit(Promise.race([run, left]), opts.limitMs + PAGE_GRACE_MS, LATE)
     if (value === LATE || value === SKIPPED) return { ok: false, why: 'late' }
@@ -76,10 +78,49 @@ export async function runInPage<T = unknown>(wc: WebContents | null | undefined,
   } catch (error) {
     return { ok: false, why: 'error', error }
   } finally {
-    if (!wc.isDestroyed()) {
-      wc.off('did-navigate', leave)
-      wc.off('render-process-gone', leave)
-      wc.off('destroyed', leave)
-    }
+    stopWatching()
   }
+}
+
+/**
+ * one set of listeners per page for every wait on it (did-navigate, render-process-gone, destroyed): many waits at
+ * once on one tab add no listeners of their own, and the set is removed when the last wait ends
+ */
+const leaveWatch = new WeakMap<WebContents, { waits: Set<() => void>; off: () => void }>()
+
+function watchPageLeave(wc: WebContents, fn: () => void): () => void {
+  let watch = leaveWatch.get(wc)
+  if (!watch) {
+    const waits = new Set<() => void>()
+    const fire = (): void => {
+      for (const f of [...waits]) f()
+    }
+    const gone = (): void => {
+      fire()
+      leaveWatch.delete(wc)
+    }
+    wc.on('did-navigate', fire)
+    wc.on('render-process-gone', fire)
+    wc.once('destroyed', gone)
+    const off = (): void => {
+      leaveWatch.delete(wc)
+      if (wc.isDestroyed()) return
+      wc.off('did-navigate', fire)
+      wc.off('render-process-gone', fire)
+      wc.off('destroyed', gone)
+    }
+    watch = { waits, off }
+    leaveWatch.set(wc, watch)
+  }
+  const w = watch
+  w.waits.add(fn)
+  return () => {
+    if (!w.waits.delete(fn) || w.waits.size) return
+    if (leaveWatch.get(wc) === w) w.off()
+  }
+}
+
+/** test runs: how many waits share the page's listener set (0 when it has none) */
+export function pageLeaveWaits(wc: WebContents): number {
+  return leaveWatch.get(wc)?.waits.size ?? 0
 }

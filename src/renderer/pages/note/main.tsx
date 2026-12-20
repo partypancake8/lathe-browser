@@ -175,6 +175,9 @@ function NotePage(): ReactNode {
   // the note changed elsewhere (a command set its text) while this page held text not yet saved: the editor keeps
   // that text, autosave waits, and the person picks Keep Mine or Use Other Version
   const [conflict, setConflict] = useState(false)
+  /** the text could not be kept as a new note (the page was to go with the question open) */
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copying = useRef(false)
   const [linking, setLinking] = useState(false)
   const rev = useRef(0)
   /** edits made in the page, and how many of them the last accepted save held */
@@ -205,6 +208,7 @@ function NotePage(): ReactNode {
   const showConflict = useCallback((markdown: string, newRev: number | undefined): void => {
     other.current = markdown
     rev.current = newRev ?? rev.current
+    setCopyFailed(false)
     setConflict(true)
   }, [])
   const saver = useMemo(
@@ -232,28 +236,47 @@ function NotePage(): ReactNode {
   )
   const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300), [])
 
-  /** the page goes with a conflict still open: the text here is kept as a new note, the note keeps the other version */
-  const keepCopy = useCallback((): void => {
-    if (other.current === null || !editor) return
-    other.current = null
-    savedEdits.current = edits.current
-    void invoke('note.new', { title: `${titleRef.current.trim() || UNTITLED} (your copy)`, markdown: editor.getMarkdown(), activate: false })
-  }, [editor])
-  const keepMine = (): void => {
-    if (!editor) return
-    other.current = null
-    setConflict(false)
-    saver.run(editor.getMarkdown())
-    saver.flush()
-  }
-  const takeOther = (): void => {
+  /** the note's own version is loaded into the editor: the page is a plain editor of the note again */
+  const showOther = useCallback((): void => {
     if (!editor || other.current === null) return
+    // a save still waiting holds the text being let go: it never goes out
+    saver.cancel()
     editor.commands.setContent(other.current, { contentType: 'markdown', emitUpdate: false })
     other.current = null
     savedEdits.current = edits.current
     setConflict(false)
+    setCopyFailed(false)
     setStatus('saved')
+  }, [editor, saver])
+  /**
+   * the page goes with a conflict still open: the text here is kept as a new note, the note keeps the other version.
+   * If the page stays (a quit called off), it then shows the note's own version, ready to edit; if the copy cannot be
+   * made the text stays here with the question, and the page says so
+   */
+  const keepCopy = useCallback((): void => {
+    if (other.current === null || copying.current || !editor) return
+    copying.current = true
+    const sent = edits.current
+    const failed = (): void => {
+      copying.current = false
+      if (other.current !== null) setCopyFailed(true)
+    }
+    void invoke('note.new', { title: `${titleRef.current.trim() || UNTITLED} (your copy)`, markdown: editor.getMarkdown(), activate: false }).then((res) => {
+      if (typeof res !== 'string' || !res) return failed()
+      copying.current = false
+      // typed on while the copy was made: that text is not in the copy, so the question stays
+      if (edits.current === sent) showOther()
+    }, failed)
+  }, [editor, showOther])
+  const keepMine = (): void => {
+    if (!editor) return
+    other.current = null
+    setConflict(false)
+    setCopyFailed(false)
+    saver.run(editor.getMarkdown())
+    saver.flush()
   }
+  const takeOther = (): void => showOther()
 
   // load the note, then follow changes made outside the page (note.setContent from a command)
   useEffect(() => {
@@ -340,6 +363,11 @@ function NotePage(): ReactNode {
           {conflict && (
             <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]" role="alert" data-note-conflict="">
               <span className="min-w-0 flex-1 font-semibold">This note changed somewhere else. Your text is still here and not saved.</span>
+              {copyFailed && (
+                <span className="w-full order-last font-semibold" data-note-copy-failed="">
+                  A copy of your text could not be made. It is still here; choose Keep Mine or Use Other Version.
+                </span>
+              )}
               <button className="h-8 rounded-lg bg-[var(--fg)] px-3 text-[13px] font-semibold text-(color:--content)" onClick={keepMine}>
                 Keep Mine
               </button>
