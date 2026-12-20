@@ -34,6 +34,9 @@ function watchDownloads(wc: WebContents): void {
   })
 }
 
+/** swyr's own page whose renderer died is reloaded by itself at most once in this long */
+export const INTERNAL_REVIVE_MS = 10000
+
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
 const WARM_LIMIT = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_WARM_TABS) > 0 ? Math.floor(Number(process.env.SWYR_WARM_TABS)) : WARM_CACHE
 export const TAB_RADIUS = 10
@@ -104,6 +107,8 @@ export class TabViews {
   private selected: string | null = null
   /** recent automatic reloads per tab after a renderer crash */
   private readonly revived = new Map<string, number[]>()
+  /** swyr's own pages waiting for their next automatic reload after a crash (at most one per INTERNAL_REVIVE_MS) */
+  private readonly reviveLater = new Map<string, NodeJS.Timeout>()
   /** tabs whose first page load has finished (or failed); the warm cache unloads these first */
   private readonly settled = new Set<string>()
   /** when each loaded tab left the screen (tabs on screen have no entry) */
@@ -382,6 +387,8 @@ export class TabViews {
     clearBlocked(this.w, id)
     this.runtime.delete(id)
     this.revived.delete(id)
+    clearTimeout(this.reviveLater.get(id))
+    this.reviveLater.delete(id)
     this.settled.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
@@ -672,9 +679,23 @@ export class TabViews {
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
     const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || wc.getURL() || 'swyr://newtab'
-    if (recent.length >= 3) {
-      // a page that keeps crashing is not loaded again by itself: the tab says so, with Reload, instead of staying blank
-      // (a web page or a local file; swyr's own pages keep the tab as it is)
+    if (isInternalUrl(url)) {
+      // swyr's own page has no error page to fall back on: it is never left blank, and never reloaded more than once
+      // per INTERNAL_REVIVE_MS (a page that dies again soon after reloads when that time is up, if it is on screen
+      // then; a hidden one when it is shown again)
+      clearTimeout(this.reviveLater.get(id))
+      this.reviveLater.delete(id)
+      const last = recent.length ? recent[recent.length - 1] : -Infinity
+      if (now - last < INTERNAL_REVIVE_MS) {
+        this.reviveLater.set(id, setTimeout(() => {
+          this.reviveLater.delete(id)
+          if (this.attached.includes(id)) this.reviveIfCrashed(id)
+        }, last + INTERNAL_REVIVE_MS - now))
+        return
+      }
+    } else if (recent.length >= 3) {
+      // a web page or a local file that keeps crashing is not loaded again by itself: the tab says so, with Reload,
+      // instead of staying blank
       showErrorPage(wc, PAGE_CRASHED, 'PAGE_CRASHED', url, true)
       return
     }
@@ -741,6 +762,8 @@ export class TabViews {
     clearBlocked(this.w, id)
     this.runtime.delete(id)
     this.revived.delete(id)
+    clearTimeout(this.reviveLater.get(id))
+    this.reviveLater.delete(id)
     this.settled.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
