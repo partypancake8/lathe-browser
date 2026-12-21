@@ -2,7 +2,8 @@
 //
 // Checks the site comparison finder's rule for stable differences (compare.mjs) without loading any public site.
 // Part 1 runs the rule over made-up loads: a difference the stock engine also shows on some loads, one the content
-// blocker explains, one that only one swyr load shows, and a real one. Part 2 (--e2e) runs the whole finder over three
+// blocker explains, one that only one swyr load shows, and a real one; a page neither browser finishes loading, files
+// that fail at random in both browsers, and an error a refused stock load threw too. Part 2 (--e2e) runs the whole finder over three
 // local pages on 127.0.0.1: one throws an uncaught error after it loads, only for a browser that sends the privacy signal header (swyr
 // does, the stock engine does not, whatever identity it shows), one never throws, and one holds a frame whose address
 // redirects to another local site (its response is hidden from the page in both browsers). The planted difference must
@@ -78,6 +79,69 @@ const verdict = (loads) => stability(site, loads).find((k) => k.kind === 'page-e
   check('a redirected frame whose timing the stock page hides too is no finding', !k, k && `${k.verdict}, swyr ${k.swyr.join('/')}, stock ${k.stock.join('/')}`)
   const real = req({ swyr: [withFrame(), withFrame(), withFrame(false)], stock: [stockFrame(false), stockFrame(false), stockFrame(false)] })
   check('a frame only swyr\'s page saw fail still stands', real?.verdict === 'main' && real.swyr[0] === 3 && real.stock[0] === 0, real && `${real.verdict}, swyr ${real.swyr.join('/')}`)
+}
+
+{
+  // a page that never fires load in either browser (a request that never ends holds both): no swyr finding (bug 1160)
+  const stuck = (adblock = true) => {
+    const l = swyrLoad('', adblock)
+    l.s.load = 'still loading after 25 s'
+    l.sx.loadMs = 0
+    return l
+  }
+  const stockStuck = () => {
+    const c = stockLoad('')
+    c.load = 'still loading after 25 s'
+    c.extra.loadMs = 0
+    return c
+  }
+  const nf = (loads) => stability(site, loads).find((k) => k.kind === 'load-never-finished')
+  const k = nf({ swyr: [stuck(), stuck(), stuck(false)], stock: [stockStuck(), stockStuck(), stockStuck()] })
+  check('a load event neither browser fired is no finding', !k, k && `${k.verdict}, stock ${k.stock.join('/')}`)
+  const real = nf({ swyr: [stuck(), stuck(), stuck(false)], stock: [stockLoad(''), stockLoad(''), stockLoad('')] })
+  check('a load event only the stock page fired still stands', real?.verdict === 'main', real?.verdict)
+}
+{
+  // a site's own file that fails on some loads in both browsers, or a different file on each load (bug 1161)
+  const file = (name) => ({ url: `https://site.test/${name}`, status: 0, type: 'img' })
+  const failing = (files, adblock = true) => {
+    const l = swyrLoad('', adblock)
+    l.sx.failedResources = files.map(file)
+    return l
+  }
+  const stockFiles = (files = []) => {
+    const c = stockLoad('')
+    c.responses = { 'https://site.test/logo.svg': 200, 'https://site.test/a.css': 200, 'https://site.test/b.js': 200, 'https://site.test/menu.png': 200 }
+    c.extra.failedResources = files.map(file)
+    return c
+  }
+  const req = (loads) => stability(site, loads).find((k) => k.kind === 'first-party-requests')
+  const a = req({ swyr: [failing(['logo.svg', 'menu.png']), failing(['logo.svg', 'menu.png']), failing(['logo.svg'], false)], stock: [stockFiles(), stockFiles(['logo.svg']), stockFiles(['logo.svg'])] })
+  check('a file the stock page failed on other loads is not swyr\'s; one only the blocker\'s loads missed is the blocker\'s', a?.verdict === 'blocker', a && `${a.verdict}, swyr ${a.swyr.join('/')}`)
+  const b = req({ swyr: [failing(['a.css']), failing(['b.js']), failing(['logo.svg'], false)], stock: [stockFiles(), stockFiles(), stockFiles()] })
+  check('a different file on each swyr load is no stable failure', b?.verdict !== 'main', b && `${b.verdict}, swyr ${b.swyr.join('/')}`)
+  const c = req({ swyr: [failing(['logo.svg']), failing(['logo.svg']), failing(['logo.svg'], false)], stock: [stockFiles(), stockFiles(), stockFiles()] })
+  check('a file only swyr failed, every load, still stands', c?.verdict === 'main' && c.swyr[0] === 3, c && `${c.verdict}, swyr ${c.swyr.join('/')}`)
+}
+{
+  // a page that refuses both browsers (HTTP 403) throws the same error in the stock loads it refused (bug 1162)
+  const refusedSwyr = (adblock = true) => {
+    const l = swyrLoad('Failed to fetch', adblock)
+    l.s.firstUncaught = 'Uncaught (in promise) TypeError: Failed to fetch @ https://site.test/app.js:1'
+    l.s.load = 'http 403'
+    l.s.httpStatus = 403
+    return l
+  }
+  const refusedStock = (error) => {
+    const c = stockLoad(error)
+    c.load = 'http 403'
+    c.httpStatus = 403
+    return c
+  }
+  const k = verdict({ swyr: [refusedSwyr(), refusedSwyr(), refusedSwyr(false)], stock: [stockLoad(''), refusedStock('Failed to fetch'), refusedStock('Failed to fetch')] })
+  check('an error refused stock loads threw too is unstable', k?.verdict === 'unstable' && k.stock[0] === 2, k && `${k.verdict}, stock ${k.stock.join('/')}`)
+  const real = verdict({ swyr: [refusedSwyr(), refusedSwyr(), refusedSwyr(false)], stock: [stockLoad(''), refusedStock(''), stockLoad('')] })
+  check('an error no stock load threw still stands', real?.verdict === 'main', real && `${real.verdict}, stock ${real.stock.join('/')}`)
 }
 
 // ---------- part 2: the whole finder over two local pages

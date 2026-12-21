@@ -662,10 +662,15 @@ function compareProbe(swyr, chrome, chromiumVersion, electronChrome) {
   return { findings: out, diffs }
 }
 
-/** what makes one site worse in swyr; empty when the two loads agree or Chromium failed too */
-function compareSite(site, s, sx, c) {
+/**
+ * what makes one site worse in swyr; empty when the two loads agree or Chromium failed too. others: the site's other
+ * stock loads, whose pages' own records also count against a failed request (bug 1161)
+ */
+function compareSite(site, s, sx, c, others = []) {
   const out = []
   const add = (kind, severity, surface, summary) => out.push({ kind, severity, surface, summary })
+  // a failed-request finding names its files, so loads that each failed some other file are not one difference
+  const tag = (_, list) => (out[out.length - 1].files = [...new Set(list.map((f) => urlKey(f.url)))])
   const host = site.host
   if (!c || c.error) return { findings: out, skipped: 'chromium did not run this site' }
   if (!s) return { findings: out, skipped: 'swyr did not reach this site' }
@@ -688,10 +693,14 @@ function compareSite(site, s, sx, c) {
   const ownError = /application error|client-side exception|something went wrong|an error occurred|failed to load/i.test(s.snippet ?? '') || ((s.uncaught ?? 0) > 0 && !(c.pageErrors ?? []).length)
   const hung = /still loading|timed out/.test(sLoad) || s.note === 'page did not answer the sample script'
   let siteRefused = ''
+  // the stock page's own load event came (in the 25 s, or later while it settled)
+  const cFired = loadOk(c.load) || (c.extra?.loadMs ?? 0) > 0
   if (!s.crashed && hung && !sx?.loadMs) {
-    // the page drawn but its load event never came is a lesser fault than a tab that shows nothing
-    if (sText >= Math.min(200, cText * 0.7)) add('load-never-finished', hidden ? 4 : 3, 'page', `${host}: the page shows (${sText} characters) but swyr never reports it loaded (${sLoad || s.note}); stock Chromium fired load at ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
-    else add('hang', 2, 'page', `${host}: swyr never finished loading the page (${sLoad || s.note}) and shows ${sText} characters; stock Chromium loaded it in ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
+    // the page drawn but its load event never came is a lesser fault than a tab that shows nothing; when the stock
+    // page drew it and never fired load either (a request that never ends holds both), the two loads agree (bug 1160)
+    if (sText >= Math.min(200, cText * 0.7)) {
+      if (cFired) add('load-never-finished', hidden ? 4 : 3, 'page', `${host}: the page shows (${sText} characters) but swyr never reports it loaded (${sLoad || s.note}); stock Chromium fired load at ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
+    } else add('hang', 2, 'page', `${host}: swyr never finished loading the page (${sLoad || s.note}) and shows ${sText} characters; stock Chromium loaded it in ${(c.extra?.loadMs ?? c.ms) / 1000} s${hidden ? HIDDEN_NOTE : ''}`)
   }
   else if (/^fail /.test(sLoad)) {
     // a site that cut Chromium's own requests to it with the same error in that load (a server resetting or refusing
@@ -772,12 +781,16 @@ function compareSite(site, s, sx, c) {
       const cs = c.responses?.[k]
       // it must have loaded fine in Chromium: a real response under 400, and not in Chromium's own failures
       if (cs === undefined || cs >= 400) continue
-      if ((c.requestsFailed ?? []).some((r) => urlKey(r.url) === k)) continue
-      if ((c.extra?.failedImages ?? []).some((u) => urlKey(u) === k)) continue
-      // the stock page's own timing shows it failed the same way: a frame or request that was redirected to another
-      // site has its response hidden from the page (status 0, no sizes) in both browsers, so the network's 2xx/3xx in
-      // the stock engine is no evidence that swyr fared worse (bug 1120)
-      if ((c.extra?.failedResources ?? []).some((r) => urlKey(r.url) === k && (r.status || 0) === f.status)) continue
+      // in no stock load (this one or the site's others) did the same file fail: a site whose own file fails on some
+      // loads in both browsers is no swyr failure because the stock load paired with this one happened to get it (bug 1161)
+      const stockFailed = (x) =>
+        (x.requestsFailed ?? []).some((r) => urlKey(r.url) === k) ||
+        (x.extra?.failedImages ?? []).some((u) => urlKey(u) === k) ||
+        // the stock page's own timing shows it failed the same way: a frame or request that was redirected to another
+        // site has its response hidden from the page (status 0, no sizes) in both browsers, so the network's 2xx/3xx in
+        // the stock engine is no evidence that swyr fared worse (bug 1120)
+        (x.extra?.failedResources ?? []).some((r) => urlKey(r.url) === k && (r.status || 0) === f.status)
+      if ([c, ...others].some((x) => x && !x.error && stockFailed(x))) continue
       swyrOnly.push(f)
     }
     // an HTTP error is the server refusing swyr; a request with no response at all is most often one the ad blocker
@@ -785,9 +798,9 @@ function compareSite(site, s, sx, c) {
     const httpErr = swyrOnly.filter((f) => /^HTTP/.test(f.why))
     const noResp = swyrOnly.filter((f) => !/^HTTP/.test(f.why))
     if (httpErr.length)
-      add('first-party-http', httpErr.length >= 3 ? 2 : 3, 'network', `${host}: ${httpErr.length} first-party request${httpErr.length > 1 ? 's' : ''} got an HTTP error only in swyr, e.g. ${clip(httpErr[0].url, 110)} (${httpErr[0].why})`)
+      tag(add('first-party-http', httpErr.length >= 3 ? 2 : 3, 'network', `${host}: ${httpErr.length} first-party request${httpErr.length > 1 ? 's' : ''} got an HTTP error only in swyr, e.g. ${clip(httpErr[0].url, 110)} (${httpErr[0].why})`), httpErr)
     if (noResp.length)
-      add('first-party-requests', noResp.some((f) => /^(script|link|css|img|fetch|xmlhttprequest)$/.test(f.type)) && noResp.length >= 3 ? 3 : 4, 'network', `${host}: ${noResp.length} first-party request${noResp.length > 1 ? 's' : ''} that loaded in stock Chromium got no response in swyr (ad blocker or network), e.g. ${clip(noResp[0].url, 110)} (${noResp[0].type || noResp[0].why})`)
+      tag(add('first-party-requests', noResp.some((f) => /^(script|link|css|img|fetch|xmlhttprequest)$/.test(f.type)) && noResp.length >= 3 ? 3 : 4, 'network', `${host}: ${noResp.length} first-party request${noResp.length > 1 ? 's' : ''} that loaded in stock Chromium got no response in swyr (ad blocker or network), e.g. ${clip(noResp[0].url, 110)} (${noResp[0].type || noResp[0].why})`), noResp)
     s.swyrOnlyFailures = swyrOnly
   }
 
@@ -817,7 +830,7 @@ const stockSkipped = (r) => /^chromium (itself failed|did not run)/.test(r?.skip
  * loads first. Every swyr load is compared with every stock load. A swyr load shows a kind when it differs that way
  * from at least one usable stock load; a stock load shows it too when no swyr load that shows it differs from that
  * stock load in that way (the stock engine had the same error or failure). A stock load that failed outright counts
- * as showing a page-level problem and is left out for the others.
+ * as showing a page-level problem, or an uncaught error it threw as well, and is left out for the others.
  *
  * verdict per kind: 'main' when swyr shows it in at least 2 loads and no stock load does (or, with only one load of
  * each, as before: the first comparison stands); 'blocker' when it is an error or failed request that every swyr load
@@ -826,20 +839,29 @@ const stockSkipped = (r) => /^chromium (itself failed|did not run)/.test(r?.skip
 export function stability(site, loads) {
   const sw = loads.swyr ?? []
   const st = loads.stock ?? []
-  const cell = sw.map((l) => st.map((c) => (l?.s ? compareSite(site, structuredClone(l.s), l.sx ?? null, c) : { findings: [], skipped: 'swyr did not reach this site' })))
+  const cell = sw.map((l) => st.map((c) => (l?.s ? compareSite(site, structuredClone(l.s), l.sx ?? null, c, st) : { findings: [], skipped: 'swyr did not reach this site' })))
   const colSkipped = st.map((_, j) => cell.some((row) => stockSkipped(row[j])))
   const first = new Map()
   for (const row of cell) for (const r of row) for (const f of r.findings) if (!first.has(f.kind)) first.set(f.kind, f)
   const more = sw.length > 1 || st.length > 1
   const out = []
   for (const [kind, finding] of first) {
-    const has = (i, j) => cell[i][j].findings.some((f) => f.kind === kind)
+    // a failed-request kind counts only for files that failed in at least 2 swyr loads: a site whose own files fail
+    // at random (a different one on each load, in both browsers) is not one stable difference (bug 1161)
+    const filesOf = (i) => new Set(st.flatMap((_, j) => (colSkipped[j] ? [] : cell[i][j].findings.filter((f) => f.kind === kind).flatMap((f) => f.files ?? []))))
+    const fileLoads = new Map()
+    if (sw.length > 1) for (const i of sw.keys()) for (const k of filesOf(i)) fileLoads.set(k, (fileLoads.get(k) ?? 0) + 1)
+    const stable = (f) => !f.files || sw.length < 2 || f.files.some((k) => fileLoads.get(k) >= 2)
+    const has = (i, j) => cell[i][j].findings.some((f) => f.kind === kind && stable(f))
     const shownBy = new Set(sw.map((_, i) => i).filter((i) => st.some((_, j) => !colSkipped[j] && has(i, j))))
     let stockShown = 0
     let stockN = 0
     st.forEach((_, j) => {
       if (colSkipped[j]) {
-        if (PAGE_KINDS.has(kind)) {
+        // a stock load that failed outright (a bot wall's HTTP 403) but threw the same error as swyr's loads did shows
+        // that error too: it is the refused page's own, not swyr's (bug 1162)
+        const sameError = kind === 'page-error' && [...shownBy].some((i) => (st[j]?.pageErrors ?? []).map(messageKind).includes(messageKind(String(sw[i]?.s?.firstUncaught ?? '').split(' @ ')[0])))
+        if (PAGE_KINDS.has(kind) || sameError) {
           stockN++
           stockShown++
         }
@@ -1013,7 +1035,7 @@ function report({ startedAt, sites, swRows, swExtra, loads, chrome, swyrApps, ra
     if (!s && !c) continue
     counts.sitesTried++
     // the first comparison, kept in the evidence as it was (it also notes swyr's own failures on the row)
-    const r = compareSite(site, s ?? undefined, sx, c)
+    const r = compareSite(site, s ?? undefined, sx, c, l.stock)
     const more = l.swyr.length > 1 || l.stock.length > 1
     if (more) counts.sitesLoadedAgain++
     const kinds = stability(site, l)
