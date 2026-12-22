@@ -2,8 +2,8 @@
 // its header strip with -webkit-app-region: drag); Chrome ignores that on web pages, but Electron honours it in any
 // webContents, so in a tab the strip would move the window and swallow clicks on the controls in it.
 // One hidden launch, local server only. Checks: the computed app-region of every kind of drag rule a page can write
-// (class rule, !important rule, inline !important, unprefixed, ::before, shadow DOM) is no-drag in a tab, again after
-// a navigation, a button inside the strip takes a click, and swyr's own sidebar header still drags the window.
+// (class rule, !important rule, inline !important, unprefixed, ::before, shadow DOM) is none in a tab, again after
+// a navigation, one copy of the sheet per document, a button inside the strip takes a click, and swyr's own sidebar header still drags the window.
 // A click sent with sendInputEvent goes straight to the page renderer and never meets the native window's drag
 // hit-test, so the computed style is the real check; the click only proves the page still gets the event.
 import assert from 'node:assert/strict'
@@ -66,7 +66,7 @@ try {
   await sleep(300)
   const one = await evalPage(REGIONS)
   console.log('no-window-drag: page one', JSON.stringify(one))
-  for (const [k, v] of Object.entries(one)) assert.equal(v, 'no-drag', `page one: ${k} is ${v}, a window drag area`)
+  for (const [k, v] of Object.entries(one)) assert.equal(v, 'none', `page one: ${k} is ${v}, a window drag area`)
 
   step('a button inside the strip takes a click')
   const r = await evalPage(`(() => { const b = document.getElementById('toggle').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) } })()`)
@@ -86,7 +86,7 @@ try {
   await sleep(300)
   const two = await evalPage(REGIONS)
   console.log('no-window-drag: page two', JSON.stringify(two))
-  for (const [k, v] of Object.entries(two)) assert.equal(v, 'no-drag', `page two: ${k} is ${v}, a window drag area`)
+  for (const [k, v] of Object.entries(two)) assert.equal(v, 'none', `page two: ${k} is ${v}, a window drag area`)
 
   step("swyr's own sidebar header still drags the window")
   const shell = await t.app.evaluate(({ webContents }) => {
