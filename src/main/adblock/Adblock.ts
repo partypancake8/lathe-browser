@@ -59,7 +59,7 @@ const CSP_HEADER = 'content-security-policy'
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
-/** the page script's report that it ran every early scriptlet it was given (only then does the later answer skip them) */
+/** the page script's report of the early scriptlets it was given that failed (the later answer skips the others) */
 export const EARLY_DONE_CHANNEL = 'swyr:adblock-early-done'
 /** a frame's identity across messages: its renderer process and routing id */
 const frameKey = (f: { processId: number; routingId: number }): string => `${f.processId}:${f.routingId}`
@@ -163,10 +163,11 @@ export class Adblock {
   private preloadPath: string | null = null
   private readonly requests: RequestExtension
   /**
-   * top documents that were given their scriptlets before their own scripts ran (see earlyScriptlets), by frame: the
-   * address, how many were given and whether the page reported running them all
+   * the scriptlets a tab's top document was given before its own scripts ran (see earlyScriptlets): the frame, the
+   * address, the scriptlets, and once the page reported, the ones that are not to run again. One record for each tab,
+   * which goes with the tab
    */
-  private readonly earlyScripts = new Map<string, { url: string; count: number; ran: boolean }>()
+  private readonly earlyScripts = new WeakMap<WebContents, { frame: string; url: string; given: string[]; ran: Set<string> }>()
   /**
    * the hiding rules the document a page shows got for its ids, classes and links. `doc` is the mark the page script made
    * up for its document, so a record can never be taken for one of another document, whatever was refused in between
@@ -563,13 +564,12 @@ export class Adblock {
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
         const first = !msg || typeof msg !== 'object'
-        // the first answer for a document whose scriptlets already ran before its own scripts carries only its styles;
-        // the record is this frame's own, and only a run the page reported complete counts
-        const frame = event.senderFrame
-        const key = frame ? frameKey(frame) : ''
-        const early = first && key ? this.earlyScripts.get(key) : undefined
-        const ranEarly = Boolean(early && early.ran && early.url === url)
-        if (first && key) this.earlyScripts.delete(key)
+        // the first answer for a document leaves out the scriptlets that ran before its own scripts; the record must be
+        // this frame's own, and the page must have reported
+        const early = this.earlyScripts.get(wc)
+        const own = Boolean(first && early && event.senderFrame && early.frame === frameKey(event.senderFrame))
+        const ranEarly = own && early?.url === url ? early.ran : undefined
+        if (own) this.earlyScripts.delete(wc)
         const doc = first ? undefined : (msg as { doc?: unknown }).doc
         let had = this.ruled.get(wc)
         if (typeof doc !== 'string') had = undefined
@@ -586,7 +586,10 @@ export class Adblock {
             })
           },
           // the library asks for a user gesture; the page never gets one from swyr (see frameCosmetics)
-          executeJavaScript: (code: string) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), false))
+          executeJavaScript: (code: string) => {
+            const script = scopedScriptlet(code)
+            return ranEarly?.has(script) ? Promise.resolve(undefined) : wc.executeJavaScript(script, false)
+          }
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
         return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
@@ -595,10 +598,10 @@ export class Adblock {
     )
     // top frames only (sub-frames are refused); the address is the frame's own committed one, never one the page sends
     onSync(EARLY_SCRIPTLETS_CHANNEL, ['webPage'], (sender) => this.earlyScriptlets(sender.wc))
-    on(EARLY_DONE_CHANNEL, ['webPage'], (sender, n) => {
+    on(EARLY_DONE_CHANNEL, ['webPage'], (sender, failed) => {
       const f = sender.wc.mainFrame
-      const rec = this.earlyScripts.get(frameKey(f))
-      if (rec && rec.url === f.url && n === rec.count) rec.ran = true
+      const rec = this.earlyScripts.get(sender.wc)
+      if (rec && rec.frame === frameKey(f) && rec.url === f.url && Array.isArray(failed)) rec.ran = new Set(rec.given.filter((_code, i) => !failed.includes(i)))
     })
     handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => sender.role === 'webPage' && this.sessions.has(event.sender.session) && this.hidesByContent(event.senderFrame?.url), { subframes: true })
   }
@@ -641,9 +644,7 @@ export class Adblock {
     } catch {
       return []
     }
-    // a record no later answer consumed (the page went away first) is dropped with the rest past a bound
-    if (this.earlyScripts.size > 256) this.earlyScripts.clear()
-    this.earlyScripts.set(frameKey(wc.mainFrame), { url, count: scripts.length, ran: false })
+    this.earlyScripts.set(wc, { frame: frameKey(wc.mainFrame), url, given: scripts, ran: new Set() })
     return scripts
   }
 

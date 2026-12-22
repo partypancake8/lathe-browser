@@ -16,6 +16,7 @@
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 //   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
 //   W23 a tab restored at launch is watched for failures a network sign-in page causes
+//   E1  a scriptlet that failed before the page's scripts ran gets its later run, and one that worked does not run twice
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -101,7 +102,21 @@ fs.writeFileSync(
     '/n-ad.js',
     // N12: media
     '/n12-',
+    // E1: two scriptlets
+    'early.example.com##+js(n-works)',
+    'early.example.com##+js(n-fails-first)',
   ].join('\n') + '\n'
+)
+process.env.SWYR_ADBLOCK_RESOURCES = path.join(dir, 'resources.json')
+fs.writeFileSync(
+  process.env.SWYR_ADBLOCK_RESOURCES,
+  JSON.stringify({
+    redirects: [],
+    scriptlets: [
+      { name: 'n-works.js', aliases: [], dependencies: [], body: 'function nWorks() { window.works = (window.works || 0) + 1 }' },
+      { name: 'n-fails-first.js', aliases: [], dependencies: [], body: "function nFailsFirst() { window.tries = (window.tries || 0) + 1; if (window.tries === 1) throw new Error('too early') }" }
+    ]
+  })
 )
 
 let t
@@ -246,6 +261,13 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     const hosts = seen.filter((r) => r.includes('/n12-')).map((r) => r.split(' ')[0])
     assert.ok(hosts.includes('media.shop.co.uk'), "the site's own media was blocked")
     assert.ok(!hosts.includes('ads.other.co.uk'), "another site's media was let through as the site's own")
+  })
+
+  await part('E1', 'only a scriptlet that failed early is run again later', async () => {
+    const url = site('early.example.com', '/e1')
+    await open(url)
+    await sleep(1500)
+    assert.deepEqual(await inPage(url, '({ works: window.works, tries: window.tries })'), { works: 1, tries: 2 })
   })
 
   // (more parts in the first launch go above)
