@@ -106,10 +106,14 @@ const NAMESPACE_PERMISSION: Record<string, string> = {
 /** namespaces whose every library handler must be gated: one the gates do not know is blocked as well */
 const WHOLLY_GATED = ['cookies.', 'webNavigation.', 'contextMenus.', 'permissions.']
 
+const WINDOW_ID_CURRENT = -2
+
 export interface GateDeps {
   activeTab: ActiveTabGrants
   userActions: UserActions
   host: ExtensionApiHost
+  /** the window a call counts as its own (windows.WINDOW_ID_CURRENT) */
+  currentWindowId(e: ApiEvent): number | undefined
 }
 
 function urlOf(v: unknown): string {
@@ -249,6 +253,17 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
         checkNavigation(e, d.url)
         // the new tab page: swyr's own, as a new tab without an address opens it
         if (isNewTabUrl(String(d.url))) delete d.url
+      }
+      // the window the call names (Extensions.ts opens the tab there); without one, the window in front
+      delete d.swyrWindowId
+      if (d.windowId !== undefined && d.windowId !== null) {
+        const id = d.windowId === WINDOW_ID_CURRENT ? deps.currentWindowId(e) : d.windowId
+        const w = typeof id === 'number' ? host.windowById(id) : undefined
+        if (w && !w.closed && !w.incognito && host.windowShowsProfileOf(w, ses)) d.swyrWindowId = w.id
+        // a window that holds tabs of this profile but shows another profile's space now: the tab opens as one without
+        // a window. Any other window (a private one, another profile's) is reported exactly like one that is not there
+        else if (d.windowId !== WINDOW_ID_CURRENT && ![...ctx.store.tabs].some((x) => !x.isDestroyed() && host.windowOfTab(x)?.id === id)) throw new Error(`No window with id: ${String(d.windowId)}.`)
+        delete d.windowId
       }
       return create(e, d)
     })

@@ -14,6 +14,7 @@ import type { ApiWindow, ExtensionApiHost } from './api/host'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
 import { classify } from '../security/IpcGuard'
+import { FileCache } from './fileCache'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 const WEB_STORE_ORIGIN = 'https://chromewebstore.google.com'
@@ -310,7 +311,8 @@ async function confirmStoreInstall(
       return { action: 'allow' }
     }
     const differs = packageDiffers(details.manifest, name, pkg)
-    if (!differs.length) return approve({ how: 'asked', added: true })
+    // awaited here: the finally below drops the staging folder, which must not go while the package moves out of it
+    if (!differs.length) return await approve({ how: 'asked', added: true })
     record({ how: 'asked', added: true })
     // the package asks for more than the question showed: the question again, with the package's own name and sites
     const realName = cleanText(pkg.names[0], 80) || details.id
@@ -327,7 +329,7 @@ async function confirmStoreInstall(
     const changed = again ? changedSince() : ''
     const keep = again && !changed
     const q = { how: 'asked again' as const, added: keep, name: realName, sites: realSites, differs, ...(changed ? { why: `the store page changed during the question: ${changed}` } : {}) }
-    if (keep) return approve(q)
+    if (keep) return await approve(q)
     record(q)
     // declined: the staged files go (an installed copy of the same extension is left alone)
     return { action: 'deny' }
@@ -561,8 +563,11 @@ export interface ExtensionsHost {
   extensionsDir(profileId: string): string
   settings(): ExtensionSetting[]
   saveSettings(list: ExtensionSetting[]): void
-  /** open a tab for an extension of the profile of ses (chrome.tabs.create); returns its contents and window */
-  createTab(url: string | undefined, active: boolean, ses: Session): Promise<[WebContents, BaseWindow]>
+  /**
+   * open a tab for an extension of the profile of ses (chrome.tabs.create), in the window the call named when that
+   * window shows the profile; returns its contents and window
+   */
+  createTab(url: string | undefined, active: boolean, ses: Session, windowId?: number): Promise<[WebContents, BaseWindow]>
   selectTab(wc: WebContents): void
   closeTab(wc: WebContents): void
   createWindow(url: string | undefined, ses: Session): Promise<BaseWindow>
@@ -619,12 +624,14 @@ type Manifest = {
   browser_action?: { default_title?: string; default_icon?: string | Record<string, string>; default_popup?: string }
 }
 
-function localize(ext: { path: string }, manifest: Manifest, value: string | undefined): string | undefined {
+function localize(ext: { path: string }, manifest: Manifest, value: string | undefined, uses: (file: string) => void): string | undefined {
   const m = value ? /^__MSG_(\w+)__$/.exec(value) : null
   if (!m) return value
   for (const locale of [manifest.default_locale, 'en', 'en_US'].filter(Boolean) as string[]) {
     try {
-      const messages = JSON.parse(fs.readFileSync(path.join(ext.path, '_locales', locale, 'messages.json'), 'utf8'))
+      const file = path.join(ext.path, '_locales', locale, 'messages.json')
+      uses(file)
+      const messages = JSON.parse(fs.readFileSync(file, 'utf8'))
       const key = Object.keys(messages).find((k) => k.toLowerCase() === m[1].toLowerCase())
       if (key && typeof messages[key]?.message === 'string') return messages[key].message
     } catch {
@@ -634,7 +641,7 @@ function localize(ext: { path: string }, manifest: Manifest, value: string | und
   return value
 }
 
-function iconDataUrl(dir: string, manifest: Manifest): string | undefined {
+function iconDataUrl(dir: string, manifest: Manifest, uses: (file: string) => void): string | undefined {
   const action = manifest.action ?? manifest.browser_action
   const pick = (icons: string | Record<string, string> | undefined): string | undefined => {
     if (!icons) return undefined
@@ -650,12 +657,43 @@ function iconDataUrl(dir: string, manifest: Manifest): string | undefined {
   try {
     const file = path.resolve(dir, rel.replace(/^\//, ''))
     if (!file.startsWith(path.resolve(dir))) return undefined
+    uses(file)
     const img = nativeImage.createFromPath(file)
     if (img.isEmpty()) return undefined
     return img.resize({ width: 32, height: 32, quality: 'best' }).toDataURL()
   } catch {
     return undefined
   }
+}
+
+/** what the lists and labels show of an extension's files: its texts in its language, its icon */
+interface Described {
+  manifest: Manifest | undefined
+  name?: string
+  description?: string
+  actionTitle?: string
+  iconDataUrl?: string
+}
+
+function describe(dir: string, manifest: Manifest | undefined, name: string | undefined, uses: (file: string) => void): Described {
+  if (!manifest) return { manifest }
+  const at = { path: dir }
+  return {
+    manifest,
+    name: localize(at, manifest, name, uses),
+    description: localize(at, manifest, manifest.description, uses),
+    actionTitle: localize(at, manifest, (manifest.action ?? manifest.browser_action)?.default_title, uses),
+    iconDataUrl: iconDataUrl(dir, manifest, uses)
+  }
+}
+
+/** the options page of an extension (options_ui, else options_page), as a chrome-extension:// address */
+function optionsPage(ext: Electron.Extension): string | null {
+  const m = (ext.manifest ?? {}) as { options_ui?: { page?: unknown }; options_page?: unknown }
+  const page = typeof m.options_ui?.page === 'string' ? m.options_ui.page : typeof m.options_page === 'string' ? m.options_page : ''
+  const clean = page.replace(/^\/+/, '')
+  if (!clean || clean.includes('..') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) return null
+  return `chrome-extension://${ext.id}/${clean}`
 }
 
 /** what a manifest asks for: API permissions, site access and the sites its content scripts run on */
@@ -807,9 +845,24 @@ function guardLoads(ses: Session): void {
   } as typeof exts.loadExtension
 }
 
+/** a store extension an update check brought to a newer version, or holds for approval (what it adds) */
+interface ExtensionUpdate {
+  id: string
+  profileId: string
+  from: string
+  to: string
+  needsApproval?: string[]
+}
+
 export class Extensions {
   private readonly bySession = new Map<Session, { profile: Profile; ece: ElectronChromeExtensions; ready: Promise<void> }>()
-  private readonly iconCache = new Map<string, string | undefined>()
+  /**
+   * every state push lists the extensions, and every side panel layout labels one: what the engine and the files say
+   * is kept. Per session, its loaded extensions and their descriptions, until one loads or unloads there (an install,
+   * an update, a reload, a turn off or on); the ones turned off by folder, until then or until their files change.
+   */
+  private readonly loaded = new WeakMap<Session, { all: Electron.Extension[]; described: FileCache<Described> }>()
+  private readonly turnedOff = new FileCache<Described>()
   /** true while swyr itself reports a selection, so the host callback does not echo it back */
   private selecting = false
   /** the tab swyr last reported as focused */
@@ -844,7 +897,9 @@ export class Extensions {
     ses.extensions.setMaxListeners(Math.max(ses.extensions.getMaxListeners(), 40))
     const ece = new ElectronChromeExtensions({
       session: ses,
-      createTab: async (details) => host.createTab(details.url, details.active !== false, ses),
+      // swyrWindowId: the window the call itself named, checked by the tabs.create gate (libraryGates.ts); the library's
+      // own windowId is filled in when the call named none
+      createTab: async (details) => host.createTab(details.url, details.active !== false, ses, (details as { swyrWindowId?: number }).swyrWindowId),
       selectTab: (wc) => {
         // ignore the echo of our own tabSelected call
         if (!this.selecting) host.selectTab(wc)
@@ -872,7 +927,10 @@ export class Extensions {
     }
     const exts = ses.extensions
     exts.on('extension-loaded', (_e, ext) => this.onLoaded(ses, profile, ext))
-    exts.on('extension-unloaded', () => host.changed())
+    exts.on('extension-unloaded', () => {
+      this.forgetLists(ses)
+      host.changed()
+    })
     guardLoads(ses)
     const ready = this.init(ses, profile)
     this.bySession.set(ses, { profile, ece, ready })
@@ -975,7 +1033,25 @@ export class Extensions {
     this.host.changed()
   }
 
+  /** an extension loaded or unloaded in a session: its lists are read again */
+  private forgetLists(ses: Session): void {
+    this.loaded.delete(ses)
+    this.turnedOff.clear()
+  }
+
+  /** the session's loaded extensions as the engine gave them last */
+  private loadedIn(ses: Session): { all: Electron.Extension[]; described: FileCache<Described> } {
+    let l = this.loaded.get(ses)
+    if (!l) this.loaded.set(ses, (l = { all: ses.extensions.getAllExtensions(), described: new FileCache() }))
+    return l
+  }
+
+  private describeLoaded(ses: Session, ext: Electron.Extension): Described {
+    return this.loadedIn(ses).described.get(ext.id, (uses) => describe(ext.path, (ext.manifest ?? {}) as Manifest, ext.name, uses))
+  }
+
   private onLoaded(ses: Session, profile: Profile, ext: Electron.Extension): void {
+    this.forgetLists(ses)
     // swyr's own request handling (src/main/adblock/requestExtension.ts) is never listed or saved
     if (isRequestExtension(ext)) return
     if (profile.incognito) return this.host.changed()
@@ -989,7 +1065,6 @@ export class Extensions {
     const version = ext.version
     if (!existing) this.host.saveSettings([...list, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source, version }])
     else if (existing.path !== ext.path || !existing.enabled || existing.version !== version) this.host.saveSettings(list.map((x) => (x === existing ? { ...x, path: ext.path, enabled: true, source, version } : x)))
-    this.iconCache.delete(ext.id)
     this.host.changed()
   }
 
@@ -1125,12 +1200,7 @@ export class Extensions {
   /** the options page of a loaded extension (options_ui, else options_page), as a chrome-extension:// address */
   optionsUrl(ses: Session, id: string): string | null {
     const ext = ses.extensions.getExtension(id)
-    if (!ext || isRequestExtension(ext)) return null
-    const m = (ext.manifest ?? {}) as { options_ui?: { page?: unknown }; options_page?: unknown }
-    const page = typeof m.options_ui?.page === 'string' ? m.options_ui.page : typeof m.options_page === 'string' ? m.options_page : ''
-    const clean = page.replace(/^\/+/, '')
-    if (!clean || clean.includes('..') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) return null
-    return `chrome-extension://${ext.id}/${clean}`
+    return !ext || isRequestExtension(ext) ? null : optionsPage(ext)
   }
 
   private lastUpdateCheck = 0
@@ -1161,10 +1231,19 @@ export class Extensions {
    * check every profile's store extensions for a newer version and install it; returns what was updated. A version
    * that asks for more than the installed one (API permissions, sites, sites its scripts run on) is downloaded but
    * never loaded: the extension is turned off and swyr://extensions says it needs approval, naming what it adds.
+   * One check at a time (each stands in for the session's loadExtension while it runs): a check asked for during
+   * another one is that one.
    */
-  async checkUpdates(sessions: Map<string, Session>): Promise<Array<{ id: string; profileId: string; from: string; to: string; needsApproval?: string[] }>> {
+  checkUpdates(sessions: Map<string, Session>): Promise<ExtensionUpdate[]> {
+    this.updateCheck ??= this.runUpdateCheck(sessions).finally(() => (this.updateCheck = null))
+    return this.updateCheck
+  }
+
+  private updateCheck: Promise<ExtensionUpdate[]> | null = null
+
+  private async runUpdateCheck(sessions: Map<string, Session>): Promise<ExtensionUpdate[]> {
     this.lastUpdateCheck = Date.now()
-    const out: Array<{ id: string; profileId: string; from: string; to: string; needsApproval?: string[] }> = []
+    const out: ExtensionUpdate[] = []
     for (const [profileId, ses] of sessions) {
       const e = this.entry(ses)
       if (!e || e.profile.incognito) continue
@@ -1219,11 +1298,10 @@ export class Extensions {
 
   /** the display name and toolbar icon of a loaded extension */
   label(ses: Session, id: string): { name: string; iconDataUrl?: string } {
-    const ext = ses.extensions.getExtension(id)
+    const ext = this.loadedIn(ses).all.find((x) => x.id === id)
     if (!ext) return { name: id }
-    const manifest = (ext.manifest ?? {}) as Manifest
-    if (!this.iconCache.has(ext.id)) this.iconCache.set(ext.id, iconDataUrl(ext.path, manifest))
-    return { name: localize(ext, manifest, ext.name) ?? ext.id, iconDataUrl: this.iconCache.get(ext.id) }
+    const d = this.describeLoaded(ses, ext)
+    return { name: d.name ?? ext.id, iconDataUrl: d.iconDataUrl }
   }
 
   /** test support: writes values into an extension's chrome.storage.local through a hidden page of that extension */
@@ -1288,25 +1366,24 @@ export class Extensions {
       } catch {
         /* no action state yet */
       }
-      for (const ext of ses.extensions.getAllExtensions()) {
+      for (const ext of this.loadedIn(ses).all) {
         if (isRequestExtension(ext)) continue
-        const manifest = (ext.manifest ?? {}) as Manifest
-        const action = manifest.action ?? manifest.browser_action
-        if (!this.iconCache.has(ext.id)) this.iconCache.set(ext.id, iconDataUrl(ext.path, manifest))
+        const d = this.describeLoaded(ses, ext)
+        const action = d.manifest?.action ?? d.manifest?.browser_action
         const setting = this.host.settings().find((x) => x.id === ext.id && x.profileId === profileId)
         out.push({
           id: ext.id,
-          name: localize(ext, manifest, ext.name) ?? ext.id,
+          name: d.name ?? ext.id,
           version: ext.version,
           enabled: true,
           profileId,
           hasAction: Boolean(action),
-          actionTitle: action ? (titles.get(ext.id)?.title ?? localize(ext, manifest, action.default_title) ?? ext.name) : undefined,
-          iconDataUrl: this.apis.action.iconFor(ses, ext.id) ?? this.iconCache.get(ext.id),
-          description: localize(ext, manifest, manifest.description),
+          actionTitle: action ? (titles.get(ext.id)?.title ?? d.actionTitle ?? ext.name) : undefined,
+          iconDataUrl: this.apis.action.iconFor(ses, ext.id) ?? d.iconDataUrl,
+          description: d.description,
           ...(this.apis.action.globallyDisabled(ses, ext.id) ? { actionDisabled: true } : {}),
           source: setting?.source ?? 'unpacked',
-          ...(this.optionsUrl(ses, ext.id) ? { hasOptions: true } : {}),
+          ...(optionsPage(ext) ? { hasOptions: true } : {}),
           ...(setting?.debugger ? { debugger: setting.debugger } : {})
         })
         seen.add(`${profileId}:${ext.id}`)
@@ -1314,17 +1391,24 @@ export class Extensions {
     }
     for (const s of this.host.settings()) {
       if (seen.has(`${s.profileId}:${s.id}`)) continue
-      const manifest = s.path ? readManifest(s.path) : undefined
-      const fake = { path: s.path ?? '' }
+      const dir = s.path
+      const d = dir
+        ? this.turnedOff.get(dir, (uses) => {
+            uses(path.join(dir, 'manifest.json'))
+            const m = readManifest(dir)
+            return describe(dir, m, m?.name, uses)
+          })
+        : undefined
+      const manifest = d?.manifest
       out.push({
         id: s.id,
-        name: (manifest && localize(fake, manifest, manifest.name)) ?? s.id,
+        name: d?.name ?? s.id,
         version: manifest?.version ?? '',
         enabled: false,
         profileId: s.profileId,
         hasAction: Boolean(manifest?.action ?? manifest?.browser_action),
-        description: manifest ? localize(fake, manifest, manifest.description) : undefined,
-        iconDataUrl: s.path && manifest ? iconDataUrl(s.path, manifest) : undefined,
+        description: d?.description,
+        iconDataUrl: d?.iconDataUrl,
         source: s.source ?? 'unpacked',
         ...(s.needsApproval?.length ? { needsApproval: s.needsApproval } : {})
       })
