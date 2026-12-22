@@ -3,17 +3,19 @@
 //   C1  Clear Browsing Data's history choice takes the closed tabs of the range out of the archive, and out of the backup
 //       and the kept copies of the state; another profile's, notes, Live Folders and everything saved stay
 //   C2  history and cookies cleared together: a site only the history of an earlier run names loses its cookies
-//   C3  the icon cookies in swyr's own session, what played and the suggestions of typed words go too
+//   C3  what played in the range and the suggestions of typed words go too, each tab's under its own profile
 //   C4  a private window's Clear takes its own closed tabs only
+//   C5  a copy that cannot be cleaned is said so; nothing else is removed when state.json itself cannot be written
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
-//   P3  a state.json that does not parse is kept without its private entries, and everything else as it was
+//   P3  a state.json that does not parse is kept without its private entries, and every regular entry as it was
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
+//   D3  real typing and drawing in the pages that never pauses is on disk within 3 s when swyr is killed
 //   D2  only the page that was asked can answer that its last edit is saved; a page that dies meanwhile holds nothing up
 //   I1  each internal page runs its own commands and no other page's; every command in the pages' code is listed
 //   I2  an internal file asked for by nobody the engine names is refused; every internal page still loads
-//   S1  only the newest copies of damaged state files are kept
+//   S1  keeping one more copy of a damaged state file removes none of the older ones
 //   S2  a damaged state.json that could not be copied at the start is copied later, and saving goes on
 //   S3  a partition no version of swyr wrote is the profile's own default; a deleted profile's cookie copy goes
 //   T1  Function.prototype.toString's own error has the engine's stack
@@ -129,6 +131,18 @@ const write = (dir, name, data) => {
 const readState = (dir, name = 'state.json') => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
 const archiveIds = (s) => s.archive.map((a) => a.id).sort()
 
+// ----- a stand-in that makes writes to the documents folder, or of a copy of state.json (or state.json itself), fail while told to
+const failing = path.join(tmpDir('swyr-state49-pre-'), 'fail.cjs')
+fs.writeFileSync(
+  failing,
+  `const fs = require('node:fs')
+globalThis.__fail = { docs: false, corrupt: process.env.STATE49_FAIL_CORRUPT === '1', backup: false, state: false }
+const bad = (f) => (globalThis.__fail.docs && String(f).includes('/documents/')) || (globalThis.__fail.corrupt && String(f).includes('.corrupt-')) || (globalThis.__fail.backup && String(f).includes('.json.backup')) || (globalThis.__fail.state && /state\\.json(\\.tmp)?$/.test(String(f)))
+const wrap = (name, at) => { const own = fs[name]; fs[name] = (...a) => { if (bad(a[at])) throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' }); return own(...a) } }
+wrap('writeFileSync', 0); wrap('copyFileSync', 1); wrap('renameSync', 1); wrap('rmSync', 0)
+`
+)
+
 // ===================================================================================== C1
 await part('C1 clearing history takes the closed tabs of the range out of the archive and every copy of it', async () => {
   const dir = tmpDir('swyr-state49-c1-')
@@ -138,9 +152,24 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     closed('old', 3 * HOUR),
     closed('other-recent', 10 * min, { profileId: 'other', spaceId: 'space-other' }),
     closed('deleted-profile', 10 * min, { profileId: 'gone', spaceId: 'space-gone' }),
-    // swyr archived these by itself minutes ago: one last used long before, one whose page the history saw in the range
+    // swyr archived these by itself minutes ago: one last used long before, one in the range, and a folder of both
     closed('auto-old', 5 * min, {}, { reason: 'auto' }),
-    closed('auto-used', 5 * min, {}, { reason: 'auto' }),
+    closed('auto-used', 5 * min, { lastActiveAt: now - 20 * min }, { reason: 'auto' }),
+    {
+      ...closed('auto-folder', 5 * min, { kind: 'folder', url: '' }, { reason: 'auto' }),
+      children: [
+        item('sub-folder', { parentId: 'auto-folder', kind: 'folder', url: '' }),
+        item('kid-unused', { parentId: 'sub-folder' }),
+        item('kid-used', { parentId: 'auto-folder', lastActiveAt: now - 20 * min })
+      ]
+    },
+    // closed two months ago; one of their addresses was visited again in the range, in another tab
+    closed('long-ago', 60 * 24 * HOUR, { url: A('/again') }),
+    {
+      ...closed('long-ago-folder', 60 * 24 * HOUR, { kind: 'folder', url: '' }),
+      children: [item('again-kid', { parentId: 'long-ago-folder', url: A('/again') }), item('other-kid', { parentId: 'long-ago-folder' })]
+    },
+    closed('no-time', 0, {}, { archivedAt: undefined }),
     closed('note', 10 * min, { kind: 'note', url: 'swyr://note/note_abc' }),
     {
       ...closed('folder', 10 * min, { kind: 'folder', url: '', section: 'pinned' }),
@@ -160,8 +189,9 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
   write(dir, 'state.json.corrupt-1700000000000', { ...state, spaces: 'damaged' })
   write(dir, 'history/main.json', [
     { url: A('/visited-old'), title: '', visitedAt: now - 3 * HOUR },
-    { url: A('/auto-used'), title: '', visitedAt: now - 10 * min }
+    { url: A('/again'), title: '', visitedAt: now - 10 * min }
   ])
+  write(dir, 'state.json.corrupt-1700000000001', '{"archive":[{"url":"' + A('/unreadable'))
   write(dir, 'history/main.json.corrupt-1700000000000', '[{"url":"' + A('/damaged-history'))
   write(dir, 'history/other.json.corrupt-1700000000000', '[{"url":"' + A('/damaged-history'))
   const t = await launch({ userData: dir })
@@ -177,28 +207,41 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, ...only })
     const s = await t.state()
     console.log('  archive after the last hour:', archiveIds(s).join(' '))
-    const left = ['arch-auto-old', 'arch-folder', 'arch-live', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-split']
+    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-split']
     assert.deepEqual(archiveIds(s), left)
     assert.equal(r.archive, 6, 'entries reported: ' + JSON.stringify(r))
+    assert.equal(r.failed, 0)
     const entry = (id) => s.archive.find((a) => a.id === id)
+    assert.deepEqual(entry('arch-long-ago-folder').children.map((c) => c.id), ['again-kid', 'other-kid'], 'the old folder is whole')
+    assert.deepEqual(entry('arch-auto-folder').children.map((c) => [c.id, c.parentId]), [['sub-folder', 'auto-folder'], ['kid-unused', 'sub-folder']], 'only the page used in the range left the folder')
     assert.deepEqual(entry('arch-folder').children.map((c) => c.id), ['note-in-folder'], 'the folder keeps its note')
     assert.equal(entry('arch-split').item.id, 'pane-note', 'the canvas of a split stands on its own')
     assert.deepEqual(entry('arch-live').children, [], 'the Live Folder stays without its feed\'s pages')
     // on disk at once, in the state and in every copy of it
-    const gone = ['/recent', '/deleted-profile', '/auto-used', '/in-folder', '/pane"', '/feed-page']
+    const gone = ['/recent', '/auto-used', '/kid-used', '/in-folder', '/pane"', '/feed-page']
     for (const f of ['state.json', 'state.json.backup', 'state.json.corrupt-1700000000000']) {
       const text = fs.readFileSync(path.join(dir, f), 'utf8')
       assert.deepEqual(gone.filter((g) => text.includes(g)), [], `${f} still names cleared pages`)
-      for (const kept of ['/old', '/other-recent', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
+      for (const kept of ['/old', '/other-recent', '/deleted-profile', '/again', '/other-kid', '/kid-unused', '/no-time', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
     }
     assert.ok(fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'a range leaves the damaged history file: its times are unknown')
+    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a range leaves a state copy nobody can read')
+    // a private window's Clear leaves every file alone
+    const priv = await t.dispatch('window.newIncognito')
+    await t.waitFor((x) => x.windows.length === 2, 'the private window')
+    await dispatchIn(t, priv, 'browsingData.clear', { range: 'all', history: true, ...only })
+    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a private window removed a copy')
+    await dispatchIn(t, priv, 'window.close')
+    await t.waitFor((x) => x.windows.length === 1, 'the private window closed')
     // all time
     await t.dispatch('browsingData.clear', { range: 'all', history: true, ...only })
     const all = await t.state()
     console.log('  archive after all time:', archiveIds(all).join(' '))
-    assert.deepEqual(archiveIds(all), ['arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-split'])
+    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-split'])
     assert.deepEqual(all.bookmarks.map((b) => b.id), ['bm'])
     for (const id of ['open-tab', 'pinned-tab', 'favorite']) assert.ok(all.items.some((i) => i.id === id), id + ' stays')
+    assert.ok(!fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'the state copy nobody can read went')
+    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000000')), 'the one that can be read stays, cleaned')
     assert.ok(!fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'the damaged history file of the profile went')
     assert.ok(fs.existsSync(path.join(dir, 'history/other.json.corrupt-1700000000000')), 'the other profile keeps its own')
   } finally {
@@ -235,15 +278,23 @@ await part('C2 history and cookies cleared together: a site of an earlier run in
 })
 
 // ===================================================================================== C3
-await part('C3 icon cookies of swyr\'s own session, what played and suggestions go with their choice', async () => {
+await part('C3 what played and suggestions go with history, each tab\'s under its own profile', async () => {
   await withEnv({ SWYR_SUGGEST_URL: A('/ac?q={query}') }, async () => {
-    const t = await launch({})
+    const dir = tmpDir('swyr-state49-c3-')
+    write(dir, 'state.json', baseState())
+    const t = await launch({ userData: dir })
     try {
       await firstWindow(t)
       const uiCookies = () => ev(t, async ({ session }) => (await session.defaultSession.cookies.get({})).length)
       await ev(t, ({ session }) => session.defaultSession.cookies.set({ url: 'https://icons.example.com/', name: 'icon', value: '1', expirationDate: Date.now() / 1000 + 9999 }))
       assert.equal(await uiCookies(), 1)
       await t.dispatch('tab.new', { url: A('/plays') })
+      await t.waitFor((s) => s.items.some((i) => i.url === A('/plays') && i.profileId === 'main'), 'the tab')
+      const pageWc = await until(() => ev(t, ({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))?.id, A('/plays')), Boolean, 'its page')
+      assert.ok(pageWc)
+      // the window shows a Space of the other profile when it starts to play
+      await t.dispatch('space.switch', { id: 'space-other' })
+      await t.waitFor((s) => s.windows[0].activeSpaceId === 'space-other', 'the other Space')
       const play = await until(
         () =>
           ev(t, ({ webContents }, p) => {
@@ -263,14 +314,22 @@ await part('C3 icon cookies of swyr\'s own session, what played and suggestions 
       assert.equal(asked, 1, 'the second answer came from memory')
       const none = { history: false, cookies: false, cache: false, downloads: false }
       await t.dispatch('browsingData.clear', { range: 'hour', ...none, history: true })
+      const others = await recent()
+      check(() => assert.deepEqual(others, [A('/plays')], 'clearing the other profile took this one\'s'))
+      await suggest() // the words typed are shared: they went, and are in memory again
+      asked = 1
+      await t.dispatch('space.switch', { id: 'space-main' })
+      await t.waitFor((s) => s.windows[0].activeSpaceId === 'space-main', 'the first Space')
+      await t.dispatch('browsingData.clear', { range: 'hour', ...none, history: true })
       const played = await recent()
       check(() => assert.deepEqual(played, [], 'what played in the range is still listed'))
       await suggest()
       check(() => assert.equal(asked, 2, 'the typed words were still in memory'))
       assert.equal(await uiCookies(), 1, 'cookies stay when only history is cleared')
-      await t.dispatch('browsingData.clear', { range: 'hour', ...none, cookies: true })
+      // swyr's own session is shared by every profile and its cookies carry no time: no Clear touches it
+      await t.dispatch('browsingData.clear', { range: 'hour', ...none, cookies: true, cache: true })
       const icons = await uiCookies()
-      check(() => assert.equal(icons, 0, 'icon cookies are still there'))
+      check(() => assert.equal(icons, 1, 'a range for one profile emptied the session all of them share'))
     } finally {
       await t.close()
     }
@@ -291,6 +350,48 @@ await part('C4 a private window\'s Clear takes its own closed tabs only', async 
     await dispatchIn(t, priv, 'browsingData.clear', { range: 'all' })
     assert.deepEqual(archiveIds(await t.state()), ['arch-regular'])
     assert.deepEqual(archiveIds(readState(dir)), ['arch-regular'])
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== C5
+await part('C5 a copy that cannot be cleaned is said so, and nothing is removed while state.json cannot be written', async () => {
+  const dir = tmpDir('swyr-state49-c5-')
+  const old = (id) => closed(id, 60_000)
+  write(dir, 'state.json', baseState({ archive: [old('one'), old('two')] }))
+  write(dir, 'state.json.corrupt-1700000000001', '{"archive":[{"url":"' + A('/unreadable'))
+  const t = await launch({ userData: dir, require: [failing] })
+  try {
+    await firstWindow(t)
+    const clear = () => t.dispatch('browsingData.clear', { range: 'all', history: true, cookies: false, cache: false, downloads: false })
+    const toast = async () => (await t.state()).windows[0].overlay?.message ?? ''
+    const fail = (which, on) => ev(t, (_e, [w, v]) => void (globalThis.__fail[w] = v), [which, on])
+    await until(() => fs.existsSync(path.join(dir, 'state.json.backup')), Boolean, 'the backup')
+    await fail('state', true)
+    assert.equal((await clear()).failed, 1)
+    assert.match(await toast(), /^Not everything was cleared/)
+    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a recovery copy went while the state itself could not be saved')
+    await fail('state', false)
+    await fail('backup', true)
+    assert.equal((await clear()).failed, 1)
+    assert.match(await toast(), /^Not everything was cleared/)
+    assert.ok(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8').includes('/one'), 'the backup is as it was')
+    assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes('/one'))
+    await fail('backup', false)
+    assert.equal((await clear()).failed, 0)
+    assert.match(await toast(), /^Browsing data cleared/)
+    assert.ok(!fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8').includes('/one'), 'cleaned the next time')
+    // the dialog says what goes
+    await t.dispatch('browsingData.open')
+    const said = await until(() => ev(t, async ({ webContents }) => {
+      for (const w of webContents.getAllWebContents()) {
+        const x = await w.executeJavaScript('document.body.innerText').catch(() => '')
+        if (x.includes('Browsing history')) return x
+      }
+      return ''
+    }), Boolean, 'the dialog')
+    assert.match(said, /Web pages that went to the Archive in that time are removed from it too and cannot be restored/)
   } finally {
     await t.close()
   }
@@ -413,6 +514,26 @@ await part('P3 a state.json that does not parse is kept without its private entr
     for (const x of ['/open-tab', '/pinned-tab', '/favorite', 'space-other']) assert.ok(out.includes(x), `${name}: lost ${x}`)
     if (name !== 'cut in a private entry') for (const x of ['/kept-archive', '/bookmark']) assert.ok(out.includes(x), `${name}: lost ${x}`)
   }
+  // damage anywhere (a few characters lost, doubled or changed, or the end cut off): every regular entry still whole in
+  // the damaged text is whole in the kept one
+  st.items.push(item('after-secret'), item('secret-late', { profileId: 'priv', spaceId: 'space-priv' }), item('last-tab'))
+  const full = JSON.stringify(st)
+  const regulars = [...st.profiles, ...st.spaces, ...st.items, ...st.archive, ...st.bookmarks].filter((x) => !/secret|incognito/.test(JSON.stringify(x))).map((x) => JSON.stringify(x))
+  let seed = Number(process.env.STATE49_SEED) || 49
+  const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
+  const lost = []
+  for (let n = 0; n < 6000; n++) {
+    let text = full
+    for (let k = rnd(3); k >= 0; k--) {
+      const braces = [...text.matchAll(/[{}[\]"]/g)]
+      const at = rnd(2) ? braces[rnd(braces.length)].index : rnd(text.length)
+      text = text.slice(0, at) + ['', '}', '{', '"', 'x'][rnd(5)] + text.slice(at + rnd(4))
+    }
+    if (rnd(4) === 0) text = text.slice(0, rnd(text.length))
+    const out = entries.redactPrivateText(text)
+    for (const x of regulars) if (text.includes(x) && !out.includes(x)) lost.push(`${n}: ${x.slice(0, 60)}`)
+  }
+  assert.deepEqual(lost.slice(0, 5), [], `${lost.length} regular entries lost`)
   const regular = JSON.stringify(baseState()).slice(0, -5)
   assert.equal(entries.redactPrivateText(regular), regular, 'a file with nothing private is kept as it is')
 })
@@ -436,18 +557,6 @@ await part('P4 an error in a private window\'s own sidebar is logged without its
     await t.close()
   }
 })
-
-// ----- a stand-in that makes writes to the documents folder, or of a damaged file's copy, fail while told to
-const failing = path.join(tmpDir('swyr-state49-pre-'), 'fail.cjs')
-fs.writeFileSync(
-  failing,
-  `const fs = require('node:fs')
-globalThis.__fail = { docs: false, corrupt: process.env.STATE49_FAIL_CORRUPT === '1' }
-const bad = (f) => (globalThis.__fail.docs && String(f).includes('/documents/')) || (globalThis.__fail.corrupt && String(f).includes('.corrupt-'))
-const wrap = (name, at) => { const own = fs[name]; fs[name] = (...a) => { if (bad(a[at])) throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' }); return own(...a) } }
-wrap('writeFileSync', 0); wrap('copyFileSync', 1); wrap('renameSync', 1)
-`
-)
 
 // ===================================================================================== D1
 await part('D1 a note that changes all the time is saved meanwhile, and one not on disk is written by a forced quit', async () => {
@@ -489,6 +598,60 @@ await part('D1 a note that changes all the time is saved meanwhile, and one not 
     check(() => assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).markdown, 'the last words', 'the last edit was lost'))
   } finally {
     await t.close().catch(() => undefined)
+  }
+})
+
+// ===================================================================================== D3
+await part('D3 typing and drawing in the pages without a pause is on disk within 3 s when swyr is killed', async () => {
+  const dir = tmpDir('swyr-state49-d3-')
+  const send = (t, prefix, events) =>
+    ev(t, ({ webContents }, [p, l]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      for (const e of l) wc.sendInputEvent(e)
+    }, [prefix, events])
+  for (const kind of ['note', 'canvas']) {
+    const t = await launch({ userData: dir })
+    try {
+      await firstWindow(t)
+      const id = await t.dispatch(kind + '.new', {})
+      const url = (await t.state()).items.find((i) => i.id === id).url
+      const file = path.join(dir, 'documents', url.split('/').pop() + '.json')
+      await until(() => pageJs(t, url, `Boolean(document.querySelector('${kind === 'note' ? '.ProseMirror' : '.excalidraw canvas'}'))`), (v) => v === true, kind, 20000)
+      await sleep(1500)
+      const click = (x, y) => [{ type: 'mouseDown', x, y, button: 'left', clickCount: 1 }, { type: 'mouseUp', x, y, button: 'left', clickCount: 1 }]
+      if (kind === 'canvas') {
+        // a shape, then the arrow key moves it again and again
+        await send(t, url, [...click(600, 500), { type: 'keyDown', keyCode: 'R' }, { type: 'char', keyCode: 'r' }, { type: 'keyUp', keyCode: 'R' }])
+        await sleep(500)
+        await send(t, url, [{ type: 'mouseDown', x: 400, y: 400, button: 'left', clickCount: 1 }, ...[1, 2, 3, 4, 5].map((k) => ({ type: 'mouseMove', x: 400 + k * 20, y: 400 + k * 15, button: 'left', modifiers: ['leftButtonDown'] })), { type: 'mouseUp', x: 500, y: 475, button: 'left', clickCount: 1 }])
+      } else await pageJs(t, url, `document.querySelector('.ProseMirror').focus(), true`)
+      // one key every 150 ms: never the pause either page saves after
+      const sent = []
+      const t0 = Date.now()
+      while (Date.now() - t0 < 7000) {
+        await send(t, url, kind === 'note' ? [{ type: 'char', keyCode: 'a' }] : [{ type: 'keyDown', keyCode: 'Right' }, { type: 'keyUp', keyCode: 'Right' }])
+        sent.push(Date.now())
+        await sleep(150)
+      }
+      const gap = Math.max(...sent.slice(1).map((x, i) => x - sent[i]))
+      t.expectExit('killed')
+      const end = Date.now()
+      t.app.process().kill('SIGKILL')
+      await until(() => t.exit !== null, Boolean, 'the end')
+      const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const due = sent.filter((x) => x <= end - 3000).length
+      console.log(`  ${kind}: ${sent.length} keys, widest gap ${gap} ms, ${due} due`)
+      assert.ok(gap < 400, 'the test itself paused')
+      if (kind === 'note') assert.ok(doc.markdown.trim().length >= due, `${doc.markdown.trim().length} of ${due} letters are on disk`)
+      else {
+        const shape = (doc.elements ?? []).find((e) => e.type === 'rectangle' && !e.isDeleted)
+        // it was drawn well over 3 s ago, and had moved since
+        assert.ok(shape, 'the shape is not on disk')
+        assert.ok(shape.version > due, `version ${shape.version} after ${due} moves`)
+      }
+    } finally {
+      await t.close().catch(() => undefined)
+    }
   }
 })
 
@@ -622,7 +785,7 @@ await part('I2 an internal file asked for by nobody is refused, and every intern
 })
 
 // ===================================================================================== S1, S2, S3
-await part('S1 only the newest copies of damaged state files are kept', async () => {
+await part('S1 keeping one more copy of a damaged state file removes none of the older ones', async () => {
   const dir = tmpDir('swyr-state49-s1-')
   write(dir, 'state.json', JSON.stringify(baseState()).slice(0, -9))
   write(dir, 'state.json.backup', baseState())
@@ -632,8 +795,8 @@ await part('S1 only the newest copies of damaged state files are kept', async ()
   try {
     await firstWindow(t)
     const copies = fs.readdirSync(dir).filter((f) => /^state\.json\.corrupt-\d+$/.test(f)).sort()
-    assert.equal(copies.length, 5, copies.join(' '))
-    assert.deepEqual(copies.slice(0, 4), [5, 6, 7, 8].map((i) => `state.json.corrupt-170000000000${i}`))
+    assert.equal(copies.length, 9, copies.join(' '))
+    assert.deepEqual(copies.slice(0, 8), [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `state.json.corrupt-170000000000${i}`))
     assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-mine')), 'a file swyr did not make stays')
   } finally {
     await t.close()
