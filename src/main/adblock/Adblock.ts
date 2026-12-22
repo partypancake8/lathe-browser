@@ -30,8 +30,9 @@ const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWY
 const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_CHECK_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_CHECK_MS) : 3600 * 1000
 /** a refresh is started again at the earliest this long after the last one: a day */
 const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
-/** lists older than this are replaced even when a list is gone from its server (404 or 410), without that list */
+/** lists older than this may be replaced without a list that is gone from its server (see goneForGood) */
 const LIST_STALE_MS = 4 * LIST_MAX_AGE_MS
+const DAY_MS = 24 * 3600 * 1000
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -221,7 +222,7 @@ export class Adblock {
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
       // there are no better lists to keep: what comes is used, also when a list is answered with an error
-      this.engine = await this.fetchLists(async (p) => new Uint8Array(await fs.promises.readFile(p)), () => true, true)
+      this.engine = await this.fetchLists(async (p) => new Uint8Array(await fs.promises.readFile(p)), true)
       this.lists = 'full'
       this.host.changed()
       this.scheduleRefresh()
@@ -234,12 +235,13 @@ export class Adblock {
 
   /**
    * the cached engine, or one made from the lists and written to the cache. A list answered with an error status is never
-   * read as a list: when `skip` says so the bundled list stands in for it, otherwise there is no new engine. With
-   * `dueAgain` an engine that lacks a list is marked in the cache as due for a refresh.
+   * read as a list. `first`: there are no better lists to keep, so the bundled list stands in for it and the cache is
+   * marked as due for a refresh. Otherwise there is no new engine, unless the lists in hand are `stale` and the missing
+   * ones are gone for good.
    */
-  private fetchLists(read: (p: string) => Promise<Uint8Array>, skip: (status: number) => boolean, dueAgain: boolean): Promise<ElectronBlocker> {
+  private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean, stale = false): Promise<ElectronBlocker> {
     let came = 0
-    let skipped = 0
+    const missing: string[] = []
     const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
       const res = await net.fetch(url)
       const resources = url.endsWith('.json')
@@ -248,8 +250,8 @@ export class Adblock {
         return res
       }
       // never without the scriptlets and redirect bodies: an engine made without them has none
-      if (resources || !skip(res.status)) throw new Error(`status ${res.status} for ${url}`)
-      skipped += 1
+      if (resources || !(first || res.status === 404 || res.status === 410)) throw new Error(`status ${res.status} for ${url}`)
+      missing.push(url)
       return { text: async () => BUNDLED_FILTERS }
     }
     return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
@@ -258,15 +260,37 @@ export class Adblock {
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
       write: async (p: string, buf: Uint8Array) => {
         if (!came) throw new Error('every list was answered with an error')
+        if (!first && !((await this.goneForGood(missing)) && (!missing.length || (stale && came >= missing.length)))) throw new Error(`${missing.length} lists are gone from their server`)
         try {
           await writeFileAtomic(p, buf)
-          if (skipped && dueAgain) await fs.promises.utimes(p, new Date(), new Date(0))
+          if (first && missing.length) await fs.promises.utimes(p, new Date(), new Date(0))
         } catch (err) {
           // the new engine is used all the same
           console.warn('[swyr] ad blocker: the lists could not be written to the cache', (err as Error).message)
         }
       }
     })
+  }
+
+  /**
+   * whether each of these lists, answered with 404 or 410 in this refresh, was so in one at least a day ago too. The time
+   * each was first seen gone is kept beside the cache, until a refresh in which it is not among them.
+   */
+  private async goneForGood(urls: string[]): Promise<boolean> {
+    const file = path.join(this.cacheDir, 'lists-gone.json')
+    let before: Record<string, unknown> = {}
+    try {
+      before = (JSON.parse(await fs.promises.readFile(file, 'utf8')) as Record<string, unknown> | null) ?? {}
+    } catch {
+      /* none was gone so far */
+    }
+    const now = Date.now()
+    const since = urls.map((u): [string, number] => {
+      const t = before[u]
+      return [u, typeof t === 'number' && t <= now ? t : now]
+    })
+    await writeFileAtomic(file, JSON.stringify(Object.fromEntries(since)))
+    return since.every(([, t]) => now - t >= DAY_MS)
   }
 
   private listAge(): number {
@@ -294,7 +318,7 @@ export class Adblock {
     const stale = this.listAge() > LIST_STALE_MS
     try {
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
-      this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), (status) => stale && (status === 404 || status === 410), false)
+      this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), false, stale)
       this.host.changed()
     } catch (err) {
       console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)

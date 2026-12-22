@@ -6,7 +6,7 @@
 //   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
 //   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
 //   L6  a filter list answered with an error status: good lists in hand stay, except that a list gone from its server
-//       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again.
+//       (404) for a day is left out once they are over four weeks old and half of the lists come; with none in hand the lists that came are used and due again.
 //       Without the scriptlet file there is no new set of lists
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 //   N8  what was blocked on a tab is forgotten when the tab closes
@@ -285,6 +285,7 @@ net.fetch = async (url) => {
   if (name === 'easylist.txt') g.rounds++
   if (g.mode === 'offline') throw new Error('offline')
   if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
+  if (g.mode === 'all-404' || (g.mode === 'most-404' && name !== 'easylist.txt' && name !== 'resources.json')) return new Response('404: Not Found', { status: 404 })
   if (g.mode === 'all-429') return new Response('no', { status: 429 })
   if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response('404: Not Found', { status: 404 }) : new Response(RESOURCES)
   return new Response('/n-list-' + name.replace('.txt', '.js') + (name === 'serverlist.txt' ? '\\nexample.org##+js(l-mark)' : ''))
@@ -334,14 +335,31 @@ net.fetch = async (url) => {
       assert.equal(await has('easylist'), true, `the list was lost to an answer with ${status}`)
       assert.ok(age() > 7, `an answer with ${status} counted as a refresh`)
     }
-    // a list that is gone for good is left out once the lists in hand are more than four weeks old, any other error is not
+    // a list that is gone for good is left out once the lists in hand are more than four weeks old and it has been gone
+    // for a day, while at least half of the lists come; any other error is not
+    const record = path.join(userData, 'adblock', 'lists-gone.json')
+    const goneSince = (days) => fs.writeFileSync(record, JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(fs.readFileSync(record, 'utf8'))).map((u) => [u, Date.now() - days * DAY]))))
+    const keeps = async (mode, list, why) => {
+      await setLists(mode)
+      const n = await rounds()
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await sleep(3000)
+      assert.equal(await has(list), true, why)
+      assert.ok(age() > 29, why)
+    }
     setAge(30)
     await setLists(500)
     const n = await rounds()
     await until(rounds, (v) => v > n, 'a fetch of the lists')
     await sleep(3000)
     assert.equal(await has('easylist'), true)
-    await setLists(404)
+    await keeps(404, 'easylist', 'a list was dropped on the first day it was gone')
+    await keeps('most-404', 'serverlist', 'lists were dropped on the first day they were gone')
+    goneSince(2)
+    await keeps('most-404', 'serverlist', 'more than half of the lists were dropped')
+    await keeps('all-404', 'serverlist', 'every list was dropped')
+    await keeps(404, 'easylist', 'an old record of other lists let this one go')
+    goneSince(2)
     await until(age, (v) => v < 1, 'lists without the one that is gone')
     assert.equal(await has('easylist'), false)
     assert.equal(await has('serverlist'), true)
