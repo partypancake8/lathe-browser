@@ -4,9 +4,10 @@
 //   S2  VoiceOver or another macOS feature that reads the screen turns it on at once, and off again after it
 //   S3  the setting "Let other apps read web pages" turns it on and off
 //   S4  the blocker still hides by class, id and link: what is there at the start, what comes later, a class set later,
-//       and an element taken out and put back
-//   S5  elements that come and go within one step of the page, and changes that bring nothing new, ask main nothing
-//   S6  a page the lists exempt from general hiding, and one with the blocker off for its site, is not watched
+//       an element taken out and put back, and an ad that is in the page for moments only, which is hidden the next time it comes
+//   S5  changes that bring nothing new ask main nothing, and many elements that come and go cost one question
+//   S6  a page the lists exempt from general hiding, and one with the blocker off for its site, is not watched; one that
+//       leaves such an address without a new document is
 //   S7  each document gets the no-drag sheet once
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
@@ -44,7 +45,7 @@ const dir = tmpDir('swyr-speed40-')
 process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
 fs.writeFileSync(
   process.env.SWYR_ADBLOCK_FILTERS,
-  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide'].join('\n') + '\n'
+  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
 )
 
 const t = await launch({})
@@ -123,17 +124,28 @@ try {
     await sleep(1500)
     await page(`(() => { document.body.append(globalThis.back); return true })()`)
     await until(hidden('.ad-back'), 'put back')
+    // an ad that is never in the page when it is idle: each time a new element, gone within the same step
+    await page(`(() => { for (let i = 0; i < 3; i++) { const d = document.createElement('div'); d.innerHTML = '<p class="ad-glimpse">e</p>'; document.body.append(d); d.remove() } return true })()`)
+    await sleep(1500)
+    assert.equal(await page(`(() => { const d = document.createElement('p'); d.className = 'ad-glimpse'; document.body.append(d); const h = getComputedStyle(d).display === 'none'; d.remove(); return h })()`), true, 'hidden at once the next time')
   })
   await part('S5', 'changes that bring nothing new ask main nothing', async () => {
     await sleep(1500)
     await asked()
     await page(`(() => {
-      for (let i = 0; i < 300; i++) { const d = document.createElement('div'); d.id = 'gone-' + i; d.className = 'gone-' + i; document.body.append(d); d.remove() }
       for (let i = 0; i < 50; i++) document.getElementById('later').classList.toggle('plain')
+      for (let i = 0; i < 300; i++) { const d = document.createElement('div'); d.className = 'plain'; document.body.append(d); d.remove() }
       return true
     })()`)
     await sleep(2500)
     assert.equal(await asked(), 0)
+    await page(`(() => {
+      for (let i = 0; i < 300; i++) { const d = document.createElement('div'); d.id = 'gone-' + i; d.className = 'gone-' + i; document.body.append(d); d.remove() }
+      return true
+    })()`)
+    await sleep(2500)
+    const n = await asked()
+    assert.ok(n >= 1 && n <= 6, `${n} questions for 300 elements`)
   })
   await part('S6', 'pages without general hiding rules are not watched', async () => {
     const add = `(() => { const d = document.createElement('div'); d.className = 'brand-new-' + Date.now(); document.body.append(d); return true })()`
@@ -146,6 +158,12 @@ try {
     await sleep(2500)
     assert.equal(await asked(), 0, 'exempt by the lists')
     assert.equal(await page(hidden('.ad-first')), false)
+    await open(`http://127.0.0.1:${port}/quiet`, 'quiet')
+    assert.equal(await page(hidden('.ad-first')), false, 'exempt by the lists for this address')
+    await page(`(() => { history.pushState(1, '', '/loud'); return true })()`)
+    await until(hidden('.ad-first'), 'the new address is not exempt')
+    await page(`(() => { document.getElementById('later').classList.add('ad-toggled'); return true })()`)
+    await until(hidden('#later'), 'and is watched')
     await t.dispatch('settings.set', { adblockAllow: ['127.0.0.1'] })
     await open(`http://127.0.0.1:${port}/allowed`, 'allowed')
     await asked()

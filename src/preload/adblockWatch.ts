@@ -22,6 +22,7 @@ interface Page {
   location: { href: string }
   document: { documentElement: El | null }
   addEventListener(type: string, fn: () => void, opts: { once: boolean; passive: boolean }): void
+  navigation?: { addEventListener(type: 'currententrychange', fn: () => void, opts: { once: boolean }): void }
   requestIdleCallback(fn: (d: { didTimeout: boolean; timeRemaining(): number }) => void, opts: { timeout: number }): number
   MutationObserver: new (fn: (m: Mutation[]) => void) => { observe(el: El, opts: object): void; disconnect(): void }
 }
@@ -33,6 +34,10 @@ const IGNORED = new Set(['br', 'head', 'link', 'meta', 'script', 'style', 's'])
 const LATEST_MS = 1000
 /** more noted elements than this and the whole document is read once instead */
 const MANY = 5000
+/** elements that were gone again before they were read: this many wait for spare time, the newest */
+const GONE = 500
+/** and this many of them are read when the page never has any */
+const GONE_BUSY = 50
 
 const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
 
@@ -78,6 +83,8 @@ function watch(): void {
   /** elements added with what is in them, and elements whose own attributes changed */
   const added = new Set<El>()
   const changed = new Set<El>()
+  /** noted, but not in the page when their turn came; an ad that is shown for moments only is hidden the next time */
+  const gone = new Set<El>()
   let everything = false
   let waiting = false
   const later = (): void => {
@@ -95,40 +102,72 @@ function watch(): void {
           for (const el of set) {
             if (!time()) break
             set.delete(el)
-            // gone again already: nothing to hide, and an element put back is noted again
             if (el.isConnected) fn(el)
+            else {
+              gone.add(el)
+              if (gone.size > GONE) for (const oldest of gone) {
+                gone.delete(oldest)
+                break
+              }
+            }
           }
         }
+        let busyReads = GONE_BUSY
+        for (const el of gone) {
+          if (added.size || changed.size || (idle.didTimeout ? busyReads-- <= 0 : idle.timeRemaining() <= 0)) break
+          gone.delete(el)
+          readTree(el)
+        }
         send()
-        if (added.size || changed.size) later()
+        if (added.size || changed.size || gone.size) later()
       },
       { timeout: LATEST_MS }
     )
   }
-  void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
-    (on) => {
-      const root = page.document.documentElement
-      if (on !== true || !root) return
-      new page.MutationObserver((mutations) => {
-        if (!everything) {
-          for (const m of mutations) {
-            if (m.type === 'attributes') changed.add(m.target)
-            else for (const node of m.addedNodes) if (node.nodeType === 1) added.add(node)
-          }
-          if (added.size + changed.size > MANY) {
-            everything = true
-            added.clear()
-            changed.clear()
-          }
+  const start = (root: El): void => {
+    new page.MutationObserver((mutations) => {
+      if (!everything) {
+        for (const m of mutations) {
+          if (m.type === 'attributes') changed.add(m.target)
+          else for (const node of m.addedNodes) if (node.nodeType === 1) added.add(node)
         }
-        if (everything || added.size || changed.size) later()
-      }).observe(root, { attributes: true, attributeFilter: ['class', 'id', 'href'], childList: true, subtree: true })
-      // what changed while main answered
-      everything = true
-      later()
-    },
-    () => undefined
-  )
+        if (added.size + changed.size > MANY) {
+          everything = true
+          added.clear()
+          changed.clear()
+        }
+      }
+      if (everything || added.size || changed.size) later()
+    }).observe(root, { attributes: true, attributeFilter: ['class', 'id', 'href'], childList: true, subtree: true })
+    // what changed while main answered
+    everything = true
+    later()
+  }
+  const path = (): string => page.location.href.split('#')[0]
+  /** whether changes can bring in rules depends on the address, which a page can change without a new document */
+  const decide = (again: boolean): void => {
+    const asked = path()
+    void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
+      (on) => {
+        const root = page.document.documentElement
+        if (on === true && root) {
+          if (again) {
+            // what was sent for the old address got no general rules
+            for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
+          }
+          start(root)
+          return
+        }
+        const moved = (): void => {
+          if (path() !== asked) decide(true)
+          else page.navigation?.addEventListener('currententrychange', moved, { once: true })
+        }
+        moved()
+      },
+      () => undefined
+    )
+  }
+  decide(false)
 }
 
 if ((globalThis as unknown) === page.top && !page.location.href.startsWith('devtools://')) {
