@@ -3,10 +3,10 @@
 // window's profile. All time clears everything of those kinds except extensions' own storage. A shorter range clears
 // the sites seen in it: the pages and frames that loaded (from history and from this run), whose cookies, storage
 // and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
-// is emptied whole for any range. History also takes: the tabs closed into the archive in the range (and the same ones in
+// is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range (and the same ones in
 // the copies of the state swyr keeps), the list of what played in it, and the suggestions held in memory for typed words
 // (all of them, for any range). All time also takes the damaged copies of the profile's history file and the damaged
-// copies of the state that cannot be read, whole. Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live
+// copies of the state that cannot be read, whole (one that holds a private window's entries goes for any range). Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live
 // Folders stay, with the addresses in them. The cookies and cache of swyr's own session (site icons) stay too.
 // Also Site Settings' storage figures for one site (siteSettings.storage).
 import { app, type Session, type WebContents } from 'electron'
@@ -88,6 +88,8 @@ export interface ClearResult {
   history: number
   /** entries that left the archive, or lost pages */
   archive: number
+  /** damaged copies of the state removed whole, and damaged state files not kept at the start */
+  copies: number
   /** files that could not be cleaned: copies of the state, state.json itself, damaged history files */
   failed: number
   sites: number
@@ -174,7 +176,7 @@ function clearDamagedHistory(profileId: string): number {
 export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, opts: ClearOptions): Promise<ClearResult> {
   const profile = profileFor(core, w)
   const ses = profileSession(profile)
-  const out: ClearResult = { history: 0, archive: 0, failed: 0, sites: 0, cookies: 0, cache: false, downloads: 0 }
+  const out: ClearResult = { history: 0, archive: 0, copies: 0, failed: 0, sites: 0, cookies: 0, cache: false, downloads: 0 }
   // read first: which sites to clear is told by the history about to go
   const visited = new Set(opts.from === undefined || profile.incognito ? [] : (historyService()?.urlsInRange(profile.id, { from: opts.from }) ?? []))
   if (opts.history) {
@@ -187,6 +189,7 @@ export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, o
     }
     const closed = core.store.clearClosedPages({ profileId: profile.id, from: opts.from }, !profile.incognito)
     out.archive = closed.removed
+    out.copies = closed.copies
     out.failed += closed.failed
   }
   if (opts.cookies) Object.assign(out, await clearSiteData(ses, opts.from, visited))
@@ -280,9 +283,13 @@ export function registerBrowsingDataCommands(c: Commands): void {
       cache: bool(p.cache, true),
       downloads: bool(p.downloads, true)
     })
-    const some = `${r.archive} ${r.archive === 1 ? 'entry' : 'entries'} in the Archive`
-    if (r.failed) w?.toast('Not everything was cleared: some saved copies could not be cleaned and may still name closed tabs or visited pages')
-    else w?.toast(r.archive ? `Browsing data cleared, with ${some}` : 'Browsing data cleared')
+    const n = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+    const also = [
+      ...(r.archive ? [`${n(r.archive, 'Archive entry', 'Archive entries')} removed or trimmed`] : []),
+      ...(r.copies ? [`${n(r.copies, 'damaged copy', 'damaged copies')} of swyr's saved data removed`] : [])
+    ]
+    const first = r.failed ? 'Not everything was cleared: some saved copies could not be cleaned and may still name closed tabs or visited pages' : 'Browsing data cleared'
+    w?.toast([first, ...also].join('; '))
     return r
   })
   /** Site Settings: what the active site stores, and the quota Chromium holds it to */

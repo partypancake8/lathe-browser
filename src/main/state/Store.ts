@@ -8,7 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
-import { PRIVATE_PARTITION, purgePrivateEntries, redactPrivateText, withoutPrivateEntries } from './privateEntries'
+import { PRIVATE_PARTITION, keepOfDamaged, purgePrivateEntries, withoutPrivateEntries } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -206,8 +206,8 @@ export interface ClosedPages {
   from?: number
 }
 
-/** a closed tab that names a page: anything but swyr's own pages (a note, a canvas, Settings) */
-const namesPage = (i: Record<string, unknown>): boolean => [i.url, i.pinnedUrl].some((u) => typeof u === 'string' && u !== '' && !/^(swyr:|about:blank$)/i.test(u))
+/** a closed tab that shows a web page (http or https); a local file, an extension's page, a note and the like are none */
+const isWebPage = (i: Record<string, unknown>): boolean => typeof i.url === 'string' && /^https?:/i.test(i.url)
 
 /** an archive entry without the pages `goes` picks: what is left of it (nothing, for a plain tab) */
 function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, unknown>) => boolean): Record<string, unknown>[] {
@@ -234,8 +234,8 @@ function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, u
  * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range. An
  * entry is looked at only when it went to the archive in the range (a visit to one of its addresses since then says
  * nothing about it), and of one swyr archived by itself only the pages also used in the range go. An entry without a
- * time stays for any range but all time. Notes, canvases and Live Folders stay, and so does every entry of another
- * profile, also of one that no longer exists.
+ * time stays for any range but all time. Only web pages go: notes, canvases, Live Folders, local files and extension
+ * pages stay, and so does every entry of another profile, also of one that no longer exists.
  */
 export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages): { kept: unknown[]; removed: number } {
   const { from } = what
@@ -244,7 +244,7 @@ export function withoutClosedPages(archive: readonly unknown[], what: ClosedPage
     if (!isObj(x) || !isObj(x.item) || x.item.profileId !== what.profileId) return [x]
     if (from !== undefined && !(numOr(x.archivedAt, -Infinity) >= from)) return [x]
     const used = (i: Record<string, unknown>): boolean => from === undefined || x.reason !== 'auto' || numOr(i.lastActiveAt, -Infinity) >= from
-    const left = withoutPages(x, (i) => namesPage(i) && used(i))
+    const left = withoutPages(x, (i) => isWebPage(i) && used(i))
     if (left[0] === x) return [x]
     removed++
     return left
@@ -266,6 +266,8 @@ export class Store {
   private writeBlocked = false
   /** the text of that file */
   private damaged = ''
+  /** damaged files no copy was kept of, not reported yet (clearClosedPages) */
+  private dropped = 0
   /**
    * what state.json gets instead of the live state (private windows' spaces, tabs and profiles left out). It returns
    * a copy and never changes the live state: nothing that reads the state while the file is written (another window,
@@ -373,23 +375,23 @@ export class Store {
     }
   }
 
-  /** the damaged file is kept as a copy (only a Clear of all time ever removes one); without one it is never overwritten */
+  /**
+   * the damaged file is kept as a copy (only Clear Browsing Data ever removes one, clearClosedPages), and never
+   * overwritten before it is. One that does not parse and holds a private window's entries is not kept at all
+   */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
     this.damaged = text
     const copy = this.file + '.corrupt-' + Date.now()
-    // a private window's entries are taken out of the copy: from the file's lists when it parses, else from its text
-    let clean: string | null = null
-    try {
-      const raw = JSON.parse(text) as unknown
-      if (raw && typeof raw === 'object' && !Array.isArray(raw) && purgePrivateEntries(raw as Record<string, unknown>)) clean = JSON.stringify(raw, withoutSecrets)
-    } catch {
-      const redacted = redactPrivateText(text)
-      clean = redacted === text ? null : redacted
+    const keep = keepOfDamaged(text, withoutSecrets)
+    if (keep === 'drop') {
+      this.dropped++
+      console.warn('[swyr] the damaged state.json held a private window\'s entries: no copy of it is kept')
+      return
     }
-    if (clean !== null) {
+    if (keep !== 'as it is') {
       try {
-        fs.writeFileSync(copy, clean)
+        fs.writeFileSync(copy, keep.write)
       } catch (err) {
         // never kept with the private entries in it: the file stays as it is until the copy can be written
         this.writeBlocked = true
@@ -428,32 +430,39 @@ export class Store {
   /**
    * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones. A copy that cannot be read as a
-   * state is left as it is for a time range; for all time it is removed whole. `removed`: how many entries went;
-   * `failed`: how many files could not be cleaned (state.json itself included). A private window's entries were never
+   * state is removed whole for all time, and for any range when it holds a private window's entries; else it is left as
+   * it is. `removed`: how many entries went or lost pages; `copies`: how many copies were removed whole, and damaged
+   * files not kept at the start; `failed`: how many files could not be cleaned (state.json itself included). A private window's entries were never
    * written, so its Clear leaves the files alone (`filesToo` false).
    */
-  clearClosedPages(what: ClosedPages, filesToo = true): { removed: number; failed: number } {
+  clearClosedPages(what: ClosedPages, filesToo = true): { removed: number; copies: number; failed: number } {
     const live = withoutClosedPages(this.state.archive, what)
     if (live.removed) {
       this.state.archive = live.kept as ArchiveEntry[]
       this.changed()
     }
-    if (!filesToo) return { removed: live.removed, failed: 0 }
+    if (!filesToo) return { removed: live.removed, copies: 0, failed: 0 }
     this.flush()
     // state.json was not written: the copies are the only other ones there are, so they stay as well
-    if (this.writeBlocked || this.failures) return { removed: live.removed, failed: 1 }
+    if (this.writeBlocked || this.failures) return { removed: live.removed, copies: 0, failed: 1 }
     let failed = 0
-    for (const file of [this.backupFile, ...this.corruptCopies()]) if (!this.cleanCopy(file, what)) failed++
-    return { removed: live.removed, failed }
+    let copies = this.dropped
+    this.dropped = 0
+    for (const file of [this.backupFile, ...this.corruptCopies()]) {
+      const done = this.cleanCopy(file, what)
+      if (done === 'failed') failed++
+      else if (done === 'removed') copies++
+    }
+    return { removed: live.removed, copies, failed }
   }
 
-  /** one older copy of the state loses the pages a Clear takes; false when it could not be done */
-  private cleanCopy(file: string, what: ClosedPages): boolean {
+  /** one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read */
+  private cleanCopy(file: string, what: ClosedPages): 'done' | 'removed' | 'failed' {
     let text: string
     try {
       text = fs.readFileSync(file, 'utf8')
     } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'ENOENT'
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'done' : 'failed'
     }
     let raw: unknown
     try {
@@ -464,14 +473,15 @@ export class Store {
     const tmp = file + '.tmp'
     try {
       if (!isObj(raw) || (raw.archive !== undefined && !Array.isArray(raw.archive))) {
-        if (what.from === undefined) fs.rmSync(file)
-        return true
+        if (what.from !== undefined && keepOfDamaged(text) !== 'drop') return 'done'
+        fs.rmSync(file)
+        return 'removed'
       }
       const { kept, removed } = withoutClosedPages(raw.archive ?? [], what)
-      if (!removed) return true
+      if (!removed) return 'done'
       fs.writeFileSync(tmp, JSON.stringify({ ...raw, archive: kept }))
       fs.renameSync(tmp, file)
-      return true
+      return 'done'
     } catch (err) {
       console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
       try {
@@ -479,7 +489,7 @@ export class Store {
       } catch {
         /* the folder takes no changes */
       }
-      return false
+      return 'failed'
     }
   }
 

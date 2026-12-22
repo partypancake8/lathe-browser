@@ -75,125 +75,19 @@ export function withoutPrivateEntries<T extends object>(s: T): T {
 
 /** what marks an entry private in the text of a state file */
 const PRIVATE_TEXT = /"incognito"\s*:\s*true|"partition"\s*:\s*"incognito-\d+"|"(?:id|profileId)"\s*:\s*"private_[A-Za-z0-9]+"/
-const PRIVATE_FLAG = /"incognito"\s*:\s*true|"partition"\s*:\s*"incognito-\d+"/
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** a list of the file itself: no entry holds one */
-const FILE_LIST = /"(?:schemaVersion|profiles|spaces|items|archive|bookmarks|settings|styles)"\s*:/
-
-/** where the brace that closes the one at `from` is (its end), read as JSON from there; -1 without one */
-function closingEnd(text: string, from: number): number {
-  let depth = 0
-  let quoted = false
-  for (let i = from; i < text.length; i++) {
-    const ch = text[i]
-    if (quoted) {
-      if (ch === '\\') i++
-      else if (ch === '"') quoted = false
-    } else if (ch === '"') quoted = true
-    else if (ch === '{') depth++
-    else if (ch === '}' && --depth === 0) return i + 1
-  }
-  return -1
-}
 
 /**
- * the text in pieces, in order: every entry (a profile, space, tab, archive entry, bookmark...) that is still whole, on
- * its own, and what is between them. Damage in one entry never changes how the ones around it are read
+ * what may be kept of a damaged state file. Text that parses: without its private entries (`write`), or as it is when
+ * it has none. Text that does not parse is never edited, as its entries cannot be told apart for certain: it is kept
+ * as it is when nothing in it marks a private window's entry, and not at all when something does ('drop'), with the
+ * regular entries in it.
  */
-function pieces(text: string): Array<{ text: string; whole: boolean }> {
-  const out: Array<{ text: string; whole: boolean }> = []
-  const start = /\{\s*"id"\s*:/g
-  let at = 0
-  for (let m = start.exec(text); m; m = start.exec(text)) {
-    const end = closingEnd(text, m.index)
-    // one that swallowed another list of the file (a lost bracket can still parse) is damaged too
-    if (end < 0 || FILE_LIST.test(text.slice(m.index, end)) || !parses(text.slice(m.index, end))) continue
-    out.push({ text: text.slice(at, m.index), whole: false }, { text: text.slice(m.index, end), whole: true })
-    at = start.lastIndex = end
-  }
-  out.push({ text: text.slice(at), whole: false })
-  return out
-}
-
-const parses = (text: string): boolean => {
+export function keepOfDamaged(text: string, replacer?: (key: string, value: unknown) => unknown): 'as it is' | 'drop' | { write: string } {
+  let raw: unknown
   try {
-    JSON.parse(text)
-    return true
+    raw = JSON.parse(text)
   } catch {
-    return false
+    return PRIVATE_TEXT.test(text) ? 'drop' : 'as it is'
   }
-}
-
-/** the start of a new entry, or of another list of the file: no profile, space, tab, bookmark or link rule holds one */
-const NEXT_ENTRY = /\{"id":|"(?:schemaVersion|profiles|spaces|items|archive|bookmarks|settings|styles|children|item)":/g
-
-/**
- * the entry around a private mark in a damaged piece of the file: from the brace
- * that opens it to the one that closes it (a brace in a title is told apart by its neighbours: swyr writes no spaces
- * between the parts of the file). Where one of them is missing the stretch ends where another entry does or may begin,
- * so what is emptied is never part of a regular entry
- */
-function blockAround(text: string, at: number): [number, number] {
-  const opens = (i: number): boolean => text[i] === '{' && /["}]/.test(text[i + 1] ?? '"') && (i === 0 || /[:[,]/.test(text[i - 1]))
-  const closes = (i: number): boolean => text[i] === '}' && /[,\]}]/.test(text[i + 1] ?? ',') && /["\d}\]el{]/.test(text[i - 1] ?? '"')
-  // back to the entry's own start; past the end of another entry, or the start of a list, there is none
-  let start = at
-  let after = at
-  for (let i = at - 1, depth = 0; i >= 0; i--) {
-    if (closes(i)) {
-      if (depth++ === 0) after = i + 1
-    } else if (opens(i)) {
-      const entry = text.startsWith('{"id":', i)
-      if (depth === 0) {
-        start = entry ? i : at
-        break
-      }
-      if (entry) {
-        start = after
-        break
-      }
-      depth--
-    } else if (text[i] === '[' && depth === 0 && text[i - 1] === ':') {
-      start = i + 1
-      break
-    }
-  }
-  NEXT_ENTRY.lastIndex = at
-  const limit = NEXT_ENTRY.exec(text)?.index ?? text.length
-  for (let i = at, depth = 0; i < limit; i++) {
-    if (opens(i)) depth++
-    else if (closes(i) && depth-- === 0) return [start, i + 1]
-  }
-  return [start, limit]
-}
-
-/**
- * the text of a state file that does not parse, with a private window's entries emptied ("{}") and everything else as
- * it was. An entry still whole goes only when it is private itself; around a private mark in what is damaged, the
- * stretch up to the nearest other entry goes, so a regular entry that is whole is never lost
- */
-export function redactPrivateText(text: string): string {
-  if (!PRIVATE_TEXT.test(text)) return text
-  // the ids of the private profiles and spaces: whatever else belongs to them names one of these
-  const ids = new Set<string>()
-  const learn = (part: string): void => {
-    const all = [...part.matchAll(/"id"\s*:\s*"([^"\\]+)"/g)]
-    if (all.length === 1) ids.add(all[0][1])
-  }
-  const marks = (): RegExp => new RegExp([PRIVATE_TEXT.source, ...[...ids].map((id) => `"(?:id|profileId|spaceId)"\\s*:\\s*"${escapeRe(id)}"`)].join('|'))
-  const list = pieces(text)
-  const empty = (mark: RegExp): void => {
-    for (const p of list) {
-      for (let m = mark.exec(p.text); m; m = mark.exec(p.text)) {
-        const [a, b] = p.whole ? [0, p.text.length] : blockAround(p.text, m.index)
-        if (PRIVATE_FLAG.test(p.text.slice(a, b))) learn(p.text.slice(a, b))
-        p.text = p.text.slice(0, a) + '{}' + p.text.slice(b)
-      }
-    }
-  }
-  // profiles and spaces first (they tell the ids), then what names them
-  empty(PRIVATE_FLAG)
-  empty(marks())
-  return list.map((p) => p.text).join('')
+  return isRec(raw) && purgePrivateEntries(raw) ? { write: JSON.stringify(raw, replacer) } : 'as it is'
 }
