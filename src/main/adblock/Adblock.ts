@@ -83,9 +83,12 @@ export function hostAllowed(host: string, allow: string[]): boolean {
 const MEDIA_HOSTS = /(^|\.)(googlevideo\.com|ytimg\.com|ggpht\.com)$/i
 const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i
 
-/** the last two labels of a host: enough to tell a site's own media from a third party's */
+/**
+ * the site a host belongs to, to tell a site's own media from a third party's: the name under its public suffix (a
+ * shared one like co.uk or a hosting service's included), or the host itself when it has none (an IP address)
+ */
 function siteOf(host: string): string {
-  return host.toLowerCase().split('.').slice(-2).join('.')
+  return parse(host, { allowPrivateDomains: true }).domain ?? host.toLowerCase()
 }
 
 /**

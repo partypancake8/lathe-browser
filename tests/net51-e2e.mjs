@@ -13,6 +13,7 @@
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
 //   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
 //       the address again when the network is back
+//   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -96,6 +97,8 @@ fs.writeFileSync(
     "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'",
     // N4, N5, N8: an ad address
     '/n-ad.js',
+    // N12: media
+    '/n12-',
   ].join('\n') + '\n'
 )
 
@@ -230,6 +233,17 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
       await t.waitFor((s) => !s.items.some((i) => i.id === id), 'the tab closed')
       await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), `the record of a closed tab in a ${kind} window to go`, 5000)
     }
+  })
+
+  await part('N12', "media of another site under the same public suffix is blocked, a site's own is not", async () => {
+    const url = site('www.shop.co.uk', '/n12')
+    await open(url)
+    const media = (src) => inPage(url, `new Promise((done) => { const a = new Audio(); a.onerror = () => done('ended'); a.src = ${JSON.stringify(src)}; a.load() })`)
+    await media(site('media.shop.co.uk', '/n12-own.mp3'))
+    await media(site('ads.other.co.uk', '/n12-other.mp3'))
+    const hosts = seen.filter((r) => r.includes('/n12-')).map((r) => r.split(' ')[0])
+    assert.ok(hosts.includes('media.shop.co.uk'), "the site's own media was blocked")
+    assert.ok(!hosts.includes('ads.other.co.uk'), "another site's media was let through as the site's own")
   })
 
   // (more parts in the first launch go above)
