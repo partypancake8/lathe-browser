@@ -353,7 +353,7 @@ export class SwyrWindow {
     if (!o) return 'none'
     if (o.kind === 'find') return o.replace ? 'findReplace' : 'find'
     if (o.kind === 'sidebar') return 'sidebar'
-    if (o.kind === 'toast') return 'toast'
+    if (o.kind === 'toast') return o.wide ? 'toastWide' : 'toast'
     if (o.kind === 'splitDrop') return 'content'
     if (o.kind === 'swipe') return 'swipe'
     return 'full'
@@ -445,14 +445,15 @@ export class SwyrWindow {
     onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
   }
 
-  toast(message: string): void {
+  /** wide: a whole sentence, on one line where the window has the room */
+  toast(message: string, opts: { ms?: number; wide?: boolean } = {}): void {
     if (this.overlayState && this.overlayState.kind !== 'toast') return
-    this.openOverlay({ kind: 'toast', message }, false)
+    this.openOverlay({ kind: 'toast', message, ...(opts.wide ? { wide: true } : {}) }, false)
     if (this.toastTimer) clearTimeout(this.toastTimer)
     this.toastTimer = setTimeout(() => {
       this.toastTimer = null
       if (this.overlayState?.kind === 'toast') this.closeOverlay(false)
-    }, 1600)
+    }, opts.ms ?? 1600)
   }
 
   onFindResult(itemId: string, active: number, matches: number): void {

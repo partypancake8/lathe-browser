@@ -144,6 +144,8 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   const zoomPct = Math.round(Math.pow(1.2, info.zoom) * 100)
   const perms = (Object.keys(info.permissions) as SitePermission[]).filter((p) => PERMISSION_LABELS[p] && p !== 'apps')
   const appLinks = info.appLinks ?? []
+  const frames = (info.frames ?? []).filter((f) => f.scheme || (f.permission && PERMISSION_LABELS[f.permission]))
+  const answers = perms.length + appLinks.length + frames.length
   const blocking = info.adblockEnabled && !info.adblockAllowed
   return (
     <Popover vs={vs} label="Site Settings">
@@ -232,14 +234,14 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
         <Group
           title="Permissions"
           action={
-            perms.length + appLinks.length > 0 && (
+            answers > 0 && (
               <button className="rounded-md px-1.5 py-0.5 text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--select)]" onClick={() => run('siteSettings.resetPermissions', { origin: info.origin })}>
                 Reset all
               </button>
             )
           }
         >
-          {perms.length + appLinks.length === 0 ? (
+          {answers === 0 ? (
             <div className="py-1.5 text-[13px] font-medium">This site has not asked for any permissions. swyr asks you the first time it does.</div>
           ) : (
             perms.map((p) => {
@@ -267,6 +269,33 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
                   Reset
                 </Button>
               </Line>
+            )
+          })}
+          {frames.map((f) => {
+            const Icon = f.permission ? PERMISSION_LABELS[f.permission].icon : ExternalLink
+            const what = f.permission ? PERMISSION_LABELS[f.permission].label : `Open ${f.scheme}: links`
+            return (
+              // both names in full: they are what tells one row from another
+              <div key={`${f.page} ${f.site} ${f.permission ?? f.scheme}`} className="flex min-h-[36px] items-center gap-2.5 py-1" data-testid="site-frame">
+                <span className="flex w-5 shrink-0 justify-center">
+                  <Icon size={16} strokeWidth={1.9} />
+                </span>
+                <div className="min-w-0 flex-1 break-words">
+                  <div className="text-[13px] font-semibold">
+                    {what} for {f.siteName}
+                  </div>
+                  <div className="text-[12px] font-medium">
+                    {f.decision === 'allow' ? 'Allowed' : 'Blocked'} when shown inside {f.pageName}
+                  </div>
+                </div>
+                <Button
+                  onClick={() => run('siteSettings.removeFrame', { site: f.site, page: f.page, permission: f.permission, scheme: f.scheme })}
+                  title="Forget this decision; the site asks again there next time"
+                  aria-label={`Remove ${what.toLowerCase()} for ${f.siteName} when shown inside ${f.pageName}`}
+                >
+                  Remove
+                </Button>
+              </div>
             )
           })}
         </Group>

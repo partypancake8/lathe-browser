@@ -250,7 +250,12 @@ async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoin
     if (!hit || typeof hit !== 'object' || wc.isDestroyed() || last.get(wc) !== a) return
     const h = hit as { i?: unknown; x?: unknown; y?: unknown }
     if (typeof h.i !== 'number' || typeof h.x !== 'number' || typeof h.y !== 'number') return
-    const child = frame.frames[h.i]
+    let child: WebFrameMain | undefined
+    try {
+      child = frame.frames[h.i]
+    } catch {
+      return // the frame went away while it was asked
+    }
     if (!child) return
     frame = child
     a.pointer.frame = child
@@ -299,7 +304,8 @@ export function watchGestures(wc: WebContents): void {
       void findClickedFrame(wc, a, point)
     }
   }
-  const onKey = (input: KeyLike, at = snapshot()): void => {
+  // most input is no action at all (moves, wheel and scroll events, many a second): the documents are read only for one that is
+  const onKey = (input: KeyLike, at?: { mainOrigin: string | null; docSeq: number }): void => {
     const now = Date.now()
     const kind = startsAction(input, now - (lastKeyDown.get(wc) ?? 0))
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)

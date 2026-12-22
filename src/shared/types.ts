@@ -183,7 +183,7 @@ export type OverlayState =
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
-  | { kind: 'toast'; message: string; seq: number }
+  | { kind: 'toast'; message: string; wide?: boolean; seq: number }
   | DialogOverlay
   // round 2a
   | { kind: 'splitDrop'; seq: number; edge?: SplitEdge | null; baseId?: string | null }
@@ -220,8 +220,10 @@ export interface PermissionOverlay {
   extension?: { id: string; name: string; iconDataUrl?: string; asks?: string[] }
   /** an app link: the name of the app it opens */
   app?: string
-  /** an app link from a frame of another site: the host of the page it is embedded in (origin is the frame's) */
+  /** a frame of another site asks: the page it is embedded in, its host or a file's name (origin is the frame's) */
   embeddedIn?: string
+  /** embeddedIn: the answer is kept until swyr quits, for this visit of the page only (a page with no site), or not at all */
+  lasts?: 'session' | 'page' | 'once'
   /** a local file asks (host is its name): the answer holds for this visit of this file only */
   file?: string
   seq: number
@@ -631,6 +633,8 @@ export interface SiteInfo {
   permissions: Partial<Record<SitePermission, PermissionDecision>>
   /** the app link schemes this site was allowed or blocked to open */
   appLinks: { scheme: string; decision: PermissionDecision }[]
+  /** answers given for a frame of one site on a page of another, where this site is either of them (names as shown) */
+  frames: { site: string; page: string; siteName: string; pageName: string; permission?: SitePermission; scheme?: string; decision: PermissionDecision }[]
   extensions: { id: string; name: string; iconDataUrl?: string }[]
 }
 

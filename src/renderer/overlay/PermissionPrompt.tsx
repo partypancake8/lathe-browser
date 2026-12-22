@@ -20,8 +20,32 @@ function askText(p: PermissionOverlay): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
 }
 
+/** how long the answer holds */
+function noteText(p: PermissionOverlay): string {
+  if (p.lasts === 'once') return 'Your answer is for this link only.'
+  if (p.app && p.embeddedIn) {
+    const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'swyr quits'}, only for this site in a frame on ${p.embeddedIn}.`
+    return `${allowed} Block is remembered for this site.`
+  }
+  if (p.incognito) return 'This is a private window: swyr forgets your answer when the window closes.'
+  if (p.file) return 'swyr asks again the next time this file opens.'
+  if (p.embeddedIn) return p.lasts === 'page' ? 'swyr asks again the next time this page opens.' : `swyr keeps your answer until it quits, only for this site in a frame on ${p.embeddedIn}.`
+  if (p.app) return 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
+  return 'swyr remembers your answer for this site. You can change it in Site Settings.'
+}
+
 const KIND_LABEL: Record<ScreenSource['kind'], string> = { screen: 'Entire screen', window: 'Window', tab: 'Tab' }
 const KIND_ICON = { screen: Monitor, window: AppWindow, tab: PanelTop }
+
+/** a frame of another site asks: the page it is embedded in */
+function EmbeddedIn({ prompt }: { prompt: PermissionOverlay }): ReactNode {
+  if (!prompt.embeddedIn) return null
+  return (
+    <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
+      in a frame on {prompt.embeddedIn}
+    </div>
+  )
+}
 
 function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: PermissionOverlay; sources: ScreenSource[] }): ReactNode {
   const [picked, setPicked] = useState<string | null>(sources.length === 1 ? sources[0].id : null)
@@ -35,6 +59,7 @@ function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: Permissi
         <div className="break-words text-[15px] font-bold" data-testid="permission-host">
           {prompt.host}
         </div>
+        <EmbeddedIn prompt={prompt} />
         <div className="mt-0.5 text-[13.5px] font-medium">wants to share the contents of your screen. Pick what to share.</div>
       </div>
       <div className="min-h-0 overflow-y-auto px-4 pb-2" data-testid="screen-sources">
@@ -86,8 +111,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
   useArmGuard(`${prompt.promptId} ${prompt.seq}`)
   if (prompt.sources) return <ScreenPicker vs={vs} prompt={prompt} sources={prompt.sources} />
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
-  const meta = PERMISSION_LABELS[prompt.permission]
-  const Icon = meta?.icon ?? ShieldCheck
+  const Icon = PERMISSION_LABELS[prompt.permission]?.icon ?? ShieldCheck
   const ext = prompt.extension
   const asks = ext?.asks ? extensionAskLines(ext.asks) : null
   return (
@@ -100,11 +124,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           <div className="break-words text-[15px] font-bold" data-testid="permission-host">
             {asks && ext ? capExtensionName(ext.name) : prompt.host}
           </div>
-          {prompt.embeddedIn && (
-            <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
-              in a frame on {prompt.embeddedIn}
-            </div>
-          )}
+          <EmbeddedIn prompt={prompt} />
           {asks ? <div className="mt-0.5 text-[13.5px] font-medium">wants to:</div> : <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>}
         </div>
       </div>
@@ -126,13 +146,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           ? 'The extension keeps what you allow until it gives it up or is removed.'
           : ext
           ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
-          : prompt.incognito
-            ? 'This is a private window: swyr forgets your answer when the window closes.'
-            : prompt.file
-              ? 'swyr asks again the next time this file opens.'
-              : prompt.app
-              ? 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
-              : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
+          : noteText(prompt)}
       </div>
       <div className="flex justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">
         <Button onClick={() => answer(false)} data-arm-cancel="">
