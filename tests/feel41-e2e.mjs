@@ -4,9 +4,9 @@
 //   P2  nothing is opened for an address never visited, an http one, a site the blocker stops or a private window
 //   P3  a favorite never visited is connected to; a visit removed from history no longer counts
 //   P4  neither a web page nor one of swyr's own pages in a tab can ask for a connection
-//   L1  a link is connected to at the press of the button on it, before the release; pointing at it, focusing it by
-//       script and a press made by script open nothing
-//   L2  nothing is opened for a pressed link to a site never visited, over http, blocked, or in a private window
+//   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
+//       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the
+//       page has an unseen link focused
 //   S1  one blank page is kept ready, in the profile's own session; the next new tab uses it and its process
 //   S2  a tab made from it is like any other: sandboxed, no Node, one history entry, no way Back to the blank page
 //   S3  a private tab never gets it, and none is made for a private window; another profile's tab does not get it
@@ -118,7 +118,7 @@ async function type(t, windowId, text) {
 }
 
 /** the link page at `from`: the pointer on it, then the button down, then up elsewhere (no click) */
-async function press(t, from, before) {
+async function press(t, from, button, before) {
   const input = (events) => t.app.evaluate(async ({ webContents }, [u, evs]) => {
     const w = webContents.getAllWebContents().find((x) => !x.isDestroyed() && x.getURL() === u)
     for (const e of evs) w.sendInputEvent(e)
@@ -130,12 +130,12 @@ async function press(t, from, before) {
   await sleep(500)
   await before?.()
   const hovered = lines.slice(n)
-  await input([{ type: 'mouseDown', x: 60, y: 60, button: 'left', clickCount: 1 }])
+  await input([{ type: 'mouseDown', x: 60, y: 60, button, clickCount: 1 }])
   await sleep(500)
   const pressed = lines.slice(n + hovered.length)
   const asked = requests.slice(r)
   const log = (await hook(t, 'preconnects')).slice(l)
-  await input([{ type: 'mouseUp', x: 5000, y: 5000, button: 'left', clickCount: 1 }])
+  await input([{ type: 'mouseUp', x: 5000, y: 5000, button, clickCount: 1 }])
   await sleep(200)
   return { hovered, pressed, asked, log }
 }
@@ -154,7 +154,7 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       const r = await type(t, main, `https://one.test:${port}/private/path?q=typed`)
       assert.deepEqual(r.lines, ['one.test'])
       assert.deepEqual(r.requests, [])
-      assert.deepEqual(r.log, [{ origin: `https://one.test:${port}`, from: 'address' }])
+      assert.deepEqual(r.log, [{ origin: `https://one.test:${port}` }])
     })
     await part('P2', 'nothing for a new, http or blocked address, nor in a private window', async () => {
       let r = await type(t, main, at('new.test'))
@@ -200,37 +200,23 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       assert.equal(await js(t, at('one.test'), 'typeof window.swyr'), 'undefined')
       assert.equal((await hook(t, 'preconnects')).length, n)
     })
-    await part('L1', 'a link is connected to at the press, not before', async () => {
+    await part('L1', 'pressing a link connects to nothing ahead of the click', async () => {
+      // the link's site is one the person has been to: the only kind a connection could ever be made to
       await visit(t, at('two.test'), 'two.test/')
       const from = at('three.test', '/from?to=' + at('two.test'))
       await visit(t, from, 'three.test/from')
       await sleep(2200)
-      const r = await press(t, from, async () => {
-        await js(t, from, `(() => { const a = document.getElementById('a'); a.focus(); for (const type of ['pointerdown', 'mousedown']) a.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 60 })) })()`)
-        await sleep(400)
-      })
-      assert.deepEqual(r.hovered, [])
-      assert.deepEqual(r.pressed, ['two.test'])
-      assert.deepEqual(r.asked, [])
-      assert.deepEqual(r.log, [{ origin: `https://two.test:${port}`, from: 'link' }])
-    })
-    await part('L2', 'nothing for a link to a new, http or blocked site, nor in a private window', async () => {
-      for (const [to, why] of [[at('new.test'), 'unknown'], [httpAt(), 'scheme'], [at('ads.test'), 'blocked']]) {
-        const from = at('three.test', `/${why}?to=${to}`)
-        await visit(t, from, `three.test/${why}`)
-        const r = await press(t, from)
-        assert.deepEqual([r.hovered, r.pressed], [[], []], why)
-        assert.deepEqual(r.log.map((x) => x.refused), [why])
+      for (const button of ['left', 'middle']) {
+        const r = await press(t, from, button, async () => {
+          await js(t, from, `(() => { const a = document.getElementById('a'); a.focus(); for (const type of ['pointerdown', 'mousedown']) a.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 60 })) })()`)
+          await sleep(400)
+        })
+        assert.deepEqual(r, { hovered: [], pressed: [], asked: [], log: [] }, button)
       }
-      await t.dispatch('window.newIncognito', {})
-      const priv = (await t.waitFor((s) => s.windows.some((w) => w.incognito), 'a private window')).windows.find((w) => w.incognito).id
-      const from = at('three.test', '/priv?to=' + at('one.test'))
-      await hook(t, 'dispatchIn', priv, 'tab.new', { url: from })
-      await until(() => js(t, from, 'document.readyState === "complete"'), 'the private page')
-      const r = await press(t, from)
-      assert.deepEqual([r.hovered, r.pressed], [[], []])
-      assert.deepEqual(r.log.map((x) => x.refused), ['private'])
-      await hook(t, 'dispatchIn', priv, 'window.close', {})
+      // the page focuses an unseen link and the person presses blank space
+      await js(t, from, `(() => { const a = document.getElementById('a'); a.blur(); a.style.cssText = 'inset:auto;left:-900px;top:0;width:9px;height:9px'; a.focus() })()`)
+      await sleep(300)
+      assert.deepEqual(await press(t, from, 'left'), { hovered: [], pressed: [], asked: [], log: [] }, 'blank space')
     })
   } finally {
     await t.close()

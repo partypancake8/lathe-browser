@@ -17,7 +17,6 @@ import { noteRefused, refusedForNow, watchEngineActivation } from '../security/P
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
-import { preconnectLink } from '../network/Preconnect'
 import { certificateExceptionFor } from '../security/CertErrors'
 
 export const WARM_CACHE = 8
@@ -688,14 +687,6 @@ export class TabViews {
       }
       // a tab on screen reloads at once; a hidden one reloads when it is shown again (see show)
       if (details.reason !== 'clean-exit' && this.attached.includes(id)) setTimeout(() => this.reviveIfCrashed(id), 50)
-    })
-    // the site of a link the person presses is connected to at the press (network/Preconnect.ts has the rules)
-    let under = ''
-    wc.on('update-target-url', (_e, url) => (under = url))
-    wc.on('did-navigate', () => (under = ''))
-    wc.on('before-mouse-event', (_e, mouse) => {
-      // (a press of the left button, or the middle one that opens a new tab)
-      if (mouse.type === 'mouseDown' && (mouse.button === 'left' || mouse.button === 'middle')) preconnectLink(core, this.w, wc, under)
     })
     // round 3c: a failed main-frame load shows swyr://error in the tab
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {

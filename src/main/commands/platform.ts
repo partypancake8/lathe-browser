@@ -378,10 +378,10 @@ export function initPlatform(core: Core): void {
     path.join(userData, 'adblock')
   )
   // a connection is never made ahead to a site the lists would stop as a script, image, frame or request of a page
-  setPreconnectBlocker((url, pageUrl) => {
+  setPreconnectBlocker((url) => {
     if (core.store.state.settings.adblock === false) return false
     return ['script', 'image', 'subFrame', 'xhr'].some((resourceType) => {
-      const { match } = adblock['engine'].match(fromElectronDetails({ id: 0, url, resourceType, referrer: pageUrl || 'https://page.invalid/' } as Electron.OnBeforeRequestListenerDetails))
+      const { match } = adblock['engine'].match(fromElectronDetails({ id: 0, url, resourceType, referrer: 'https://page.invalid/' } as Electron.OnBeforeRequestListenerDetails))
       return match
     })
   })

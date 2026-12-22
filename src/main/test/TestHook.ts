@@ -136,7 +136,7 @@ export interface SwyrTestHook {
   /** the page made ahead for the next new tab, or null while there is none ready */
   sparePage?(): { id: number; pid: number; url: string; partition: string } | null
   /** the connections opened ahead of a page so far, and the ones refused with the rule that refused them */
-  preconnects?(): Array<{ origin: string; from: 'address' | 'link'; refused?: string }>
+  preconnects?(): Array<{ origin: string; refused?: string }>
 }
 
 export interface ProcessInventory {
