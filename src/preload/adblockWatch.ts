@@ -2,7 +2,8 @@
 // with the rules that can match them (Adblock.ts, the blocker's cosmetic call). It takes the place of the blocker
 // package's page script, which did this work 25 ms after every change, scanned the whole subtree again when one class on
 // it changed, and scanned elements that were already gone: 25 percent of the speed of a page that keeps changing.
-// Here a change is only noted; the noted elements are read when the page is idle, and at the latest after a second.
+// Here a change is only noted; the noted elements are read when the page is idle. Once the oldest of them has waited a
+// second they are all read, idle or not. Only elements that have left the page again have no such promise.
 import { ipcRenderer } from './adblockIpc'
 
 interface El {
@@ -29,9 +30,12 @@ interface Page {
 
 const page = globalThis as unknown as Page
 const FEATURES = '[id],[class],[href]'
-const IGNORED = new Set(['br', 'head', 'link', 'meta', 'script', 'style', 's'])
+/** html and body: a general rule that happens to match one of their classes would blank the page */
+const IGNORED = new Set(['html', 'body', 'br', 'head', 'link', 'meta', 'script', 'style', 's'])
 /** the longest a change waits for an idle moment */
 const LATEST_MS = 1000
+/** ids, classes and links remembered as sent, of each; past that the oldest is forgotten, and sent again if it comes back */
+const KNOWN = 20_000
 /** more noted elements than this and the whole document is read once instead */
 const MANY = 5000
 /** elements that were gone again before they were read: this many wait for spare time, the newest */
@@ -50,6 +54,10 @@ function watch(): void {
   let fresh = { ids: [] as string[], classes: [] as string[], hrefs: [] as string[] }
   const add = (kind: keyof typeof known, v: string): void => {
     if (known[kind].has(v)) return
+    if (known[kind].size >= KNOWN) for (const oldest of known[kind]) {
+      known[kind].delete(oldest)
+      break
+    }
     known[kind].add(v)
     fresh[kind].push(v)
   }
@@ -90,13 +98,18 @@ function watch(): void {
   const gone = new Set<El>()
   let everything = false
   let waiting = false
+  /** when the oldest change that is not read yet was noted; 0 when all are read */
+  let since = 0
   const later = (): void => {
+    if (!since) since = performance.now()
     if (waiting) return
     waiting = true
     page.requestIdleCallback(
       (idle) => {
         waiting = false
-        const time = (): boolean => idle.didTimeout || idle.timeRemaining() > 0
+        // a page can leave a little idle time in every frame and never enough: what is left over keeps its age
+        const due = idle.didTimeout || performance.now() - since >= LATEST_MS
+        const time = (): boolean => due || idle.timeRemaining() > 0
         if (everything) {
           everything = false
           whole()
@@ -117,14 +130,16 @@ function watch(): void {
         }
         let busyReads = GONE_BUSY
         for (const el of gone) {
-          if (added.size || changed.size || (idle.didTimeout ? busyReads-- <= 0 : idle.timeRemaining() <= 0)) break
+          if (added.size || changed.size || (due ? busyReads-- <= 0 : idle.timeRemaining() <= 0)) break
           gone.delete(el)
           readTree(el)
         }
         send()
+        if (!added.size && !changed.size) since = 0
         if (added.size || changed.size || gone.size) later()
       },
-      { timeout: LATEST_MS }
+      // 0 would mean no limit
+      { timeout: Math.max(1, since + LATEST_MS - performance.now()) }
     )
   }
   const start = (root: El): void => {

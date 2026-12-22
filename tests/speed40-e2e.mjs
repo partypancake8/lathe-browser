@@ -6,15 +6,18 @@
 //       text of the page through the accessibility API, and it goes off again after it
 //   S3  the setting "Let other apps read web pages" does the same, from Settings and from the swyr menu
 //   S8  every macOS feature that needs the tree is found while swyr runs, by stand-ins for the tools that are asked;
-//       a change during a check is not lost; an answer that is refused counts as on
+//       a change during a check is not lost; an answer that is refused changes nothing
 //   S9  at launch: a feature that is on, or settings that cannot be read, leave the engine's own switch as it was, so
-//       another app's request works; settings that say nothing do not
+//       another app's request works; settings that say nothing do not. Unreadable settings never turn the tree on
 //   S4  the blocker still hides by class, id and link: what is there at the start, what comes later, a class set later,
 //       an element taken out and put back, and an ad that is in the page for moments only, which is hidden the next time it comes
 //   S5  changes that bring nothing new ask main nothing, and many elements that come and go cost one question
 //   S6  a page the lists exempt from general hiding, and one with the blocker off for its site, is not watched; one that
 //       leaves such an address without a new document is
 //   S7  each new document gets the no-drag sheet
+//   S10 a page of which html or body has a class with a general hiding rule stays visible
+//   S11 what the blocker's page script remembers is limited: of 20050 ids, classes or links the first is asked again
+//   S12 a page that never has enough idle time is still read: an ad added after more work than fits is hidden in time
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -43,7 +46,7 @@ async function part(id, label, fn) {
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(`<!doctype html><title>${req.url.slice(1)}</title><p>A plain local test page.</p>
+  res.end(`<!doctype html>${req.url === '/rooted' ? '<html class="ad-root"><body class="ad-root" id="ad-root-id">' : ''}<title>${req.url.slice(1)}</title><p>A plain local test page.</p>
 <div class="ad-first">first</div><div id="later" class="plain">later</div><div id="host"></div>`)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -53,7 +56,7 @@ const dir = tmpDir('swyr-speed40-')
 process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
 fs.writeFileSync(
   process.env.SWYR_ADBLOCK_FILTERS,
-  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
+  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '##.ad-root', '###ad-root-id', '##.ad-busy', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
 )
 
 /** another process that uses the accessibility API on a swyr this test started (tests/fixtures/ax-client.swift) */
@@ -243,6 +246,32 @@ try {
     assert.ok((await sheets()) > first, 'a reload is a new document')
     assert.equal(await page(`getComputedStyle(document.body).getPropertyValue('app-region')`), 'no-drag')
   })
+  await part('S10', 'html and body are never hidden', async () => {
+    await open(`http://127.0.0.1:${port}/rooted`, 'rooted')
+    const shown = `[document.documentElement, document.body].every((e) => e.classList.contains('ad-root') && getComputedStyle(e).display !== 'none')`
+    assert.equal(await page(shown), true, 'their classes at the start')
+    await page(`(() => { for (const e of [document.documentElement, document.body]) { e.className = ''; e.className = 'ad-root x' } return true })()`)
+    await sleep(2000)
+    assert.equal(await page(shown), true, 'their classes set later')
+    await page(`(() => { document.getElementById('later').className = 'ad-toggled'; return true })()`)
+    await until(hidden('#later'), 'the page is watched')
+  })
+  await part('S11', 'what is remembered of a page is limited', async () => {
+    const LOTS = 20_050
+    for (const kind of ['id', 'class', 'href']) {
+      await open(`http://127.0.0.1:${port}/lots-${kind}`, `lots-${kind}`)
+      const one = (n) => `(() => { const d = document.createElement('i'); d.setAttribute('${kind}', 'lot-${kind}-${n}'); document.body.append(d); return true })()`
+      await page(`(() => { let h = ''; for (let i = 0; i < ${LOTS}; i++) h += '<i ${kind}="lot-${kind}-' + i + '"></i>'; document.getElementById('host').innerHTML = h; return true })()`)
+      await sleep(3000)
+      assert.ok((await asked()) >= 1, `${kind}: they were read`)
+      await page(one(LOTS - 1))
+      await sleep(1500)
+      assert.equal(await asked(), 0, `${kind}: the newest is known`)
+      await page(one(0))
+      await sleep(1500)
+      assert.equal(await asked(), 1, `${kind}: the oldest was forgotten`)
+    }
+  })
 } catch (err) {
   failed.push('run')
   console.log('FAIL run', err?.stack ?? err)
@@ -250,6 +279,61 @@ try {
   await t.close()
   server.close()
 }
+
+await part('S12', 'a page that never has enough idle time is still read', async () => {
+  // idle time only comes in whole frames where pages paint: they do so off screen, the window stays hidden
+  process.env.SWYR_TEST_VISIBLE_PAGES = '1'
+  const busy = http.createServer((req, res) => {
+    res.setHeader('content-type', 'text/html')
+    // every frame: more new elements than its idle rest is enough for, and work until shortly before the next one
+    res.end(`<!doctype html><title>busy</title><div id="heap" hidden></div><p id="ad">x</p><script>
+      let n = 0
+      globalThis.took = 0
+      const work = () => {
+        const t0 = performance.now()
+        for (let i = 0; i < 6; i++) {
+          const d = document.createElement('div')
+          let h = ''
+          for (let j = 0; j < 1000; j++) h += '<i class="w' + (n++ % 15000) + ' w' + j + '"></i>'
+          d.innerHTML = h
+          heap.append(d)
+        }
+        while (performance.now() - t0 < 14);
+        if (!globalThis.stopped) requestAnimationFrame(work)
+      }
+      requestAnimationFrame(work)
+      setTimeout(() => {
+        const t0 = performance.now()
+        ad.className = 'ad-busy'
+        const look = () => {
+          if (getComputedStyle(ad).display === 'none') globalThis.took = performance.now() - t0
+          else if (performance.now() - t0 < 8000) return void setTimeout(look, 20)
+          else globalThis.took = -1
+          globalThis.stopped = true
+        }
+        look()
+      }, 2000)
+    </script>`)
+  })
+  await new Promise((r) => busy.listen(0, '127.0.0.1', r))
+  const u = await launch({})
+  delete process.env.SWYR_TEST_VISIBLE_PAGES
+  try {
+    await u.waitFor((s) => s.windows?.length, 'the window')
+    await u.dispatch('tab.new', { url: `http://127.0.0.1:${busy.address().port}/busy` })
+    let took = 0
+    for (let i = 0; i < 100 && !took; i++) {
+      await sleep(200)
+      took = await u.app.evaluate(() => globalThis.__swyr.evalInActiveTab('globalThis.took')).catch(() => 0)
+    }
+    console.log(`   hidden after ${Math.round(took)} ms`)
+    // a second at most until it is read, then the answer of main
+    assert.ok(took > 0 && took < 2500, `the ad was hidden after ${took} ms`)
+  } finally {
+    await u.close()
+    busy.close()
+  }
+})
 
 // stand-ins for the two tools swyr asks: each prints a file of this folder and notes when it ran
 const tools = path.join(dir, 'tools')
@@ -319,7 +403,7 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
     for (const [domain, list] of Object.entries(keys)) {
       for (const k of list) {
         nothing()
-        set(domain, { ...(domain === AX ? { CommandAndControlEnabled: 0 } : {}), [k]: 1 })
+        set(domain, { [k]: 1 })
         await look()
         await settles(true, k)
         assert.equal((await features()).includes('screenReader'), ['voiceOverOnOffKey', 'VoiceOverTouchEnabled', 'BrailleInputDeviceConnected'].includes(k), `${k} as a screen reader`)
@@ -329,7 +413,7 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
       }
     }
     // the second sign, for a feature whose setting has another name than swyr knows
-    for (const name of ['VoiceOver', 'Assistive Contro', 'KeyboardAccessA', 'AXVisualSupport', 'DictationIM', 'LiveSpeech']) {
+    for (const name of ['VoiceOver', 'Assistive Contro', 'KeyboardAccessA', 'AXVisualSupport', 'LiveSpeech']) {
       nothing()
       fs.writeFileSync(path.join(tools, 'processes'), `123 ${name}\n`)
       await look()
@@ -366,26 +450,36 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
     nothing()
     await look()
     await settles(false, 'nothing set', 6000)
-    // refused, or empty
-    fs.writeFileSync(path.join(tools, 'code'), '1')
-    await look()
-    await settles(true, 'the settings are refused')
+    // refused, or empty: nothing is known, so nothing changes, whether the tree is off or on
+    const refusals = {
+      'the settings are refused': () => fs.writeFileSync(path.join(tools, 'code'), '1'),
+      'an empty answer': () => fs.writeFileSync(path.join(tools, AX), ''),
+      'pgrep cannot tell': () => fs.writeFileSync(path.join(tools, 'pgrepcode'), '3')
+    }
+    for (const [label, refuse] of Object.entries(refusals)) {
+      for (const on of [false, true]) {
+        nothing()
+        if (on) set(UA, { hoverTextEnabled: 1 })
+        await look()
+        await settles(on, `${label}, before`)
+        refuse()
+        await look()
+        await sleep(1200)
+        assert.equal((await features()).includes('webContents'), on, `${label} while it is ${on ? 'on' : 'off'}`)
+      }
+    }
+    // a Mac that never used Voice Control has no word about it
     nothing()
-    await look()
-    await settles(false, 'nothing set')
-    fs.writeFileSync(path.join(tools, AX), '')
-    await look()
-    await settles(true, 'an empty answer')
-    nothing()
-    fs.writeFileSync(path.join(tools, 'pgrepcode'), '3')
-    await look()
-    await settles(true, 'pgrep cannot tell')
-    nothing()
-    await look()
-    await settles(false, 'nothing set')
     set(AX, { VoiceOverTouchEnabled: 0 })
     await look()
-    await settles(true, 'no word about Voice Control')
+    await settles(false, 'no word about Voice Control')
+    // its process is the one of plain dictation too, so it only counts where the setting says nothing
+    fs.writeFileSync(path.join(tools, 'processes'), '123 DictationIM\n')
+    await look()
+    await settles(true, 'no word about Voice Control, and its process runs')
+    set(AX, { VoiceOverTouchEnabled: 0, CommandAndControlEnabled: 0 })
+    await look()
+    await settles(false, 'dictation')
   })
 })
 await part('S9', 'what the settings say at launch', async () => {
@@ -406,11 +500,8 @@ await part('S9', 'what the settings say at launch', async () => {
   fs.writeFileSync(path.join(tools, 'code'), '1')
   await withTools(async (u, { limited, features }) => {
     assert.equal(await limited(), false, 'the settings cannot be read')
-    assert.ok((await features()).includes('webContents'))
-    // the settings can be read again and say nothing: swyr's own part ends, the engine still answers other apps
-    nothing()
-    for (let i = 0; i < 80 && (await features()).length; i++) await sleep(100)
-    assert.deepEqual(await features(), [])
+    await sleep(1000)
+    assert.deepEqual(await features(), [], 'swyr turns nothing on by itself')
     assert.equal(await ask(u), '0', 'the request was taken')
     assert.ok((await features()).includes('webContents'), 'the request of another app works as in plain Electron')
   })
