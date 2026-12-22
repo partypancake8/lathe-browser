@@ -221,15 +221,63 @@ export function downloadFilenameRefusal(name: unknown): string | null {
   return null
 }
 
-/** whether pattern `want` is covered by one of `have` (an equal pattern, all URLs, or a wider host pattern) */
+interface SitePattern {
+  scheme: string
+  /** '*' for every host, else a host as the URL parser writes it; sub: its subdomains too (*.host) */
+  host: string
+  sub: boolean
+  /** null: every port */
+  port: string | null
+  path: string
+}
+
+/** the parts of a site pattern, or null for one that is not <scheme>://<host><path> with a star only where one may be */
+function sitePattern(pattern: string): SitePattern | null {
+  const m = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(pattern)
+  if (!m || /[@?#\\\s]/.test(m[2])) return null
+  const scheme = m[1].toLowerCase()
+  const path = m[3] ?? '/'
+  // a file pattern has no host that counts (matchesPattern)
+  if (scheme === 'file') return { scheme, host: '', sub: false, port: null, path }
+  const hp = /^(.*?)(?::(\d+|\*))?$/.exec(m[2])
+  const port = !hp?.[2] || hp[2] === '*' ? null : hp[2]
+  const name = hp?.[1] ?? ''
+  if (name === '*') return { scheme, host: '*', sub: false, port, path }
+  const sub = name.startsWith('*.')
+  const host = patternHost((sub ? name.slice(2) : name).toLowerCase())
+  if (!host || host.includes('*')) return null
+  return { scheme, host, sub, port, path }
+}
+
+/** whether every path that matches glob `want` matches `have`: equal, or have is a fixed start and one star at the end */
+function pathCovered(want: string, have: string): boolean {
+  if (want === have) return true
+  const start = have.slice(0, -1)
+  return have.endsWith('*') && !start.includes('*') && want.startsWith(start)
+}
+
+/**
+ * whether everything pattern `want` matches is matched by one of `have` (Chrome's URLPattern::Contains): its scheme,
+ * host and port each the same or narrower, never wider. The path of a pattern for one host does not count, as Chrome
+ * holds host permissions (hostPatternMatches); for a wildcard scheme or host and for files it must be covered too.
+ */
 export function originPatternCovered(want: string, have: string[]): boolean {
   if (have.includes(want) || have.includes('<all_urls>')) return true
-  const m = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(want)
-  if (!m) return false
-  const [, scheme, host] = m
-  if (host.includes('*') || scheme === '*') return have.some((h) => h === `${scheme}://${host}/*` || h === '*://*/*')
-  const sample = `${scheme === '*' ? 'https' : scheme}://${host}/`
-  return have.some((h) => hostPatternMatches(h, sample))
+  const w = sitePattern(want)
+  if (!w) return false
+  const wildcard = w.scheme === '*' || w.host === '*' || w.sub
+  return have.some((pattern) => {
+    const h = sitePattern(pattern)
+    if (!h) return false
+    if (h.scheme !== w.scheme && !(h.scheme === '*' && (w.scheme === 'http' || w.scheme === 'https'))) return false
+    if (h.port !== null && h.port !== w.port) return false
+    if (h.host !== '*') {
+      if (w.host === '*') return false
+      const inside = h.sub ? w.host === h.host || w.host.endsWith('.' + h.host) : w.host === h.host && !w.sub
+      if (!inside) return false
+    }
+    return (!wildcard && w.scheme !== 'file') || pathCovered(w.path, h.path)
+  })
 }
 
 /** the DownloadItem fields downloads.search may filter on by value and sort by */

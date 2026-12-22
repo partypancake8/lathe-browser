@@ -127,13 +127,29 @@ function checkDefaultBrowser(): void {
   }
 }
 
+/** the login item as the system last said it; the question blocks, so no state push asks it */
+let loginItem: boolean | null = null
+
 function openAtLogin(): boolean {
-  if (P?.core.test) return testSystem.openAtLogin
-  try {
-    return app.getLoginItemSettings().openAtLogin
-  } catch {
-    return false
+  // test runs that count the question (SWYR_TEST_LOGIN_QUERY=1) ask it for real: it only reads
+  if (P?.core.test && process.env.SWYR_TEST_LOGIN_QUERY !== '1') return testSystem.openAtLogin
+  if (loginItem === null) {
+    try {
+      loginItem = app.getLoginItemSettings().openAtLogin
+    } catch {
+      loginItem = false
+    }
   }
+  return loginItem
+}
+
+/** coming back to swyr (after System Settings, where login items are changed): asked again, and shown when it changed */
+function checkLoginItem(): void {
+  const was = loginItem
+  loginItem = null
+  if (openAtLogin() === was) return
+  notifyPlatform()
+  P?.core.scheduleBroadcast()
 }
 
 /** the profile a window shows, for filtering private downloads (undefined: no filter, as the test hook asks) */
@@ -170,12 +186,12 @@ export { testAppLinks } from './appLinks'
 /** downloads a test run would have opened or shown in Finder (test runs open nothing) */
 export const testShellLog: Array<{ action: 'open' | 'reveal'; path: string }> = []
 
-export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
+export function platformRuntime(w?: SwyrWindow, extensions?: PlatformRuntime['extensions']): PlatformRuntime {
   if (!P) {
     return { extensions: [], downloads: [], adblockStats: { blocked: 0, perTab: {} }, downloadsPanel: [], defaultBrowser: false, adblockLists: 'bundled', downloadDirectory: '', update: updateRuntime() }
   }
   return {
-    extensions: P.extensions.list(liveSessions()),
+    extensions: extensions ?? P.extensions.list(liveSessions()),
     downloads: P.downloads.visibleTo(viewerOf(w)).map((d) => ({ ...d })),
     adblockStats: { blocked: P.adblock.stats.blocked, perTab: { ...P.adblock.stats.perTab } },
     downloadsPanel: [...P.panels],
@@ -207,9 +223,11 @@ function notifyPlatform(): void {
   notifyTimer = setTimeout(() => {
     notifyTimer = null
     if (!P) return
+    // one list for every window: it does not depend on the window
+    const extensions = P.extensions.list(liveSessions())
     for (const w of P.core.windows) {
       const wc = w.shell.webContents
-      if (!w.closed && !wc.isDestroyed()) wc.send('swyr:event', { type: 'platform', platform: platformRuntime(w) })
+      if (!w.closed && !wc.isDestroyed()) wc.send('swyr:event', { type: 'platform', platform: platformRuntime(w, extensions) })
     }
   }, 60)
 }
@@ -291,12 +309,15 @@ function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space
 /**
  * the window an extension's new tab opens in, as Chrome picks it: the focused window when it shows the extension's
  * own profile and is not private, else the newest such window, else a new window on a space of that profile. An
- * extension never opens a tab in a private window, nor in a window of another profile
+ * extension never opens a tab in a private window, nor in a window of another profile. windowId: the window the call
+ * named, taken when it is such a window
  */
-export function extensionWindow(core: Core, ses: Session): SwyrWindow {
+export function extensionWindow(core: Core, ses: Session, windowId?: number): SwyrWindow {
   const profile = profileOf(ses)
   if (!profile || profile.incognito) throw new Error('No window for this extension.')
   const fits = (w: SwyrWindow | undefined): boolean => !!w && !w.gone() && !w.incognito && w.space().profileId === profile.id
+  const named = windowId === undefined ? undefined : core.windows.find((w) => w.id === windowId)
+  if (named && fits(named)) return named
   const focused = core.current()
   if (focused && fits(focused)) return focused
   const newest = [...core.windows].reverse().find(fits)
@@ -322,8 +343,8 @@ export function initPlatform(core: Core): void {
     extensionsDir: (profileId) => path.join(userData, 'extensions', profileId),
     settings: () => core.store.state.settings.extensions ?? [],
     saveSettings: (list: ExtensionSetting[]) => core.store.update((s) => (s.settings.extensions = list)),
-    createTab: async (url, active, ses) => {
-      const w = extensionWindow(core, ses)
+    createTab: async (url, active, ses, windowId) => {
+      const w = extensionWindow(core, ses, windowId)
       const external = url && /^chrome-extension:/i.test(url)
       const id = (await core.commands.run('tab.new', { url: external ? 'about:blank' : url, background: !active }, w)) as string
       const item = core.store.state.items.find((i) => i.id === id)
@@ -384,6 +405,7 @@ export function initPlatform(core: Core): void {
   checkDefaultBrowser()
   // coming back to swyr (after System Settings or another browser's question): the default browser is read again
   app.on('did-become-active', checkDefaultBrowser)
+  app.on('did-become-active', checkLoginItem)
 
   onProfileSession((ses: Session, profile: Profile) => {
     adblock.attach(ses)
@@ -868,6 +890,7 @@ export function registerPlatformCommands(c: Commands): void {
     const open = typeof p.open === 'boolean' ? p.open : !openAtLogin()
     if (core.test) testSystem.openAtLogin = open
     else app.setLoginItemSettings({ openAtLogin: open })
+    loginItem = null
     notifyPlatform()
     core.scheduleBroadcast()
     return openAtLogin()
