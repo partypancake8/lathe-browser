@@ -25,8 +25,6 @@ const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
-/** how many copies of damaged state files are kept (the newest) */
-const CORRUPT_KEEP = 5
 /** the storage partition a regular profile's session may have: on disk, in a folder of its own */
 const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
@@ -116,7 +114,8 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
       if (!isObj(x) || !isId(x.id)) return null
       const item = cleanItem(x.item, now)
       if (!item) return null
-      const entry = { ...(x as unknown as ArchiveEntry), item, archivedAt: numOr(x.archivedAt, now), reason: (['auto', 'manual', 'closed'] as const).find((r) => r === x.reason) ?? 'closed' }
+      // no time: 0, never now, so no Clear of a time range takes it for a tab just closed
+      const entry = { ...(x as unknown as ArchiveEntry), item, archivedAt: numOr(x.archivedAt, 0), reason: (['auto', 'manual', 'closed'] as const).find((r) => r === x.reason) ?? 'closed' }
       if (x.children !== undefined) entry.children = Array.isArray(x.children) ? x.children.map((c) => cleanItem(c, now)).filter((c): c is Item => Boolean(c)) : []
       return entry
     },
@@ -205,57 +204,47 @@ export interface ClosedPages {
   profileId: string
   /** ms since 1970; undefined: all time */
   from?: number
-  /** pages the history has visits of in that time: a tab showing one was in use then, whenever it was selected */
-  visited?: ReadonlySet<string>
 }
 
 /** a closed tab that names a page: anything but swyr's own pages (a note, a canvas, Settings) */
 const namesPage = (i: Record<string, unknown>): boolean => [i.url, i.pinnedUrl].some((u) => typeof u === 'string' && u !== '' && !/^(swyr:|about:blank$)/i.test(u))
 
-/** an archive entry without the pages it names: what is left of it (nothing, for a plain tab) */
-function withoutPages(entry: Record<string, unknown>): Record<string, unknown>[] {
+/** an archive entry without the pages `goes` picks: what is left of it (nothing, for a plain tab) */
+function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, unknown>) => boolean): Record<string, unknown>[] {
   const item = entry.item as Record<string, unknown>
+  if (item.kind !== 'folder' && item.kind !== 'split' && item.kind !== 'liveFolder') return goes(item) ? [] : [entry]
   const kids = (Array.isArray(entry.children) ? entry.children : []).filter(isObj)
-  if (![item, ...kids].some(namesPage)) return [entry]
+  const gone = new Set(kids.filter(goes))
+  if (!gone.size) return [entry]
   // a Live Folder was set up by the person; the pages in it come from its feed and return with the next refresh
-  if (item.kind === 'liveFolder') return [{ ...entry, children: kids.filter((k) => !namesPage(k)) }]
-  if (item.kind !== 'folder' && item.kind !== 'split') return []
+  if (item.kind === 'liveFolder') return [{ ...entry, children: kids.filter((k) => !gone.has(k)) }]
+  // a split that loses a pane is no split any more: what else it held stands on its own
+  if (item.kind === 'split') return kids.filter((k) => !gone.has(k)).map((k, i) => ({ ...entry, id: i ? `${String(entry.id)}-${i}` : entry.id, item: { ...k, parentId: null }, children: undefined }))
   const byId = new Map(kids.map((k) => [k.id, k]))
-  const kept = kids.filter((k) => k.kind !== 'folder' && k.kind !== 'split' && !namesPage(k))
-  // a split losing a pane is no split any more: a note or canvas it held stands on its own
-  if (item.kind === 'split') return kept.map((k, i) => ({ ...entry, id: i ? `${String(entry.id)}-${i}` : entry.id, item: { ...k, parentId: null }, children: undefined }))
-  if (!kept.length) return []
-  const folders = new Set<unknown>()
-  const children = kept.map((k) => {
-    let parentId = k.parentId
-    let parent = byId.get(parentId)
-    for (let n = 0; parent && n < 64; n++, parent = byId.get(parent.parentId)) {
-      if (parent.kind !== 'split') folders.add(parent.id)
-      else if (parentId === parent.id) parentId = parent.parentId
-    }
-    return { ...k, parentId }
+  const broken = new Set([...gone].map((k) => byId.get(k.parentId)).filter((p) => p?.kind === 'split'))
+  const left = kids.filter((k) => !gone.has(k) && !broken.has(k)).map((k) => {
+    const split = byId.get(k.parentId)
+    return split && broken.has(split) ? { ...k, parentId: split.parentId } : k
   })
-  return [{ ...entry, children: [...kids.filter((k) => folders.has(k.id)), ...children] }]
+  // the folder itself goes once it holds nothing but folders
+  return left.some((k) => (k as Record<string, unknown>).kind !== 'folder') ? [{ ...entry, children: left }] : []
 }
 
 /**
- * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range. A tab
- * counts as of when it was closed; one swyr archived by itself as of when it was last used. Notes, canvases and Live
- * Folders stay: they are the person's own. Entries of a deleted profile (none of `profiles`) go with any profile's
- * Clear: nothing else would ever reach them.
+ * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range. An
+ * entry is looked at only when it went to the archive in the range (a visit to one of its addresses since then says
+ * nothing about it), and of one swyr archived by itself only the pages also used in the range go. An entry without a
+ * time stays for any range but all time. Notes, canvases and Live Folders stay, and so does every entry of another
+ * profile, also of one that no longer exists.
  */
-export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages, profiles: ReadonlySet<unknown>): { kept: unknown[]; removed: number } {
+export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages): { kept: unknown[]; removed: number } {
+  const { from } = what
   let removed = 0
   const kept = archive.flatMap((x) => {
-    if (!isObj(x) || !isObj(x.item)) return [x]
-    const owner = x.item.profileId
-    if (owner !== what.profileId && profiles.has(owner)) return [x]
-    if (what.from !== undefined) {
-      const all = [x.item, ...(Array.isArray(x.children) ? x.children.filter(isObj) : [])]
-      const at = x.reason === 'auto' ? Math.max(...all.map((i) => numOr(i.lastActiveAt, 0))) : numOr(x.archivedAt, Infinity)
-      if (at < what.from && !all.some((i) => typeof i.url === 'string' && what.visited?.has(i.url))) return [x]
-    }
-    const left = withoutPages(x)
+    if (!isObj(x) || !isObj(x.item) || x.item.profileId !== what.profileId) return [x]
+    if (from !== undefined && !(numOr(x.archivedAt, -Infinity) >= from)) return [x]
+    const used = (i: Record<string, unknown>): boolean => from === undefined || x.reason !== 'auto' || numOr(i.lastActiveAt, -Infinity) >= from
+    const left = withoutPages(x, (i) => namesPage(i) && used(i))
     if (left[0] === x) return [x]
     removed++
     return left
@@ -384,7 +373,7 @@ export class Store {
     }
   }
 
-  /** the damaged file is kept as a copy (the newest CORRUPT_KEEP stay); without one it is never overwritten */
+  /** the damaged file is kept as a copy (only a Clear of all time ever removes one); without one it is never overwritten */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
     this.damaged = text
@@ -401,7 +390,6 @@ export class Store {
     if (clean !== null) {
       try {
         fs.writeFileSync(copy, clean)
-        this.pruneCorrupt()
       } catch (err) {
         // never kept with the private entries in it: the file stays as it is until the copy can be written
         this.writeBlocked = true
@@ -411,7 +399,6 @@ export class Store {
     }
     try {
       fs.copyFileSync(this.file, copy)
-      this.pruneCorrupt()
       return
     } catch {
       /* try moving it instead */
@@ -438,44 +425,62 @@ export class Store {
     }
   }
 
-  /** only the newest few copies stay (called once a new one is on disk) */
-  private pruneCorrupt(): void {
-    for (const f of this.corruptCopies().slice(0, -CORRUPT_KEEP)) {
-      try {
-        fs.rmSync(f, { force: true })
-      } catch {
-        /* the next time */
-      }
-    }
-  }
-
   /**
    * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
-   * copies of the state swyr keeps (the backup, damaged files that still parse) lose the same ones. Returns how many
-   * entries went.
+   * copies of the state swyr keeps (the backup, damaged files) lose the same ones. A copy that cannot be read as a
+   * state is left as it is for a time range; for all time it is removed whole. `removed`: how many entries went;
+   * `failed`: how many files could not be cleaned (state.json itself included). A private window's entries were never
+   * written, so its Clear leaves the files alone (`filesToo` false).
    */
-  clearClosedPages(what: ClosedPages): number {
-    const profiles = new Set<unknown>(this.state.profiles.map((p) => p.id))
-    const live = withoutClosedPages(this.state.archive, what, profiles)
+  clearClosedPages(what: ClosedPages, filesToo = true): { removed: number; failed: number } {
+    const live = withoutClosedPages(this.state.archive, what)
     if (live.removed) {
       this.state.archive = live.kept as ArchiveEntry[]
       this.changed()
-      this.flush()
     }
-    for (const file of [this.backupFile, ...this.corruptCopies()]) {
-      try {
-        const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
-        if (!isObj(raw) || !Array.isArray(raw.archive)) continue
-        const { kept, removed } = withoutClosedPages(raw.archive, what, profiles)
-        if (!removed) continue
-        const tmp = file + '.tmp'
-        fs.writeFileSync(tmp, JSON.stringify({ ...raw, archive: kept }))
-        fs.renameSync(tmp, file)
-      } catch {
-        /* no such copy, or one that cannot be read as a state */
+    if (!filesToo) return { removed: live.removed, failed: 0 }
+    this.flush()
+    // state.json was not written: the copies are the only other ones there are, so they stay as well
+    if (this.writeBlocked || this.failures) return { removed: live.removed, failed: 1 }
+    let failed = 0
+    for (const file of [this.backupFile, ...this.corruptCopies()]) if (!this.cleanCopy(file, what)) failed++
+    return { removed: live.removed, failed }
+  }
+
+  /** one older copy of the state loses the pages a Clear takes; false when it could not be done */
+  private cleanCopy(file: string, what: ClosedPages): boolean {
+    let text: string
+    try {
+      text = fs.readFileSync(file, 'utf8')
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+    let raw: unknown
+    try {
+      raw = JSON.parse(text)
+    } catch {
+      raw = null
+    }
+    const tmp = file + '.tmp'
+    try {
+      if (!isObj(raw) || (raw.archive !== undefined && !Array.isArray(raw.archive))) {
+        if (what.from === undefined) fs.rmSync(file)
+        return true
       }
+      const { kept, removed } = withoutClosedPages(raw.archive ?? [], what)
+      if (!removed) return true
+      fs.writeFileSync(tmp, JSON.stringify({ ...raw, archive: kept }))
+      fs.renameSync(tmp, file)
+      return true
+    } catch (err) {
+      console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
+      try {
+        fs.rmSync(tmp, { force: true })
+      } catch {
+        /* the folder takes no changes */
+      }
+      return false
     }
-    return live.removed
   }
 
   /** the backup: a copy of state.json, or written from `from` (a state cleaned of a private window's entries) */
