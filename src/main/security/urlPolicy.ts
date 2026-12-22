@@ -179,7 +179,7 @@ function sameOrigin(a: string, b: string): boolean {
  * opening one, and swyr never opens them by itself
  */
 export const DANGEROUS_DOWNLOAD =
-  /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jxa|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|prefpane|osax|mobileconfig|configprofile|shortcut|service|xip|saver|plugin|bundle|kext|dylib|qlgenerator|mdimporter)$/i
+  /\.(dmg|pkg|mpkg|app|sh|command|tool|js|jxa|jar|scpt|scptd|applescript|workflow|wflow|action|terminal|zsh|bash|py|rb|pl|webloc|inetloc|url|fileloc|ftploc|afploc|vncloc|prefpane|osax|mobileconfig|configprofile|shortcut|service|xip|saver|plugin|bundle|kext|dylib|qlgenerator|mdimporter)$/i
 /**
  * a file name without what trails it unseen: spaces of any kind, invisible format characters (zero-width, direction
  * marks) and control characters, and dots among them
