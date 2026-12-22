@@ -5,6 +5,9 @@
 //       window and in a private one
 //   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
 //   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
+//   L6  a filter list answered with an error status: good lists in hand stay, except that a list gone from its server
+//       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again
+//   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -199,6 +202,107 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
   })
 
   // (more parts in the first launch go above)
+  /** a launch without the test filter file, whose list downloads are answered by a stand-in for net.fetch */
+  async function startLists(mode, { check, userData }) {
+    const stand = path.join(dir, 'lists.cjs')
+    fs.writeFileSync(
+      stand,
+      `const { net } = require('electron')
+const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
+net.fetch = async (url) => {
+  const name = String(url).split('/').pop()
+  if (name === 'easylist.txt') g.rounds++
+  if (g.mode === 'offline') throw new Error('offline')
+  if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
+  if (g.mode === 'all-429') return new Response('no', { status: 429 })
+  return new Response(name.endsWith('.json') ? '{"redirects":[],"scriptlets":[]}' : '/n-list-' + name.replace('.txt', '.js'))
+}
+`
+    )
+    const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
+    delete process.env.SWYR_ADBLOCK_FILTERS
+    delete process.env.SWYR_ADBLOCK_RESOURCES
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check) })
+    if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
+    try {
+      await start({ userData, require: [stand] })
+    } finally {
+      Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS']) delete process.env[k]
+    }
+  }
+  const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
+  const rounds = () => t.app.evaluate(() => globalThis.__lists.rounds)
+  const LISTED = site('example.org', '/lists')
+  /** whether the rule of one list blocks */
+  const has = async (list) => (await asked(LISTED, `/n-list-${list}.js`)) === 'blocked'
+  const DAY = 24 * 3600 * 1000
+
+  await part('L6', 'a list answered with an error does not take the place of a good one', async () => {
+    const userData = tmpDir('swyr-net51-lists-')
+    const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+    const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
+    const setAge = (days) => fs.utimesSync(cache, new Date(), new Date(Date.now() - days * DAY))
+    await startLists('429', { check: 100, userData })
+    await open(LISTED)
+    // nothing good in hand: the lists that came are used, and are due again at once
+    await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
+    assert.equal(await has('easylist'), false)
+    assert.ok(age() > 1000, 'a partial set of lists is kept as a fresh one')
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the missing list')
+    assert.ok(age() < 1)
+    // a week later: an error answer keeps the good lists
+    for (const status of [429, 500, 404]) {
+      await setLists(status)
+      const n = await rounds()
+      setAge(8)
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await sleep(3000)
+      assert.equal(await has('easylist'), true, `the list was lost to an answer with ${status}`)
+      assert.ok(age() > 7, `an answer with ${status} counted as a refresh`)
+    }
+    // a list that is gone for good is left out once the lists in hand are more than four weeks old, any other error is not
+    setAge(30)
+    await setLists(500)
+    const n = await rounds()
+    await until(rounds, (v) => v > n, 'a fetch of the lists')
+    await sleep(3000)
+    assert.equal(await has('easylist'), true)
+    await setLists(404)
+    await until(age, (v) => v < 1, 'lists without the one that is gone')
+    assert.equal(await has('easylist'), false)
+    assert.equal(await has('serverlist'), true)
+    // every list answered with an error: nothing changes
+    await setLists('all-429')
+    setAge(40)
+    const m = await rounds()
+    await until(rounds, (v) => v > m, 'a fetch of the lists')
+    await sleep(3000)
+    assert.equal(await has('serverlist'), true)
+    assert.ok(age() > 39)
+  })
+
+  await part('L7', 'the full lists come without a restart', async () => {
+    // the network coming back
+    await startLists('offline', { check: 3600000, userData: tmpDir('swyr-net51-lists-') })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 4, 'the tries at launch')
+    await sleep(500)
+    assert.equal(await has('easylist'), false)
+    await setLists('ok')
+    await sleep(1500)
+    assert.equal(await has('easylist'), false, 'the lists came before the network was back')
+    await t.dispatch('network.captiveCheck', { networkChanged: true })
+    await until(() => has('easylist'), (v) => v === true, 'the lists after the network came back')
+    // no such event: the regular look at the lists
+    await startLists('offline', { check: 500, userData: tmpDir('swyr-net51-lists-') })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 4, 'the tries at launch')
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the lists from the regular look')
+  })
+
   // (parts with a launch of their own go above)
 } finally {
   await t?.close().catch((err) => failed.push('close: ' + err.message))

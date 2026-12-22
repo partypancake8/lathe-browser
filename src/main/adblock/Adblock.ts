@@ -16,15 +16,22 @@ import { newRules } from './newRules'
 import { RequestExtension, type ExtRequest, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 import { httpsFirstRequest } from '../network/HttpsFirst'
+import { onNetworkBack } from '../network/Network'
 import { privacyHeaderList } from '../privacy/PrivacySignals'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
 /** how many blocked addresses Site Settings can list for one page */
 const BLOCKED_LIST_LIMIT = 500
-/** the cached lists are fetched again once they are a week old */
+/** the cached lists are due to be fetched again once they are a week old */
 const LIST_MAX_AGE_MS = 7 * 24 * 3600 * 1000
 /** how long after launch a refresh starts, so it never competes with the first page loads */
 const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_REFRESH_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_REFRESH_MS) : 120000
+/** while the browser runs, how often it looks whether the lists are missing or due (a test run may look more often) */
+const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_CHECK_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_CHECK_MS) : 3600 * 1000
+/** a refresh is started again at the earliest this long after the last one: a day */
+const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
+/** lists older than this are replaced even when a list is gone from its server (404 or 410), without that list */
+const LIST_STALE_MS = 4 * LIST_MAX_AGE_MS
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -140,6 +147,11 @@ export class Adblock {
   /** the addresses blocked on each tab's current page (Site Settings lists them) */
   private readonly blockedUrls = new Map<string, string[]>()
   lists: 'bundled' | 'full' = 'bundled'
+  /** the lists are being read or fetched */
+  private fetching = false
+  /** when the last refresh started */
+  private refreshedAt = 0
+  private refreshTimer: NodeJS.Timeout | null = null
   private readonly sessions = new Set<Session>()
   /** profile sessions whose built-in request listeners are in place */
   private readonly requestsReady = new WeakSet<Session>()
@@ -181,57 +193,109 @@ export class Adblock {
     }
   }
 
-  /** fetch (or read from cache) the prebuilt EasyList + EasyPrivacy engine; stays on the bundled list when offline */
+  /**
+   * read the EasyList + EasyPrivacy engine from the cache, or fetch it. Without either swyr stays on the bundled list and
+   * tries again when the network comes back and at each look (LIST_CHECK_MS); an old engine is fetched again then too.
+   */
   async loadFullLists(): Promise<void> {
     if (TEST_FILTERS !== undefined) return
+    setInterval(() => this.lookAtLists(), LIST_CHECK_MS).unref()
+    onNetworkBack(() => this.lookAtLists())
+    await this.firstLists()
+  }
+
+  private lookAtLists(): void {
+    if (this.lists === 'bundled') void this.firstLists()
+    else this.scheduleRefresh()
+  }
+
+  private readonly cachePath = (): string => path.join(this.cacheDir, 'engine-ads-tracking.bin')
+
+  private async firstLists(): Promise<void> {
+    if (this.fetching) return
+    this.fetching = true
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
-      const cachePath = path.join(this.cacheDir, 'engine-ads-tracking.bin')
-      const fetchImpl = (url: string) => net.fetch(url)
-      const full = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
-        path: cachePath,
-        read: async (p: string) => new Uint8Array(await fs.promises.readFile(p)),
-        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
-        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
-      })
-      this.engine = full
+      // there are no better lists to keep: what comes is used, also when a list is answered with an error
+      this.engine = await this.fetchLists(async (p) => new Uint8Array(await fs.promises.readFile(p)), () => true, true)
       this.lists = 'full'
       this.host.changed()
-      this.scheduleRefresh(cachePath)
+      this.scheduleRefresh()
     } catch (err) {
       console.warn('[swyr] ad blocker: using the bundled list (prebuilt lists unavailable)', (err as Error).message)
+    } finally {
+      this.fetching = false
     }
   }
 
-  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while after launch */
-  private scheduleRefresh(cachePath: string): void {
-    let age: number
+  /**
+   * the cached engine, or one made from the lists and written to the cache. A list answered with an error status is never
+   * read as a list: when `skip` says so the bundled list stands in for it, otherwise there is no new engine. With
+   * `dueAgain` an engine that lacks a list is marked in the cache as due for a refresh.
+   */
+  private fetchLists(read: (p: string) => Promise<Uint8Array>, skip: (status: number) => boolean, dueAgain: boolean): Promise<ElectronBlocker> {
+    let came = 0
+    let skipped = 0
+    const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
+      const res = await net.fetch(url)
+      const resources = url.endsWith('.json')
+      if (res.ok) {
+        if (!resources) came += 1
+        return res
+      }
+      if (!skip(res.status)) throw new Error(`status ${res.status} for ${url}`)
+      skipped += 1
+      // (the package leaves out resources that are undefined)
+      return { text: async () => (resources ? (undefined as unknown as string) : BUNDLED_FILTERS) }
+    }
+    return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
+      path: this.cachePath(),
+      read,
+      // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
+      write: async (p: string, buf: Uint8Array) => {
+        if (!came) throw new Error('every list was answered with an error')
+        try {
+          await writeFileAtomic(p, buf)
+          if (skipped && dueAgain) await fs.promises.utimes(p, new Date(), new Date(0))
+        } catch (err) {
+          // the new engine is used all the same
+          console.warn('[swyr] ad blocker: the lists could not be written to the cache', (err as Error).message)
+        }
+      }
+    })
+  }
+
+  private listAge(): number {
     try {
-      age = Date.now() - fs.statSync(cachePath).mtimeMs
+      return Date.now() - fs.statSync(this.cachePath()).mtimeMs
     } catch {
-      return
+      return 0
     }
-    if (age < LIST_MAX_AGE_MS) return
-    const timer = setTimeout(() => void this.refresh(cachePath), REFRESH_DELAY_MS)
-    timer.unref()
   }
 
-  private async refresh(cachePath: string): Promise<void> {
+  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while later */
+  private scheduleRefresh(): void {
+    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || this.listAge() < LIST_MAX_AGE_MS) return
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      void this.refresh()
+    }, REFRESH_DELAY_MS)
+    this.refreshTimer.unref()
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.fetching) return
+    this.fetching = true
+    this.refreshedAt = Date.now()
+    const stale = this.listAge() > LIST_STALE_MS
     try {
-      const fetchImpl = (url: string) => net.fetch(url)
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
-      const fresh = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
-        path: cachePath,
-        read: async () => {
-          throw new Error('refresh')
-        },
-        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
-        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
-      })
-      this.engine = fresh
+      this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), (status) => stale && (status === 404 || status === 410), false)
       this.host.changed()
     } catch (err) {
       console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)
+    } finally {
+      this.fetching = false
     }
   }
 
