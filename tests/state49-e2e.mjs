@@ -1,4 +1,4 @@
-// Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1619), in hidden launches with temporary profiles
+// Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1620), in hidden launches with temporary profiles
 // and local pages only.
 //   C1  Clear Browsing Data's history choice takes the closed tabs of the range out of the archive, and out of the backup
 //       and the kept copies of the state; another profile's, notes, Live Folders and everything saved stay
@@ -8,7 +8,8 @@
 //   C5  a copy that cannot be cleaned is said so; nothing else is removed when state.json itself cannot be written
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
-//   P3  a state file that does not parse is never edited: kept as it was, or not at all when it holds private entries
+//   P3  a state file that does not parse is copied byte for byte at the start; a Clear removes such a copy that marks
+//       private entries
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
 //   D3  real typing and drawing in the pages that never pauses is on disk within 3 s when swyr is killed
@@ -176,6 +177,8 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     closed('file', 10 * min, { url: 'file:///example/page.html' }),
     closed('ext', 10 * min, { url: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html' }),
     closed('source', 10 * min, { url: 'view-source:' + A('/source') }),
+    // a pinned tab closed while it showed a local file: the address shown decides
+    closed('pinned-file', 10 * min, { url: 'file:///example/other.html', pinnedUrl: 'https://example.com/pinned' }),
     closed('note', 10 * min, { kind: 'note', url: 'swyr://note/note_abc' }),
     {
       ...closed('folder', 10 * min, { kind: 'folder', url: '', section: 'pinned' }),
@@ -213,7 +216,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, ...only })
     const s = await t.state()
     console.log('  archive after the last hour:', archiveIds(s).join(' '))
-    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-source', 'arch-split']
+    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split']
     assert.deepEqual(archiveIds(s), left)
     assert.equal(r.archive, 7, 'entries reported: ' + JSON.stringify(r))
     assert.equal(r.failed, 0)
@@ -243,7 +246,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     await t.dispatch('browsingData.clear', { range: 'all', history: true, ...only })
     const all = await t.state()
     console.log('  archive after all time:', archiveIds(all).join(' '))
-    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-source', 'arch-split'])
+    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split'])
     assert.deepEqual(all.bookmarks.map((b) => b.id), ['bm'])
     for (const id of ['open-tab', 'pinned-tab', 'favorite']) assert.ok(all.items.some((i) => i.id === id), id + ' stays')
     assert.ok(!fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'the state copy nobody can read went')
@@ -496,70 +499,94 @@ await part('P2 a link rule or bookmark of a private profile never reaches state.
 })
 
 // ===================================================================================== P3
-await part('P3 a damaged state file that holds private entries is not kept, one without them is kept as it was', async () => {
+await part('P3 a state file that does not parse is kept at the start whatever it holds; a Clear removes one that marks private entries', async () => {
   const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
+  const clean = JSON.parse(JSON.stringify({ ...st, archive: st.archive.slice(0, 1) }))
   st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
   st.spaces.push({ id: 'space-priv', name: 'secret-space', icon: 'home', profileId: 'priv', order: 5, theme, incognito: true })
-  st.items.splice(1, 0, item('secret-tab', { profileId: 'priv', spaceId: 'space-priv', title: 'a "quoted" } secret-title' }), item('last-tab'))
+  st.items.splice(1, 0, item('secret-tab', { profileId: 'priv', spaceId: 'space-priv', title: 'a "quoted" } secret-title' }))
+  st.bookmarks.push({ id: 'secret-bm', url: A('/secret'), profileId: 'private_0123456789ab', title: 'secret', folder: '', createdAt: now })
   const whole = JSON.stringify(st)
+  const cut = whole.slice(0, -20)
   const regular = JSON.stringify(baseState()).slice(0, -5)
-  const dir = tmpDir('swyr-state49-p3-')
-  write(dir, 'state.json', whole.slice(0, -40))
-  write(dir, 'state.json.backup', whole)
-  // copies an earlier version kept
-  write(dir, 'state.json.corrupt-1700000000001', whole.slice(0, -40))
-  write(dir, 'state.json.corrupt-1700000000002', regular)
-  const copies = () => fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-')).sort()
-  const t = await launch({ userData: dir })
-  try {
-    const s = await firstWindow(t)
-    assert.ok(s.items.some((i) => i.id === 'open-tab'), 'restored from the backup')
-    assert.deepEqual(copies(), ['state.json.corrupt-1700000000001', 'state.json.corrupt-1700000000002'], 'the damaged file with private entries was kept')
-    assert.ok(!/secret|incognito-2/.test(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8')), 'the backup it was restored from still holds them')
-    // any range removes the older copy with private entries whole, and says so; the other one stays as it was
-    const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, cookies: false, cache: false, downloads: false })
-    assert.equal(r.copies, 2, 'the one not kept at the start and the older one: ' + JSON.stringify(r))
-    assert.deepEqual(copies(), ['state.json.corrupt-1700000000002'])
-    assert.equal(fs.readFileSync(path.join(dir, 'state.json.corrupt-1700000000002'), 'utf8'), regular)
-    assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of swyr's saved data removed$/)
-  } finally {
-    await t.close()
+  const names = (dir) => fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-')).sort()
+  const bytes = (dir, f) => fs.readFileSync(path.join(dir, f), 'utf8')
+  const clear = (t, range) => t.dispatch('browsingData.clear', { range, history: true, cookies: false, cache: false, downloads: false })
+  for (const backup of [true, false]) {
+    const dir = tmpDir('swyr-state49-p3-')
+    write(dir, 'state.json', cut)
+    if (backup) write(dir, 'state.json.backup', whole)
+    const [a, b, c] = [1, 2, 3].map((n) => 'state.json.corrupt-170000000000' + n)
+    write(dir, a, cut)
+    write(dir, b, regular)
+    write(dir, c, { ...st, archive: 'damaged' }) // it parses, and is no state
+    const t = await launch({ userData: dir })
+    try {
+      const s = await firstWindow(t)
+      assert.equal(s.items.some((i) => i.id === 'open-tab'), backup, 'the backup is used when there is one')
+      const kept = names(dir).filter((f) => ![a, b, c].includes(f))
+      assert.equal(kept.length, 1, 'the damaged file was not kept at the start')
+      assert.equal(bytes(dir, kept[0]), cut, 'it was not kept byte for byte')
+      if (backup) assert.ok(!/secret|incognito-2/.test(bytes(dir, 'state.json.backup')), 'the backup it was restored from still holds private entries')
+      // a private window's Clear removes no copy
+      const priv = await t.dispatch('window.newIncognito')
+      await t.waitFor((x) => x.windows.length === 2, 'the private window')
+      await dispatchIn(t, priv, 'browsingData.clear', { range: 'all', history: true, cookies: false, cache: false, downloads: false })
+      assert.equal(names(dir).length, 4)
+      await dispatchIn(t, priv, 'window.close')
+      await t.waitFor((x) => x.windows.length === 1, 'the private window closed')
+      // a time range: the two that do not parse and mark private entries go, and the message counts them
+      const r = await clear(t, 'hour')
+      assert.equal(r.copies, 2, JSON.stringify(r))
+      assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of swyr's saved data removed$/)
+      assert.deepEqual(names(dir), [b, c])
+      assert.equal(bytes(dir, b), regular)
+      assert.equal((await clear(t, 'all')).copies, 2)
+      assert.deepEqual(names(dir), [])
+    } finally {
+      await t.close()
+    }
   }
-  // the rule itself, with damage anywhere (a few characters lost, doubled or changed, or the end cut off): text that does
-  // not parse is never edited, only kept whole or not at all; text that parses still loses its private entries only
-  const marked = /"incognito":true|"partition":"incognito-\d+"|"(?:id|profileId)":"private_/
+  // what marks an entry private, each on its own, in text that does not parse
+  for (const mark of ['"incognito":true', '"partition":"incognito-3"', '"id":"private_0123456789ab"', '"profileId":"private_0123456789ab"']) assert.equal(entries.marksPrivate(`{"items":[{${mark}`), true, mark)
+  for (const text of [regular, '{"items":[{"id":"private","profileId":"main","incognito":false,"title":"\\"incognito\\":true"']) assert.equal(entries.marksPrivate(text), false, text.slice(0, 80))
+  // text that parses loses its private entries and nothing else; text that does not is never edited
+  assert.deepEqual(JSON.parse(entries.withoutPrivateText(whole)), clean)
+  assert.equal(entries.withoutPrivateText(JSON.stringify(clean)), null)
   let seed = Number(process.env.STATE49_SEED) || 49
   const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
-  const seen = { whole: 0, dropped: 0, asItIs: 0 }
+  const seen = { cleaned: 0, nothingPrivate: 0, unread: 0 }
   for (let n = 0; n < 6000; n++) {
-    let text = n % 2 ? whole : JSON.stringify(baseState())
+    let text = n % 2 ? whole : JSON.stringify(clean)
     for (let k = rnd(3); k >= 0; k--) {
       const marks = [...text.matchAll(/[{}[\]"]/g)]
       const at = rnd(2) ? marks[rnd(marks.length)].index : rnd(text.length)
       text = text.slice(0, at) + ['', '}', '{', '"', 'x'][rnd(5)] + text.slice(at + rnd(4))
     }
     if (rnd(4) === 0) text = text.slice(0, rnd(text.length))
-    let parsed = true
+    let raw
     try {
-      JSON.parse(text)
+      raw = JSON.parse(text)
     } catch {
-      parsed = false
+      raw = undefined
     }
-    const keep = entries.keepOfDamaged(text)
-    if (parsed) {
-      seen.whole++
-      if (typeof keep === 'object') assert.doesNotThrow(() => JSON.parse(keep.write))
-      else assert.equal(keep, 'as it is')
+    const out = entries.withoutPrivateText(text)
+    if (raw === undefined) {
+      assert.equal(out, null, `damage ${n}: text that does not parse was edited`)
+      seen.unread++
+    } else if (out === null) {
+      seen.nothingPrivate++
     } else {
-      assert.equal(keep, marked.test(text) ? 'drop' : 'as it is', `damage ${n}`)
-      seen[keep === 'drop' ? 'dropped' : 'asItIs']++
+      // every entry left belongs to no private profile the damaged file still has
+      const left = JSON.parse(out)
+      const ids = new Set((raw.profiles ?? []).filter(entries.isPrivateProfile).map((p) => p.id).filter((x) => typeof x === 'string'))
+      const all = ['profiles', 'spaces', 'items', 'bookmarks'].flatMap((k) => left[k] ?? []).concat((left.archive ?? []).map((x) => x.item ?? {}))
+      assert.ok(!all.some((x) => ids.has(x.id) || ids.has(x.profileId)), `damage ${n}: private entries left`)
+      seen.cleaned++
     }
   }
   console.log('  random damage:', JSON.stringify(seen))
-  assert.ok(seen.whole > 20 && seen.dropped > 1000 && seen.asItIs > 1000, JSON.stringify(seen))
-  // the case a rule by neighbouring braces got wrong: the regular profile's end and a quote lost
-  const joined = '{"profiles":[{"id":"main","name":"main","id":private_ab","partition":"incognito-1","incognito":true}],"items":[{"id":"a","profileId":"main"}]}'
-  assert.equal(entries.keepOfDamaged(joined), 'drop')
+  assert.ok(seen.cleaned > 20 && seen.nothingPrivate > 20 && seen.unread > 4000, JSON.stringify(seen))
 })
 
 // ===================================================================================== P4
