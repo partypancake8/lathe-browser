@@ -573,7 +573,7 @@ export function registerPlatformCommands(c: Commands): void {
 
   c.register('settings.reset', ({ core }) => {
     core.store.update((s) => {
-      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible }
+      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, appsReadPages: s.settings.appsReadPages }
       s.settings = { ...defaultSettings(), adblockAllow: [], ...keep }
     })
     core.shortcuts.reloadBindings()

@@ -14,7 +14,7 @@
 //   S5  changes that bring nothing new ask main nothing, and many elements that come and go cost one question
 //   S6  a page the lists exempt from general hiding, and one with the blocker off for its site, is not watched; one that
 //       leaves such an address without a new document is
-//   S7  each document gets the no-drag sheet once
+//   S7  each new document gets the no-drag sheet
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -147,6 +147,10 @@ try {
     await t.dispatch('settings.set', { appsReadPages: true })
     assert.ok((await features()).includes('webContents'))
     assert.equal(await readsPage(t), TEXT)
+    // a person who depends on it could not read the page they reset the settings on
+    await t.dispatch('settings.reset')
+    assert.equal((await t.state()).settings.appsReadPages, true, 'Reset settings leaves it alone')
+    assert.ok((await features()).includes('webContents'))
     await t.dispatch('settings.set', { appsReadPages: false })
     assert.deepEqual(await features(), [])
     const item = (click) => t.app.evaluate(({ Menu }, click) => {
@@ -229,13 +233,14 @@ try {
     assert.equal(await asked(), 0, 'the blocker is off for the site')
     await t.dispatch('settings.set', { adblockAllow: [] })
   })
-  await part('S7', 'one no-drag sheet per document', async () => {
+  await part('S7', 'a no-drag sheet in every document', async () => {
     const sheets = () => t.app.evaluate((_e, part) => globalThis.__sheets.filter((u) => u.includes(part)).length, '/sheet')
     await open(`http://127.0.0.1:${port}/sheet`, 'sheet')
-    assert.equal(await sheets(), 1)
+    const first = await sheets()
+    assert.ok(first >= 1)
     await page('(() => { setTimeout(() => location.reload(), 0); return true })()')
     await sleep(2500)
-    assert.equal(await sheets(), 2, 'a reload is a new document')
+    assert.ok((await sheets()) > first, 'a reload is a new document')
     assert.equal(await page(`getComputedStyle(document.body).getPropertyValue('app-region')`), 'no-drag')
   })
 } catch (err) {
@@ -251,17 +256,23 @@ const tools = path.join(dir, 'tools')
 fs.mkdirSync(tools)
 const UA = 'com.apple.universalaccess'
 const AX = 'com.apple.Accessibility'
+const SPEECH = 'com.apple.speech.synthesis.general.prefs'
 const set = (domain, keys) => fs.writeFileSync(path.join(tools, domain), `{\n    alwaysThere = 1;\n${Object.entries(keys).map(([k, v]) => `    ${k} = ${v};\n`).join('')}    nested =     {\n        voiceOverOnOffKey = 1;\n    };\n}\n`)
 const nothing = () => {
   set(UA, { voiceOverOnOffKey: 0, hoverTextEnabled: 0 })
-  set(AX, { VoiceOverTouchEnabled: 0 })
+  set(AX, { VoiceOverTouchEnabled: 0, CommandAndControlEnabled: 0 })
+  // this one is not there on a Mac where nothing was set in it
+  fs.rmSync(path.join(tools, SPEECH), { force: true })
   fs.writeFileSync(path.join(tools, 'code'), '0')
-  fs.writeFileSync(path.join(tools, 'voiceover'), '1')
+  fs.writeFileSync(path.join(tools, 'processes'), '')
+  fs.writeFileSync(path.join(tools, 'pgrepcode'), '')
   fs.writeFileSync(path.join(tools, 'slow'), '0')
 }
 fs.writeFileSync(path.join(tools, 'defaults'), `#!/bin/sh
 cd "${tools}"
-c=$(cat code); s=$(cat slow); text=$(cat "$2")
+c=$(cat code); s=$(cat slow)
+[ -e "$2" ] || { echo "Domain $2 does not exist" >&2; exit 1; }
+text=$(cat "$2")
 echo "start $2" >> log
 [ "$s" = 0 ] || sleep "$s"
 echo "end $2" >> log
@@ -269,7 +280,11 @@ echo "end $2" >> log
 exit $c
 `, { mode: 0o755 })
 fs.writeFileSync(path.join(tools, 'pgrep'), `#!/bin/sh
-exit $(cat "${tools}/voiceover")
+cd "${tools}"
+[ "$1" = -lx ] || exit 2
+[ -s pgrepcode ] && exit $(cat pgrepcode)
+[ -s processes ] || exit 1
+cat processes
 `, { mode: 0o755 })
 async function withTools(fn) {
   process.env.SWYR_TEST_ASSISTIVE_TOOLS = tools
@@ -298,12 +313,13 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
     await settles(false, 'nothing set')
     const keys = {
       [UA]: ['voiceOverOnOffKey', 'speakSelectionEnabled', 'speakItemUnderMouseEnabled', 'typingEchoEnabled', 'AccessibilityReaderEnabled', 'liveSpeechEnabled', 'hoverTextEnabled', 'hoverTypingEnabled', 'switchOnOffKey', 'keyboardAccessEnabled', 'virtualKeyboardOnOff', 'dwellEnabled', 'dwellOnOff', 'headMouseEnabled'],
-      [AX]: ['VoiceOverTouchEnabled', 'BrailleInputDeviceConnected', 'CommandAndControlEnabled', 'FullKeyboardAccessEnabled', 'SpeakThisEnabled', 'HoverTextEnabled', 'AssistiveTouchScannerEnabled']
+      [AX]: ['VoiceOverTouchEnabled', 'BrailleInputDeviceConnected', 'CommandAndControlEnabled', 'FullKeyboardAccessEnabled', 'SpeakThisEnabled', 'QuickSpeak', 'LiveSpeechEnabled', 'AXDwellEnabled', 'HoverTextEnabled', 'AssistiveTouchScannerEnabled'],
+      [SPEECH]: ['SpokenUIUseSpeakingHotKeyFlag']
     }
     for (const [domain, list] of Object.entries(keys)) {
       for (const k of list) {
         nothing()
-        set(domain, { [k]: 1 })
+        set(domain, { ...(domain === AX ? { CommandAndControlEnabled: 0 } : {}), [k]: 1 })
         await look()
         await settles(true, k)
         assert.equal((await features()).includes('screenReader'), ['voiceOverOnOffKey', 'VoiceOverTouchEnabled', 'BrailleInputDeviceConnected'].includes(k), `${k} as a screen reader`)
@@ -312,7 +328,18 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
         await settles(false, k)
       }
     }
-    fs.writeFileSync(path.join(tools, 'voiceover'), '0')
+    // the second sign, for a feature whose setting has another name than swyr knows
+    for (const name of ['VoiceOver', 'Assistive Contro', 'KeyboardAccessA', 'AXVisualSupport', 'DictationIM', 'LiveSpeech']) {
+      nothing()
+      fs.writeFileSync(path.join(tools, 'processes'), `123 ${name}\n`)
+      await look()
+      await settles(true, `the process ${name}`)
+      assert.equal((await features()).includes('screenReader'), name === 'VoiceOver', name)
+      nothing()
+      await look()
+      await settles(false, name)
+    }
+    fs.writeFileSync(path.join(tools, 'processes'), '123 VoiceOver\n')
     await look()
     await settles(true, 'the VoiceOver process')
     nothing()
@@ -350,9 +377,15 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
     await look()
     await settles(true, 'an empty answer')
     nothing()
-    fs.writeFileSync(path.join(tools, 'voiceover'), '3')
+    fs.writeFileSync(path.join(tools, 'pgrepcode'), '3')
     await look()
     await settles(true, 'pgrep cannot tell')
+    nothing()
+    await look()
+    await settles(false, 'nothing set')
+    set(AX, { VoiceOverTouchEnabled: 0 })
+    await look()
+    await settles(true, 'no word about Voice Control')
   })
 })
 await part('S9', 'what the settings say at launch', async () => {

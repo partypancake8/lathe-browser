@@ -41,15 +41,20 @@ export function accessibilityFeatures(s: AssistiveState, appsReadPages: boolean)
 }
 
 /**
- * The macOS settings that mean a page has to be readable, by the domain `defaults` knows them under. Not here: Zoom,
- * which follows the focus the engine reports with or without the tree, and Live Captions, which listens.
+ * The macOS settings that mean a page has to be readable, by the domain `defaults` knows them under. The names are the
+ * ones macOS's own libraries use (UniversalAccessCore, libAccessibility, AppKit). Not here: Zoom, which follows the
+ * focus the engine reports with or without the tree, and Live Captions, which listens.
  */
+const UA = 'com.apple.universalaccess'
+const AX = 'com.apple.Accessibility'
+const SPEECH = 'com.apple.speech.synthesis.general.prefs'
+const DOMAINS = [UA, AX, SPEECH]
 const READER_KEYS: Record<string, string[]> = {
-  'com.apple.universalaccess': ['voiceOverOnOffKey'],
-  'com.apple.Accessibility': ['VoiceOverTouchEnabled', 'BrailleInputDeviceConnected']
+  [UA]: ['voiceOverOnOffKey'],
+  [AX]: ['VoiceOverTouchEnabled', 'BrailleInputDeviceConnected']
 }
 const OTHER_KEYS: Record<string, string[]> = {
-  'com.apple.universalaccess': [
+  [UA]: [
     'speakSelectionEnabled', // Speak selection
     'speakItemUnderMouseEnabled', // Speak item under the pointer
     'typingEchoEnabled', // Speak typing feedback
@@ -64,22 +69,37 @@ const OTHER_KEYS: Record<string, string[]> = {
     'dwellOnOff',
     'headMouseEnabled' // Head pointer
   ],
-  'com.apple.Accessibility': [
+  [AX]: [
     'CommandAndControlEnabled', // Voice Control
     'FullKeyboardAccessEnabled',
-    'SpeakThisEnabled', // Speak selection
+    'SpeakThisEnabled', // Speak screen
+    'QuickSpeak', // Speak selection
+    'LiveSpeechEnabled',
+    'AXDwellEnabled',
     'HoverTextEnabled',
     'AssistiveTouchScannerEnabled' // Switch Control
-  ]
+  ],
+  [SPEECH]: ['SpokenUIUseSpeakingHotKeyFlag'] // Speak selection, where the Mac's Settings app keeps it
 }
-const DOMAINS = Object.keys(READER_KEYS)
+/**
+ * Not proven to be the setting of Voice Control on a Mac: its own library does not name its key. So where this one is
+ * missing, that is no answer; and Voice Control's process is looked for as well.
+ */
+const MUST_BE_THERE = 'CommandAndControlEnabled'
+/**
+ * The second sign, so that one wrong name above cannot shut a person out: macOS runs these features in processes of
+ * their own. VoiceOver; Switch Control, the Accessibility Keyboard, Dwell Control and the head pointer; Full Keyboard
+ * Access; Speak selection, Speak item under the pointer, typing feedback, Hover Text and the Reader; Voice Control and
+ * dictation; Live Speech.
+ */
+const PROCESSES = '(VoiceOver|Assistive Control|KeyboardAccessAgent|AXVisualSupportAgent|DictationIM|LiveSpeech)'
 
-/** whether one of the keys is on in the text `defaults read <domain>` printed (top-level keys only) */
-function anyKeyOn(text: string, keys: string[]): boolean {
-  return keys.some((k) => {
-    const v = new RegExp(`^ {4}"?${k}"? = "?([^";]*)"?;$`, 'm').exec(text)?.[1]
-    return v !== undefined && v !== '' && v !== '0'
-  })
+/** the value of a top-level key in the text `defaults read <domain>` printed */
+function valueOf(text: string, key: string): string | undefined {
+  return new RegExp(`^ {4}"?${key}"? = "?([^";]*)"?;$`, 'm').exec(text)?.[1]
+}
+function anyKeyOn(text: string, keys: string[] = []): boolean {
+  return keys.some((k) => !['', '0', undefined].includes(valueOf(text, k)))
 }
 
 interface Answer {
@@ -89,14 +109,18 @@ interface Answer {
 }
 
 /**
- * What the tools answered: pgrep for VoiceOver, then `defaults read` for each of DOMAINS. null: one of them could not
- * tell. Both domains have content on every Mac, so an error or an empty answer is a refusal, never "nothing is set".
+ * What the tools answered: pgrep for the processes, then `defaults read` for each of DOMAINS. null: one of them could
+ * not tell. The first two domains have content on every Mac, so an error or an empty answer is a refusal, never "nothing
+ * is set"; the third is not there until something is set in it, and `defaults` says so.
  */
-function readAnswers(voiceOver: Answer, domains: Answer[]): AssistiveState | null {
-  if (voiceOver.code !== 0 && voiceOver.code !== 1) return null
-  if (domains.length !== DOMAINS.length || domains.some((d) => d.code !== 0 || !/^\{\n/.test(d.out))) return null
+function readAnswers(processes: Answer, domains: Answer[]): AssistiveState | null {
+  if (processes.code !== 0 && processes.code !== 1) return null
+  if (domains.length !== DOMAINS.length) return null
+  const told = domains.every((d, i) => (d.code === 0 && /^\{\n/.test(d.out)) || (DOMAINS[i] === SPEECH && d.code === 1 && /does not exist/.test(d.out)))
+  if (!told || valueOf(domains[DOMAINS.indexOf(AX)].out, MUST_BE_THERE) === undefined) return null
   const on = (keys: Record<string, string[]>): boolean => domains.some((d, i) => anyKeyOn(d.out, keys[DOMAINS[i]]))
-  return { reader: voiceOver.code === 0 || on(READER_KEYS), other: on(OTHER_KEYS) }
+  const voiceOver = /^\d+ VoiceOver$/m.test(processes.out)
+  return { reader: voiceOver || on(READER_KEYS), other: (processes.code === 0 && !voiceOver) || on(OTHER_KEYS) }
 }
 
 const tool = (name: keyof typeof TOOL): string => (TEST_TOOLS ? path.join(TEST_TOOLS, name) : TOOL[name])
@@ -104,25 +128,27 @@ const MAX = 16 << 20
 
 function run(file: string, args: string[]): Promise<Answer> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 5000, maxBuffer: MAX }, (err, out) => {
-      resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: String(out) })
+    execFile(file, args, { timeout: 5000, maxBuffer: MAX }, (err, out, errors) => {
+      const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0
+      resolve({ code, out: code ? String(errors) : String(out) })
     })
   })
 }
 
 async function assistiveState(): Promise<AssistiveState | null> {
-  const [voiceOver, ...domains] = await Promise.all([run(tool('pgrep'), ['-x', 'VoiceOver']), ...DOMAINS.map((d) => run(tool('defaults'), ['read', d]))])
-  return readAnswers(voiceOver, domains)
+  const [processes, ...domains] = await Promise.all([run(tool('pgrep'), ['-lx', PROCESSES]), ...DOMAINS.map((d) => run(tool('defaults'), ['read', d]))])
+  return readAnswers(processes, domains)
 }
 
 /** the same at launch, where the answer is needed before the engine starts: all at once in one shell, about 25 ms */
 function assistiveStateNow(): AssistiveState | null {
-  const script = `"$1" read ${DOMAINS[0]} >&3 & a=$!; "$1" read ${DOMAINS[1]} >&4 & b=$!; "$2" -x VoiceOver >/dev/null; v=$?; wait $a; a=$?; wait $b; echo "$v $a $?"`
-  const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep')], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', 'pipe', 'ignore', 'pipe', 'pipe'] })
-  const codes = /^(\d+) (\d+) (\d+)$/.exec(String(r.stdout ?? '').trim())
+  const script = `d="$1"; "$d" read ${UA} >&3 2>&1 & a=$!; "$d" read ${AX} >&4 2>&1 & b=$!; "$d" read ${SPEECH} >&5 2>&1 & c=$!; "$2" -lx "$3" >&6; p=$?; wait $a; a=$?; wait $b; b=$?; wait $c; echo "$p $a $b $?"`
+  const pipe = 'pipe' as const
+  const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep'), PROCESSES], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', pipe, 'ignore', pipe, pipe, pipe, pipe] })
+  const codes = /^(\d+) (\d+) (\d+) (\d+)$/.exec(String(r.stdout ?? '').trim())
   if (!codes || r.status !== 0) return null
-  const [v, a, b] = codes.slice(1).map(Number)
-  return readAnswers({ code: v, out: '' }, [{ code: a, out: String(r.output[3] ?? '') }, { code: b, out: String(r.output[4] ?? '') }])
+  const answer = (n: number, fd: number): Answer => ({ code: Number(codes[n]), out: String(r.output[fd] ?? '') })
+  return readAnswers(answer(1, 6), [answer(2, 3), answer(3, 4), answer(4, 5)])
 }
 
 let state: AssistiveState = { reader: false, other: false }
@@ -171,13 +197,16 @@ export function startAccessibility(core: Core): void {
       return
     }
     looking = true
-    do {
-      again = false
-      state = (await assistiveState().catch(() => null)) ?? { ...state, other: true }
-      apply()
-    } while (again)
-    looking = false
-    last = Date.now()
+    try {
+      do {
+        again = false
+        state = (await assistiveState().catch(() => null)) ?? { ...state, other: true }
+        apply()
+      } while (again)
+    } finally {
+      looking = false
+      last = Date.now()
+    }
   }
   // a screen reader that starts asks the app in front, and the other features are turned on in System Settings
   app.on('accessibility-support-changed', () => void look())
