@@ -46,9 +46,17 @@ export function isKnownPermission(name: string): boolean {
 /** the line that says the extension may reach every website */
 export const ALL_SITES_LINE = 'Read and change everything on every website'
 
-/** an extension name as the prompt shows it: trimmed, at most EXTENSION_NAME_MAX characters */
+/**
+ * a name a page, a file or an extension chose, as a prompt shows it: one line, without control characters and the
+ * invisible ones that turn text around (a file name could read backwards)
+ */
+export function plainName(name: string): string {
+  return name.replace(/[\p{C}\s]+/gu, ' ').trim()
+}
+
+/** an extension name as the prompt shows it: plain, at most EXTENSION_NAME_MAX characters */
 export function capExtensionName(name: string): string {
-  const clean = name.replace(/\s+/g, ' ').trim()
+  const clean = plainName(name)
   const chars = [...clean]
   return chars.length > EXTENSION_NAME_MAX ? chars.slice(0, EXTENSION_NAME_MAX - 1).join('').trimEnd() + '…' : clean
 }

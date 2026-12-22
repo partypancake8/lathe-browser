@@ -225,8 +225,8 @@ export interface PermissionOverlay {
   app?: string
   /** a frame of another site asks: the page it is embedded in, its host or a file's name (origin is the frame's) */
   embeddedIn?: string
-  /** embeddedIn: the answer is kept until swyr quits, or for this visit of the page only (a page with no site) */
-  lasts?: 'session' | 'page'
+  /** embeddedIn: the answer is kept until swyr quits, for this visit of the page only (a page with no site), or not at all */
+  lasts?: 'session' | 'page' | 'once'
   /** permission 'fileEdit': the file or folder the site wants to change, and the folder it is in */
   edit?: { name: string; where: string; folder: boolean }
   /** a local file asks (host is its name): the answer holds for this visit of this file only */

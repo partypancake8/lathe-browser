@@ -31,6 +31,7 @@ import {
   decisions,
   decisionsAt,
   dropFileDecisions,
+  forgetFrameAnswers,
   isPrivateSession,
   keepsFrameAnswers,
   markPrivateSession,
@@ -46,19 +47,21 @@ import {
   setNeverAppSchemes,
   type Place
 } from './SiteSettings'
-import { describeEdit, editAnswer, mayEdit, noteEditClosed, setEditAnswer, topOf, watchSheets } from './FileEdits'
+import { beginEdit, describeEdit, editAnswer, endEdit, mayEdit, setEditAnswer, shown, topOf, watchSheets } from './FileEdits'
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
 import { hasPermission } from '../extensions/api/common'
-import { capExtensionName } from '@shared/extensionAsks'
+import { capExtensionName, plainName } from '@shared/extensionAsks'
 
 setNeverAppSchemes(neverAppScheme)
 
 export const PROMPT_TIMEOUT_MS = 60_000
 /** after a prompt timed out: how long the same site, asking for the same thing, is denied without a prompt */
 export const QUIET_AFTER_TIMEOUT_MS = 10 * 60_000
+/** how many questions a tab's pages may have waiting; what they ask for beyond that is refused */
+export const MAX_WAITING = 8
 /** how long a screen sharing picker is on screen before Share can answer it */
 export const PICKER_ARM_MS = 500
 
@@ -191,9 +194,9 @@ export function describePermissions(perms: SitePermission[]): string {
 
 /**
  * how a prompt ended: the person pressed one of its buttons, the person closed it without answering, nobody answered
- * in time, or its page went away (a navigation, a closed tab or window)
+ * in time, or its page went away (a navigation, a closed tab or window). 'refused': it was never put up
  */
-type Ending = 'answered' | 'closed' | 'timeout' | 'dropped'
+type Ending = 'answered' | 'closed' | 'timeout' | 'dropped' | 'refused'
 type Answer = (allow: boolean, choice: string | undefined, ending: Ending) => void
 
 interface Prompt {
@@ -217,7 +220,7 @@ interface Prompt {
   app?: string
   /** a frame of another site asks: the page around it, and how long its answer is kept */
   embeddedIn?: string
-  lasts?: 'session' | 'page'
+  lasts?: 'session' | 'page' | 'once'
   /** changing a file or folder: what the prompt names */
   edit?: { name: string; where: string; folder: boolean }
   /** who asks, where it has no address to name (a sandboxed frame): shown in place of the origin's host */
@@ -241,19 +244,25 @@ function hostOf(origin: string): string {
   }
 }
 
-/** a site as prompts name it: an extension by its name, everything else by its host */
+/** a name in quotes that it cannot close itself */
+const quoted = (name: string): string => `"${name.replace(/["\u201c\u201d]/g, "'")}"`
+
+/**
+ * a site as prompts name it: its host. An extension chooses its own name, which could be a site's: it is shown as
+ * the name of an extension
+ */
 function siteLabel(ses: Session, origin: string): string {
   if (!origin.startsWith('chrome-extension://')) return hostOf(origin)
-  const name = ses.extensions.getExtension(origin.slice('chrome-extension://'.length))?.name
-  return name ? capExtensionName(name) : origin
+  const name = capExtensionName(ses.extensions.getExtension(origin.slice('chrome-extension://'.length))?.name ?? '')
+  return name ? `The extension ${quoted(name)}` : origin
 }
 
-const baseName = (file: string): string => file.slice(file.lastIndexOf('/') + 1) || file
+const baseName = (file: string): string => shown(file.slice(file.lastIndexOf('/') + 1), 80) || 'a local file'
 
 /** the page around a frame as prompts name it */
 function pageLabel(wc: WebContents, top: string): string {
-  if (top === 'file://') return baseName(filePathOf(wc.mainFrame.url)) || 'a local file'
-  return top ? siteLabel(wc.session, top) : 'a page with no address'
+  if (top === 'file://') return `the file ${quoted(baseName(filePathOf(wc.mainFrame.url)))}`
+  return top ? siteLabel(wc.session, top).replace(/^The /, 'the ') : 'a page with no address'
 }
 
 function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
@@ -267,7 +276,7 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
     permissions: p.perms,
     incognito: isPrivateSession(p.ses),
     ...(p.sources ? { sources: p.sources, audio: Boolean(p.audio) } : {}),
-    ...(p.extension ? { extension: p.extension, host: p.extension.name } : {}),
+    ...(p.extension ? { extension: p.extension, host: plainName(p.extension.name) } : {}),
     ...(p.app ? { app: p.app } : {}),
     ...(p.embeddedIn ? { embeddedIn: p.embeddedIn } : {}),
     ...(p.lasts ? { lasts: p.lasts } : {}),
@@ -404,15 +413,17 @@ function ask(
   const w = sender?.w
   // only pages in tabs ask; anything else (extension popups, hidden pages) is denied. An extension's page in a tab
   // asks about files only
-  if (!w || (sender.role !== 'webPage' && !(shows.edit && sender.role === 'extensionPage'))) return callback(false, undefined, 'dropped')
+  if (!w || (sender.role !== 'webPage' && !(shows.edit && sender.role === 'extensionPage'))) return callback(false, undefined, 'refused')
   // a prompt for the same thing ran out its time a moment ago
-  if (!shows.edit && quieted(ses, scope, perms)) return callback(false, undefined, 'dropped')
+  if (!shows.edit && quieted(ses, scope, perms)) return callback(false, undefined, 'refused')
   const q = queues.get(w) ?? []
   const same = picker ? undefined : q.find((p) => p.wc === wc && p.scope === scope && p.perms.join() === perms.join() && p.app === shows.app && p.file === shows.file)
   if (same) {
     same.callbacks.push(callback)
     return
   }
+  // a page with many frames, or one that asks for everything, does not pile up questions
+  if (q.filter((p) => p.wc === wc && !p.extension).length >= MAX_WAITING) return callback(false, undefined, 'refused')
   const prompt: Prompt = {
     id: newId('perm'),
     wc,
@@ -483,6 +494,7 @@ export function askExtension(
     perms: [perm],
     callbacks: [callback],
     shownAt: 0,
+    document: documentOf(wc),
     extension,
     remember
   }
@@ -522,6 +534,19 @@ const pendingAppLink = new WeakSet<WebContents>()
  */
 const dismissedAppLinks = new WeakMap<WebContents, { site: string; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
+/**
+ * app link prompts that went away because their page navigated, per tab. A sign-in that goes through a page or two
+ * on its own is no refusal (it may ask on the last one), but a page could put its question up, start a navigation
+ * that takes it down (one that never replaces the page, or a reload) and do it again without end. So in one document
+ * the next question waits QUIET_AFTER_DROP_MS or for a new click or key press, and there is none after
+ * DROPS_PER_DOCUMENT; in one tab there is none after DROPS_PER_TAB within DROP_WINDOW_MS, whatever sites and
+ * documents it shows and whatever is clicked. Only the person navigating the tab through swyr starts it over.
+ */
+const droppedAppLinks = new WeakMap<WebContents, { document: number; inDocument: number; times: number[] }>()
+const QUIET_AFTER_DROP_MS = 10_000
+const DROPS_PER_DOCUMENT = 2
+const DROPS_PER_TAB = 3
+const DROP_WINDOW_MS = 10 * 60_000
 const visitWatched = new WeakSet<WebContents>()
 
 function noteAppLinkDismissed(wc: WebContents, key: string): void {
@@ -529,25 +554,52 @@ function noteAppLinkDismissed(wc: WebContents, key: string): void {
   if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), keys: new Map() }))
   const d = m.keys.get(key)
   m.keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
+  watchVisit(wc)
+}
+
+function noteAppLinkDropped(wc: WebContents, document: number): void {
+  const d = droppedAppLinks.get(wc)
+  const now = Date.now()
+  droppedAppLinks.set(wc, {
+    document,
+    inDocument: d?.document === document ? d.inDocument + 1 : 1,
+    times: [...(d?.times ?? []).filter((at) => now - at < DROP_WINDOW_MS), now]
+  })
+  watchVisit(wc)
+}
+
+function watchVisit(wc: WebContents): void {
   if (visitWatched.has(wc)) return
   visitWatched.add(wc)
   // a new document in the tab: what was dismissed holds unless the person navigated the tab or it shows another site
   // (PageDialogs tells the person's navigations from the page's own; its listener runs before this one)
   wc.on('did-navigate', (_e, url) => {
+    const nav = committedNavigation(wc)
+    if (nav?.byPerson) droppedAppLinks.delete(wc)
     const held = dismissedAppLinks.get(wc)
     if (!held) return
-    const nav = committedNavigation(wc)
     if (!nav || nav.byPerson || siteKey(url) !== held.site) dismissedAppLinks.delete(wc)
   })
 }
 
-/** whether a dismissed prompt for this site and scheme may come back now (it uses up the click or key press) */
+/** whether a prompt for this site and scheme that was dismissed or dropped may come back now (it uses up the click or key press) */
 function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
-  const d = dismissedAppLinks.get(wc)?.keys.get(key)
-  if (!d) return true
-  if (d.count >= APP_LINK_DISMISS_LIMIT) return false
-  // a click or key press in the page made after the dismissal (the dismissal itself happened in swyr, not the page)
-  return gestureAt(wc) > d.at && takeGesture(wc, requestingUrl)
+  const dismissed = dismissedAppLinks.get(wc)?.keys.get(key)
+  if (dismissed && dismissed.count >= APP_LINK_DISMISS_LIMIT) return false
+  // the action has to be newer than this (a dismissal itself happens in swyr, not in the page)
+  let since = dismissed?.at ?? 0
+  const dropped = droppedAppLinks.get(wc)
+  if (dropped) {
+    const now = Date.now()
+    const lately = dropped.times.filter((at) => now - at < DROP_WINDOW_MS)
+    if (lately.length >= DROPS_PER_TAB) return false
+    if (dropped.document === documentOf(wc)) {
+      if (dropped.inDocument >= DROPS_PER_DOCUMENT) return false
+      const at = dropped.times.at(-1) ?? 0
+      if (now - at < QUIET_AFTER_DROP_MS) since = Math.max(since, at)
+    }
+  }
+  return !since || (gestureAt(wc) > since && takeGesture(wc, requestingUrl))
 }
 
 /**
@@ -581,7 +633,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   // (a blank page's own link has no page around it)
   const at: Place = { origin, top, framed: top !== origin && !(isMainFrame && !top) }
   // a frame with no origin of its own (sandboxed, data:): the engine names nobody, and the page around it stands in.
-  // What the page was allowed is not the frame's, so it always asks, says so, and its Allow is not kept
+  // What the page was allowed is not the frame's, so it always asks, says so, and neither answer is kept
   const nameless = !requestingUrl && !isMainFrame
   const handOff = (link: string): void => {
     lastAppLink.set(wc, Date.now())
@@ -592,7 +644,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   const kept = appLinkDecisionAt(core, at, scheme, ses)
   if (kept === 'deny') return
   const decided = nameless ? undefined : kept
-  const key = `${origin} ${scheme}`
+  const key = `${nameless ? 'nameless ' : ''}${origin} ${scheme}`
   if (decided === 'allow' && takeGesture(wc, requestingUrl)) {
     // a remembered Allow goes straight through, but not twice within APP_LINK_INTERVAL_MS (a page that loops is not a
     // stream of launches): the second one asks instead of being dropped without a word
@@ -600,6 +652,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   } else if (!mayAskAgain(wc, key, requestingUrl)) return
   if (quieted(ses, scopeOf(at), ['apps'])) return
   pendingAppLink.add(wc)
+  const document = documentOf(wc)
   ask(
     wc,
     ses,
@@ -608,18 +661,21 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
     (allow, _choice, ending) => {
       pendingAppLink.delete(wc)
       // Allow opens the link the prompt named (the person said so: no interval); the person closing it without an
-      // answer is a dismissal, which keeps the same question down for a while. A page that moved on, or a prompt
-      // nobody answered, is none
-      if (allow && !wc.isDestroyed()) handOff(url)
-      else if (ending === 'closed' && !wc.isDestroyed()) noteAppLinkDismissed(wc, key)
+      // answer is a dismissal, which keeps the same question down for a while, and so is Block for a frame with no
+      // address, which is kept for nobody. A page that moved on is counted apart; a prompt nobody answered is none
+      if (wc.isDestroyed()) return
+      if (allow) handOff(url)
+      else if (ending === 'closed' || (nameless && ending === 'answered')) noteAppLinkDismissed(wc, key)
+      else if (ending === 'dropped') noteAppLinkDropped(wc, document)
     },
     undefined,
     {
       app,
       ...(at.framed ? framedAsk(wc, at) : {}),
-      ...(nameless ? { scope: `${top} nameless`, host: 'A frame with no address', embeddedIn: pageLabel(wc, top), lasts: 'page' as const } : {}),
+      ...(nameless ? { scope: `${top} nameless`, host: 'A frame with no address', embeddedIn: pageLabel(wc, top), lasts: 'once' as const } : {}),
       remember: (allow) => {
-        if (allow && nameless) return
+        // neither answer is the page's, and there is nobody else to keep it for
+        if (nameless) return
         if (allow && at.framed) allowFrameAppLink(at, scheme, ses)
         else setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses)
       }
@@ -668,10 +724,19 @@ function setFileDecisions(wc: WebContents, file: string, perms: SitePermission[]
   a.by.set(file, site)
 }
 
+/** Reset permissions of a site: what was answered for it in a frame, or for frames on its pages, goes too */
+export function forgetFrames(origin: string, ses?: Session | null): void {
+  forgetFrameAnswers(origin, ses)
+  for (const wc of allWebContents.getAllWebContents()) {
+    const by = ses && wc.session !== ses ? undefined : fileAnswers.get(wc)?.by
+    for (const scope of [...(by?.keys() ?? [])]) if (!scope.startsWith('/') && scope.split(' ').includes(origin)) by?.delete(scope)
+  }
+}
+
 /** put up the question whether the page in this tab may change a file or folder */
 function askEdit(wc: WebContents, ses: Session, origin: string, file: string, folder: boolean, done?: (allow: boolean) => void): void {
   // the page that wanted to write may be gone by now
-  if (wc.isDestroyed() || topOf(wc) !== origin) return done?.(false)
+  if (wc.isDestroyed() || topOf(wc) !== origin || !beginEdit(wc)) return done?.(false)
   const document = documentOf(wc)
   ask(
     wc,
@@ -680,7 +745,7 @@ function askEdit(wc: WebContents, ses: Session, origin: string, file: string, fo
     ['fileEdit'],
     (allow, _choice, ending) => {
       if (allow || ending === 'answered') setEditAnswer(wc, document, file, folder, allow)
-      else if (ending !== 'dropped') noteEditClosed(wc, document, file)
+      endEdit(wc, document, file, ending === 'closed' || ending === 'timeout')
       done?.(allow && !wc.isDestroyed() && documentOf(wc) === document)
     },
     undefined,
@@ -806,12 +871,13 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       const { read, file, folder } = fileAccess(details)
       if (!origin || read || origin.startsWith('swyr://')) return Boolean(origin)
       // the question goes up once this check is answered
-      return mayEdit(core, ses, origin, file, folder, (tab) => void setImmediate(() => askEdit(tab, ses, origin, file, folder)))
+      return mayEdit(core, ses, origin, file, (tab) => void setImmediate(() => askEdit(tab, ses, origin, file, folder)))
     }
-    // the page around the one that asks: named by the engine, or read from the tab; a check that names neither is
-    // taken for a frame on an unknown page, which no answer covers
+    // the page around the one that asks is the tab's own, whenever the check comes with a tab: what the engine calls
+    // the embedding origin is not always the top one. Without a tab (a worker, an origin asked about by itself) it is
+    // all there is; a check that names neither is taken for a frame on an unknown page, which no answer covers
     const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
-    const top = d.isMainFrame === true ? origin : d.embeddingOrigin ? originOf(d.embeddingOrigin) : topOf(wc)
+    const top = d.isMainFrame === true ? origin : wc ? topOf(wc) : originOf(d.embeddingOrigin)
     const at: Place = { origin, top, framed: top !== origin }
     let ruledBy = origin
     if (isClipboardRead(permission)) {

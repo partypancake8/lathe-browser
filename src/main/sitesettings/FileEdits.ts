@@ -10,13 +10,15 @@
 // once (mode "readwrite") comes to the request handler, with its tab, and waits. The engine refuses frames of another
 // site by itself. A check names no tab, so an answer holds for its site while the document it was given in is open.
 //
-// A file the person just named in a Save dialog needs no second question. The engine does not say which files came from
-// one, but it empties the file as the dialog closes: an empty file last changed at the moment a dialog on the page's
-// window closed is that file. One dialog speaks for one file.
-import fs from 'node:fs'
+// A file the person just named in a Save dialog asks too: the engine does not say which file a dialog returned, nor
+// that a dialog was one for saving, so nothing here could tell that file from any other.
+//
+// Questions: one at a time in a document, and each after an action of the person newer than the last question. A folder
+// is one question for all that is in it (the engine names the folder that was handed over, not the file in it).
 import path from 'node:path'
 import os from 'node:os'
 import type { BaseWindow, Session, WebContents } from 'electron'
+import { plainName } from '@shared/extensionAsks'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify } from '../security/IpcGuard'
@@ -24,23 +26,20 @@ import { GESTURE_MS, gestureAt } from '../security/UserGesture'
 import { documentOf } from '../media/CaptureGrants'
 import { originOf } from './SiteSettings'
 
-/** how far a file's last change may be from the moment its Save dialog closed (some disks keep times to 2 seconds) */
-const SAVE_BEFORE_MS = 2000
-const SAVE_AFTER_MS = 5000
-
-/** a dialog on the page's window: when it closed (null: still closing or open) */
-interface Sheet {
-  endedAt: number | null
-}
+/** how often the person may close one question without answering before it is not put up again in the document */
+const CLOSED_LIMIT = 2
 
 /** what one document of a tab was answered; a new document starts empty */
 interface PageEdits {
   document: number
   answers: Map<string, { folder: boolean; allow: boolean }>
-  /** questions closed without an answer: the same one comes back only after a new action of the person */
+  /** how often each question was closed without an answer */
   closed: Map<string, number>
-  /** dialogs that have not spoken for a file yet */
-  sheets: Sheet[]
+  /** a question of this document is up or waiting */
+  asking: boolean
+  /** when the last question ended: the next one needs a newer action */
+  askedAt: number
+  /** when a dialog on the page's window last closed */
   sheetAt: number
 }
 const pages = new WeakMap<WebContents, PageEdits>()
@@ -48,7 +47,7 @@ const pages = new WeakMap<WebContents, PageEdits>()
 function editsOf(wc: WebContents): PageEdits {
   const document = documentOf(wc)
   let e = pages.get(wc)
-  if (!e || e.document !== document) pages.set(wc, (e = { document, answers: new Map(), closed: new Map(), sheets: [], sheetAt: 0 }))
+  if (!e || e.document !== document) pages.set(wc, (e = { document, answers: new Map(), closed: new Map(), asking: false, askedAt: 0, sheetAt: 0 }))
   return e
 }
 
@@ -64,28 +63,16 @@ export function topOf(wc: WebContents | null | undefined): string {
 }
 
 const hooked = new WeakSet<BaseWindow>()
-/** dialogs on swyr's windows: the tabs in front when one opens are the ones it can belong to */
+/**
+ * dialogs on swyr's windows: answering one is an action of the person in the tab in front, so that a page may ask after
+ * a picker, which takes longer than a click counts for. It only lets the question come up, never a write.
+ */
 export function watchSheets(core: Core): void {
   for (const w of core.windows) {
     if (w.closed || hooked.has(w.win)) continue
     hooked.add(w.win)
-    let open: Array<{ wc: WebContents; sheet: Sheet; edits: PageEdits }> = []
-    w.win.on('sheet-begin', () => {
-      open = []
-      for (const wc of frontTabs(w)) {
-        const edits = editsOf(wc)
-        const sheet: Sheet = { endedAt: null }
-        edits.sheets = [...edits.sheets.slice(-7), sheet]
-        open.push({ wc, sheet, edits })
-      }
-    })
     w.win.on('sheet-end', () => {
-      const now = Date.now()
-      for (const { sheet, edits } of open) {
-        sheet.endedAt = now
-        edits.sheetAt = now
-      }
-      open = []
+      for (const wc of frontTabs(w)) editsOf(wc).sheetAt = Date.now()
     })
   }
 }
@@ -116,29 +103,20 @@ export function setEditAnswer(wc: WebContents, document: number, file: string, f
   if (!wc.isDestroyed() && documentOf(wc) === document) editsOf(wc).answers.set(file, { folder, allow })
 }
 
-export function noteEditClosed(wc: WebContents, document: number, file: string): void {
-  if (!wc.isDestroyed() && documentOf(wc) === document) editsOf(wc).closed.set(file, Date.now())
+/** a question goes up for this document: false when one is up already (this write is refused, without a word) */
+export function beginEdit(wc: WebContents): boolean {
+  const e = editsOf(wc)
+  if (e.asking) return false
+  return (e.asking = true)
 }
 
-/** whether this is the file the person just named in a Save dialog on this page's window (the dialog is then used up) */
-function takeSave(wc: WebContents, file: string, folder: boolean): boolean {
+/** the question ended; closed: the person closed it, or left it, without an answer */
+export function endEdit(wc: WebContents, document: number, file: string, closed: boolean): void {
+  if (wc.isDestroyed() || documentOf(wc) !== document) return
   const e = editsOf(wc)
-  if (folder || !e.sheets.length) return false
-  let st: fs.Stats
-  try {
-    st = fs.lstatSync(file)
-  } catch {
-    return false
-  }
-  if (!st.isFile() || st.size !== 0) return false
-  const now = Date.now()
-  // both times: the content's and the entry's own, which no program can set back or forward
-  const near = (sheet: Sheet, at: number): boolean => at >= (sheet.endedAt ?? now) - SAVE_BEFORE_MS && at <= (sheet.endedAt ?? now) + SAVE_AFTER_MS
-  const sheet = e.sheets.find((s) => near(s, st.mtimeMs) && near(s, st.ctimeMs))
-  if (!sheet) return false
-  e.sheets = e.sheets.filter((s) => s !== sheet)
-  e.answers.set(file, { folder: false, allow: true })
-  return true
+  e.asking = false
+  e.askedAt = Date.now()
+  if (closed) e.closed.set(file, (e.closed.get(file) ?? 0) + 1)
 }
 
 /** when the person last did something in the page: a click or key press, or answering a dialog on its window */
@@ -162,26 +140,26 @@ function tabsOf(core: Core, ses: Session, origin: string): WebContents[] {
 }
 
 /** the engine asks whether a page of this origin may write to a path now; ask: put the question up in a tab */
-export function mayEdit(core: Core, ses: Session, origin: string, file: string, folder: boolean, ask: (wc: WebContents) => void): boolean {
+export function mayEdit(core: Core, ses: Session, origin: string, file: string, ask: (wc: WebContents) => void): boolean {
   if (!origin || !file) return false
   const tabs = tabsOf(core, ses, origin)
   // every local file has the same origin though they are not one site: only the one the person acted in last counts
   const own = origin === 'file://' ? tabs.slice(0, 1) : tabs
   if (own.some((wc) => editAnswer(wc, file) === true)) return true
-  if (own.some((wc) => takeSave(wc, file, folder))) return true
   // the check names no tab: the question goes to the one the person is in, never to a tab in the background
   const wc = tabs.find((x) => core.windows.some((w) => !w.closed && frontTabs(w).includes(x)))
   if (!wc || editAnswer(wc, file) === false) return false
-  // as in Chrome, only right after the person did something in the page; a question they closed needs a newer action
+  // as in Chrome, only right after the person did something in the page, and one question for one such action
   const at = actedAt(wc)
-  if (Date.now() - at > GESTURE_MS || at <= (editsOf(wc).closed.get(file) ?? 0)) return false
+  const e = editsOf(wc)
+  if (e.asking || Date.now() - at > GESTURE_MS || at <= e.askedAt || (e.closed.get(file) ?? 0) >= CLOSED_LIMIT) return false
   ask(wc)
   return false
 }
 
-/** a name from the disk as the prompt shows it: one line, no control or direction characters, its end kept */
-function shown(s: string, max: number): string {
-  const chars = [...s.replace(/[\p{C}\s]+/gu, ' ').trim()]
+/** a name from the disk as the prompt shows it: plain, its end kept */
+export function shown(s: string, max: number): string {
+  const chars = [...plainName(s)]
   if (chars.length <= max) return chars.join('')
   const tail = Math.floor(max / 2)
   return `${chars.slice(0, max - tail - 1).join('')}…${chars.slice(-tail).join('')}`

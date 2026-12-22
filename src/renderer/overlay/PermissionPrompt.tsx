@@ -24,6 +24,7 @@ function askText(p: PermissionOverlay): string {
 /** how long the answer holds */
 function noteText(p: PermissionOverlay): string {
   if (p.edit) return `Allow lasts until you leave or reload this page. If the page could not save, try again there after you allow it.`
+  if (p.lasts === 'once') return 'Your answer is for this link only.'
   if (p.app && p.embeddedIn) {
     const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'swyr quits'}, only for this site in a frame on ${p.embeddedIn}.`
     return `${allowed} Block is remembered for this site.`
