@@ -6,7 +6,8 @@
 //   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
 //   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
 //   L6  a filter list answered with an error status: good lists in hand stay, except that a list gone from its server
-//       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again
+//       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again.
+//       Without the scriptlet file there is no new set of lists
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 //   N8  what was blocked on a tab is forgotten when the tab closes
 //   W9  the network sign-in row is checked again after a check that got no answer
@@ -277,6 +278,7 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     fs.writeFileSync(
       stand,
       `const { net } = require('electron')
+const RESOURCES = JSON.stringify({ redirects: [], scriptlets: [{ name: 'l-mark.js', aliases: [], dependencies: [], body: 'function lMark() { window.marked = true }' }] })
 const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
 net.fetch = async (url) => {
   const name = String(url).split('/').pop()
@@ -284,7 +286,8 @@ net.fetch = async (url) => {
   if (g.mode === 'offline') throw new Error('offline')
   if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
   if (g.mode === 'all-429') return new Response('no', { status: 429 })
-  return new Response(name.endsWith('.json') ? '{"redirects":[],"scriptlets":[]}' : '/n-list-' + name.replace('.txt', '.js'))
+  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response('404: Not Found', { status: 404 }) : new Response(RESOURCES)
+  return new Response('/n-list-' + name.replace('.txt', '.js') + (name === 'serverlist.txt' ? '\\nexample.org##+js(l-mark)' : ''))
 }
 `
     )
@@ -342,6 +345,20 @@ net.fetch = async (url) => {
     await until(age, (v) => v < 1, 'lists without the one that is gone')
     assert.equal(await has('easylist'), false)
     assert.equal(await has('serverlist'), true)
+    // the lists come but the scriptlets do not: the blocker in hand stays, scriptlets included
+    const marked = async (tag) => {
+      const url = `${LISTED}?${tag}`
+      await open(url)
+      return inPage(url, 'window.marked === true')
+    }
+    assert.equal(await marked('before'), true, 'the scriptlet of the lists in hand')
+    await setLists('resources-404')
+    setAge(40)
+    const k = await rounds()
+    await until(rounds, (v) => v > k, 'a fetch of the lists')
+    await sleep(3000)
+    assert.equal(await marked('after'), true, 'the scriptlets were lost')
+    assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
     // every list answered with an error: nothing changes
     await setLists('all-429')
     setAge(40)

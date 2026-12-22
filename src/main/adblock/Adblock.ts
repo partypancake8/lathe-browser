@@ -247,10 +247,10 @@ export class Adblock {
         if (!resources) came += 1
         return res
       }
-      if (!skip(res.status)) throw new Error(`status ${res.status} for ${url}`)
+      // never without the scriptlets and redirect bodies: an engine made without them has none
+      if (resources || !skip(res.status)) throw new Error(`status ${res.status} for ${url}`)
       skipped += 1
-      // (the package leaves out resources that are undefined)
-      return { text: async () => (resources ? (undefined as unknown as string) : BUNDLED_FILTERS) }
+      return { text: async () => BUNDLED_FILTERS }
     }
     return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
       path: this.cachePath(),
