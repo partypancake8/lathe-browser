@@ -84,12 +84,15 @@ export function webImageKind(src: string, page: string): 'web' | 'blob' | 'data'
   return null
 }
 
+/** how many view-source: in a row webContentMayNavigate looks behind; an address with more is refused */
+const VIEW_SOURCE_DEPTH = 4
+
 /** a page at `current` starts a navigation (link click, location change, redirect, form) to `target` */
-export function webContentMayNavigate(target: string, current: string): boolean {
+export function webContentMayNavigate(target: string, current: string, depth = 0): boolean {
   const scheme = schemeOf(target)
   if (scheme === 'javascript' || scheme === 'vbscript') return false
   // the source of a page is judged as the page itself
-  if (scheme === 'view-source') return webContentMayNavigate(cleanUrl(target).slice('view-source:'.length), current)
+  if (scheme === 'view-source') return depth < VIEW_SOURCE_DEPTH && webContentMayNavigate(cleanUrl(target).slice('view-source:'.length), current, depth + 1)
   if (scheme === 'data') return !isScriptUrl(target) || schemeOf(current) === 'data'
   if (scheme === 'swyr') return isInternal(current)
   if (scheme === 'file') return isFile(current)

@@ -168,6 +168,8 @@ try {
     for (const inner of ['swyr://settings/', 'file:///etc/hosts', 'javascript:alert(1)', 'data:text/html,x', 'view-source:swyr://settings/', ' SWYR://settings/']) assert.equal(webContentMayNavigate('view-source:' + inner, web), false, inner)
     assert.equal(webContentMayNavigate('view-source:https://example.org/', web), true, 'a web page')
     assert.equal(webContentMayNavigate('view-source:file:///tmp/b.html', 'view-source:file:///tmp/a.html'), true, 'a local file from one')
+    assert.equal(webContentMayNavigate('view-source:'.repeat(4) + web, web), true, 'four in a row')
+    for (const n of [5, 20000]) assert.equal(webContentMayNavigate('view-source:'.repeat(n) + web, web), false, `${n} in a row`)
   })
 
   await check('H1 sftp, scp and the like, schemes carried over ssh and an editor\'s remote links are not handed to an app', async () => {
