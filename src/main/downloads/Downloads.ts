@@ -10,7 +10,7 @@ import { newId } from '../util/id'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
 import { fitName, isReserved, reservePath, uniquePath } from './fileNames'
-import { quarantineFile } from './quarantine'
+import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
 
 /** who a session belongs to, for tagging its downloads */
 export interface DownloadOrigin {
@@ -58,6 +58,11 @@ export function leftCheckedChain(item: DownloadItem, chain: string[] | undefined
 const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
 const REQUEST_MS = 20_000
+/**
+ * how long a Retry waits for its server's answer before its row comes back as failed (the answer, should it still
+ * come, is then refused); a test run may shorten it
+ */
+const retryWaitMs = (): number => (process.env.SWYR_TEST === '1' && Number(process.env.SWYR_TEST_RETRY_WAIT_MS)) || 5 * 60_000
 
 /** an extension's download is about to start: track() takes what it asked for; returns a function that withdraws it */
 export function requestDownload(r: RequestedDownload): () => void {
@@ -159,12 +164,14 @@ export function requestedFilenameRefusal(filename: string): string | null {
  */
 export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string, create = true): string {
   if (!r.filename) return uniquePath(dir, fallback)
-  const name = fitName(trimHiddenTail(path.basename(r.filename)) || 'download')
+  const asked = trimHiddenTail(path.basename(r.filename)) || 'download'
+  const name = fitName(asked)
   const parent = folderInside(dir, r.filename, create)
   if (!parent) return uniquePath(dir, name)
   const target = path.join(parent, name)
-  // overwrite replaces a file that is there, never the file of another download still under way
-  if (r.conflict === 'overwrite' && !isReserved(target)) {
+  // overwrite replaces a file that is there, never the file of another download still under way, nor one that only has
+  // the name this one was shortened to (the extension did not ask for that file)
+  if (r.conflict === 'overwrite' && name === asked && !isReserved(target)) {
     try {
       // only a plain file is replaced, never a folder or a link
       if (fs.lstatSync(target).isFile()) return target
@@ -223,6 +230,10 @@ interface SaveQuestion {
   release: () => void
   /** lets go of the suggested path, held until the answer so that no other download takes or suggests it */
   releaseSuggested: () => void
+  /** the finished hidden file is being marked as downloaded */
+  marking?: Promise<MarkResult>
+  /** where the file is copied to on another disk, until it has its name there */
+  copy?: string
   log: (typeof saveAsTest.log)[number]
 }
 
@@ -280,15 +291,13 @@ function removeHidden(hidden: string): void {
   }
 }
 
-/** move a finished file to where the person chose (another volume: copied, then the hidden one removed) */
-async function moveFile(from: string, to: string): Promise<void> {
-  try {
-    await fs.promises.rename(from, to)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
-    await fs.promises.copyFile(from, to)
-    await fs.promises.unlink(from)
-  }
+/** a Retry waiting for its server's answer */
+interface Restart {
+  source: Source
+  entry: DownloadEntry
+  /** its time ran out and its row is back in the list (or gone with its private window): a late answer is refused */
+  late: boolean
+  timer: NodeJS.Timeout
 }
 
 export class Downloads {
@@ -300,7 +309,7 @@ export class Downloads {
   /** links the person chose Save Link As for, and when: their download asks where to save */
   readonly askWhere = new Map<string, number>()
   /** Retry starts on the session itself, like an extension's download: these are told apart from extension requests */
-  private readonly restarting: Array<{ source: Source; at: number; entry: DownloadEntry }> = []
+  private readonly restarting: Restart[] = []
   /** save panels per window: the first is on screen, the rest wait their turn (at most SAVE_PANELS_WAITING) */
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
@@ -351,8 +360,12 @@ export class Downloads {
 
   /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
   forgetProfile(profileId: string): number {
-    // a Retry still waiting for its answer never puts its row back
-    for (let i = this.restarting.length - 1; i >= 0; i--) if (this.restarting[i].entry.incognito && this.restarting[i].entry.profileId === profileId) this.restarting.splice(i, 1)
+    // a Retry still waiting for its answer never puts its row back, and its answer is refused
+    for (const r of this.restarting) {
+      if (!r.entry.incognito || r.entry.profileId !== profileId) continue
+      clearTimeout(r.timer)
+      r.late = true
+    }
     const gone = this.list.filter((d) => d.incognito && d.profileId === profileId)
     if (!gone.length) return 0
     for (const d of gone) {
@@ -377,21 +390,22 @@ export class Downloads {
     }
     const first = item.getURLChain()[0] ?? item.getURL()
     // swyr's own Retry (a download on the session itself, like an extension's): never an extension's request
-    for (let i = this.restarting.length - 1; i >= 0; i--) if (Date.now() - this.restarting[i].at > REQUEST_MS) this.restarting.splice(i, 1)
-    const own = page ? -1 : this.restarting.findIndex((r) => r.source.ses === ses && r.source.url === first)
-    const again = own >= 0 ? this.restarting.splice(own, 1)[0] : undefined
+    const again = page ? undefined : this.takeRestart(ses, first, false)
     const answer: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
     if (again && otherAnswer(again.source.answer, answer)) {
       event.preventDefault()
       again.entry.state = 'interrupted'
-      this.list.unshift(again.entry)
-      this.sources.set(again.entry.id, again.source)
-      this.changed()
+      this.putBack(again)
       return
     }
     // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
     const ext = again ? undefined : takeRequested(first, ses, page)
+    // the answer to a Retry that came after its time: its row is back already, nothing is saved
+    if (!page && !again && !ext && this.takeRestart(ses, first, true)) {
+      event.preventDefault()
+      return
+    }
     // an extension's download that was redirected anywhere not checked before it started: cancelled, nothing listed
     if (ext && leftCheckedChain(item, ext.chain)) {
       event.preventDefault()
@@ -410,6 +424,7 @@ export class Downloads {
     if (panel && (this.panels.get(key)?.length ?? 0) > SAVE_PANELS_WAITING) {
       saveAsTest.log.push({ window: win?.id ?? 0, suggested: item.getFilename(), refused: true })
       event.preventDefault()
+      if (again) this.putBack(again)
       return
     }
     const savePath = ext ? requestedSavePath(dir, ext, item.getFilename(), !panel) : uniquePath(dir, item.getFilename())
@@ -451,34 +466,53 @@ export class Downloads {
       if (queue.length === 1) void this.nextPanel(key)
     }
     let marked = false
+    // the most bytes and the size seen so far: the engine starts a cut download over when it cannot go on, and then has
+    // fewer, or another size
+    let most = 0
+    const size = item.getTotalBytes()
     item.on('updated', (_e, state) => {
+      most = Math.max(most, item.getReceivedBytes())
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
       // a part on disk has its final name already: it is marked too
       if (!marked && fs.existsSync(item.getSavePath())) {
         marked = true
-        quarantineFile(item.getSavePath())
+        void quarantineFile(item.getSavePath())
       }
       this.changed()
     })
-    item.once('done', (_e, state) => {
+    item.once('done', (_e, ended) => {
+      // started over, and what came is not the file any more (as otherAnswer says): it is not kept. The rest of a file
+      // the server went on with is never judged: such an answer may leave out what the first one said.
+      const startedOver = item.getReceivedBytes() < most || (size > 0 && item.getTotalBytes() !== size)
+      const swapped = ended === 'completed' && startedOver && otherAnswer(answer, { mime: item.getMimeType(), disposition: item.getContentDisposition() })
+      const state = swapped ? 'interrupted' : ended
+      if (swapped && !q) removeHidden(item.getSavePath())
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes() || entry.receivedBytes
       entry.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
       this.items.delete(entry.id)
-      // before the file is moved into place or shown as finished
-      if (state === 'completed') quarantineFile(item.getSavePath())
       if (!q) {
         release()
         entry.path = item.getSavePath() || entry.path
         entry.filename = path.basename(entry.path)
         entry.dangerous = isDangerousDownload(entry.filename)
+        if (state === 'completed') {
+          // shown as finished (and so open to a click) once it is marked
+          entry.state = 'progressing'
+          void quarantineFile(entry.path).then((mark) => {
+            this.finish(entry, mark)
+            this.changed()
+          })
+        }
       } else if (q.target === undefined) {
         // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or
         // was cancelled needs no panel any more
-        if (state === 'completed') entry.state = 'progressing'
-        else {
+        if (state === 'completed') {
+          entry.state = 'progressing'
+          q.marking = quarantineFile(hidden)
+        } else {
           this.dropQuestion(q)
           // nothing will use the part written so far (Retry starts afresh once the download is done): it goes
           this.dropHidden(q)
@@ -486,6 +520,7 @@ export class Downloads {
       } else if (typeof q.target === 'string') {
         if (state === 'completed') {
           entry.state = 'progressing'
+          q.marking = quarantineFile(hidden)
           void this.settleFile(q)
         } else {
           q.release()
@@ -495,6 +530,30 @@ export class Downloads {
       this.changed()
     })
     this.changed()
+  }
+
+  /** the Retry an answer belongs to, taken off the waiting ones: one still in time, or (late) one whose time ran out */
+  private takeRestart(ses: Session, url: string, late: boolean): Restart | undefined {
+    const i = this.restarting.findIndex((r) => r.late === late && r.source.ses === ses && r.source.url === url)
+    if (i < 0) return undefined
+    const [r] = this.restarting.splice(i, 1)
+    clearTimeout(r.timer)
+    return r
+  }
+
+  /** a Retry that saved nothing: the row it replaced comes back, and can be tried again */
+  private putBack(r: Restart): void {
+    this.list.unshift(r.entry)
+    this.sources.set(r.entry.id, r.source)
+    this.changed()
+  }
+
+  /** a file is in its place and its mark was tried: finished; one that could not be marked warns, and asks before it opens */
+  private finish(entry: DownloadEntry, mark: MarkResult): void {
+    entry.state = 'completed'
+    if (mark !== 'failed') return
+    entry.unmarked = true
+    entry.dangerous = true
   }
 
   /** the save panel next in a window's queue: shown (a test run with hold: waits for answer()), then the next */
@@ -562,14 +621,32 @@ export class Downloads {
     this.changed()
   }
 
-  /** the finished file goes where the panel's answer says */
+  /**
+   * the finished file goes where the panel's answer says, marked before it has its name there. On another disk it is
+   * copied under a hidden name first, and marked again: a copy does not keep the mark.
+   */
   private async settleFile(q: SaveQuestion): Promise<void> {
     if (typeof q.target !== 'string') return
     try {
-      await moveFile(q.hidden, q.target)
-      q.entry.state = 'completed'
+      await q.marking
+      try {
+        // a test run may ask for the way to another disk
+        if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
+        await fs.promises.rename(q.hidden, q.target)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+        q.copy = path.join(path.dirname(q.target), `.swyr-saving-${newId('dl')}`)
+        await fs.promises.copyFile(q.hidden, q.copy)
+        await quarantineFile(q.copy)
+        await fs.promises.rename(q.copy, q.target)
+        q.copy = undefined
+        await fs.promises.unlink(q.hidden).catch(() => undefined)
+      }
+      // whatever way it came, the file in its place is the one that has to be marked
+      this.finish(q.entry, await quarantineFile(q.target))
     } catch {
       // it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
+      if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
       await fs.promises.unlink(q.hidden).catch(() => undefined)
       q.entry.state = 'interrupted'
     }
@@ -594,7 +671,19 @@ export class Downloads {
         }
       }
     }
-    for (const q of [...this.hiddenFiles.values()]) if (q.item.getState() === 'interrupted') this.dropHidden(q)
+    for (const q of [...this.hiddenFiles.values()]) {
+      if (q.item.getState() === 'interrupted') this.dropHidden(q)
+      else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
+        // answered and finished, on its way to its place: it is put there now (on another disk there is no time to copy)
+        try {
+          quarantineFileNow(q.hidden)
+          fs.renameSync(q.hidden, q.target)
+        } catch {
+          /* there already, or it stays under its hidden name */
+        }
+        if (q.copy) removeHidden(q.copy)
+      }
+    }
   }
 
   /** the hidden file of a download that will not be moved into place any more (and its partial name) is removed */
@@ -613,6 +702,8 @@ export class Downloads {
     if (item?.getState() === 'interrupted') item.cancel()
     const q = this.hiddenFiles.get(id)
     if (!q) return
+    // finished and answered: settleFile is moving it to its place
+    if (typeof q.target === 'string' && q.item.getState() === 'completed') return
     if (q.item.getState() === 'interrupted') q.item.cancel()
     if (q.item.getState() !== 'progressing') this.dropHidden(q)
   }
@@ -646,7 +737,8 @@ export class Downloads {
   /**
    * Retry from the panel: a download Chromium can continue (the server keeps the file and the part is on disk) goes on
    * where it stopped; any other failed or cancelled one starts again from its address in the same profile, as a new
-   * row in place of the old one (asking where to save again when the old one did). Returns how, or false when there is nothing to retry.
+   * row in place of the old one (asking where to save again when the old one did). The old row comes back when the
+   * server's answer is not the file, or does not come in time. Returns how, or false when there is nothing to retry.
    */
   retry(id: string): 'resumed' | 'restarted' | false {
     const d = this.get(id)
@@ -662,7 +754,17 @@ export class Downloads {
     this.sources.delete(id)
     const i = this.list.indexOf(d)
     if (i >= 0) this.list.splice(i, 1)
-    this.restarting.push({ source, at: Date.now(), entry: d })
+    const waiting: Restart = {
+      source,
+      entry: d,
+      late: false,
+      timer: setTimeout(() => {
+        waiting.late = true
+        this.putBack(waiting)
+      }, retryWaitMs())
+    }
+    waiting.timer.unref()
+    this.restarting.push(waiting)
     source.ses.downloadURL(source.url)
     this.changed()
     return 'restarted'
