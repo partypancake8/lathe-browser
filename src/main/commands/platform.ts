@@ -377,7 +377,9 @@ export function initPlatform(core: Core): void {
     },
     path.join(userData, 'adblock')
   )
-  // a connection is never made ahead to a site the lists would stop as a script, image, frame or request of a page
+  // a connection is never made ahead to a site the lists would stop as a script, image, frame or request of a page.
+  // Only the site's root is asked about, for those four types: a rule for one path, another type or one page's site is
+  // not seen, and neither are blocker extensions (BUGS row 1205)
   setPreconnectBlocker((url) => {
     if (core.store.state.settings.adblock === false) return false
     return ['script', 'image', 'subFrame', 'xhr'].some((resourceType) => {
