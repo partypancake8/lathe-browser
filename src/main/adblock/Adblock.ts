@@ -57,6 +57,8 @@ const TEST_RESOURCES = (() => {
   }
 })()
 const CSP_HEADER = 'content-security-policy'
+/** how long the answer whether a worker's site is shown by allowed pages only is kept at most (see workerPage) */
+const WORKER_PAGE_MS = 1000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
@@ -152,6 +154,8 @@ export class Adblock {
   private readonly blockedUrls = new Map<string, string[]>()
   /** the webContents each tab's count and addresses were made for, by tab */
   private readonly recordOf = new Map<string, number>()
+  /** by session and site of a worker: whether its requests may count as an allowed page's (see workerPage) */
+  private workerSites = new WeakMap<Session, Map<string, { ok: boolean; at: number; allow: string[] }>>()
   lists: 'bundled' | 'full' = 'bundled'
   /** the lists are being read or fetched */
   private fetching = false
@@ -181,6 +185,13 @@ export class Adblock {
     private readonly host: AdblockHost,
     private readonly cacheDir: string
   ) {
+    app.on('web-contents-created', (_e, wc) => {
+      const forget = (): void => void (this.workerSites = new WeakMap())
+      forget()
+      wc.on('did-start-navigation', forget)
+      wc.on('did-frame-navigate', forget)
+      wc.once('destroyed', forget)
+    })
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
     if (TEST_RESOURCES !== undefined) {
       try {
@@ -344,11 +355,23 @@ export class Adblock {
    * the page a request without a tab counts as coming from, or undefined. Such a request can come from a service worker
    * or shared worker, whose own address then stands for the page, but only when its site is allowed, a tab shows that
    * site, and no page that is not allowed has a frame of it: the worker does not say which of them it works for. The
-   * tabs are looked through only when the site is on the allow list.
+   * tabs are looked through only when the site is on the allow list, and the answer is kept for WORKER_PAGE_MS or until
+   * the allow list changes or a page or frame anywhere starts loading, commits or goes away.
    */
   private workerPage(from: string, ses: Session): string | undefined {
     if (!this.pageAllowed(from)) return undefined
     const { origin } = new URL(from)
+    let known = this.workerSites.get(ses)
+    if (!known) this.workerSites.set(ses, (known = new Map()))
+    const allow = this.host.allowList()
+    const last = known.get(origin)
+    if (last && last.allow === allow && Date.now() - last.at < WORKER_PAGE_MS) return last.ok ? from : undefined
+    const ok = this.onlyAllowedShow(origin, ses)
+    known.set(origin, { ok, at: Date.now(), allow })
+    return ok ? from : undefined
+  }
+
+  private onlyAllowedShow(origin: string, ses: Session): boolean {
     let shown = false
     for (const wc of webContents.getAllWebContents()) {
       if (wc.isDestroyed() || wc.session !== ses) continue
@@ -357,12 +380,12 @@ export class Adblock {
         continue
       }
       try {
-        if (wc.mainFrame.framesInSubtree.some((f) => f.origin === origin)) return undefined
+        if (wc.mainFrame.framesInSubtree.some((f) => f.origin === origin)) return false
       } catch {
-        return undefined
+        return false
       }
     }
-    return shown ? from : undefined
+    return shown
   }
 
   /** the records of a tab go with the page contents they were made for (the tab closes or unloads) */

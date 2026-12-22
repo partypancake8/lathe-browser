@@ -220,12 +220,36 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
       await t.dispatch('settings.set', { adblockAllow: ['127.0.0.1'] })
       got[kind + ' allowed'] = await inPage(url, viaWorker(kind + '-2'))
     }
-    await open(outer)
+    const outerId = await open(outer)
     got.framed = await inFrame('framed')
     got['own tab while framed'] = await inPage(own, viaWorker('both'))
     await t.dispatch('tab.close', { id })
     await until(() => inPage(own, '1'), (v) => v === 'no page', 'the tab closed')
     got['framed alone'] = await inFrame('framed-alone')
+    // many requests in a row look through the tabs few times: count the looks this class makes
+    await t.dispatch('tab.new', { url: own })
+    await loaded(own)
+    await t.dispatch('tab.close', { id: outerId })
+    await until(() => inPage(outer, '1'), (v) => v === 'no page', 'the framing tab closed')
+    await until(() => inPage(own, viaWorker('again')), (v) => v === 'reached', 'the worker let through again')
+    await t.app.evaluate(({ webContents }) => {
+      const all = webContents.getAllWebContents.bind(webContents)
+      globalThis.__looks = 0
+      webContents.getAllWebContents = () => {
+        if (/workerPage/.test(new Error().stack ?? '')) globalThis.__looks++
+        return all()
+      }
+    })
+    await sleep(1100)
+    const t0 = Date.now()
+    for (let i = 0; i < 40; i++) assert.equal(await inPage(own, viaWorker('many-' + i)), 'reached')
+    const looks = await t.app.evaluate(() => globalThis.__looks)
+    const most = Math.ceil((Date.now() - t0) / 1000) + 1
+    console.log('N5 looks for 40 requests', looks, 'in', Date.now() - t0, 'ms')
+    assert.ok(looks >= 1 && looks <= most, `${looks} looks through the tabs, at most ${most} expected`)
+    // but a page that frames the site counts at once
+    await open(outer)
+    got['framed again'] = await inFrame('framed-again')
     await t.dispatch('settings.set', { adblockAllow: [] })
     console.log('N5 measured', JSON.stringify(got))
     assert.deepEqual(got, {
@@ -235,7 +259,8 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
       'private allowed': 'reached',
       framed: 'blocked',
       'own tab while framed': 'blocked',
-      'framed alone': 'blocked'
+      'framed alone': 'blocked',
+      'framed again': 'blocked'
     })
   })
 
