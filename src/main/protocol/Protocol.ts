@@ -118,15 +118,18 @@ async function serve(request: Request): Promise<Response> {
   // internal pages and their assets are only for swyr itself and for other internal pages: every other requester
   // gets this same answer, before anything is looked up
   const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
-  if (fromWebContent(request.headers, request.referrer, initiator, dev)) {
-    return new Response('Not allowed', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-security-policy': STATIC_CSP } })
-  }
+  const refused = (): Response =>
+    new Response('Not allowed', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-security-policy': STATIC_CSP } })
+  if (fromWebContent(request.headers, request.referrer, initiator, dev)) return refused()
   const host = url.hostname
   const page = pageFor(host)
   // round 3a: page routes like swyr://styles/<id> (a path without a file extension) serve the page itself
   // round 3b: swyr://note/<id> and swyr://canvas/<id> route a document id to the page
   const routed = Boolean(page) && !/\.[a-z0-9]+$/i.test(url.pathname)
   const isAsset = url.pathname !== '/' && url.pathname !== '' && !url.pathname.endsWith('.html') && !routed && !isDocPagePath(host, url.pathname)
+  // a request the engine names no requester for is swyr's own load of a page (a tab, a reload, Back). Everything a page
+  // itself asks for names that page, so a file asked for without a requester is refused too
+  if (initiator === undefined && isAsset) return refused()
   if (dev) {
     const target = isAsset ? `${dev}${url.pathname}${url.search}` : page ? `${dev}/${page}` : ''
     if (target) return net.fetch(target)
