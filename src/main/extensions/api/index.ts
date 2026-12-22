@@ -32,6 +32,7 @@ import { TabGroups } from './tabGroups'
 import { TabsExtra } from './tabsExtra'
 import { UserActions } from './userActions'
 import { ZoomApi } from './zoom'
+import { hasShownPage } from '../../views/spareMark'
 
 /** the tab fields an extension reads only with "tabs", a host permission for the page, or activeTab */
 const PRIVATE_TAB_FIELDS = ['url', 'pendingUrl', 'title', 'favIconUrl'] as const
@@ -146,6 +147,8 @@ export class ExtensionApis {
     const id = typeof out.id === 'number' ? out.id : -1
     const wc = id >= 0 ? this.internals.get(ses)?.ctx.store.getTabById(id) : undefined
     if (!this.mayReadTab(ext, wc)) for (const k of PRIVATE_TAB_FIELDS) delete out[k]
+    // a tab that has shown nothing has no address or title, also when its page was made ahead
+    else if (wc && !wc.isDestroyed() && !hasShownPage(wc)) for (const k of ['url', 'title'] as const) if (k in out) out[k] = ''
     if ('groupId' in out || wc) out.groupId = this.tabGroups.groupIdFor(ses, id, ext.id)
     return out
   }

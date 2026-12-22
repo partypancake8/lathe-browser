@@ -19,6 +19,17 @@ interface Props {
   initialQuery: string
 }
 
+/** the sites one opening of the bar may connect to ahead of Enter (kept by the bar itself, not by main) */
+const WARM_PER_OPENING = 4
+
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
 const close = (): Promise<unknown> => invoke('commandbar.close')
 
 const HEADINGS: Record<RowKind, string> = {
@@ -353,8 +364,38 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // the selected row: the first row whenever the query or the top row changes, then wherever the arrows move it
   const [selected, setSelected] = useState(first)
-  useEffect(() => setSelected(first), [first, q])
+  // the row chosen by typing: the top row as the query changed, or the one an arrow key moved to; none once the mouse
+  // chose a row, or the list changed by itself (a tab's page took another title or address, and another row is on top)
+  const [typedRow, setTypedRow] = useState<string | null>(null)
+  const typedQ = useRef(q)
+  const byKey = useRef(false)
+  useEffect(() => {
+    setSelected(first)
+    setTypedRow(typedQ.current === q ? null : first)
+    typedQ.current = q
+  }, [first, q])
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
+
+  // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
+  // (network/Preconnect.ts: only a site in this profile's history or favorites, https, never in a private window). It is
+  // made whether or not Enter is then pressed. Only for a row chosen by typing or the arrow keys, never one the mouse
+  // passes over, nor for the address the bar opened with. Two limits live here, in the bar, per opening (the bar is
+  // mounted afresh each time) and counting only asks main accepted: each site once and WARM_PER_OPENING sites at most; a
+  // refused site may be asked again. The rules on which sites, and one connection per site every 2 s, are main's
+  const warmed = useRef(new Set<string>())
+  const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
+  useEffect(() => {
+    if (!next) return
+    const t = window.setTimeout(() => {
+      if (warmed.current.has(next) || warmed.current.size >= WARM_PER_OPENING) return
+      warmed.current.add(next)
+      // (its place is held while main answers, and given back when main refused)
+      void invoke('address.preconnect', { url: next + '/' })
+        .catch(() => false)
+        .then((made) => made === true || warmed.current.delete(next))
+    }, 50)
+    return () => window.clearTimeout(t)
+  }, [next])
 
   return (
     <Command
@@ -362,7 +403,17 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       loop
       label="Command bar"
       value={selectedRow?.value ?? ''}
-      onValueChange={setSelected}
+      onValueChange={(v) => {
+        setSelected(v)
+        // (the list also names the top row again by itself when its rows change: that keeps a typed row as it is)
+        const keyed = byKey.current
+        setTypedRow((typed) => (keyed || typed === v ? v : null))
+      }}
+      onKeyDownCapture={() => {
+        // (the row moves within the key's own event)
+        byKey.current = true
+        window.setTimeout(() => (byKey.current = false), 0)
+      }}
       className="w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
       style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.04)' }}
       onKeyDown={(e) => {

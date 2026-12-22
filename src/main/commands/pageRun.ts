@@ -4,13 +4,14 @@
 // page's address: run late, or in another page, it changes nothing.
 import type { WebContents } from 'electron'
 import { runAsGesture } from '../security/UserGesture'
+import { hasShownPage } from '../views/spareMark'
 
 /** extra time past a limit for an answer already on its way */
 export const PAGE_GRACE_MS = 1000
 
 /** the page can be asked: it is still there, not crashed, and a page has been loaded into it */
 export function pageCanAnswer(wc: WebContents | null | undefined): wc is WebContents {
-  return Boolean(wc) && !wc!.isDestroyed() && !wc!.isCrashed() && Boolean(wc!.getURL())
+  return Boolean(wc) && !wc!.isDestroyed() && !wc!.isCrashed() && hasShownPage(wc!)
 }
 
 /** the work's answer, or `late` when it has not answered within limitMs; a rejection is passed on */

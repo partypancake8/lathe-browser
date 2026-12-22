@@ -213,6 +213,12 @@ export class History {
     return false
   }
 
+  /** whether any page of an origin (scheme, host and port, as URL.origin gives it) was visited in this profile */
+  hasOrigin(origin: string, profileId: string): boolean {
+    const under = origin + '/'
+    return this.list(profileId).some((v) => v.url.startsWith(under))
+  }
+
   /** merge visits imported from another browser; returns how many were new */
   importVisits(profileId: string, visits: Visit[]): number {
     if (isPrivateProfileId(profileId)) return 0

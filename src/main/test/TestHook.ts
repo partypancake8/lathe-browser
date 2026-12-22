@@ -21,6 +21,7 @@ import { storeGuardState, storeInstallTest, storePackageTest, type StoreInstallQ
 import { installSecretsHook } from './SecretsHook'
 import { savePageTest } from '../commands/savePage'
 import { pageLeaveWaits } from '../commands/pageRun'
+import { preconnectLog } from '../network/Preconnect'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -131,6 +132,11 @@ export interface SwyrTestHook {
   savePageLog?(): Array<{ target: string; result: string; told?: string; lateEnded?: boolean; folderLeft?: boolean }>
   /** the first window's active page: waits sharing its listener set, and its listener counts for those events */
   pageWaits?(): { waits: number; didNavigate: number; processGone: number; destroyed: number } | null
+  // navigation speed
+  /** the page made ahead for the next new tab, or null while there is none ready */
+  sparePage?(): { id: number; pid: number; url: string; partition: string } | null
+  /** the connections opened ahead of a page so far, and the ones refused with the rule that refused them */
+  preconnects?(): Array<{ origin: string; refused?: string }>
 }
 
 export interface ProcessInventory {
@@ -305,6 +311,11 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     const w = current()?.windows.find((x) => x.id === windowId && !x.closed)
     return partitionOf(w?.activeContents()?.session)
   }
+  hook.sparePage = () => {
+    const wc = current()?.spare.contents
+    return wc && !wc.isDestroyed() && wc.getURL() === 'about:blank' && !wc.isLoading() ? { id: wc.id, pid: wc.getOSProcessId(), url: wc.getURL(), partition: partitionOf(wc.session) } : null
+  }
+  hook.preconnects = () => preconnectLog.map((x) => ({ ...x }))
   hook.appMetrics = () =>
     app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, kb: m.memory.workingSetSize, cpu: m.cpu.cumulativeCPUUsage ?? 0 }))
   // swyr's own protocol helper pages (a page that loads nothing and runs no script, kept on purpose): the session
@@ -347,6 +358,11 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
       for (const [id, v] of w.tabs.views) if (core?.store.state.items.some((i) => i.id === id)) keeps.set(v.webContents.id, 'tab')
       const panel = api?.sidePanels.shownContents(w)
       if (panel) keeps.set(panel.id, 'side panel')
+    }
+    const spare = core?.spare.contents
+    if (spare && !spare.isDestroyed()) {
+      keeps.set(spare.id, 'spare page')
+      owners.set(spare.id, { owner: 'spare page', window: -1 })
     }
     const justify = (wc: WebContents): string => {
       const own = keeps.get(wc.id)

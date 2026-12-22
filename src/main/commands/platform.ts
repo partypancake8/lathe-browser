@@ -11,6 +11,8 @@ import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
 import { Adblock, hostAllowed } from '../adblock/Adblock'
+import { fromElectronDetails } from '@ghostery/adblocker-electron'
+import { registerPreconnectCommands, setPreconnectBlocker } from '../network/Preconnect'
 import { Downloads, useDownloads } from '../downloads/Downloads'
 import { openWarning } from '../downloads/openWarning'
 import { Extensions, WEB_STORE_URL, setExtensions } from '../extensions/Extensions'
@@ -385,6 +387,7 @@ export function initPlatform(core: Core): void {
   })
   extensionsRef = extensions
   setExtensions(extensions)
+  registerPreconnectCommands(core.commands, (c, w) => profileSession(windowProfile(c, w)))
   // extension pages outside tabs name "Google Chrome" in their client hints, as web pages do
   installExtensionPageIdentity((wc) => core.windows.some((w) => !w.closed && Boolean(w.tabs.idOf(wc))))
   const adblock = new Adblock(
@@ -396,6 +399,16 @@ export function initPlatform(core: Core): void {
     },
     path.join(userData, 'adblock')
   )
+  // a connection is never made ahead to a site the lists would stop as a script, image, frame or request of a page.
+  // Only the site's root is asked about, for those four types: a rule for one path, another type or one page's site is
+  // not seen, and neither are blocker extensions (BUGS row 1205)
+  setPreconnectBlocker((url) => {
+    if (core.store.state.settings.adblock === false) return false
+    return ['script', 'image', 'subFrame', 'xhr'].some((resourceType) => {
+      const { match } = adblock['engine'].match(fromElectronDetails({ id: 0, url, resourceType, referrer: 'https://page.invalid/' } as Electron.OnBeforeRequestListenerDetails))
+      return match
+    })
+  })
   const downloads = new Downloads({
     directory: () => core.store.state.settings.downloadDirectory,
     changed: notifyPlatform,
@@ -1076,6 +1089,7 @@ export function registerPlatformCommands(c: Commands): void {
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
     // its sign-ins and site data go even when its session was not opened in this run, and so does its history
+    core.spare.drop()
     void forgetProfileSession(profile.id, true, partitionFor(profile))
     historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)

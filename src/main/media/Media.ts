@@ -8,6 +8,7 @@ import { closeCapture, reopenCapture, type CaptureKinds } from './CaptureGrants'
 import { reloadPage } from '../dialogs/PageDialogs'
 import { noteMediaTracker } from '../test/MediaMarks'
 import { runAsGesture } from '../security/UserGesture'
+import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 /** headless test runs keep every page silent (see index.ts): a tab swyr unmutes stays muted underneath */
@@ -189,7 +190,7 @@ export class MediaTracker {
   private record(id: string, wc: WebContents): void {
     if (this.w.space().incognito) return
     const item = this.w.core.store.state.items.find((i) => i.id === id)
-    const url = item?.url || (wc.isDestroyed() ? '' : wc.getURL())
+    const url = item?.url || (wc.isDestroyed() ? '' : shownUrl(wc))
     if (!url) return
     remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true })
   }

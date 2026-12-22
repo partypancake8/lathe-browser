@@ -10,6 +10,9 @@ import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
 import { appQuitting } from '../util/QuitGuard'
+import { SparePage } from '../views/SparePage'
+import { UNLOAD_RSS_MB } from '../views/TabViews'
+import { profileSession } from '../profiles/Profiles'
 // round 2a
 import { reconcileSplits, registerSplitCommands } from '../commands/split'
 import { registerMediaCommands } from '../media/Media'
@@ -29,6 +32,8 @@ export class Core {
   private focused: SwyrWindow | null = null
   /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
   onPrivateClosed: ((profileId: string) => void) | null = null
+  /** the page made ahead for the next new tab */
+  readonly spare = new SparePage(UNLOAD_RSS_MB)
   private broadcastQueued = false
   private idleWaiters: Array<() => void> = []
 
@@ -151,12 +156,14 @@ export class Core {
   onWindowFocus(w: SwyrWindow): void {
     this.focused = w
     this.menu.refresh()
+    this.wantSpare()
   }
 
   onWindowClosed(w: SwyrWindow): void {
     const i = this.made.indexOf(w)
     if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
+    if (!this.first()) this.spare.drop()
     // a window the person closed does not come back; windows closing because swyr quits do
     if (!appQuitting()) this.rememberWindows()
     // a private space can be open in more than one window (New Window from a private window): it goes, with its
@@ -213,6 +220,16 @@ export class Core {
   /** tab views of every window for an item (a tab may be loaded in more than one window) */
   destroyItemViews(itemId: string): void {
     for (const w of this.windows) w.tabs.destroy(itemId)
+  }
+
+  /** a page finished loading: the next new tab's page is made soon, for the profile of the window in front then */
+  wantSpare(): void {
+    this.spare.want(() => {
+      const w = this.current()
+      if (!w || w.gone() || w.incognito) return null
+      const profile = this.store.state.profiles.find((p) => p.id === w.space().profileId)
+      return profile && !profile.incognito ? profileSession(profile) : null
+    })
   }
 
   emitIdle(): void {

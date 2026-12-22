@@ -1,14 +1,14 @@
 // One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
 // unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
-import { app, WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
+import { app, type WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
-import { preloadPath } from './ShellView'
+import { makePageView } from './SparePage'
+import { hasShownPage, shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { PAGE_UNRESPONSIVE, isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
-import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
@@ -156,13 +156,10 @@ export class TabViews {
     }
     const core = this.w.core
     const profile = core.store.state.profiles.find((p) => p.id === item.profileId) ?? core.store.state.profiles[0]
-    const view = new WebContentsView({
-      webPreferences: securePrefs({
-        session: profileSession(profile),
-        preload: preloadPath('page'),
-        scrollBounce: true
-      })
-    })
+    const ses = profileSession(profile)
+    // a page made ahead saves the start of a renderer process; a tab coming back with its history needs a page that
+    // never loaded anything (the engine restores a history into no other)
+    const view = (this.saved.has(item.id) || this.seeded ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
     this.views.set(item.id, view)
@@ -223,6 +220,7 @@ export class TabViews {
   historyOf(id: string): SavedHistory | undefined {
     const wc = this.views.get(id)?.webContents
     if (!wc || wc.isDestroyed() || wc.isCrashed()) return this.saved.get(id)
+    if (!hasShownPage(wc)) return undefined
     try {
       const entries = wc.navigationHistory.getAllEntries()
       const index = wc.navigationHistory.getActiveIndex()
@@ -240,7 +238,7 @@ export class TabViews {
 
   private saveHistory(id: string): void {
     const wc = this.views.get(id)?.webContents
-    if (!wc || wc.isDestroyed() || wc.isCrashed()) return
+    if (!wc || wc.isDestroyed() || wc.isCrashed() || !hasShownPage(wc)) return
     try {
       const entries = wc.navigationHistory.getAllEntries()
       const index = wc.navigationHistory.getActiveIndex()
@@ -535,6 +533,8 @@ export class TabViews {
     const setUrl = (url: string): void => {
       // round 3c: the error page keeps the URL that failed as the tab's URL
       if (isErrorPageUrl(url)) return syncNav()
+      // the blank document of a page made ahead is never the tab's address
+      if (!hasShownPage(wc)) return syncNav()
       const it = item()
       if (it && it.url !== url) {
         it.url = url
@@ -551,7 +551,7 @@ export class TabViews {
       if (!it || appQuitting()) return
       const chain = dl.getURLChain()
       if (!chain.some((u) => u === it.url || u.replace(/^https:/, 'http:') === it.url)) return
-      const shown = wc.getURL()
+      const shown = shownUrl(wc)
       if (shown === it.url || isErrorPageUrl(shown)) return
       if (shown) {
         it.url = shown
@@ -561,7 +561,7 @@ export class TabViews {
       it.url = 'swyr://newtab'
       core.store.changed()
       setImmediate(() => {
-        if (wc.isDestroyed() || wc.getURL() || item()?.url !== 'swyr://newtab') return
+        if (wc.isDestroyed() || shownUrl(wc) || item()?.url !== 'swyr://newtab') return
         startLoad(wc, 'swyr://newtab', false)
       })
     })
@@ -569,6 +569,7 @@ export class TabViews {
     wc.on('did-stop-loading', () => {
       syncNav()
       core.emitIdle()
+      core.wantSpare()
       setTimeout(() => this.settle(id), 0)
     })
     // pinch to zoom magnifies the page (Electron turns visual zoom off unless the limits are set); pinching back undoes it
@@ -584,7 +585,7 @@ export class TabViews {
     })
     wc.on('page-title-updated', (_e, title) => {
       const it = item()
-      if (it && title && it.title !== title) {
+      if (it && title && it.title !== title && hasShownPage(wc)) {
         it.title = title
         core.store.changed()
       }
@@ -683,7 +684,7 @@ export class TabViews {
       core.scheduleBroadcast()
       // closed from the "not responding" sheet: the tab says so (with Reload) instead of loading the page again
       if (wasClosedHung(wc)) {
-        const url = item()?.url || wc.getURL()
+        const url = item()?.url || shownUrl(wc)
         setTimeout(() => !wc.isDestroyed() && showErrorPage(wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url, true), 50)
         return
       }
@@ -706,7 +707,7 @@ export class TabViews {
     const now = Date.now()
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
-    const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || wc.getURL() || 'swyr://newtab'
+    const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || shownUrl(wc) || 'swyr://newtab'
     if (isInternalUrl(url)) {
       // swyr's own page has no error page to fall back on: it is never left blank, and never reloaded more than once
       // per INTERNAL_REVIVE_MS (a page that dies again soon after reloads when that time is up, if it is on screen

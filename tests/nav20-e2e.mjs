@@ -98,7 +98,8 @@ async function waitUntil(fn, ms, step = 50) {
 /** helpers on one launch */
 function bind(t) {
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
-  const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window').map((w) => w.id))
+  // (the blank page swyr keeps ready for the next new tab is no tab yet: it counts once a tab uses it)
+  const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id).map((w) => w.id))
   const look = (wcId) =>
     ev(({ webContents }, i) => {
       const c = webContents.fromId(i)

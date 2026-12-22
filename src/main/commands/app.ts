@@ -9,6 +9,7 @@ import { acceleratorFromInput } from './platform'
 import { ISSUES_URL } from '../menu/Menu'
 import { aboutPanelOptions } from '../menu/About'
 import { runInPage } from './pageRun'
+import { shownUrl } from '../views/spareMark'
 
 /** commands the internal pages (swyr://onboarding, swyr://settings, swyr://newtab) may run over IPC */
 export const APP_PAGE_COMMANDS = [
@@ -155,7 +156,8 @@ export function registerAppCommands(c: Commands): void {
   })
   c.register('page.copyUrlMarkdown', ({ core, w }) => {
     const item = w ? core.store.state.items.find((i) => i.id === w.focusedItemId()) : undefined
-    const url = w?.activeContents()?.getURL() || item?.url
+    const wc = w?.activeContents()
+    const url = (wc ? shownUrl(wc) : '') || item?.url
     if (!w || !url) return false
     const title = (item ? itemTitle(item) : '') || url
     const text = `[${title.replace(/([[\]\\])/g, '\\$1')}](${url.replace(/\)/g, '%29')})`

@@ -26,6 +26,7 @@ import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
 import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
+import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -109,7 +110,7 @@ function active(w: SwyrWindow | undefined): { item: Item | undefined; wc: WebCon
 
 function pageUrl(w: SwyrWindow | undefined): string {
   const { item, wc } = active(w)
-  return (wc && !wc.isDestroyed() ? wc.getURL() : '') || item?.url || ''
+  return (wc && !wc.isDestroyed() ? shownUrl(wc) : '') || item?.url || ''
 }
 
 /** open an internal page in this space: reuse a tab already on it, else a new Today tab */

@@ -83,7 +83,8 @@ const look = (wcId) =>
     const c = webContents.fromId(i)
     return c && !c.isDestroyed() ? { url: c.getURL(), loading: c.isLoading(), crashed: c.isCrashed() } : null
   }, wcId)
-const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window').map((w) => w.id))
+// (the blank page swyr keeps ready for the next new tab is no tab yet: it counts once a tab uses it)
+const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id).map((w) => w.id))
 
 /** a new tab in front sent to `path`; its item and page ids */
 async function newTab(path) {

@@ -22,6 +22,7 @@ import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type Li
 import type { ExtensionApiHost } from './host'
 import type { TabValues } from './tabValues'
 import { downloadFilenameRefusal, downloadMatchesQuery, isInternalAddress, isInternalHost, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
+import { shownTitle, shownUrl } from '../../views/spareMark'
 
 const WINDOW_ID_CURRENT = -2
 
@@ -408,8 +409,8 @@ export class MiscApis {
       groupId: -1,
       highlighted: active,
       selected: active,
-      title: wc.getTitle(),
-      url: wc.getURL(),
+      title: shownTitle(wc),
+      url: shownUrl(wc),
       status: wc.isLoading() ? 'loading' : 'complete',
       audible: wc.isCurrentlyAudible(),
       mutedInfo: { muted: wc.isAudioMuted() },

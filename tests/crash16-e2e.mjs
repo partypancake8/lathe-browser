@@ -43,7 +43,8 @@ const isNewTab = (u) => String(u).startsWith('swyr://newtab')
 
 /** a new tab in front, loaded; its page id, and from now on a record of every page load started in it */
 async function newTabInFront() {
-  const pages = () => ev(({ webContents }) => webContents.getAllWebContents().filter((wc) => !wc.isDestroyed() && wc.getType() === 'window').map((wc) => wc.id))
+  // (the blank page swyr keeps ready for the next new tab is no tab yet: it counts once a tab uses it)
+  const pages = () => ev(({ webContents }) => webContents.getAllWebContents().filter((wc) => !wc.isDestroyed() && wc.getType() === 'window' && wc.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id).map((wc) => wc.id))
   const before = new Set(await pages())
   await t.dispatch('tab.new', {})
   const s = await t.state()
