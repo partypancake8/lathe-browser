@@ -19,6 +19,7 @@ import { classify } from '../security/IpcGuard'
 import { schemeOf } from '../security/urlPolicy'
 import { askScreen, screenGate } from './PermissionPrompts'
 import { decisions, originOf, setDecision } from './SiteSettings'
+import { topOf } from './FileEdits'
 import { captureGrant, documentOf } from '../media/CaptureGrants'
 
 const THUMB_WIDTH = 240
@@ -124,7 +125,7 @@ export function attachScreenShare(core: Core, ses: Session): void {
         ]
         if (!sources.length || wc.isDestroyed() || documentOf(wc) !== document) return deny()
         askScreen(wc, ses, origin, sources, request.audioRequested, (choice) => {
-          if (!choice || wc.isDestroyed() || decisions(core, origin, ses).screen === 'deny') return deny()
+          if (!choice || wc.isDestroyed() || [origin, topOf(wc)].some((o) => o && decisions(core, o, ses).screen === 'deny')) return deny()
           if (choice.startsWith('tab:')) {
             const target = allWebContents.fromId(Number(choice.slice(4)))
             if (!target || !shareableTab(target, ses)) return deny()

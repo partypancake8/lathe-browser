@@ -11,8 +11,11 @@
 // An extension's question about its optional permissions is the exception: its time limit runs from when it was asked.
 // A local file's answer is never stored for "file://" (every local file): it holds for that tab's document of that
 // exact file only.
+// A frame of another site is never answered for by what its site was allowed as a page of its own (SiteSettings.ts,
+// decisionsAt): it asks, and its prompt names both its own site and the page it is embedded in.
+// Changing a file or folder the page was given asks too, per document (FileEdits.ts).
 import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
-import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
+import type { PermissionOverlay, PromptPermission, ScreenSource, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -21,12 +24,35 @@ import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
 import { gestureAt, hasGesture, takeGesture } from '../security/UserGesture'
-import { appLinkDecision, checkPolicy, decisions, dropFileDecisions, isPrivateSession, markPrivateSession, onDecisionChange, originOf, permissionsFor, remembered, requestPolicy, setAppLinkDecision, setDecision, setNeverAppSchemes } from './SiteSettings'
+import {
+  allowFrameAppLink,
+  appLinkDecisionAt,
+  checkPolicy,
+  decisions,
+  decisionsAt,
+  dropFileDecisions,
+  isPrivateSession,
+  keepsFrameAnswers,
+  markPrivateSession,
+  onDecisionChange,
+  originOf,
+  permissionsFor,
+  remembered,
+  requestPolicy,
+  scopeOf,
+  setAppLinkDecision,
+  setDecision,
+  setFrameDecision,
+  setNeverAppSchemes,
+  type Place
+} from './SiteSettings'
+import { describeEdit, editAnswer, mayEdit, noteEditClosed, setEditAnswer, topOf, watchSheets } from './FileEdits'
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
 import { hasPermission } from '../extensions/api/common'
+import { capExtensionName } from '@shared/extensionAsks'
 
 setNeverAppSchemes(neverAppScheme)
 
@@ -42,7 +68,7 @@ function promptTimeoutMs(): number {
   return process.env.SWYR_TEST === '1' && Number.isFinite(v) && v > 0 ? v : PROMPT_TIMEOUT_MS
 }
 
-/** per profile session: `${origin} ${perms}` to when its prompt timed out */
+/** per profile session: `${scope} ${perms}` (scopeOf: the site, or the site in a frame on a page) to when its prompt timed out */
 const quiet = new WeakMap<Session, Map<string, number>>()
 const quietKey = (origin: string, perms: readonly string[]): string => `${origin} ${[...perms].sort().join(',')}`
 
@@ -59,12 +85,15 @@ function quieted(ses: Session, origin: string, perms: readonly string[]): boolea
 function timedOut(w: SwyrWindow, prompt: Prompt): void {
   const q = queues.get(w)
   if (!q?.includes(prompt)) return
-  let m = quiet.get(prompt.ses)
-  if (!m) quiet.set(prompt.ses, (m = new Map()))
-  m.set(quietKey(prompt.origin, prompt.perms), Date.now())
-  // the site reads "denied" while it is kept quiet (Chrome's embargo does the same)
-  sendPageState(prompt.origin)
-  settle(w, prompt, false, false)
+  // a question about a file comes up only after the person acted in the page: it needs no quiet time
+  if (!prompt.edit) {
+    let m = quiet.get(prompt.ses)
+    if (!m) quiet.set(prompt.ses, (m = new Map()))
+    m.set(quietKey(prompt.scope, prompt.perms), Date.now())
+    // the site reads "denied" while it is kept quiet (Chrome's embargo does the same)
+    sendPageState(prompt.origin)
+  }
+  settle(w, prompt, false, false, 'timeout')
 }
 
 export type PageState = 'granted' | 'denied' | 'prompt'
@@ -160,13 +189,22 @@ export function describePermissions(perms: SitePermission[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
 }
 
+/**
+ * how a prompt ended: the person pressed one of its buttons, the person closed it without answering, nobody answered
+ * in time, or its page went away (a navigation, a closed tab or window)
+ */
+type Ending = 'answered' | 'closed' | 'timeout' | 'dropped'
+type Answer = (allow: boolean, choice: string | undefined, ending: Ending) => void
+
 interface Prompt {
   id: string
   wc: WebContents
   ses: Session
   origin: string
-  perms: SitePermission[]
-  callbacks: Array<(allow: boolean, choice?: string) => void>
+  /** what the question is about besides its permissions: the site, the site in a frame on a page, or a file */
+  scope: string
+  perms: PromptPermission[]
+  callbacks: Answer[]
   /** the time limit, started when the prompt first appears on screen */
   timer?: NodeJS.Timeout
   /** a screen sharing picker: what the page may share, and whether it asked for audio */
@@ -177,8 +215,13 @@ interface Prompt {
   remember?: (allow: boolean) => void
   /** an app link: the app it opens */
   app?: string
-  /** an app link from a frame of another site: the host of the page around it */
+  /** a frame of another site asks: the page around it, and how long its answer is kept */
   embeddedIn?: string
+  lasts?: 'session' | 'page'
+  /** changing a file or folder: what the prompt names */
+  edit?: { name: string; where: string; folder: boolean }
+  /** who asks, where it has no address to name (a sandboxed frame): shown in place of the origin's host */
+  host?: string
   /** when the prompt last appeared on screen (0: not yet) */
   shownAt: number
   /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
@@ -198,12 +241,27 @@ function hostOf(origin: string): string {
   }
 }
 
+/** a site as prompts name it: an extension by its name, everything else by its host */
+function siteLabel(ses: Session, origin: string): string {
+  if (!origin.startsWith('chrome-extension://')) return hostOf(origin)
+  const name = ses.extensions.getExtension(origin.slice('chrome-extension://'.length))?.name
+  return name ? capExtensionName(name) : origin
+}
+
+const baseName = (file: string): string => file.slice(file.lastIndexOf('/') + 1) || file
+
+/** the page around a frame as prompts name it */
+function pageLabel(wc: WebContents, top: string): string {
+  if (top === 'file://') return baseName(filePathOf(wc.mainFrame.url)) || 'a local file'
+  return top ? siteLabel(wc.session, top) : 'a page with no address'
+}
+
 function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
   return {
     kind: 'permission',
     promptId: p.id,
     origin: p.origin,
-    host: p.file ? p.file.slice(p.file.lastIndexOf('/') + 1) || p.file : hostOf(p.origin),
+    host: p.host ?? (p.file ? baseName(p.file) : siteLabel(p.ses, p.origin)),
     ...(p.file ? { file: p.file } : {}),
     permission: p.perms[0],
     permissions: p.perms,
@@ -211,7 +269,9 @@ function overlayFor(p: Prompt): Omit<PermissionOverlay, 'seq'> {
     ...(p.sources ? { sources: p.sources, audio: Boolean(p.audio) } : {}),
     ...(p.extension ? { extension: p.extension, host: p.extension.name } : {}),
     ...(p.app ? { app: p.app } : {}),
-    ...(p.embeddedIn ? { embeddedIn: p.embeddedIn } : {})
+    ...(p.embeddedIn ? { embeddedIn: p.embeddedIn } : {}),
+    ...(p.lasts ? { lasts: p.lasts } : {}),
+    ...(p.edit ? { edit: p.edit } : {})
   }
 }
 
@@ -260,7 +320,7 @@ function refresh(w: SwyrWindow): void {
  * settle a prompt: every request waiting on it gets the answer; remember: store the decision for the site.
  * A screen picker is allowed only with a choice among the sources it offered.
  */
-function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean, choice?: string): void {
+function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean, ending: Ending, choice?: string): void {
   const q = queues.get(w) ?? []
   const i = q.indexOf(prompt)
   if (i < 0) return
@@ -273,10 +333,10 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   if (!q.length) queues.delete(w)
   clearTimeout(prompt.timer)
   if (remember && prompt.remember) prompt.remember(allow)
-  else if (remember && coreRef) for (const perm of prompt.perms) setDecision(coreRef, prompt.origin, perm, allow ? 'allow' : 'deny', prompt.ses)
+  else if (remember && coreRef) for (const perm of prompt.perms) if (perm !== 'fileEdit') setDecision(coreRef, prompt.origin, perm, allow ? 'allow' : 'deny', prompt.ses)
   for (const cb of prompt.callbacks.splice(0)) {
     try {
-      cb(allow, allow ? choice : undefined)
+      cb(allow, allow ? choice : undefined, ending)
     } catch {
       /* the page went away */
     }
@@ -304,7 +364,7 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
     const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
     if (!promptId || !showing || !prompt.shownAt || Date.now() - prompt.shownAt < PICKER_ARM_MS) return false
   }
-  settle(w, prompt, allow, remember, choice)
+  settle(w, prompt, allow, remember, allow || remember ? 'answered' : 'closed', choice)
   return true
 }
 
@@ -314,7 +374,7 @@ export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?
   if (!q?.length) return
   if (closed?.kind === 'permission' && closed.promptId !== parking) {
     const prompt = q.find((p) => p.id === closed.promptId)
-    if (prompt) return settle(w, prompt, false, false)
+    if (prompt) return settle(w, prompt, false, false, 'closed')
   }
   setImmediate(() => {
     if (!w.closed && !w.overlayState) show(w)
@@ -323,7 +383,7 @@ export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?
 
 /** the window closed or a page went away: deny what it was still asking */
 function dropFor(match: (p: Prompt) => boolean): void {
-  for (const [w, q] of [...queues]) for (const p of [...q]) if (match(p)) settle(w, p, false, false)
+  for (const [w, q] of [...queues]) for (const p of [...q]) if (match(p)) settle(w, p, false, false, 'dropped')
 }
 
 export function pendingPrompts(w: SwyrWindow): number {
@@ -334,20 +394,21 @@ function ask(
   wc: WebContents,
   ses: Session,
   origin: string,
-  perms: SitePermission[],
-  callback: (allow: boolean, choice?: string) => void,
+  perms: PromptPermission[],
+  callback: Answer,
   picker?: { sources: ScreenSource[]; audio: boolean },
-  opts?: { app?: string; embeddedIn?: string; remember?: (allow: boolean) => void; file?: string }
+  opts?: Pick<Prompt, 'app' | 'embeddedIn' | 'lasts' | 'remember' | 'file' | 'edit' | 'host'> & { scope?: string }
 ): void {
-  const app = opts?.app
+  const { scope = origin, ...shows } = opts ?? {}
   const sender = classify(wc)
   const w = sender?.w
-  // only pages in tabs ask; anything else (extension popups, hidden pages) is denied
-  if (!w || sender.role !== 'webPage') return callback(false)
+  // only pages in tabs ask; anything else (extension popups, hidden pages) is denied. An extension's page in a tab
+  // asks about files only
+  if (!w || (sender.role !== 'webPage' && !(shows.edit && sender.role === 'extensionPage'))) return callback(false, undefined, 'dropped')
   // a prompt for the same thing ran out its time a moment ago
-  if (quieted(ses, origin, perms)) return callback(false)
+  if (!shows.edit && quieted(ses, scope, perms)) return callback(false, undefined, 'dropped')
   const q = queues.get(w) ?? []
-  const same = picker ? undefined : q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perms.join() && p.app === app)
+  const same = picker ? undefined : q.find((p) => p.wc === wc && p.scope === scope && p.perms.join() === perms.join() && p.app === shows.app && p.file === shows.file)
   if (same) {
     same.callbacks.push(callback)
     return
@@ -357,36 +418,38 @@ function ask(
     wc,
     ses,
     origin,
+    scope,
     perms,
     callbacks: [callback],
     shownAt: 0,
     document: documentOf(wc),
     ...(picker ? { sources: picker.sources, audio: picker.audio } : {}),
-    ...(app ? { app } : {}),
-    ...(opts?.embeddedIn ? { embeddedIn: opts.embeddedIn } : {}),
-    ...(opts?.remember ? { remember: opts.remember } : {}),
-    ...(opts?.file ? { file: opts.file } : {})
+    ...shows
   }
   q.push(prompt)
   queues.set(w, q)
-  if (!watched.has(wc)) {
-    watched.add(wc)
-    wc.once('destroyed', () => dropFor((p) => p.wc === wc))
-    wc.on('did-start-navigation', (details) => {
-      // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
-      // page) leaves the prompt up, so the question on screen is never swapped for another one
-      if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
-    })
-    // a question the old page asked while the navigation was under way goes once the new document is in: its answer
-    // could only reach the new page (the tab's document count moved on in CaptureGrants first)
-    wc.on('did-navigate', () => dropFor((p) => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)))
-  }
+  watch(wc)
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
 
 const watched = new WeakSet<WebContents>()
 /** schemes a navigation of the page itself loads (anything else is handed to another app or refused) */
 const PAGE_LOADING_SCHEMES = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'swyr', 'chrome-extension', 'view-source', 'chrome', 'devtools'])
+
+/** a tab with a prompt, whoever asked first (its page or an extension): its prompts go when it closes or navigates */
+function watch(wc: WebContents): void {
+  if (watched.has(wc)) return
+  watched.add(wc)
+  wc.once('destroyed', () => dropFor((p) => p.wc === wc))
+  wc.on('did-start-navigation', (details) => {
+    // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
+    // page) leaves the prompt up, so the question on screen is never swapped for another one
+    if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
+  })
+  // a question the old page asked while the navigation was under way goes once the new document is in: its answer
+  // could only reach the new page (the tab's document count moved on in CaptureGrants first)
+  wc.on('did-navigate', () => dropFor((p) => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)))
+}
 
 /**
  * an extension asks to use a powerful API on a tab (the debugger API): the prompt shows in the tab's window, names the
@@ -416,6 +479,7 @@ export function askExtension(
     wc,
     ses: wc.session,
     origin,
+    scope: origin,
     perms: [perm],
     callbacks: [callback],
     shownAt: 0,
@@ -430,15 +494,7 @@ export function askExtension(
     prompt.timer = setTimeout(() => timedOut(w, prompt), promptTimeoutMs())
     prompt.timer.unref?.()
   }
-  if (!watched.has(wc)) {
-    watched.add(wc)
-    wc.once('destroyed', () => dropFor((p) => p.wc === wc))
-    wc.on('did-start-navigation', (details) => {
-      // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
-      // page) leaves the prompt up, so the question on screen is never swapped for another one
-      if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
-    })
-  }
+  watch(wc)
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
 
@@ -448,7 +504,8 @@ export function askExtension(
  * already checked the site, the page and the user action.
  */
 export function askScreen(wc: WebContents, ses: Session, origin: string, sources: ScreenSource[], audio: boolean, done: (choice: string | null) => void): void {
-  ask(wc, ses, origin, ['screen'], (allow, choice) => done(allow && choice ? choice : null), { sources, audio })
+  const at = placeOf(wc, origin)
+  ask(wc, ses, origin, ['screen'], (allow, choice) => done(allow && choice ? choice : null), { sources, audio }, at.framed ? { scope: scopeOf(at), embeddedIn: pageLabel(wc, at.top) } : undefined)
 }
 
 /** how soon after one hand-off the same tab may hand off the next app link (a page that loops is not a stream of launches) */
@@ -500,11 +557,12 @@ function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undef
  * Allow or Block is remembered for the site that asks (a frame's own origin) and that link scheme only; a remembered
  * Allow opens the app without a prompt only right after a click or key press in the page, and asks again otherwise.
  * Allow opens exactly the link the prompt was shown for; links arriving while it is up are dropped.
- * A frame of another site names both sites in the prompt. The page itself is never navigated away, reloaded or
+ * A frame of another site names both sites in the prompt; its Allow holds only for this site in a frame on this page,
+ * until swyr quits (SiteSettings.ts, appLinkDecisionAt). The page itself is never navigated away, reloaded or
  * replaced. Never: a scheme that runs commands, mounts volumes or opens a terminal, an editor or System Settings,
  * swyr's own or the engine's schemes, local files or scripts.
  */
-function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: string | undefined, requestingUrl: string | undefined): void {
+function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: string | undefined, requestingUrl: string | undefined, isMainFrame: boolean): void {
   if (!wc || wc.isDestroyed() || !url) return
   const sender = classify(wc)
   if (!sender?.w || sender.role !== 'webPage') return
@@ -519,51 +577,72 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
   // the site that asks is the frame's own; the page around it is read here too, never taken from the page
   const origin = originOf(requestingUrl || wc.getURL())
   if (!/^https?:\/\//.test(origin)) return
-  const top = originOf(wc.getURL())
-  const embeddedIn = top && top !== origin ? hostOf(top) : undefined
+  const top = topOf(wc)
+  // (a blank page's own link has no page around it)
+  const at: Place = { origin, top, framed: top !== origin && !(isMainFrame && !top) }
+  // a frame with no origin of its own (sandboxed, data:): the engine names nobody, and the page around it stands in.
+  // What the page was allowed is not the frame's, so it always asks, says so, and its Allow is not kept
+  const nameless = !requestingUrl && !isMainFrame
   const handOff = (link: string): void => {
     lastAppLink.set(wc, Date.now())
     void handOffAppLink(core, link)
   }
   // a prompt is up in this tab: this link is dropped (Allow there opens the link it names, nothing else)
   if (pendingAppLink.has(wc)) return
-  const decided = appLinkDecision(core, origin, scheme, ses)
-  if (decided === 'deny') return
+  const kept = appLinkDecisionAt(core, at, scheme, ses)
+  if (kept === 'deny') return
+  const decided = nameless ? undefined : kept
   const key = `${origin} ${scheme}`
   if (decided === 'allow' && takeGesture(wc, requestingUrl)) {
     // a remembered Allow goes straight through, but not twice within APP_LINK_INTERVAL_MS (a page that loops is not a
     // stream of launches): the second one asks instead of being dropped without a word
     if (Date.now() - (lastAppLink.get(wc) ?? 0) >= APP_LINK_INTERVAL_MS) return handOff(url)
   } else if (!mayAskAgain(wc, key, requestingUrl)) return
-  if (quieted(ses, origin, ['apps'])) return
+  if (quieted(ses, scopeOf(at), ['apps'])) return
   pendingAppLink.add(wc)
-  let answered = false
   ask(
     wc,
     ses,
     origin,
     ['apps'],
-    (allow) => {
+    (allow, _choice, ending) => {
       pendingAppLink.delete(wc)
-      // Allow opens the link the prompt named (the person said so: no interval); closing it without an answer is a
-      // dismissal, which keeps the same question down for a while
+      // Allow opens the link the prompt named (the person said so: no interval); the person closing it without an
+      // answer is a dismissal, which keeps the same question down for a while. A page that moved on, or a prompt
+      // nobody answered, is none
       if (allow && !wc.isDestroyed()) handOff(url)
-      else if (!allow && !answered && !wc.isDestroyed()) noteAppLinkDismissed(wc, key)
+      else if (ending === 'closed' && !wc.isDestroyed()) noteAppLinkDismissed(wc, key)
     },
     undefined,
     {
       app,
-      ...(embeddedIn ? { embeddedIn } : {}),
+      ...(at.framed ? framedAsk(wc, at) : {}),
+      ...(nameless ? { scope: `${top} nameless`, host: 'A frame with no address', embeddedIn: pageLabel(wc, top), lasts: 'page' as const } : {}),
       remember: (allow) => {
-        answered = true
-        setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses)
+        if (allow && nameless) return
+        if (allow && at.framed) allowFrameAppLink(at, scheme, ses)
+        else setAppLinkDecision(core, origin, scheme, allow ? 'allow' : 'deny', ses)
       }
     }
   )
 }
 
-/** a local file's answers: per tab, for one document of one file only; never stored */
-const fileAnswers = new WeakMap<WebContents, { document: number | undefined; file: string; site: Partial<Record<SitePermission, PermissionDecision>> }>()
+/** where a request comes from: a frame of another site, or the page itself (and frames of its own site) */
+function placeOf(wc: WebContents | null | undefined, origin: string, isMainFrame = false): Place {
+  const top = isMainFrame ? origin : topOf(wc)
+  return { origin, top, framed: top !== origin }
+}
+
+/** what a prompt raised by a frame of another site shows, and what tells its question apart from the site's own */
+function framedAsk(wc: WebContents, at: Place): { scope: string; embeddedIn: string; lasts: 'session' | 'page' } {
+  return { scope: scopeOf(at), embeddedIn: pageLabel(wc, at.top), lasts: keepsFrameAnswers(at.top) ? 'session' : 'page' }
+}
+
+/**
+ * answers kept for one document of a tab only, never stored: a local file's (by its path), and those of frames on a
+ * page whose answers are not kept (by the frame's origin)
+ */
+const fileAnswers = new WeakMap<WebContents, { document: number; by: Map<string, Partial<Record<SitePermission, PermissionDecision>>> }>()
 
 /** the path of a file: URL (no query or fragment), or '' */
 function filePathOf(url: string): string {
@@ -577,14 +656,42 @@ function filePathOf(url: string): string {
 
 function fileDecisions(wc: WebContents, file: string): Partial<Record<SitePermission, PermissionDecision>> {
   const a = fileAnswers.get(wc)
-  return a && a.file === file && a.document === documentOf(wc) ? a.site : {}
+  return (a && a.document === documentOf(wc) && a.by.get(file)) || {}
 }
 
 function setFileDecisions(wc: WebContents, file: string, perms: SitePermission[], value: PermissionDecision): void {
   if (wc.isDestroyed()) return
   const site = { ...fileDecisions(wc, file) }
   for (const p of perms) site[p] = value
-  fileAnswers.set(wc, { document: documentOf(wc), file, site })
+  let a = fileAnswers.get(wc)
+  if (!a || a.document !== documentOf(wc)) fileAnswers.set(wc, (a = { document: documentOf(wc), by: new Map() }))
+  a.by.set(file, site)
+}
+
+/** put up the question whether the page in this tab may change a file or folder */
+function askEdit(wc: WebContents, ses: Session, origin: string, file: string, folder: boolean, done?: (allow: boolean) => void): void {
+  // the page that wanted to write may be gone by now
+  if (wc.isDestroyed() || topOf(wc) !== origin) return done?.(false)
+  const document = documentOf(wc)
+  ask(
+    wc,
+    ses,
+    origin,
+    ['fileEdit'],
+    (allow, _choice, ending) => {
+      if (allow || ending === 'answered') setEditAnswer(wc, document, file, folder, allow)
+      else if (ending !== 'dropped') noteEditClosed(wc, document, file)
+      done?.(allow && !wc.isDestroyed() && documentOf(wc) === document)
+    },
+    undefined,
+    { scope: `${origin} edit ${file}`, edit: describeEdit(file, folder), remember: () => undefined, ...(origin === 'file://' ? { file: filePathOf(wc.mainFrame.url) } : {}) }
+  )
+}
+
+/** the file part of a 'fileSystem' request or check; anything not plainly a read counts as a write */
+function fileAccess(details: object): { read: boolean; file: string; folder: boolean } {
+  const d = details as { fileAccessType?: string; filePath?: unknown; isDirectory?: unknown }
+  return { read: d.fileAccessType === 'readable', file: typeof d.filePath === 'string' ? d.filePath : '', folder: d.isDirectory === true }
 }
 
 let tabChangesWired = false
@@ -593,7 +700,9 @@ function wireTabChanges(core: Core): void {
   if (tabChangesWired) return
   tabChangesWired = true
   dropFileDecisions(core)
+  watchSheets(core)
   core.store.onChange(() => {
+    watchSheets(core)
     for (const w of [...queues.keys()]) refresh(w)
   })
 }
@@ -622,19 +731,29 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own
     if (permission === 'openExternal') {
-      openAppLink(core, wc, ses, (details as { externalURL?: string }).externalURL, details.requestingUrl)
+      openAppLink(core, wc, ses, (details as { externalURL?: string }).externalURL, details.requestingUrl, details.isMainFrame === true)
       return callback(false)
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
-    let origin = originOf(details.requestingUrl || wc?.getURL())
+    // a frame the engine gives no address for is not the page around it: it has no origin to decide for
+    const origin = originOf(details.requestingUrl || (details.isMainFrame === true ? wc?.getURL() : ''))
+    if (permission === 'fileSystem') {
+      // a folder picker that asks for writing at once; other writes only come to the check handler below
+      const { read, file, folder } = fileAccess(details)
+      if (!origin || read || origin.startsWith('swyr://')) return callback(Boolean(origin))
+      if (!wc || wc.isDestroyed() || !file || topOf(wc) !== origin) return callback(false)
+      return void (editAnswer(wc, file) === null ? askEdit(wc, ses, origin, file, folder, callback) : callback(editAnswer(wc, file) === true))
+    }
+    const at = placeOf(wc, origin, details.isMainFrame === true)
+    /** whose rules decide whether to ask at all */
+    let ruledBy = origin
     if (isClipboardRead(permission)) {
-      const top = details.isMainFrame !== false ? origin : originOf(wc && !wc.isDestroyed() ? wc.getURL() : '')
-      const rule = clipboardReadRule(ses, origin, top)
+      const rule = clipboardReadRule(ses, origin, at.top)
       if (typeof rule === 'boolean') return callback(rule)
       // an extension or swyr page framed in a web page: the web page's own state decides (and its prompt asks)
-      origin = rule
+      ruledBy = rule
     }
-    const policy = requestPolicy(permission, origin, mediaTypes)
+    const policy = requestPolicy(permission, ruledBy, mediaTypes)
     if (policy !== 'ask') return callback(policy === 'allow')
     // screen sharing: only a web page in a tab, right after a click or key press in it, on a site not set to Block.
     // Nothing is granted here: the picker that follows (swyr's, or the macOS one) asks every time
@@ -645,6 +764,22 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
+    if (at.framed) {
+      // a frame of another site: the page around it answers for it where it may, or an answer given for this very
+      // site in a frame on this very page; else it asks, naming both
+      if (!wc || wc.isDestroyed()) return callback(false)
+      const kept = keepsFrameAnswers(at.top)
+      const known = remembered(decisionsAt(core, at, permission, ses), perms) ?? (kept ? null : remembered(fileDecisions(wc, scopeOf(at)), perms))
+      if (known !== null) return callback(known)
+      return ask(wc, ses, origin, perms, callback, undefined, {
+        ...framedAsk(wc, at),
+        remember: (allow) => {
+          const value = allow ? 'allow' : 'deny'
+          if (kept) for (const p of perms) setFrameDecision(at, p, value, ses)
+          else setFileDecisions(wc, scopeOf(at), perms, value)
+        }
+      })
+    }
     if (origin === 'file://') {
       // a local file: only this tab's answer for this document of this exact file, never one for every file
       if (!wc || wc.isDestroyed()) return callback(false)
@@ -652,24 +787,39 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       if (!file) return callback(false)
       const known = remembered(fileDecisions(wc, file), perms)
       if (known !== null) return callback(known)
-      return ask(wc, ses, origin, perms, callback, undefined, { file, remember: (allow) => setFileDecisions(wc, file, perms, allow ? 'allow' : 'deny') })
+      const page = filePathOf(wc.mainFrame.url)
+      return ask(wc, ses, origin, perms, callback, undefined, {
+        file,
+        ...(page !== file ? { embeddedIn: pageLabel(wc, origin) } : {}),
+        remember: (allow) => setFileDecisions(wc, file, perms, allow ? 'allow' : 'deny')
+      })
     }
     const known = remembered(decisions(core, origin, ses), perms)
     if (known !== null) return callback(known)
     if (!wc || wc.isDestroyed()) return callback(false)
     ask(wc, ses, origin, perms, callback)
   })
-  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
-    let origin = originOf(requestingOrigin)
+    const origin = originOf(requestingOrigin)
+    if (permission === 'fileSystem') {
+      const { read, file, folder } = fileAccess(details)
+      if (!origin || read || origin.startsWith('swyr://')) return Boolean(origin)
+      // the question goes up once this check is answered
+      return mayEdit(core, ses, origin, file, folder, (tab) => void setImmediate(() => askEdit(tab, ses, origin, file, folder)))
+    }
+    // the page around the one that asks: named by the engine, or read from the tab; a check that names neither is
+    // taken for a frame on an unknown page, which no answer covers
+    const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
+    const top = d.isMainFrame === true ? origin : d.embeddingOrigin ? originOf(d.embeddingOrigin) : topOf(wc)
+    const at: Place = { origin, top, framed: top !== origin }
+    let ruledBy = origin
     if (isClipboardRead(permission)) {
-      const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
-      const top = d.isMainFrame !== false || !d.embeddingOrigin ? origin : originOf(d.embeddingOrigin)
       const rule = clipboardReadRule(ses, origin, top)
       if (typeof rule === 'boolean') return rule
-      origin = rule
+      ruledBy = rule
     }
-    return checkPolicy(core, permission, origin, mediaType, ses)
+    return checkPolicy(core, permission, ruledBy, mediaType, ses, at)
   })
 }
 
@@ -709,8 +859,9 @@ export function screenGate(core: Core, wc: WebContents | null | undefined, ses: 
   if (!wc || wc.isDestroyed() || !/^https?:\/\//.test(origin)) return false
   const sender = classify(wc)
   if (!sender?.w || sender.role !== 'webPage') return false
-  if (decisions(core, origin, ses).screen === 'deny') return false
-  if (quieted(ses, origin, ['screen'])) return false
+  const at = placeOf(wc, origin)
+  if (decisionsAt(core, at, 'display-capture', ses).screen === 'deny') return false
+  if (quieted(ses, scopeOf(at), ['screen'])) return false
   return take ? takeGesture(wc, requesterUrl) : hasGesture(wc, requesterUrl)
 }
 

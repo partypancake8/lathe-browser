@@ -6,7 +6,7 @@
 // and key presses (one meant for the page cannot answer it), while Escape, Block and Cancel work at once; Enter never
 // answers it.
 import { useState, type ReactNode } from 'react'
-import { AppWindow, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
+import { AppWindow, FilePen, FolderPen, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
 import type { PermissionOverlay, ScreenSource, ViewState } from '@shared/types'
 import { capExtensionName, extensionAskLines } from '@shared/extensionAsks'
 import { invoke } from '../common/store'
@@ -16,12 +16,37 @@ import { useArmGuard } from '../common/armGuard'
 
 function askText(p: PermissionOverlay): string {
   if (p.app) return `open ${p.app}`
-  const parts = p.permissions.map((x) => PERMISSION_LABELS[x]?.ask ?? x)
+  if (p.edit) return p.edit.folder ? 'change and delete files in this folder:' : 'edit this file:'
+  const parts = p.permissions.map((x) => (x === 'fileEdit' ? 'edit a file' : (PERMISSION_LABELS[x]?.ask ?? x)))
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
+}
+
+/** how long the answer holds */
+function noteText(p: PermissionOverlay): string {
+  if (p.edit) return `Allow lasts until you leave or reload this page. If the page could not save, try again there after you allow it.`
+  if (p.app && p.embeddedIn) {
+    const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'swyr quits'}, only for this site in a frame on ${p.embeddedIn}.`
+    return `${allowed} Block is remembered for this site.`
+  }
+  if (p.incognito) return 'This is a private window: swyr forgets your answer when the window closes.'
+  if (p.file) return 'swyr asks again the next time this file opens.'
+  if (p.embeddedIn) return p.lasts === 'page' ? 'swyr asks again the next time this page opens.' : `swyr keeps your answer until it quits, only for this site in a frame on ${p.embeddedIn}.`
+  if (p.app) return 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
+  return 'swyr remembers your answer for this site. You can change it in Site Settings.'
 }
 
 const KIND_LABEL: Record<ScreenSource['kind'], string> = { screen: 'Entire screen', window: 'Window', tab: 'Tab' }
 const KIND_ICON = { screen: Monitor, window: AppWindow, tab: PanelTop }
+
+/** a frame of another site asks: the page it is embedded in */
+function EmbeddedIn({ prompt }: { prompt: PermissionOverlay }): ReactNode {
+  if (!prompt.embeddedIn) return null
+  return (
+    <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
+      in a frame on {prompt.embeddedIn}
+    </div>
+  )
+}
 
 function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: PermissionOverlay; sources: ScreenSource[] }): ReactNode {
   const [picked, setPicked] = useState<string | null>(sources.length === 1 ? sources[0].id : null)
@@ -35,6 +60,7 @@ function ScreenPicker({ vs, prompt, sources }: { vs: ViewState; prompt: Permissi
         <div className="break-words text-[15px] font-bold" data-testid="permission-host">
           {prompt.host}
         </div>
+        <EmbeddedIn prompt={prompt} />
         <div className="mt-0.5 text-[13.5px] font-medium">wants to share the contents of your screen. Pick what to share.</div>
       </div>
       <div className="min-h-0 overflow-y-auto px-4 pb-2" data-testid="screen-sources">
@@ -86,8 +112,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
   useArmGuard(`${prompt.promptId} ${prompt.seq}`)
   if (prompt.sources) return <ScreenPicker vs={vs} prompt={prompt} sources={prompt.sources} />
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
-  const meta = PERMISSION_LABELS[prompt.permission]
-  const Icon = meta?.icon ?? ShieldCheck
+  const Icon = prompt.permission === 'fileEdit' ? (prompt.edit?.folder ? FolderPen : FilePen) : (PERMISSION_LABELS[prompt.permission]?.icon ?? ShieldCheck)
   const ext = prompt.extension
   const asks = ext?.asks ? extensionAskLines(ext.asks) : null
   return (
@@ -100,12 +125,14 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           <div className="break-words text-[15px] font-bold" data-testid="permission-host">
             {asks && ext ? capExtensionName(ext.name) : prompt.host}
           </div>
-          {prompt.embeddedIn && (
-            <div className="break-words text-[12.5px] font-medium" data-testid="permission-embedded-in">
-              in a frame on {prompt.embeddedIn}
+          <EmbeddedIn prompt={prompt} />
+          {asks ? <div className="mt-0.5 text-[13.5px] font-medium">wants to:</div> : <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>}
+          {prompt.edit && (
+            <div className="mt-1.5" data-testid="permission-edit">
+              <div className="break-all text-[13.5px] font-bold">{prompt.edit.name}</div>
+              <div className="break-all text-[12.5px] font-medium">in {prompt.edit.where}</div>
             </div>
           )}
-          {asks ? <div className="mt-0.5 text-[13.5px] font-medium">wants to:</div> : <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>}
         </div>
       </div>
       {asks && (
@@ -126,13 +153,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           ? 'The extension keeps what you allow until it gives it up or is removed.'
           : ext
           ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
-          : prompt.incognito
-            ? 'This is a private window: swyr forgets your answer when the window closes.'
-            : prompt.file
-              ? 'swyr asks again the next time this file opens.'
-              : prompt.app
-              ? 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
-              : 'swyr remembers your answer for this site. You can change it in Site Settings.'}
+          : noteText(prompt)}
       </div>
       <div className="flex justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">
         <Button onClick={() => answer(false)} data-arm-cancel="">

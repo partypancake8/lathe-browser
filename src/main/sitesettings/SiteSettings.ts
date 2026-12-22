@@ -36,9 +36,28 @@ export const AUTO_ALLOW = new Set([
   'sensors',
   'speaker-selection',
   'storage-access',
-  'top-level-storage-access',
-  // the File System Access API asks through the file picker itself
-  'fileSystem'
+  'top-level-storage-access'
+  // not 'fileSystem': reading a picked file is silent, changing it asks (FileEdits.ts)
+])
+
+/**
+ * permissions a page hands to a frame of another site itself (allow="camera" on the frame; the engine refuses the
+ * frame's request without it): the answer the person gave the page holds for that frame too, as in Chrome. Anything
+ * else a frame of another site asks for (pointer lock, notifications...) never rests on the page's own answer.
+ */
+const DELEGATED = new Set([
+  'media',
+  'geolocation',
+  'geolocation-approximate',
+  'clipboard-read',
+  'midi',
+  'midiSysex',
+  'idle-detection',
+  'window-management',
+  'local-fonts',
+  'local-network',
+  'local-network-access',
+  'loopback-network'
 ])
 
 /** the swyr permission names an Electron permission request stands for ([] when it never prompts) */
@@ -148,6 +167,8 @@ export function onDecisionChange(fn: (origin: string, ses: Session | null | unde
 }
 
 export function setDecision(core: Core, origin: string, perm: SitePermission, value: PermissionDecision | null, ses?: Session | null): void {
+  // Block or Reset in Site Settings also ends what was answered for frames the site is in, or has in it
+  if (value !== 'allow') forgetFrameDecisions(origin, perm, ses)
   storeDecision(core, origin, perm, value, ses)
   decisionListener?.(origin, ses)
 }
@@ -174,6 +195,64 @@ function storeDecision(core: Core, origin: string, perm: SitePermission, value: 
     else delete all[origin]
     s.settings.sitePermissions = all
   })
+}
+
+// ----- frames of another site: an answer given to a site as a page of its own never holds for the same site inside a
+// frame on another page (that page could hide the frame and use what the person allowed the site). A frame is answered
+// for by the page around it, where that page hands the permission on (DELEGATED), or by an answer given for exactly
+// this site in a frame on exactly that page. Those answers are kept in memory: until swyr quits, and a private window's
+// apart from every other.
+
+/** who asks: the asking frame's origin, and the origin of the page it is in ('' when that page has none) */
+export interface Place {
+  origin: string
+  top: string
+  /** a frame of another site than the page's */
+  framed: boolean
+}
+
+const regularFrames = new Map<string, Decisions>()
+const privateFrames = new WeakMap<Session, Map<string, Decisions>>()
+
+/** what an answer is kept (and a question told apart) under: the site, or a site in a frame on a page; never an origin */
+export const scopeOf = (at: Place): string => (at.framed ? `${at.top} ${at.origin}` : at.origin)
+
+/** whether answers for frames on this page are kept beyond the page: not for local files or pages without an origin */
+export const keepsFrameAnswers = (top: string): boolean => Boolean(top) && top !== FILE_ORIGIN
+
+function frameAnswers(ses: Session | null | undefined): Map<string, Decisions> {
+  if (!ses || !privateSessions.has(ses)) return regularFrames
+  let map = privateFrames.get(ses)
+  if (!map) privateFrames.set(ses, (map = new Map()))
+  return map
+}
+
+export function setFrameDecision(at: Place, perm: SitePermission, value: PermissionDecision, ses?: Session | null): void {
+  if (!at.framed || !at.origin || !keepsFrameAnswers(at.top)) return
+  const map = frameAnswers(ses)
+  map.set(scopeOf(at), { ...(map.get(scopeOf(at)) ?? {}), [perm]: value })
+}
+
+function forgetFrameDecisions(origin: string, perm: SitePermission, ses?: Session | null): void {
+  for (const [scope, site] of frameAnswers(ses)) if (scope.split(' ').includes(origin)) delete site[perm]
+}
+
+/**
+ * the decisions that hold for a request: the site's own on its own page and in frames of its own; for a frame of
+ * another site, a Block of any of the two sites or the pair, else an Allow of the pair or of the page that hands the
+ * permission on
+ */
+export function decisionsAt(core: Core, at: Place, permission: string, ses?: Session | null): Decisions {
+  const own = decisions(core, at.origin, ses)
+  if (!at.framed) return own
+  const top = at.top ? decisions(core, at.top, ses) : {}
+  const pair = keepsFrameAnswers(at.top) ? (frameAnswers(ses).get(scopeOf(at)) ?? {}) : {}
+  const out: Decisions = {}
+  for (const p of SITE_PERMISSIONS) {
+    if (own[p] === 'deny' || top[p] === 'deny' || pair[p] === 'deny') out[p] = 'deny'
+    else if (pair[p] === 'allow' || (DELEGATED.has(permission) && top[p] === 'allow')) out[p] = 'allow'
+  }
+  return out
 }
 
 /** decisions stored for every local file at once (by earlier versions) are dropped */
@@ -232,6 +311,8 @@ export function setAppLinkDecision(core: Core, origin: string, scheme: string, v
     else delete site[scheme]
     return site
   }
+  // Block or Forget also ends what was allowed for frames the site is in, or has in it
+  if (value !== 'allow') for (const key of [...frameLinks(ses)]) if (key.endsWith(` ${scheme}`) && key.split(' ').includes(origin)) frameLinks(ses).delete(key)
   if (ses && privateSessions.has(ses)) {
     let map = privateAppLinks.get(ses)
     if (!map) privateAppLinks.set(ses, (map = new Map()))
@@ -251,6 +332,30 @@ export function setAppLinkDecision(core: Core, origin: string, scheme: string, v
   return true
 }
 
+// a remembered Allow of a site's app links holds in a frame on another page only when it was given there (in memory,
+// like the answers for frames above); Block holds for the site everywhere
+
+const regularFrameLinks = new Set<string>()
+const privateFrameLinks = new WeakMap<Session, Set<string>>()
+
+function frameLinks(ses: Session | null | undefined): Set<string> {
+  if (!ses || !privateSessions.has(ses)) return regularFrameLinks
+  let set = privateFrameLinks.get(ses)
+  if (!set) privateFrameLinks.set(ses, (set = new Set()))
+  return set
+}
+
+export function allowFrameAppLink(at: Place, scheme: string, ses?: Session | null): void {
+  if (at.framed && isWebOrigin(at.origin) && keepsFrameAnswers(at.top) && SCHEME.test(scheme) && !neverAppScheme(scheme)) frameLinks(ses).add(`${scopeOf(at)} ${scheme}`)
+}
+
+/** the remembered answer for one link scheme where it is asked */
+export function appLinkDecisionAt(core: Core, at: Place, scheme: string, ses?: Session | null): PermissionDecision | undefined {
+  const own = appLinkDecision(core, at.origin, scheme, ses)
+  if (!at.framed || own === 'deny') return own
+  return keepsFrameAnswers(at.top) && frameLinks(ses).has(`${scopeOf(at)} ${scheme}`) ? 'allow' : undefined
+}
+
 /** the remembered answer for a request: allow when every permission it needs is allowed, deny when any is blocked */
 export function remembered(site: Decisions, perms: SitePermission[]): boolean | null {
   if (perms.some((p) => site[p] === 'deny')) return false
@@ -259,9 +364,9 @@ export function remembered(site: Decisions, perms: SitePermission[]): boolean | 
 }
 
 /** the synchronous permission check (navigator.permissions, Notification.permission): granted only once allowed */
-export function checkPolicy(core: Core, permission: string, origin: string, mediaType: string | undefined, ses?: Session | null): boolean {
+export function checkPolicy(core: Core, permission: string, origin: string, mediaType: string | undefined, ses?: Session | null, at: Place = { origin, top: origin, framed: false }): boolean {
   const policy = requestPolicy(permission, origin, mediaType && mediaType !== 'unknown' ? [mediaType] : undefined)
   if (policy !== 'ask') return policy === 'allow'
   const perms = permissionsFor(permission, mediaType && mediaType !== 'unknown' ? [mediaType] : undefined)
-  return remembered(decisions(core, origin, ses), perms) === true
+  return remembered(decisionsAt(core, at, permission, ses), perms) === true
 }
