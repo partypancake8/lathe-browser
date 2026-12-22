@@ -22,7 +22,7 @@ import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
-import { gestureAt, hasGesture, takeGesture } from '../security/UserGesture'
+import { gestureAt, hasGesture, inputAt, takeGesture } from '../security/UserGesture'
 import {
   allowFrameAppLink,
   appLinkDecisionAt,
@@ -367,6 +367,8 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
   if (q.length) {
     if (showing || !w.overlayState) show(w)
+    // the questions left wait for tabs in the background: this one still leaves the screen
+    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) w.closeOverlay()
   } else if (showing) {
     w.closeOverlay()
   }
@@ -434,6 +436,8 @@ function ask(
     same.callbacks.push(callback)
     return
   }
+  // a page that keeps taking its questions down to put them up again
+  if (!picker && !shows.app && takesDownItsQuestions(wc)) return callback(false, undefined, 'refused')
   // a page with many frames, or one that asks for everything, does not pile up questions
   if (q.filter((p) => p.wc === wc && !p.extension).length >= MAX_WAITING) return callback(false, undefined, 'refused')
   const prompt: Prompt = {
@@ -455,6 +459,30 @@ function ask(
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
 
+/**
+ * a page can put a question up, start a navigation that takes it down (one that never replaces the page, or a reload)
+ * and ask again. When its pages took down LOOP_DROPS questions within LOOP_WINDOW_MS in this tab, each with no click or
+ * key press in the page since it came up, what they ask next is refused until a new click or key press, or until
+ * LOOP_WINDOW_MS after the first of the last LOOP_DROPS; the next one taken down like that may stop them again. The
+ * new document of some navigations by the person, such as a load from the address field or a Reload, starts it over.
+ * App links have limits of their own (droppedAppLinks), and a screen sharing picker needs a click each time.
+ */
+const takenDown = new WeakMap<WebContents, number[]>()
+const LOOP_DROPS = 3
+const LOOP_WINDOW_MS = 10 * 60_000
+
+/** the tab's main frame is on its way elsewhere: note a question that was on screen and that nobody acted on */
+function noteTakenDown(wc: WebContents, goes: (p: Prompt) => boolean): void {
+  const acted = inputAt(wc)
+  const lost = [...queues.values()].flat().some((p) => p.wc === wc && goes(p) && !p.extension && !p.app && !p.sources && p.shownAt > acted)
+  if (lost) takenDown.set(wc, [...(takenDown.get(wc) ?? []), Date.now()].slice(-LOOP_DROPS))
+}
+
+function takesDownItsQuestions(wc: WebContents): boolean {
+  const times = takenDown.get(wc) ?? []
+  return times.length >= LOOP_DROPS && Date.now() - times[0] < LOOP_WINDOW_MS && inputAt(wc) <= times[times.length - 1]
+}
+
 const watched = new WeakSet<WebContents>()
 /** schemes a navigation of the page itself loads (anything else is handed to another app or refused) */
 const PAGE_LOADING_SCHEMES = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'swyr', 'chrome-extension', 'view-source', 'chrome', 'devtools'])
@@ -467,11 +495,19 @@ function watch(wc: WebContents): void {
   wc.on('did-start-navigation', (details) => {
     // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
     // page) leaves the prompt up, so the question on screen is never swapped for another one
-    if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
+    if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) {
+      noteTakenDown(wc, () => true)
+      dropFor((p) => p.wc === wc)
+    }
   })
   // a question the old page asked while the navigation was under way goes once the new document is in: its answer
   // could only reach the new page (the tab's document count moved on in CaptureGrants first)
-  wc.on('did-navigate', () => dropFor((p) => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)))
+  wc.on('did-navigate', () => {
+    const old = (p: Prompt): boolean => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)
+    noteTakenDown(wc, old)
+    dropFor(old)
+    if (committedNavigation(wc)?.byPerson) takenDown.delete(wc)
+  })
 }
 
 /**
@@ -541,11 +577,16 @@ const pendingAppLink = new WeakSet<WebContents>()
  * app link prompts the person dismissed (closed without Allow or Block) in this tab, by origin and scheme: when the
  * last one was dismissed and how many were. The same site and scheme asks again only after a new click or key press
  * in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals. It holds through the page's own reloads and
- * its navigations on the same site (a page cannot clear it without the person), and ends when the person navigates
- * the tab through swyr (Reload, the address field, Back), the tab shows another site, or the tab closes.
+ * its navigations on the same site (a page cannot clear it without the person), and ends with some
+ * navigations by the person, such as a load from the address field or a Reload, and when the tab shows another site.
+ * refused: when the last app link prompts of this tab were dismissed or blocked, whatever their site and scheme. After
+ * REFUSALS_PER_ACTION of them with no click or key press in the page since the first, no app link question comes up until
+ * there is one, until some navigations by the person, such as a load from the address field or a Reload, or until the
+ * tab shows another site.
  */
-const dismissedAppLinks = new WeakMap<WebContents, { site: string; keys: Map<string, { at: number; count: number }> }>()
+const dismissedAppLinks = new WeakMap<WebContents, { site: string; refused: number[]; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
+const REFUSALS_PER_ACTION = 3
 /**
  * app link prompts that went away because their page navigated, per tab. A sign-in that goes through a page or two
  * on its own is no refusal (it may ask on the last one), but a page could put its question up, start a navigation
@@ -561,12 +602,19 @@ const DROPS_PER_TAB = 3
 const DROP_WINDOW_MS = 10 * 60_000
 const visitWatched = new WeakSet<WebContents>()
 
-function noteAppLinkDismissed(wc: WebContents, key: string): void {
+/** the person said no to an app link question in this tab, by closing it or with Block */
+function noteAppLinkRefused(wc: WebContents): Map<string, { at: number; count: number }> {
   let m = dismissedAppLinks.get(wc)
-  if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), keys: new Map() }))
-  const d = m.keys.get(key)
-  m.keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
+  if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), refused: [], keys: new Map() }))
+  m.refused = [...m.refused, Date.now()].slice(-REFUSALS_PER_ACTION)
   watchVisit(wc)
+  return m.keys
+}
+
+function noteAppLinkDismissed(wc: WebContents, key: string): void {
+  const keys = noteAppLinkRefused(wc)
+  const d = keys.get(key)
+  keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
 }
 
 function noteAppLinkDropped(wc: WebContents, document: number): void {
@@ -606,9 +654,11 @@ function dropsExhausted(wc: WebContents): boolean {
 export const APP_LINKS_PAUSED = 'App prompts from this page are paused. Reload to allow them again.'
 const PAUSED_NOTICE_MS = 5000
 
-/** whether a prompt for this site and scheme that was dismissed or dropped may come back now (it uses up the click or key press) */
+/** whether an app link prompt may come up now, after others were dismissed, blocked or dropped (where it needs a new click or key press for that site and scheme, it uses it up) */
 function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
-  const dismissed = dismissedAppLinks.get(wc)?.keys.get(key)
+  const held = dismissedAppLinks.get(wc)
+  if (held && held.refused.length >= REFUSALS_PER_ACTION && held.refused[0] > inputAt(wc)) return false
+  const dismissed = held?.keys.get(key)
   if (dismissed && dismissed.count >= APP_LINK_DISMISS_LIMIT) return false
   // the action has to be newer than this (a dismissal itself happens in swyr, not in the page)
   let since = dismissed?.at ?? 0
@@ -689,6 +739,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
       if (wc.isDestroyed()) return
       if (allow) handOff(url)
       else if (ending === 'closed' || (nameless && ending === 'answered')) noteAppLinkDismissed(wc, key)
+      else if (ending === 'answered') noteAppLinkRefused(wc)
       else if (ending === 'dropped') noteAppLinkDropped(wc, document)
     },
     undefined,
@@ -720,7 +771,26 @@ export function topOf(wc: WebContents | null | undefined): string {
 /** where a request comes from: a frame of another site, or the page itself (and frames of its own site) */
 function placeOf(wc: WebContents | null | undefined, origin: string, isMainFrame = false): Place {
   const top = isMainFrame ? origin : topOf(wc)
-  return { origin, top, framed: top !== origin }
+  return { origin, top, framed: top !== origin, ofPage: () => heldByPage(wc, origin, top) }
+}
+
+/**
+ * whether nothing but frames of the page's own origin or the asking one is between the page and each frame of this
+ * origin. The engine names the origin that asks, not the frame, so one that a third site holds is enough for a no; so
+ * is an origin found in no frame
+ */
+function heldByPage(wc: WebContents | null | undefined, origin: string, top: string): boolean {
+  try {
+    if (!wc || wc.isDestroyed()) return false
+    const main = wc.mainFrame
+    const asking = main.framesInSubtree.filter((f) => f !== main && (originOf(f.url) === origin || originOf(f.origin) === origin))
+    return asking.length > 0 && asking.every((f) => {
+      for (let up = f.parent; up && up !== main; up = up.parent) if (![origin, top].includes(originOf(up.origin))) return false
+      return true
+    })
+  } catch {
+    return false // a frame went away while it was read
+  }
 }
 
 /** what a prompt raised by a frame of another site shows, and what tells its question apart from the site's own */
@@ -898,7 +968,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
     const top = d.isMainFrame === true ? origin : wc ? topOf(wc) : originOf(d.embeddingOrigin)
     const known = Boolean(wc) || (permission === 'notifications' && top === origin)
-    const at: Place = known ? { origin, top, framed: top !== origin } : { origin, top: '', framed: true }
+    const at: Place = known ? { origin, top, framed: top !== origin, ofPage: () => heldByPage(wc, origin, top) } : { origin, top: '', framed: true }
     let ruledBy = origin
     if (isClipboardRead(permission)) {
       const rule = clipboardReadRule(ses, origin, top)

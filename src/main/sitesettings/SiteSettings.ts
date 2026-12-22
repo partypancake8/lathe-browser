@@ -210,6 +210,8 @@ export interface Place {
   top: string
   /** a frame of another site than the page's */
   framed: boolean
+  /** whether the page itself, and no third site, holds the frames of this origin (not set: not looked at) */
+  ofPage?: () => boolean
 }
 
 /** one profile's (or private window's) answers for frames, and the app links allowed from them */
@@ -301,7 +303,8 @@ function forgetFrameDecisions(origin: string, perm: SitePermission, ses?: Sessio
 /**
  * the decisions that hold for a request: the site's own on its own page and in frames of its own; for a frame of
  * another site, a Block of any of the two sites or the pair, else an Allow of the pair or of the page that hands the
- * permission on
+ * permission on. The page's Allow does not hold where a third site is between the two (ofPage): that site could hand it
+ * on to one that no prompt names
  */
 export function decisionsAt(core: Core, at: Place, permission: string, ses?: Session | null): Decisions {
   const own = decisions(core, at.origin, ses)
@@ -311,7 +314,7 @@ export function decisionsAt(core: Core, at: Place, permission: string, ses?: Ses
   const out: Decisions = {}
   for (const p of SITE_PERMISSIONS) {
     if (own[p] === 'deny' || top[p] === 'deny' || pair[p] === 'deny') out[p] = 'deny'
-    else if (pair[p] === 'allow' || (DELEGATED.has(permission) && top[p] === 'allow')) out[p] = 'allow'
+    else if (pair[p] === 'allow' || (DELEGATED.has(permission) && top[p] === 'allow' && at.ofPage?.() !== false)) out[p] = 'allow'
   }
   return out
 }

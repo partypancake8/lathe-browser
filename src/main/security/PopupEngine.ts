@@ -193,9 +193,10 @@ interface Refusals {
  * LIMITER_PASSES (3) requests through within 250 ms, the first that come, from whichever frame.
  * Worst case, a frame that asks without a pause while the person clicks or types as fast as anyone can gets windows
  * made for it (each destroyed at once) at most: REFUSE_LIMIT per lift (one a second), plus 3 per such input, plus
- * REFUSE_LIMIT per REFUSE_WINDOW_MS; about 20 + 3 x 15 + 2 = 67 a second with 15 inputs a second, and 2 a second (20
- * in 10 s) while the person types text or holds a key, which neither lifts the limit nor gives passes. Without any
- * limit it was about 650 a second.
+ * REFUSE_LIMIT per REFUSE_WINDOW_MS. A click is two such inputs (the button going down and coming up), and so is a
+ * press of Enter or Space, in typed text too: about 20 + 3 x 30 + 2 = 112 a second at 15 clicks a second, and about
+ * 20 + 3 x 14 + 2 = 64 a second at 7 presses of Space or Enter a second. Other keys, and the repeats of a held key,
+ * neither lift the limit nor give passes: 2 a second (20 in 10 s). Without any limit it was about 650 a second.
  */
 export const REFUSE_LIMIT = 20
 export const REFUSE_WINDOW_MS = 10_000

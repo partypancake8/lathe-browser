@@ -26,19 +26,25 @@ export function schemeOf(url: string): string {
   return m ? m[1].toLowerCase() : ''
 }
 
+/**
+ * how many view-source: in a row are looked behind. An address with more counts as code (isCodeUrl), as a script
+ * (isScriptUrl), and as one a page may not go to (webContentMayNavigate)
+ */
+const VIEW_SOURCE_DEPTH = 4
+
 /** javascript: and vbscript: URLs (also behind view-source:): refused everywhere, whoever asks */
-export function isCodeUrl(url: string): boolean {
+export function isCodeUrl(url: string, depth = 0): boolean {
   const scheme = schemeOf(url)
   if (scheme === 'javascript' || scheme === 'vbscript') return true
-  return scheme === 'view-source' && isCodeUrl(cleanUrl(url).slice('view-source:'.length))
+  return scheme === 'view-source' && (depth >= VIEW_SOURCE_DEPTH || isCodeUrl(cleanUrl(url).slice('view-source:'.length), depth + 1))
 }
 
 /** URLs that run code in whatever page loads them: javascript:, vbscript: and data: other than plain images */
-export function isScriptUrl(url: string): boolean {
+export function isScriptUrl(url: string, depth = 0): boolean {
   const scheme = schemeOf(url)
   if (scheme === 'javascript' || scheme === 'vbscript') return true
   if (scheme === 'data') return !SAFE_DATA.test(cleanUrl(url).toLowerCase())
-  if (scheme === 'view-source') return isScriptUrl(cleanUrl(url).slice('view-source:'.length))
+  if (scheme === 'view-source') return depth >= VIEW_SOURCE_DEPTH || isScriptUrl(cleanUrl(url).slice('view-source:'.length), depth + 1)
   return false
 }
 
@@ -85,9 +91,11 @@ export function webImageKind(src: string, page: string): 'web' | 'blob' | 'data'
 }
 
 /** a page at `current` starts a navigation (link click, location change, redirect, form) to `target` */
-export function webContentMayNavigate(target: string, current: string): boolean {
+export function webContentMayNavigate(target: string, current: string, depth = 0): boolean {
   const scheme = schemeOf(target)
   if (scheme === 'javascript' || scheme === 'vbscript') return false
+  // the source of a page is judged as the page itself
+  if (scheme === 'view-source') return depth < VIEW_SOURCE_DEPTH && webContentMayNavigate(cleanUrl(target).slice('view-source:'.length), current, depth + 1)
   if (scheme === 'data') return !isScriptUrl(target) || schemeOf(current) === 'data'
   if (scheme === 'swyr') return isInternal(current)
   if (scheme === 'file') return isFile(current)
@@ -125,8 +133,13 @@ const NEVER_APP_SCHEMES = new Set([
   // open an editor on a local path, or a pane of System Settings
   'prefs', 'vscode-insiders', 'cursor', 'idea', 'subl', 'txmt'
 ])
+/**
+ * the same for whole families: remote shells, file copies and screens, alone or with more behind a dash, dot or plus;
+ * schemes carried over ssh (git+ssh); and an editor's name with more behind it (its remote links)
+ */
+const NEVER_APP_FAMILY = /^(?:(?:ssh|sftp|ftps|scp|rsh|rlogin|telnet|mosh|rsync|sshfs|vnc|rdp)(?:[-.+].*)?|.*\+ssh|(?:vscode|cursor|idea|subl|txmt)[-.+].*)$/
 /** a scheme a page may never hand to another app (an answer for it is never stored as Allow) */
-export const neverAppScheme = (scheme: string): boolean => NEVER_APP_SCHEMES.has(scheme.toLowerCase())
+export const neverAppScheme = (scheme: string): boolean => NEVER_APP_SCHEMES.has(scheme.toLowerCase()) || NEVER_APP_FAMILY.test(scheme.toLowerCase())
 
 /** test runs: the made-up schemes their app link checks use, each handled by a pretend app (nothing is opened) */
 export const TEST_APP_SCHEME = 'x-swyr-test-app'
@@ -140,7 +153,7 @@ const TEST_APPS: Record<string, string> = { [TEST_APP_SCHEME]: 'swyr Test App', 
 export function appForLink(url: unknown, appFor: (url: string) => string, test = false): string | null {
   if (typeof url !== 'string' || url.length > 8192) return null
   const scheme = schemeOf(url)
-  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || NEVER_APP_SCHEMES.has(scheme) || PAGE_APP_SCHEMES.includes(scheme)) return null
+  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || neverAppScheme(scheme) || PAGE_APP_SCHEMES.includes(scheme)) return null
   if (test) return Object.prototype.hasOwnProperty.call(TEST_APPS, scheme) ? TEST_APPS[scheme] : null
   try {
     const name = appFor(cleanUrl(url))
