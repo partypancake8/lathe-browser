@@ -139,7 +139,7 @@ export function DownloadsView(): ReactNode {
                   </button>
                 </>
               )}
-              {(d.state === 'interrupted' || d.state === 'cancelled') && (
+              {(d.state === 'interrupted' || d.state === 'cancelled') && !d.noRetry && (
                 <button className="icon-btn" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
                   <RotateCw size={16} strokeWidth={1.9} />
                 </button>
