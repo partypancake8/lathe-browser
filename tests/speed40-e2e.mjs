@@ -16,8 +16,10 @@
 //       leaves such an address without a new document is
 //   S7  each new document gets the no-drag sheet
 //   S10 a page of which html or body has a class with a general hiding rule stays visible
-//   S11 what the blocker's page script remembers is limited: of 20050 ids, classes or links the first is asked again
+//   S11 with 25000 ids, classes or links, more than are remembered, reading the page again is quick and inserts no rule
+//       a second time
 //   S12 a page that never has enough idle time is still read: an ad added after more work than fits is hidden in time
+//   S13 a class html shares with another element: the general rule hides both, and so the page
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -46,7 +48,7 @@ async function part(id, label, fn) {
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(`<!doctype html>${req.url === '/rooted' ? '<html class="ad-root"><body class="ad-root" id="ad-root-id">' : ''}<title>${req.url.slice(1)}</title><p>A plain local test page.</p>
+  res.end(`<!doctype html>${req.url === '/shared' ? '<html class="ad-first">' : req.url === '/rooted' ? '<html class="ad-root"><body class="ad-root" id="ad-root-id">' : ''}<title>${req.url.slice(1)}</title><p>A plain local test page.</p>
 <div class="ad-first">first</div><div id="later" class="plain">later</div><div id="host"></div>`)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -56,7 +58,7 @@ const dir = tmpDir('swyr-speed40-')
 process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
 fs.writeFileSync(
   process.env.SWYR_ADBLOCK_FILTERS,
-  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '##.ad-root', '###ad-root-id', '##.ad-busy', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
+  ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '##.ad-root', '###ad-root-id', '##.ad-busy', '##.lot-class-10', '##.lot-class-24000', '###lot-id-10', '###lot-id-24000', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
 )
 
 /** another process that uses the accessibility API on a swyr this test started (tests/fixtures/ax-client.swift) */
@@ -117,10 +119,12 @@ try {
     const fn = ipcMain._invokeHandlers.get(channel)
     ipcMain._invokeHandlers.set(channel, (...a) => (globalThis.__asked++, fn(...a)))
     globalThis.__sheets = []
+    globalThis.__hides = []
     app.on('web-contents-created', (_e, wc) => {
       const insert = wc.insertCSS
       wc.insertCSS = function (css, o) {
         if (css.includes('app-region')) globalThis.__sheets.push(this.getURL())
+        else globalThis.__hides.push(css)
         return insert.call(this, css, o)
       }
     })
@@ -256,21 +260,40 @@ try {
     await page(`(() => { document.getElementById('later').className = 'ad-toggled'; return true })()`)
     await until(hidden('#later'), 'the page is watched')
   })
-  await part('S11', 'what is remembered of a page is limited', async () => {
-    const LOTS = 20_050
+  await part('S11', 'a page with more names than are remembered', async () => {
+    const LOTS = 25_000
     for (const kind of ['id', 'class', 'href']) {
       await open(`http://127.0.0.1:${port}/lots-${kind}`, `lots-${kind}`)
-      const one = (n) => `(() => { const d = document.createElement('i'); d.setAttribute('${kind}', 'lot-${kind}-${n}'); document.body.append(d); return true })()`
-      await page(`(() => { let h = ''; for (let i = 0; i < ${LOTS}; i++) h += '<i ${kind}="lot-${kind}-' + i + '"></i>'; document.getElementById('host').innerHTML = h; return true })()`)
+      await page(`(() => { let h = ''; for (let i = 0; i < ${LOTS}; i++) h += '<i ${kind}="lot-${kind}-' + i + '"></i>'; const host = document.getElementById('host'); host.hidden = true; host.innerHTML = h; return true })()`)
       await sleep(3000)
       assert.ok((await asked()) >= 1, `${kind}: they were read`)
-      await page(one(LOTS - 1))
-      await sleep(1500)
-      assert.equal(await asked(), 0, `${kind}: the newest is known`)
-      await page(one(0))
-      await sleep(1500)
-      assert.equal(await asked(), 1, `${kind}: the oldest was forgotten`)
+      const inserted = () => t.app.evaluate((_e, part) => globalThis.__hides.filter((css) => css.includes(part)).length, `lot-${kind}-`)
+      const first = await inserted()
+      // the filter list has a rule for one that is remembered and for one that is not
+      if (kind !== 'href') assert.ok(first >= 1, `${kind}: their rules came in`)
+      // every element is touched, so the whole page is read again; the longest time the page could do nothing else
+      const longest = await page(`new Promise((done) => {
+        for (const e of document.getElementById('host').children) e.setAttribute('${kind}', e.getAttribute('${kind}'))
+        let last = performance.now(), most = 0
+        const end = last + 3000
+        const tick = () => { const now = performance.now(); most = Math.max(most, now - last); last = now; now < end ? setTimeout(tick, 0) : done(most) }
+        setTimeout(tick, 0)
+      })`)
+      console.log(`   ${kind}: a second read of ${LOTS} held the page for ${Math.round(longest)} ms, ${first} sheets before, ${await inserted()} after`)
+      assert.ok(longest < 500, `${kind}: ${longest} ms`)
+      const again = await asked()
+      assert.ok(again >= 1 && again <= 3, `${kind}: those that are not remembered were asked again, in ${again} questions`)
+      assert.equal(await inserted(), first, `${kind}: no rule goes in twice`)
+      if (kind !== 'class') continue
+      await page(`(() => { const d = document.createElement('p'); d.className = 'ad-toggled past'; document.body.append(d); return true })()`)
+      await until(hidden('.past'), 'a new class on a full page')
     }
+  })
+  await part('S13', 'html and another element share a class', async () => {
+    // what happens, not what one would wish for: the element brings the rule in, and the rule is for html too
+    await open(`http://127.0.0.1:${port}/shared`, 'shared')
+    await until(hidden('.ad-first'), 'the element')
+    assert.equal(await page(hidden('html')), true)
   })
 } catch (err) {
   failed.push('run')
@@ -467,6 +490,29 @@ await part('S8', 'every macOS feature is found while swyr runs', async () => {
         await sleep(1200)
         assert.equal((await features()).includes('webContents'), on, `${label} while it is ${on ? 'on' : 'off'}`)
       }
+    }
+    // what one tool says is on counts though another could not tell
+    const partly = {
+      'a process, the settings refused': () => {
+        fs.writeFileSync(path.join(tools, 'processes'), '123 KeyboardAccessA\n')
+        fs.writeFileSync(path.join(tools, 'code'), '1')
+      },
+      'a setting, no word about processes': () => {
+        set(UA, { typingEchoEnabled: 1 })
+        fs.writeFileSync(path.join(tools, 'pgrepcode'), '3')
+      },
+      'a setting, the other settings empty': () => {
+        set(UA, { typingEchoEnabled: 1 })
+        fs.writeFileSync(path.join(tools, AX), '')
+      }
+    }
+    for (const [label, say] of Object.entries(partly)) {
+      nothing()
+      await look()
+      await settles(false, `${label}, before`)
+      say()
+      await look()
+      await settles(true, label)
     }
     // a Mac that never used Voice Control has no word about it
     nothing()

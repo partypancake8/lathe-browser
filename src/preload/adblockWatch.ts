@@ -30,11 +30,14 @@ interface Page {
 
 const page = globalThis as unknown as Page
 const FEATURES = '[id],[class],[href]'
-/** html and body: a general rule that happens to match one of their classes would blank the page */
+/** html and body: their own ids and classes bring in no general rules, which would blank the page. Another element with the same class still does */
 const IGNORED = new Set(['html', 'body', 'br', 'head', 'link', 'meta', 'script', 'style', 's'])
 /** the longest a change waits for an idle moment */
 const LATEST_MS = 1000
-/** ids, classes and links remembered as sent, of each; past that the oldest is forgotten, and sent again if it comes back */
+/**
+ * How many ids, classes and links, of each, are remembered as sent. When a list is full nothing more goes into it: names
+ * that are not in it are sent each time they are read, and main leaves out rules the page already has.
+ */
 const KNOWN = 20_000
 /** more noted elements than this and the whole document is read once instead */
 const MANY = 5000
@@ -42,7 +45,10 @@ const MANY = 5000
 const GONE = 500
 /** and this many of them are read when the page never has any */
 const GONE_BUSY = 50
-/** class attributes remembered as split; when it is full it starts again, which only costs splitting them again */
+/**
+ * Class attributes remembered as read: while one is remembered, an element with the very same attribute has none of its
+ * classes looked at again. When the list is full it starts again.
+ */
 const CLASS_LISTS = 5000
 
 const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
@@ -51,15 +57,12 @@ function watch(): void {
   const known = { ids: new Set<string>(), classes: new Set<string>(), hrefs: new Set<string>() }
   /** whole class attributes already split, so that the same one is not split again */
   const classLists = new Set<string>()
-  let fresh = { ids: [] as string[], classes: [] as string[], hrefs: [] as string[] }
+  const none = (): typeof known => ({ ids: new Set(), classes: new Set(), hrefs: new Set() })
+  let fresh = none()
   const add = (kind: keyof typeof known, v: string): void => {
     if (known[kind].has(v)) return
-    if (known[kind].size >= KNOWN) for (const oldest of known[kind]) {
-      known[kind].delete(oldest)
-      break
-    }
-    known[kind].add(v)
-    fresh[kind].push(v)
+    if (known[kind].size < KNOWN) known[kind].add(v)
+    fresh[kind].add(v)
   }
   const read = (el: El): void => {
     if (IGNORED.has(el.nodeName.toLowerCase())) return
@@ -80,9 +83,9 @@ function watch(): void {
   }
   const send = (): void => {
     const f = fresh
-    if (!f.ids.length && !f.classes.length && !f.hrefs.length) return
-    fresh = { ids: [], classes: [], hrefs: [] }
-    ask({ type: 'features', ...f })
+    if (!f.ids.size && !f.classes.size && !f.hrefs.size) return
+    fresh = none()
+    ask({ type: 'features', ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })
   }
 
   const whole = (): void => {

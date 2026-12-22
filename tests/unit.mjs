@@ -11,6 +11,7 @@ import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
 import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlets.ts'
+import { newRules } from '../src/main/adblock/newRules.ts'
 import { hostMatches as styleHostMatches } from '../src/main/styles/match.ts'
 import vm from 'node:vm'
 import fs from 'node:fs'
@@ -496,6 +497,17 @@ test('ad blocker: hiding rules for a frame go into that frame\'s document as one
   later.documentElement = { appendChild: (el) => made.push(el) }
   later.listeners.readystatechange()
   assert.equal(made.length, 2)
+})
+
+test('hiding rules a document already has are left out', () => {
+  const seen = new Set()
+  const hide = '{ display: none !important; }'
+  assert.equal(newRules(`.a,\n.b, .c > i ${hide}`, seen), `.a,\n.b, .c > i ${hide}`)
+  assert.equal(newRules(`.a,\n.d ${hide}`, seen), `.d ${hide}`)
+  assert.equal(newRules(`.d,\n.a ${hide}`, seen), '')
+  assert.equal(newRules(`.a { height: 1px }\n\n.d,\n.e ${hide}`, seen), `.a { height: 1px }\n.e ${hide}`, 'another style is another rule')
+  const other = '@media print {\n  .a { color: red }\n}'
+  assert.equal(newRules(other, seen), other, 'a form it does not know goes in whole')
 })
 
 test('glob match: same answers as before, and linear on a hostile pattern', () => {
