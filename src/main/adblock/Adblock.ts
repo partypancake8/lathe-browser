@@ -356,7 +356,7 @@ export class Adblock {
    * or shared worker, whose own address then stands for the page, but only when its site is allowed, a tab shows that
    * site, and no page that is not allowed has a frame of it: the worker does not say which of them it works for. The
    * tabs are looked through only when the site is on the allow list, and the answer is kept for WORKER_PAGE_MS or until
-   * the allow list changes or a page or frame anywhere starts loading, commits or goes away.
+   * the allow list changes, a page or frame anywhere starts loading or commits, or a page opens or closes.
    */
   private workerPage(from: string, ses: Session): string | undefined {
     if (!this.pageAllowed(from)) return undefined

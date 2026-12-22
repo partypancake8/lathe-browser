@@ -96,7 +96,10 @@ const FAIL_PROBE_GAP_MS = 60_000
 /** while a sign-in page stands in the way, look again this often (it goes away once signed in) */
 const RECHECK_MS = 20_000
 const ONLINE_POLL_MS = 15_000
-/** the second try after a wake comes with the first look at the network at least this long after it */
+/**
+ * the second try after a wake comes with the first look at the network at least this long after it; a look that finds the
+ * Mac online again after one that found it offline brings it sooner
+ */
 const WAKE_AGAIN_MS = 5000
 
 /** net error codes a network sign-in page causes: DNS answers that go nowhere, cut connections, bad certificates */
