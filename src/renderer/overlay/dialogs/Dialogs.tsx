@@ -86,7 +86,7 @@ function ConfirmDeleteSpace({ vs, spaceId }: { vs: ViewState; spaceId: string })
       <p className="mb-4 text-[13px] leading-5">
         {last
           ? 'This is your only space, so it cannot be deleted.'
-          : `Its ${c.pinned} pinned ${c.pinned === 1 ? 'tab' : 'tabs'} and ${c.folders} ${c.folders === 1 ? 'folder' : 'folders'} move to the Archive, and its ${c.today} Today ${c.today === 1 ? 'tab is' : 'tabs are'} closed into the Archive. You can restore any of them later.`}
+          : `Its ${c.pinned} pinned ${c.pinned === 1 ? 'tab' : 'tabs'} and ${c.folders} ${c.folders === 1 ? 'folder' : 'folders'} move to the Archive, and its ${c.today} Today ${c.today === 1 ? 'tab is' : 'tabs are'} closed into the Archive. You can restore any of them later, unless you clear browsing data.`}
       </p>
       <div className="flex justify-end gap-2">
         <button className={btn} onClick={close}>
@@ -227,7 +227,7 @@ const CLEAR_RANGE_LABELS: Array<[string, string]> = [
   ['all', 'All time']
 ]
 const CLEAR_KINDS: Array<[key: 'history' | 'cookies' | 'cache' | 'downloads', label: string, detail: string]> = [
-  ['history', 'Browsing history', 'Pages you visited'],
+  ['history', 'Browsing history', 'Pages you visited. Web pages that went to the Archive in that time are removed from it too and cannot be restored (those swyr archived by itself, only if they were used in that time).'],
   ['cookies', 'Cookies and other site data', 'Signs you out of most sites'],
   ['cache', 'Cached images and files', 'Some sites may load more slowly next time'],
   ['downloads', 'Download history', 'The list only; the files stay where they are']

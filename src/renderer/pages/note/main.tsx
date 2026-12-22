@@ -1,4 +1,5 @@
-// swyr://note/<id>: a focused editor for one note. Title on top, rich text below, saved as Markdown 500 ms after each edit.
+// swyr://note/<id>: a focused editor for one note. Title on top, rich text below, saved as Markdown once
+// typing pauses for 500 ms, and every 2 s while it does not.
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
@@ -17,7 +18,7 @@ import type { NoteDocument } from '@shared/types'
 import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
+import { MAX_SAVE_MS, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
 import { noteLinkAddress } from '../../common/links'
 
 const DOC_ID = docIdFromLocation()
@@ -231,10 +232,10 @@ function NotePage(): ReactNode {
           if (r?.ok) savedEdits.current = Math.max(savedEdits.current, sent)
           setStatus(r?.ok ? 'saved' : 'idle')
         })
-      }, SAVE_MS),
+      }, SAVE_MS, MAX_SAVE_MS),
     [showConflict]
   )
-  const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300), [])
+  const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300, MAX_SAVE_MS), [])
 
   /** the note's own version is loaded into the editor: the page is a plain editor of the note again */
   const showOther = useCallback((): void => {

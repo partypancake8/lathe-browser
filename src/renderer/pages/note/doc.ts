@@ -29,11 +29,15 @@ export function onDocUpdated(docId: string, cb: (u: DocUpdate) => void): () => v
   return () => window.removeEventListener('doc-updated', fn)
 }
 
-export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): { run: (...args: A) => void; cancel: () => void; flush: () => void; take: () => A | null } {
+/** runs fn once the calls pause for ms, and at the latest maxMs after the first call still waiting */
+export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number, maxMs: number): { run: (...args: A) => void; cancel: () => void; flush: () => void; take: () => A | null } {
   let timer: number | null = null
   let last: A | null = null
+  let since = 0
   return {
     run(...args: A) {
+      const now = performance.now()
+      if (last === null) since = now
       last = args
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(() => {
@@ -41,7 +45,7 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
         const a = last
         last = null
         if (a) fn(...a)
-      }, ms)
+      }, Math.max(0, Math.min(ms, since + maxMs - now)))
     },
     cancel() {
       if (timer !== null) window.clearTimeout(timer)
@@ -65,6 +69,9 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
     }
   }
 }
+
+/** typing or drawing that never pauses is saved at least this often */
+export const MAX_SAVE_MS = 2000
 
 export function readAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {

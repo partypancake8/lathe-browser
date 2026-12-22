@@ -17,12 +17,52 @@ export function chromeLook(): void {
     return fn
   }
   const getter = <T>(holder: object, key: string): (() => T) => Object.getOwnPropertyDescriptor(holder, key)?.get as () => T
+  // Function.prototype.toString on something that is no function throws the engine's TypeError. Its stack named every
+  // function swyr's preload scripts put over the engine's (this one is the innermost), which no Chrome has: their lines
+  // go. Only scripts without an address are named "(<anonymous>:line:column)", and a page's own always have one
+  const { apply } = Reflect
+  const { split } = String.prototype
+  const { join } = Array.prototype
+  const { test } = RegExp.prototype
+  const FRAME = /^ {4}at /
+  const OURS = /^ {4}at (?:engineToString|(?:[^ ]+\.)?toString) \(<anonymous>:\d+:\d+\)$/
+  /** more frames than all of those wrappers take */
+  const EXTRA_FRAMES = 8
+  const engineToString = (fn: unknown): string => {
+    if (typeof fn === 'function') return fnToString.call(fn)
+    const E = Error as unknown as { stackTraceLimit?: unknown }
+    const limit = E.stackTraceLimit
+    const set = typeof limit === 'number'
+    try {
+      if (set) E.stackTraceLimit = limit + EXTRA_FRAMES
+      return fnToString.call(fn as () => void)
+    } catch (e) {
+      try {
+        const err = e as { stack?: unknown }
+        if (typeof err.stack === 'string') {
+          const lines = apply(split, err.stack, ['\n']) as string[]
+          const kept: string[] = []
+          let frames = 0
+          for (let i = 0; i < lines.length; i++) {
+            if (apply(test, FRAME, [lines[i]]) && (apply(test, OURS, [lines[i]]) || (set && ++frames > limit))) continue
+            kept[kept.length] = lines[i]
+          }
+          err.stack = apply(join, kept, ['\n'])
+        }
+      } catch {
+        /* the error as it is */
+      }
+      throw e
+    } finally {
+      if (set) E.stackTraceLimit = limit
+    }
+  }
   try {
     const toString = asNative(
       {
         toString(this: unknown): string {
           if ((typeof this === 'function' || typeof this === 'object') && this !== null && natives.has(this as object)) return natives.get(this as object) as string
-          return fnToString.call(this as () => void)
+          return engineToString(this)
         }
       }.toString,
       'toString'

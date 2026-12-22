@@ -1,6 +1,6 @@
 // Notes, canvases and Live Folders (round 3b): note.*, canvas.*, liveFolder.*, documents.*, library.media.
 import { randomUUID } from 'node:crypto'
-import type { WebContents } from 'electron'
+import { webContents, type WebContents } from 'electron'
 import type { CanvasDocument, DocumentSummary, Item, MediaEntry, NoteDocument, PersistedState, Section, SwyrDocument } from '@shared/types'
 import { blankItems, childrenOf, itemTitle, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { newId } from '../util/id'
@@ -34,7 +34,6 @@ export const DOCUMENT_PAGE_COMMANDS = [
   'documents.list',
   'documents.delete',
   'document.open',
-  'document.flushed',
   'library.media',
   'library.mediaRecent',
   'media.toggle',
@@ -81,10 +80,11 @@ function docOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined
   return doc && (!kind || doc.kind === kind) ? doc : undefined
 }
 
-/** the open pages that show a document, in every window */
+/** the open pages that show a document, in every window that may see it */
 function pagesFor(core: Core, docId: string): WebContents[] {
   const out: WebContents[] = []
   for (const w of core.windows) {
+    if (!mayUse(w, docId)) continue
     for (const [, v] of w.tabs.views) {
       const wc = v.webContents
       if (!wc.isDestroyed() && docIdFromUrl(wc.getURL())?.id === docId) out.push(wc)
@@ -93,20 +93,34 @@ function pagesFor(core: Core, docId: string): WebContents[] {
   return out
 }
 
+/** one page is told of a document's change; false when it cannot be (it is going away) */
+function tell(wc: WebContents, detail: Record<string, unknown>): boolean {
+  try {
+    wc.send('swyr:doc-updated', detail)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** tell the open pages of a document about a change made outside them (the page listens for 'doc-updated') */
 function pushToPages(core: Core, docId: string, detail: Record<string, unknown>): number {
   // sent as data over IPC (the page preload turns it into the event); no script is built from document content
   const pages = pagesFor(core, docId)
-  for (const wc of pages) wc.send('swyr:doc-updated', { docId, ...detail })
+  for (const wc of pages) tell(wc, { docId, ...detail })
   return pages.length
 }
 
-/** tell every open Library page that a document's summary changed (a new canvas thumbnail), so it lists it again */
+/**
+ * tell the open Library pages that a document's summary changed (a new canvas thumbnail), so they list it again: only
+ * in windows that may see the document (a private window's canvas is never named to another window)
+ */
 function pushToLibrary(core: Core, docId: string, detail: Record<string, unknown>): void {
   for (const w of core.windows) {
+    if (!mayUse(w, docId)) continue
     for (const [, v] of w.tabs.views) {
       const wc = v.webContents
-      if (!wc.isDestroyed() && /^swyr:\/\/library(\/|$|[?#])/.test(wc.getURL())) wc.send('swyr:doc-updated', { docId, ...detail })
+      if (!wc.isDestroyed() && /^swyr:\/\/library(\/|$|[?#])/.test(wc.getURL())) tell(wc, { docId, ...detail })
     }
   }
 }
@@ -275,9 +289,11 @@ function appStateSubset(raw: unknown): Record<string, unknown> {
 
 // ----- media for the Library
 
-export function mediaEntries(core: Core): MediaEntry[] {
+/** the tabs that play now, as one window may list them: a private window's are listed in its own windows only */
+export function mediaEntries(core: Core, viewer?: SwyrWindow): MediaEntry[] {
   const out: MediaEntry[] = []
   for (const w of core.windows) {
+    if ((w.privateProfileId ?? null) !== (viewer?.privateProfileId ?? null)) continue
     const ids = new Set<string>([...(w.media.current ? [w.media.current] : []), ...w.media.playing])
     for (const id of ids) {
       const item = core.store.state.items.find((i) => i.id === id)
@@ -297,8 +313,20 @@ export function exportDocuments(): { folder: string; documents: SwyrDocument[] }
 
 // ----- the pages' last edits
 
-/** pages asked to save at once (flushDocumentPages), by document id: each answer ends one wait */
-const flushWaits = new Map<string, Array<() => void>>()
+/** pages asked to save at once (flushDocumentPages), by webContents id: a page's own answer ends its waits */
+const flushWaits = new Map<number, Array<() => void>>()
+
+/**
+ * a page answered document.flushed (ipc.ts, which knows the page that sent it): its last save arrived before this.
+ * Only a page that was asked, for the document it shows; false for any other.
+ */
+export function documentFlushed(wc: WebContents, docId: unknown): boolean {
+  if (wc.isDestroyed() || !str(docId) || docIdFromUrl(wc.getURL())?.id !== docId) return false
+  const waits = flushWaits.get(wc.id)
+  flushWaits.delete(wc.id)
+  for (const done of waits ?? []) setImmediate(done)
+  return Boolean(waits?.length)
+}
 
 /**
  * every note and canvas page in these windows (all windows when none are named) saves its last edit now, before the
@@ -306,25 +334,29 @@ const flushWaits = new Map<string, Array<() => void>>()
  * closed takes an edit it has not sent yet with it. Resolves once every page answered, or after waitMs.
  */
 export function flushDocumentPages(core: Core, windows: SwyrWindow[] = core.windows, waitMs = 1000): Promise<void> {
-  const pages: Array<{ wc: WebContents; docId: string; kind: 'note' | 'canvas' }> = []
+  const pages: Array<{ wc: WebContents; id: number; docId: string; kind: 'note' | 'canvas' }> = []
   for (const w of windows) {
     if (w.closed) continue
     for (const [, v] of w.tabs.views) {
       const wc = v.webContents
-      const doc = wc.isDestroyed() ? null : docIdFromUrl(wc.getURL())
-      if (doc && !wc.isLoading()) pages.push({ wc, docId: doc.id, kind: doc.kind })
+      const doc = wc.isDestroyed() || wc.isCrashed() ? null : docIdFromUrl(wc.getURL())
+      if (doc && !wc.isLoading()) pages.push({ wc, id: wc.id, docId: doc.id, kind: doc.kind })
     }
   }
   if (!pages.length) return Promise.resolve()
   return new Promise((resolve) => {
     let left = pages.length
-    const mine: Array<{ docId: string; fn: () => void }> = []
+    const mine: Array<{ id: number; fn: () => void }> = []
     const done = (): void => {
       clearTimeout(timer)
-      for (const { docId, fn } of mine) {
-        const list = (flushWaits.get(docId) ?? []).filter((x) => x !== fn)
-        if (list.length) flushWaits.set(docId, list)
-        else flushWaits.delete(docId)
+      for (const { id, fn } of mine) {
+        const list = (flushWaits.get(id) ?? []).filter((x) => x !== fn)
+        if (list.length) flushWaits.set(id, list)
+        else flushWaits.delete(id)
+        // by id: the page may be gone by now
+        const wc = webContents.fromId(id)
+        wc?.off('destroyed', fn)
+        wc?.off('render-process-gone', fn)
       }
       mine.length = 0
       resolve()
@@ -337,13 +369,12 @@ export function flushDocumentPages(core: Core, windows: SwyrWindow[] = core.wind
         answered = true
         if (--left === 0) done()
       }
-      mine.push({ docId: p.docId, fn })
-      flushWaits.set(p.docId, [...(flushWaits.get(p.docId) ?? []), fn])
-      try {
-        p.wc.send('swyr:doc-updated', { docId: p.docId, kind: p.kind, flush: true })
-      } catch {
-        fn()
-      }
+      mine.push({ id: p.id, fn })
+      flushWaits.set(p.id, [...(flushWaits.get(p.id) ?? []), fn])
+      // a page that goes away has nothing left to send
+      p.wc.once('destroyed', fn)
+      p.wc.once('render-process-gone', fn)
+      if (!tell(p.wc, { docId: p.docId, kind: p.kind, flush: true })) fn()
     }
   })
 }
@@ -507,17 +538,7 @@ export function registerDocumentCommands(c: Commands): void {
     return documents().remove(doc.id)
   })
 
-  /** a page saved its last edit when asked to (flushDocumentPages); its save arrived before this answer */
-  c.register('document.flushed', (_ctx, p) => {
-    const id = str(p.docId)
-    const list = id ? flushWaits.get(id) : undefined
-    const next = list?.shift()
-    if (list && !list.length && id) flushWaits.delete(id)
-    if (next) setImmediate(next)
-    return Boolean(next)
-  })
-
-  c.register('library.media', ({ core }) => mediaEntries(core))
+  c.register('library.media', ({ core, w }) => mediaEntries(core, w))
   // what played earlier this session (kept in memory only, private windows never recorded)
   c.register('library.mediaRecent', () => recentMedia())
 

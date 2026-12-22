@@ -110,17 +110,29 @@ export async function inEveryFrame(wc: WebContents, code: string): Promise<unkno
 /** recently played media this session (not saved), newest first, for the Library's Media section */
 const RECENT_LIMIT = 20
 const recent: Array<MediaEntry & { playedAt: number }> = []
+/** the profile each of them played in */
+const recentProfile = new WeakMap<MediaEntry, string>()
 
-function remember(entry: MediaEntry): void {
+function remember(entry: MediaEntry, profileId: string): void {
   const i = recent.findIndex((r) => r.url === entry.url)
   if (i >= 0) recent.splice(i, 1)
-  recent.unshift({ ...entry, playing: false, playedAt: Date.now() })
+  const kept = { ...entry, playing: false, playedAt: Date.now() }
+  recentProfile.set(kept, profileId)
+  recent.unshift(kept)
   if (recent.length > RECENT_LIMIT) recent.length = RECENT_LIMIT
 }
 
 /** what played earlier this session, newest first */
 export function recentMedia(): Array<MediaEntry & { playedAt: number }> {
   return recent.map((r) => ({ ...r }))
+}
+
+/** Clear Browsing Data: forget what a profile played from a time on (undefined: all of it); returns how many went */
+export function clearRecentMedia(profileId: string, from?: number): number {
+  const before = recent.length
+  const kept = recent.filter((r) => recentProfile.get(r) !== profileId || (from !== undefined && r.playedAt < from))
+  recent.splice(0, recent.length, ...kept)
+  return before - recent.length
 }
 
 /**
@@ -192,7 +204,7 @@ export class MediaTracker {
     const item = this.w.core.store.state.items.find((i) => i.id === id)
     const url = item?.url || (wc.isDestroyed() ? '' : shownUrl(wc))
     if (!url) return
-    remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true })
+    remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true }, item?.profileId ?? this.w.space().profileId)
   }
 
   /** a tab's page went: its marks go; muted stays only while the tab itself does (unloaded, or loading again) */

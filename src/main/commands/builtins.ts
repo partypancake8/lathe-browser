@@ -171,12 +171,12 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   return core.commands.run('tab.new', { url }, w)
 }
 
-/** page script: replace the first (or every) case-insensitive match in editable fields; returns the count */
 /** how long the page has to start a Find and Replace; after that the page script changes nothing */
 const REPLACE_LIMIT_MS = 3000
 /** the command answers "nothing replaced" this long after the page's own deadline, so a replace the page started in
  *  time has already finished (its edits are synchronous) before the command gives up on it */
 const REPLACE_GRACE_MS = 1000
+// page script: replace the first (or every) case-insensitive match in editable fields; returns the count.
 // deadline and href: the engine may hold this script (a page still loading, a dialog up) and run it much later, or in
 // the next page; it then does nothing, so a replace the command already answered for never changes a page
 const REPLACE_IN_PAGE = String.raw`(query, replacement, all, deadline, href) => {
@@ -509,7 +509,7 @@ export function registerBuiltins(c: Commands): void {
 
   c.register('find.open', ({ w }, p) => {
     if (!w || !w.activeContents()) return false
-    const prev = w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind
+    const prev = w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind(w)
     w.openOverlay({ kind: 'find', query: prev, active: 0, matches: 0, replace: p.replace === true })
     return true
   })
@@ -517,7 +517,7 @@ export function registerBuiltins(c: Commands): void {
   c.register('find.replace', async ({ w }, p) => {
     const wc = w?.activeContents()
     if (!wc || !w) return 0
-    const query = str(p.query) ?? (w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind)
+    const query = str(p.query) ?? (w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind(w))
     const replacement = typeof p.replacement === 'string' ? p.replacement : ''
     if (!query) return 0
     // a tab with no page in it yet (its address became a download, or nothing has loaded) has nothing to replace;
@@ -537,12 +537,17 @@ export function registerBuiltins(c: Commands): void {
     }
     return n
   })
-  let lastFind = ''
+  // the words last looked for: one for every regular window, one for each private window (gone with it), so
+  // a private window's words never come up in another window
+  let regularFind = ''
+  const privateFind = new WeakMap<SwyrWindow, string>()
+  const lastFind = (w: SwyrWindow): string => (w.incognito ? (privateFind.get(w) ?? '') : regularFind)
   c.register('find.update', ({ w }, p) => {
     const wc = w?.activeContents()
     const query = str(p.query) ?? ''
     if (!wc || !w) return false
-    lastFind = query
+    if (w.incognito) privateFind.set(w, query)
+    else regularFind = query
     if (w.overlayState?.kind === 'find') w.overlayState.query = query
     if (query) wc.findInPage(query)
     else {
@@ -554,7 +559,7 @@ export function registerBuiltins(c: Commands): void {
   const findStep = (forward: boolean) => ({ core, w }: CommandContext) => {
     const wc = w?.activeContents()
     if (!wc || !w) return false
-    const query = w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind
+    const query = w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind(w)
     if (!query) return core.commands.run('find.open', {}, w)
     if (w.overlayState?.kind !== 'find') w.openOverlay({ kind: 'find', query, active: 0, matches: 0 }, false)
     wc.findInPage(query, { forward, findNext: true })

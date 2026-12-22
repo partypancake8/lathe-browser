@@ -5,7 +5,7 @@ import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents, 
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { refusedInput, schemeOf } from './urlPolicy'
-import { recordError } from '../util/errorLog'
+import { errorKind, isPrivateContents, recordIpcFailure, setPrivateViews } from '../util/errorLog'
 
 /**
  * shell, overlay: swyr's own UI views. internalPage: a tab showing a swyr:// page. webPage: a tab showing anything else.
@@ -24,6 +24,8 @@ let coreRef: Core | null = null
 
 export function setGuardCore(core: Core): void {
   coreRef = core
+  // a private window's own sidebar and overlay use swyr's shared session: only the window tells they are private
+  setPrivateViews((wc) => classify(wc)?.w?.incognito === true)
 }
 
 const devUrl = (): string => process.env.ELECTRON_RENDERER_URL || ''
@@ -109,7 +111,9 @@ export function handleEvent(channel: string, roles: readonly SenderRole[], fn: (
 
 /**
  * ipcMain.on with a sender check: messages from refused senders are dropped. A handler that throws (or rejects) on a
- * message is caught here and written to the error log, so no message can raise an uncaught exception in main.
+ * message is caught here and written to the error log, so no message can raise an uncaught exception in main. For a
+ * sender in a private window the log and the console get the channel and the kind of error only, never its message (it
+ * can hold the page's address or title).
  */
 export function on(channel: string, roles: readonly SenderRole[], fn: (sender: Sender, ...args: unknown[]) => void, opts: GuardOptions = {}): void {
   ipcMain.on(channel, (event, ...args: unknown[]) => {
@@ -117,16 +121,18 @@ export function on(channel: string, roles: readonly SenderRole[], fn: (sender: S
     if (!s) return logRefusal(channel, event.sender)
     try {
       const r = fn(s, ...args) as unknown
-      if (r instanceof Promise) r.catch((err: unknown) => handlerFailed(channel, err))
+      if (r instanceof Promise) r.catch((err: unknown) => handlerFailed(channel, err, s.wc))
     } catch (err) {
-      handlerFailed(channel, err)
+      handlerFailed(channel, err, s.wc)
     }
   })
 }
 
-function handlerFailed(channel: string, err: unknown): void {
-  recordError('main-uncaught', err, { reason: `IPC handler for ${channel}` })
-  if (process.env.SWYR_TEST !== '1') console.error(`[swyr] IPC handler for ${channel} failed:`, err)
+function handlerFailed(channel: string, err: unknown, wc: WebContents): void {
+  recordIpcFailure(channel, err, wc)
+  if (process.env.SWYR_TEST === '1') return
+  if (isPrivateContents(wc)) console.error(`[swyr] IPC handler for ${channel} failed: ${errorKind(err)}`)
+  else console.error(`[swyr] IPC handler for ${channel} failed:`, err)
 }
 
 /** ipcMain.on for ipcRenderer.sendSync with a sender check: a refused sender gets null back */

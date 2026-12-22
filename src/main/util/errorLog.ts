@@ -150,10 +150,16 @@ function safeString(v: unknown): string {
   }
 }
 
-/** a private window's contents: its session is in memory only */
+let privateView: (wc: WebContents) => boolean = () => false
+/** how to tell a private window's own views (its sidebar and overlay), whose session is swyr's shared one */
+export function setPrivateViews(fn: (wc: WebContents) => boolean): void {
+  privateView = fn
+}
+
+/** a private window's contents: a page whose session is in memory only, or one of the window's own views */
 function isPrivate(wc: WebContents): boolean {
   try {
-    return !wc.session.isPersistent()
+    return !wc.session.isPersistent() || privateView(wc)
   } catch {
     return true
   }
