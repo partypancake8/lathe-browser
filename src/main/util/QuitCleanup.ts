@@ -9,7 +9,8 @@ export const FORCED_CLEANUP_MS = 500
 
 export interface QuitCleanupStep {
   name: string
-  run: () => void
+  /** forced: true when the watchdog ends the process (the exit follows at once) */
+  run: (forced: boolean) => void
   /** also runs when the watchdog ends the process (false: only at a normal quit's will-quit) */
   forced: boolean
 }
@@ -20,7 +21,7 @@ const steps: QuitCleanupStep[] = []
  * a step to run when swyr quits, synchronous and quick (it may run again at a later will-quit, so it must be safe to
  * repeat). forced: false for work that is unsafe on a quit the watchdog ends.
  */
-export function onQuitCleanup(name: string, run: () => void, { forced = true }: { forced?: boolean } = {}): void {
+export function onQuitCleanup(name: string, run: (forced: boolean) => void, { forced = true }: { forced?: boolean } = {}): void {
   steps.push({ name, run, forced })
 }
 
@@ -53,7 +54,7 @@ export function runQuitCleanup(opts: QuitCleanupOptions): string[] {
       break
     }
     try {
-      step.run()
+      step.run(opts.forced)
       done.push(step.name)
     } catch (err) {
       try {

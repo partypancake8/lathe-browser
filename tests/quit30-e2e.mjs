@@ -11,8 +11,9 @@
 //   Q2  a download cut off while its save panel waits leaves no hidden partial file after the forced exit
 //   Q3  a Save Page As stage folder that could not be removed as its page closed (the test keeps it busy for 2.5 s,
 //       as while a file in it is held) is gone after the forced exit
-//   Q4  a native host an extension's worker holds open (one that never reads its input) is not left running after the
-//       forced exit (a guard: the process exit already stops every host group swyr started)
+//   Q4  a native host an extension's worker holds open (one that never reads its input) is asked to stop (SIGTERM) and
+//       gets its moment to end on its own before the forced exit, as at a normal quit (the process exit's SIGKILL of
+//       every host group, which ran before too, gives it none); it is not left running
 //   Q5  a cleanup step that throws (the test makes a download's state read throw) does not hold the exit: the process
 //       still ends within the watchdog time plus 1 s, with code 0, and the later steps still run
 //   Q6  a teardown in which one window's destroy throws still destroys the other windows, and the window left over
@@ -59,14 +60,18 @@ const saves = path.join(work, 'saves')
 const downloads = path.join(work, 'downloads')
 for (const d of [hostDir, pidDir, saves, downloads]) fs.mkdirSync(d)
 process.env.SWYR_NATIVE_HOST_DIRS = hostDir
-// a host that never reads its input (it does not notice swyr going away) and ends on SIGTERM; on its own after 60 s,
-// so a failed run leaves nothing behind
+// a host that never reads its input (it does not notice swyr going away); on SIGTERM it does its own last work (it
+// writes <pid>.term) and ends; on its own after 60 s, so a failed run leaves nothing behind
 const hostFile = path.join(work, 'stubborn-host.mjs')
 fs.writeFileSync(
   hostFile,
   `#!${process.execPath}
 import fs from 'node:fs'
 fs.writeFileSync(${JSON.stringify(pidDir)} + '/' + process.pid + '.host', '')
+process.on('SIGTERM', () => {
+  fs.writeFileSync(${JSON.stringify(pidDir)} + '/' + process.pid + '.term', '')
+  process.exit(0)
+})
 setInterval(() => {}, 1000)
 setTimeout(() => process.exit(0), 60000)
 `,
@@ -294,6 +299,7 @@ const facts1 = {}
     facts1.hostAliveAfter = alive(facts1.host)
     await sleep(1200)
     facts1.hostAliveLater = alive(facts1.host)
+    facts1.hostTermed = fs.existsSync(path.join(pidDir, `${facts1.host}.term`))
     facts1.hiddenAfter = hidden()
     facts1.stagesAfter = stages()
   } finally {
@@ -356,8 +362,9 @@ await part('Q3 a Save Page As stage folder is gone after the forced exit', async
   assert.deepEqual(facts1.stagesAfter, [], 'stage folders left')
 })
 
-await part('Q4 a native host still running at the forced exit is not left running (a guard)', async () => {
+await part('Q4 a native host still running at the forced exit gets SIGTERM and ends on its own', async () => {
   assert.ok(facts1.host, 'the host started')
+  assert.equal(facts1.hostTermed, true, `the host (pid ${facts1.host}) was never asked to stop: only killed`)
   assert.equal(facts1.hostAliveLater, false, `the host (pid ${facts1.host}) runs on after swyr ended`)
 })
 
