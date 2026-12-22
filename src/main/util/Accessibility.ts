@@ -11,7 +11,7 @@
 // every reader can read.
 // When part of macOS's settings cannot be read, only what the rest says is on counts, and otherwise swyr does nothing of
 // its own: at launch the engine's own switch then stays as it was, so VoiceOver and any other app can turn the tree on as
-// in every Electron app; later, what was last known stays.
+// in every Electron app; later, what was on stays on until everything can be read again, or swyr quits.
 import { app } from 'electron'
 import { execFile, spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -158,13 +158,20 @@ function assistiveStateNow(): Told {
   const pipe = 'pipe' as const
   const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep'), PATTERN], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', pipe, 'ignore', pipe, pipe, pipe, pipe] })
   const codes = /^(\d+) (\d+) (\d+) (\d+)$/.exec(String(r.stdout ?? '').trim())
-  if (!codes || r.status !== 0) return { reader: false, other: false, sure: false }
-  const answer = (n: number, fd: number): Answer => ({ code: Number(codes[n]), out: String(r.output[fd] ?? '') })
+  const answer = (n: number, fd: number): Answer => {
+    const out = String(r.output?.[fd] ?? '')
+    // the shell did not get to the end, because one tool took too long, say: what another has printed in full still counts
+    const printed = /^(\{\n[^]*\n\}|\d+ [^]+)\n$/.test(out)
+    return { code: codes ? Number(codes[n]) : printed ? 0 : -1, out }
+  }
   return readAnswers(answer(1, 6), [answer(2, 3), answer(3, 4), answer(4, 5)])
 }
 
 let state: AssistiveState = { reader: false, other: false }
-/** where not every tool answered, what was on before stays on */
+/**
+ * Where not every tool answered, what was on before stays on: until they all answer again, and if they never do, until
+ * swyr quits.
+ */
 function take(now: Told): void {
   state = { reader: now.reader || (!now.sure && state.reader), other: now.other || (!now.sure && state.other) }
 }

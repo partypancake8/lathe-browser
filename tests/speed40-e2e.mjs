@@ -9,6 +9,7 @@
 //       a change during a check is not lost; an answer that is refused changes nothing
 //   S9  at launch: a feature that is on, or settings that cannot be read, leave the engine's own switch as it was, so
 //       another app's request works; settings that say nothing do not. Unreadable settings never turn the tree on
+//   S15 at launch, a tool that does not answer in time does not lose what the others say
 //   S4  the blocker still hides by class, id and link: what is there at the start, what comes later, a class set later,
 //       an element taken out and put back, and an ad that is in the page for moments only, which is hidden the next time it comes
 //   S5  changes that bring nothing new ask main nothing, and many elements that come and go cost one question
@@ -429,6 +430,7 @@ const nothing = () => {
 fs.writeFileSync(path.join(tools, 'defaults'), `#!/bin/sh
 cd "${tools}"
 c=$(cat code); s=$(cat slow)
+[ -e "slow-$2" ] && s=6
 [ -e "$2" ] || { echo "Domain $2 does not exist" >&2; exit 1; }
 text=$(cat "$2")
 echo "start $2" >> log
@@ -602,6 +604,27 @@ await part('S9', 'what the settings say at launch', async () => {
     assert.equal(await ask(u), '0', 'the request was taken')
     assert.ok((await features()).includes('webContents'), 'the request of another app works as in plain Electron')
   })
+})
+await part('S15', 'one tool that does not answer in time at launch does not lose what the others say', async () => {
+  for (const [label, say, features] of [
+    ['a process', () => fs.writeFileSync(path.join(tools, 'processes'), '123 VoiceOver\n'), ['webContents', 'screenReader']],
+    ['a setting', () => set(UA, { switchOnOffKey: 1 }), ['webContents']],
+    ['nothing', () => undefined, []]
+  ]) {
+    nothing()
+    say()
+    // swyr's own launch asks once, before the app is ready; the check while it runs would answer the same after 5 s
+    fs.writeFileSync(path.join(tools, `slow-${AX}`), '')
+    try {
+      await withTools(async (u, tool) => {
+        const got = await tool.features()
+        assert.equal(await tool.limited(), false, `${label}: the engine's own switch stays`)
+        for (const f of ['webContents', 'screenReader']) assert.equal(got.includes(f), features.includes(f), `${label}: ${f}`)
+      })
+    } finally {
+      fs.rmSync(path.join(tools, `slow-${AX}`))
+    }
+  }
 })
 console.log(failed.length ? `speed40: FAILED ${failed.join(', ')}` : 'speed40: all passed')
 process.exit(failed.length ? 1 : 0)
