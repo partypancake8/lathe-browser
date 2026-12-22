@@ -10,6 +10,7 @@
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 //   N8  what was blocked on a tab is forgotten when the tab closes
 //   W9  the network sign-in row is checked again after a check that got no answer
+//   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -340,6 +341,27 @@ net.fetch = async (url) => {
     await until(() => probes, (v) => v > n, 'the first check again (20 s)', 25000)
     probeAnswer = 200
     await until(signInRow, (v) => v === null, 'the row to go (20 s more)', 25000)
+  })
+
+  await part('W10', 'a page that still failed right after a wake loads once the network works', async () => {
+    const later = http.createServer(answer)
+    await new Promise((r) => later.listen(0, '127.0.0.1', r))
+    const { port } = later.address()
+    await new Promise((r) => later.close(r))
+    const url = `http://127.0.0.1:${port}/w10`
+    await t.dispatch('tab.new', { url })
+    const failures = () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('swyr://error') && new URL(w.getURL()).searchParams.get('url') === u).length, url)
+    await until(failures, (n) => n === 1, 'the error page')
+    await t.app.evaluate(({ powerMonitor }) => powerMonitor.emit('resume'))
+    await sleep(1500)
+    assert.equal(await failures(), 1, 'the load at the wake failed')
+    await new Promise((r) => later.listen(port, '127.0.0.1', r))
+    try {
+      await until(() => inPage(url, 'document.title'), (v) => v === 'w10', 'the page (25 s)', 25000)
+    } finally {
+      later.close()
+      later.closeAllConnections()
+    }
   })
 
   // (parts with a launch of their own go above)

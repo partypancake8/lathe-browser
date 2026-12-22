@@ -16,7 +16,7 @@
 // the sign-in: it ends when the host loads over https in that tab, when the tab goes to another site, or when the
 // check finds the network open.
 //
-// Coming back: when the Mac wakes or comes back online, tabs left on swyr's error page by a network failure load the
+// Coming back: when the Mac wakes (and once more some seconds later) or comes back online, tabs left on swyr's error page by a network failure load the
 // failed address again (as their Retry button does), and the listeners added with onNetworkBack run (interrupted
 // downloads resume). Certificate errors and other failures stay on their error page.
 import { app, net, powerMonitor, webContents, type ConfigureHostResolverOptions, type WebContents } from 'electron'
@@ -96,6 +96,8 @@ const FAIL_PROBE_GAP_MS = 60_000
 /** while a sign-in page stands in the way, look again this often (it goes away once signed in) */
 const RECHECK_MS = 20_000
 const ONLINE_POLL_MS = 15_000
+/** the second try after a wake comes with the first look at the network at least this long after it */
+const WAKE_AGAIN_MS = 5000
 
 /** net error codes a network sign-in page causes: DNS answers that go nowhere, cut connections, bad certificates */
 const PORTAL_ERRORS = new Set([
@@ -149,7 +151,7 @@ export function retryTarget(errorPageUrl: string): string | null {
 }
 
 const backListeners: Array<(reason: string) => void> = []
-/** run fn whenever the Mac wakes or comes back online */
+/** run fn whenever the Mac wakes (and once more some seconds later) or comes back online */
 export function onNetworkBack(fn: (reason: string) => void): void {
   backListeners.push(fn)
 }
@@ -338,6 +340,10 @@ function networkChanged(reason: string): void {
   if (!N) return
   N.dismissed = null
   N.signIn = null
+  networkBack(reason)
+}
+
+function networkBack(reason: string): void {
   void probe(reason)
   reloadErrorTabs()
   for (const fn of backListeners) {
@@ -395,11 +401,23 @@ export function startNetwork(core: Core, notify: () => void): void {
   applyDns()
   core.store.onChange(() => applyDns())
   app.on('web-contents-created', (_e, wc) => watchLoads(wc))
-  powerMonitor.on('resume', () => networkChanged('resume'))
+  // a wake comes before Wi-Fi is back, and Wi-Fi can be back before the next look below: what the wake started is then
+  // tried once more, without ending a sign-in begun since
+  let woke = 0
+  powerMonitor.on('resume', () => {
+    networkChanged('resume')
+    woke = Date.now()
+  })
   let online = net.isOnline()
   const poll = setInterval(() => {
     const now = net.isOnline()
-    if (now && !online) networkChanged('online')
+    if (now && !online) {
+      woke = 0
+      networkChanged('online')
+    } else if (now && woke && Date.now() - woke >= WAKE_AGAIN_MS) {
+      woke = 0
+      networkBack('woke')
+    }
     online = now
   }, ONLINE_POLL_MS)
   poll.unref?.()
