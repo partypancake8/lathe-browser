@@ -128,6 +128,7 @@ export function DownloadsView(): ReactNode {
                 <div className="truncate text-[12px]">
                   {d.state === 'completed' ? bytes(d.receivedBytes || d.totalBytes) : d.state === 'progressing' ? `${bytes(d.receivedBytes)} so far` : d.state === 'cancelled' ? 'Cancelled' : 'Failed'}
                 </div>
+                {d.unmarked && d.state === 'completed' && <div className="truncate text-[12px] font-semibold text-[var(--danger)]">Not checked by macOS. Open only if you trust it.</div>}
               </div>
               {d.state === 'completed' && (
                 <>
@@ -139,7 +140,7 @@ export function DownloadsView(): ReactNode {
                   </button>
                 </>
               )}
-              {(d.state === 'interrupted' || d.state === 'cancelled') && (
+              {(d.state === 'interrupted' || d.state === 'cancelled') && !d.noRetry && (
                 <button className="icon-btn" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
                   <RotateCw size={16} strokeWidth={1.9} />
                 </button>

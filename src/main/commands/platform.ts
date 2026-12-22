@@ -12,6 +12,7 @@ import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
 import { Adblock, hostAllowed } from '../adblock/Adblock'
 import { Downloads, useDownloads } from '../downloads/Downloads'
+import { openWarning } from '../downloads/openWarning'
 import { Extensions, WEB_STORE_URL, setExtensions } from '../extensions/Extensions'
 import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
 import { ARC_SIDEBAR_PATH, readSidebarFile, summarize, type ImportedNode, type ImportedSidebar } from '../import/ArcImport'
@@ -36,7 +37,7 @@ import { documents } from '../documents/DocumentStore'
 import { applySettingsInput } from '../state/settingsInput'
 import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
 import { updateRuntime } from '../updates/Updater' // round 7
-import { externalOpenKind } from '../security/urlPolicy'
+import { externalOpenKind, isDangerousDownload } from '../security/urlPolicy'
 import { startLoad } from '../dialogs/PageDialogs'
 import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
@@ -774,8 +775,7 @@ export function registerPlatformCommands(c: Commands): void {
         buttons: ['Open', 'Cancel'],
         defaultId: 1,
         cancelId: 1,
-        message: `${d.filename} can run code on this Mac`,
-        detail: `It was downloaded from ${d.url.slice(0, 200)}. Open it only if you trust where it came from.`
+        ...openWarning(d, isDangerousDownload(d.filename))
       })
       if (r.response !== 0) return false
     }
@@ -783,7 +783,8 @@ export function registerPlatformCommands(c: Commands): void {
   })
   c.register('downloads.reveal', ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
-    if (!d) return false
+    // finished, as for opening: one still being marked is not handed to Finder either
+    if (!d || d.state !== 'completed') return false
     if (core.test) {
       testShellLog.push({ action: 'reveal', path: d.path })
       return true

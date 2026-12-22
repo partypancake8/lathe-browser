@@ -31,7 +31,7 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
         {d.dangerous && d.state !== 'cancelled' && (
           <div className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--danger)]">
             <TriangleExclamationPoint size={12} strokeWidth={2.2} className="shrink-0" />
-            <span className="truncate">Can run code. Open only if you trust it.</span>
+            <span className="truncate">{d.unmarked ? 'Not checked by macOS. Open only if you trust it.' : 'Can run code. Open only if you trust it.'}</span>
           </div>
         )}
         {d.state === 'progressing' && (
@@ -48,7 +48,7 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
         <button className="icon-btn !h-6 !w-6" title="Show in Finder" aria-label="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
           <FolderOpen size={14} strokeWidth={2} />
         </button>
-      ) : (
+      ) : d.noRetry ? null : (
         // failed or cancelled: Retry goes on where it stopped when the server allows it, else starts again
         <button data-download-retry="" className="icon-btn !h-6 !w-6" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
           <RotateCw size={14} strokeWidth={2} />
