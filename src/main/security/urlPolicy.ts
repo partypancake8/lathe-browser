@@ -127,8 +127,13 @@ const NEVER_APP_SCHEMES = new Set([
   // open an editor on a local path, or a pane of System Settings
   'prefs', 'vscode-insiders', 'cursor', 'idea', 'subl', 'txmt'
 ])
+/**
+ * the same for whole families: remote shells, file copies and screens, alone or with more behind a dash, dot or plus;
+ * anything carried over one of the remote shells (git+ssh); and an editor's name with more behind it (its remote links)
+ */
+const NEVER_APP_FAMILY = /^(?:(?:ssh|sftp|ftps|scp|rsh|rlogin|telnet|mosh|rsync|sshfs|vnc|rdp)(?:[-.+].*)?|.*\+ssh|(?:vscode|cursor|idea|subl|txmt)[-.+].*)$/
 /** a scheme a page may never hand to another app (an answer for it is never stored as Allow) */
-export const neverAppScheme = (scheme: string): boolean => NEVER_APP_SCHEMES.has(scheme.toLowerCase())
+export const neverAppScheme = (scheme: string): boolean => NEVER_APP_SCHEMES.has(scheme.toLowerCase()) || NEVER_APP_FAMILY.test(scheme.toLowerCase())
 
 /** test runs: the made-up schemes their app link checks use, each handled by a pretend app (nothing is opened) */
 export const TEST_APP_SCHEME = 'x-swyr-test-app'
@@ -142,7 +147,7 @@ const TEST_APPS: Record<string, string> = { [TEST_APP_SCHEME]: 'swyr Test App', 
 export function appForLink(url: unknown, appFor: (url: string) => string, test = false): string | null {
   if (typeof url !== 'string' || url.length > 8192) return null
   const scheme = schemeOf(url)
-  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || NEVER_APP_SCHEMES.has(scheme) || PAGE_APP_SCHEMES.includes(scheme)) return null
+  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || neverAppScheme(scheme) || PAGE_APP_SCHEMES.includes(scheme)) return null
   if (test) return Object.prototype.hasOwnProperty.call(TEST_APPS, scheme) ? TEST_APPS[scheme] : null
   try {
     const name = appFor(cleanUrl(url))

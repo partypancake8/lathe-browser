@@ -4,6 +4,7 @@
 //      questions go because the person clicks its links is not
 //   A1 an answered prompt leaves the screen while another tab's question waits in the background
 //   V1 view-source: of a page a web page may not go to is refused like the page itself
+//   H1 sftp, scp and the like, schemes carried over ssh and an editor's remote links are not handed to an app
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -11,7 +12,7 @@ import path from 'node:path'
 import { launch, repo, sleep } from './harness.mjs'
 import { serveExampleSites } from './example-sites.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
-import { webContentMayNavigate } from '../src/main/security/urlPolicy.ts'
+import { appForLink, neverAppScheme, webContentMayNavigate } from '../src/main/security/urlPolicy.ts'
 
 watchdog('perm50-e2e', 6)
 process.env.SWYR_WARM_TABS ??= '6'
@@ -165,6 +166,12 @@ try {
     for (const inner of ['swyr://settings/', 'file:///etc/hosts', 'javascript:alert(1)', 'data:text/html,x', 'view-source:swyr://settings/', ' SWYR://settings/']) assert.equal(webContentMayNavigate('view-source:' + inner, web), false, inner)
     assert.equal(webContentMayNavigate('view-source:https://example.org/', web), true, 'a web page')
     assert.equal(webContentMayNavigate('view-source:file:///tmp/b.html', 'view-source:file:///tmp/a.html'), true, 'a local file from one')
+  })
+
+  await check('H1 sftp, scp and the like, schemes carried over ssh and an editor\'s remote links are not handed to an app', async () => {
+    const never = ['sftp', 'SFTP', 'ftps', 'scp', 'rsh', 'mosh', 'rsync', 'git+ssh', 'svn+ssh', 'ssh+custom', 'sftp-x', 'vscode-remote', 'cursor-remote', 'vnc-x']
+    assert.deepEqual(never.filter((s) => appForLink(`${s}://host/path`, () => 'Some App.app') !== null || !neverAppScheme(s)), [])
+    for (const s of ['x-some-sign-in', 'sshow', 'cursory', 'ideas']) assert.equal(appForLink(`${s}://go`, () => 'Sign In.app'), 'Sign In', s)
   })
 } finally {
   await t.close()
