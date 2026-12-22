@@ -1,9 +1,10 @@
 // Live search suggestions for the Command Bar. The overlay never talks to the network: it runs 'search.suggest'
 // through the IPC guard and main fetches the engine's suggest endpoint without cookies, aborting the window's
-// previous request and caching answers per query for the session. Private windows get none; failures give none.
+// previous request and caching answers per query for the session. Private windows get none; failures give none. Only text that is
+// plainly a search phrase is ever sent (isPlainSearchPhrase): addresses, local paths and sign-ins typed there are not.
 import type { Commands } from '../commands/Commands'
 import { parseSuggestions, suggestEndpoint } from '@shared/commandbarRank'
-import { DEFAULT_SEARCH, cleanSuggestTemplate } from '@shared/url'
+import { DEFAULT_SEARCH, cleanSuggestTemplate, isPlainSearchPhrase, resolveWithSettings } from '@shared/url'
 import type { Settings } from '@shared/types'
 
 const cache = new Map<string, string[]>()
@@ -43,9 +44,12 @@ export async function fetchSuggestions(endpoint: string, query: string, signal?:
 
 export function registerSuggest(c: Commands): void {
   c.register('search.suggest', async ({ core, w }, p) => {
-    const query = typeof p.query === 'string' ? p.query.trim().slice(0, 200) : ''
-    if (!query || !w || w.incognito) return []
-    const endpoint = endpointFor(core.store.state.settings)
+    const query = typeof p.query === 'string' ? p.query.trim() : ''
+    if (!w || w.incognito || !isPlainSearchPhrase(query)) return []
+    const settings = core.store.state.settings
+    // words for a site search keyword ("yt cats") are for that site, not for the engine
+    if (resolveWithSettings(query, settings).kind !== 'search') return []
+    const endpoint = endpointFor(settings)
     if (!endpoint) return []
     const winId = w.id
     inflight.get(winId)?.abort()

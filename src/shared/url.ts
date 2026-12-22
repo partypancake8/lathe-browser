@@ -41,6 +41,39 @@ export function looksLikeUrl(input: string): boolean {
   return SCHEME_RE.test(t) || typedAddress(t) !== null
 }
 
+/** a search engine's own operators, the only words that may stand before a colon in text sent for suggestions */
+const SEARCH_OPERATOR_RE = /^-?(site|filetype|ext|intitle|inurl|intext|define|before|after):/i
+/** a time or a ratio: 12:30, 16:9, 1:02:03 */
+const TIME_OR_RATIO_RE = /^\d{1,3}:\d{1,3}(:\d{2})?$/
+/** two plain words with one slash (and/or, TCP/IP, 24/7), or a date */
+const PLAIN_SLASH_RE = /^([\p{L}\p{N}]+\/[\p{L}\p{N}]+|\d{1,4}\/\d{1,2}\/\d{1,4})$/u
+
+/** one word of a search phrase: not part of an address, a local path, a sign-in or a key */
+function plainWord(typed: string): boolean {
+  const word = typed.replace(/^["'([{<]+|["')\]}>,;]+$/g, '').replace(SEARCH_OPERATOR_RE, '')
+  if (/[@\uff20\\]/.test(word) || word.startsWith('~')) return false
+  if (word.includes(':') && !TIME_OR_RATIO_RE.test(word)) return false
+  if (word.includes('/') && !PLAIN_SLASH_RE.test(word)) return false
+  if (/[?&#][^=]*=/.test(word)) return false
+  // a key or token: long, with no spaces, and letters mixed with digits (or longer than any word)
+  if (/^[\x21-\x7e]{20,}$/.test(word) && ((/\d/.test(word) && /[a-z]/i.test(word)) || word.length >= 40)) return false
+  return true
+}
+
+/**
+ * whether typed text is plainly words to search for, the only text that may go to a suggestion service while it is
+ * being typed. Anything that could be an address, a local path, a user name with a password, a key or a card number
+ * is not, also half typed ("admin:hunter2" before its @host); when in doubt the answer is no, which costs only the
+ * suggestions. Searching for such text with Enter still works.
+ */
+export function isPlainSearchPhrase(input: string): boolean {
+  const t = input.trim()
+  // eslint-disable-next-line no-control-regex
+  if (!t || t.length > 200 || /[\x00-\x1f\x7f\u2028\u2029]/.test(t)) return false
+  if (looksLikeUrl(t) || /\d(?:[ -]?\d){12,}/.test(t)) return false
+  return t.split(/\s+/).every(plainWord)
+}
+
 /**
  * a search address typed into Settings: an http or https URL with %s where the search words go, no user name or
  * password in it; null when it is not one (script, file and other addresses are never kept)
