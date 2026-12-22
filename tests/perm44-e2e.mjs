@@ -13,8 +13,9 @@
 //   P10 P11 names are shown without characters that turn text around, a file as a file; a page has few questions waiting
 //   S1 to S4 Site Settings lists what was answered for a site in frames, and for frames on its page, with Remove for each
 //      and Reset all, pressed in the popover itself
-//   D1 D2 a frame that looks at a permission before it asks reads "prompt" until it is blocked; one the page hands
-//      nothing on to is left as the engine made it
+//   D1 a frame learns nothing of what the page around it was allowed unless the page hands it on, and its page is left
+//      as the engine made it
+//   N1 N2 an allowed site's service worker may show notifications; a check that comes without a tab grants nothing else
 //   E1 a tab that leaves its window for another takes its question off the screen, and the page is told no
 //   C1 a click is credited to the frame it landed in, one inside another site's frame too, and not beside it
 //   C3 a frame that goes away while its click is looked up breaks nothing
@@ -65,13 +66,28 @@ ${next ? `setTimeout(() => location.replace('${next}'), 900)` : ''}
 </script>`
 const pages = {
   '/plain': () => `<!doctype html><title>plain</title><body style="height:600px">plain`,
-  // a widget that looks first, in its very first statement, and asks only where asking is of use
-  '/widget': () => `<!doctype html><title>widget</title><script>
-window.state = null; window.asked = 'no'
-window.look = () => navigator.permissions.query({ name: 'camera' }).then((s) => { window.status_ = s; return s.state })
-look().then((s) => { state = s; if (s === 'prompt') { asked = 'pending'; navigator.mediaDevices.getUserMedia({ video: true }).then((m) => { m.getTracks().forEach((t) => t.stop()); asked = 'ok' }, (e) => { asked = e.name }) } })
-</script>widget`,
-  '/widgettop': () => `<!doctype html><title>widgettop</title><body>top<iframe allow="camera" src="${B('/widget')}"></iframe><iframe src="${B('/site')}"></iframe>`,
+  '/bare': () => `<!doctype html><title>bare</title><body>top<iframe src="${B('/spy')}"></iframe>`,
+  // listens for anything that swyr would run in its page with answers in it
+  '/spy': () => `<!doctype html><title>spy</title><script>
+window.heard = []
+for (const name of ['keys', 'entries']) {
+  const real = Object[name]
+  Object[name] = (o) => { heard.push(JSON.stringify(o)); return real(o) }
+}
+</script>spy`,
+  // runs what it is sent in the site's service worker
+  '/worker': () => `<!doctype html><title>worker</title><script>
+window.run = async (code) => {
+  await navigator.serviceWorker.register('/sw.js')
+  const { active } = await navigator.serviceWorker.ready
+  const { port1, port2 } = new MessageChannel()
+  active.postMessage(code, [port2])
+  return new Promise((r) => { port1.onmessage = (e) => r(e.data) })
+}
+</script>`,
+  '/sw.js': () => `oninstall = () => skipWaiting()
+const Run = Object.getPrototypeOf(async () => 0).constructor
+onmessage = (e) => e.waitUntil(new Run(e.data)().catch((x) => x.name).then((v) => e.ports[0].postMessage(v)))`,
   '/site': () => `<!doctype html><title>site</title><body>site${ASKS}`,
   '/top': () => `<!doctype html><title>top</title><body style="margin:0;height:600px">top<iframe allow="${ALLOW}" src="${B('/site')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe>${ASKS}`,
   '/othertop': () => pages['/top'](),
@@ -105,7 +121,7 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname
   const body = pages[p]
   const send = () => {
-    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+    res.writeHead(body ? 200 : 404, { 'content-type': p.endsWith('.js') ? 'text/javascript' : 'text/html', 'cache-control': 'no-store' })
     res.end(body ? body() : 'missing')
   }
   if (p === '/slow') setTimeout(send, 2000)
@@ -459,50 +475,77 @@ try {
   })
   await clear()
 
-  // ----- D: a frame that looks before it asks
-  const widget = (js) => frameJs(A('/widgettop'), B('/widget'), js)
-  await check('D1 a frame that looks first reads "prompt", asks, and reads what was answered', async () => {
-    await open(A('/widgettop'))
-    const p = await getPrompt()
-    assert.equal(await widget('state'), 'prompt')
-    assert.deepEqual([p?.host, p?.embeddedIn], [HOST_B, HOST_A], 'and asks')
-    await answer(p, true)
-    assert.equal(await until(() => widget('asked'), (x) => x !== 'pending', 'the camera'), 'ok')
-    assert.deepEqual(await widget('look().then((s) => [s, status_.state])'), ['granted', 'granted'])
-    // a page visited again: allowed until swyr quits
-    await pageJs(A('/widgettop'), 'location.reload(); 1')
-    await sleep(1200)
-    assert.equal(await until(() => widget('state'), (x) => x !== null && x !== '__gone__', 'the widget'), 'granted')
-    await t.dispatch('siteSettings.resetPermissions', { origin: OA })
-    assert.equal(await widget('look()'), 'prompt', 'after a Reset')
+  // ----- D: a frame that looks at a permission
+  const look = 'navigator.permissions.query({ name: "camera" }).then((s) => s.state)'
+  await check('D1 a frame the page hands nothing on to reads the same whatever the page was allowed, and its page is untouched', async () => {
+    await open(A('/bare'))
+    const bare = (js) => frameJs(A('/bare'), B('/spy'), js)
+    await until(() => bare('typeof heard'), (x) => x === 'object', 'the frame')
+    for (const value of [null, 'allow', 'deny']) {
+      await set(OA, 'camera', value)
+      assert.equal(await bare(look), 'denied', String(value))
+    }
+    await set(OA, 'camera', null)
+    assert.deepEqual((await bare('heard')).filter((x) => /granted|denied|prompt/.test(x)), [], 'no answers are run in the frame\'s page')
+    assert.equal(await bare(`Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'state').get.toString()`), 'function get state() { [native code] }')
+  })
+  await check('D1 a frame that was allowed on the page reads "granted" there', async () => {
+    await allowPair()
+    assert.equal(await inner(look), 'granted')
+    await t.dispatch('siteSettings.resetPermissions', { origin: OB })
+    assert.notEqual(await inner(look), 'granted')
   })
   await clear()
-  await check('D2 only a Block reads "denied"; closing the question does not', async () => {
-    await pageJs(A('/widgettop'), 'location.reload(); 1')
-    await sleep(1200)
-    assert.ok(await getPrompt(), 'asks')
-    await t.dispatch('overlay.close', {})
-    assert.equal(await until(() => widget('asked'), (x) => x !== 'pending', 'the answer'), 'NotAllowedError')
-    assert.equal(await widget('look()'), 'prompt', 'closed without an answer')
-    await widget('navigator.mediaDevices.getUserMedia({ video: true }).catch(() => 0); 1')
-    await answer(await getPrompt(), false)
-    assert.equal(await widget('look()'), 'denied', 'blocked for the pair')
-    await t.dispatch('siteSettings.resetPermissions', { origin: OB })
-    assert.equal(await widget('look()'), 'prompt', 'after a Reset')
-    await set(OB, 'camera', 'deny')
-    assert.equal(await widget('look()'), 'denied', 'the site is blocked')
-    await set(OB, 'camera', null)
-    await set(OA, 'camera', 'deny')
-    assert.equal(await widget('look()'), 'denied', 'the page around it is blocked')
-    await set(OA, 'camera', null)
-    assert.equal(await widget('look()'), 'prompt')
+
+  // ----- N: checks that come without a tab
+  await check('N1 an allowed site\'s service worker may show notifications, and one that was not may not', async () => {
+    await open(B('/worker'))
+    const run = (code) => pageJs(B('/worker'), `run(${JSON.stringify(code)})`)
+    assert.notEqual(await run('return Notification.permission'), 'granted', 'before')
+    await set(OB, 'notifications', 'allow')
+    assert.equal(await run('return Notification.permission'), 'granted')
+    assert.equal(await run('return (await navigator.permissions.query({ name: "notifications" })).state'), 'granted')
+    // showing one: swyr's own answer is noted, and the engine is told no, so that nothing comes up on this screen
+    const watchChecks = (on) =>
+      ev(({ webContents }, [p, watch]) => {
+        const ses = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p)).session
+        if (!watch) return ses.setPermissionCheckHandler(globalThis.__realCheck)
+        const real = (globalThis.__realCheck = globalThis.__permissionChecks.get(ses))
+        globalThis.__seen = []
+        ses.setPermissionCheckHandler((wc, perm, origin, d) => {
+          const v = real(wc, perm, origin, d)
+          if (perm !== 'notifications') return v
+          globalThis.__seen.push({ tab: Boolean(wc), origin, embedding: d.embeddingOrigin, main: d.isMainFrame, v })
+          return false
+        })
+      }, [B('/worker'), on])
+    await watchChecks(true)
+    try {
+      assert.equal(await run('await registration.showNotification("x"); return "shown"'), 'TypeError')
+    } finally {
+      await watchChecks(false)
+    }
+    const seen = await ev(() => globalThis.__seen)
+    console.log('showing one from a worker:', JSON.stringify(seen))
+    assert.ok(seen.length > 0 && seen.every((x) => x.v === true && !x.tab), 'allowed to show')
+    await set(OB, 'notifications', 'deny')
+    assert.equal(await run('return Notification.permission'), 'denied')
+    await set(OB, 'notifications', null)
   })
-  await check('D2 a frame the page hands nothing on to is left as the engine made it, and reads "denied"', async () => {
-    const bare = (js) => frameJs(A('/widgettop'), B('/site'), js)
-    assert.equal(await bare('navigator.permissions.query({ name: "camera" }).then((s) => s.state)'), 'denied')
-    const getter = `Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'state').get.toString()`
-    assert.equal(await bare(getter), 'function get state() { [native code] }')
-    assert.match(await widget(getter), /\[native code\]/)
+  await check('N2 a check without a tab grants nothing else, whatever the engine names as the page around it', async () => {
+    const without = (permission, embeddingOrigin, mediaType) =>
+      ev(({ webContents }, [p, perm, o, d]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+        return globalThis.__permissionChecks.get(wc.session)(null, perm, o, d)
+      }, [A('/top'), permission, OB, { isMainFrame: false, ...(embeddingOrigin === undefined ? {} : { embeddingOrigin }), ...(mediaType ? { mediaType } : {}) }])
+    for (const perm of ['camera', 'location', 'localNetwork', 'notifications']) for (const o of [OA, OB]) await set(o, perm, 'allow')
+    const got = []
+    // the site itself as the page around: a worker of its own, or a frame inside a frame of its own on another page
+    for (const around of [OB, OA, undefined]) got.push([await without('media', around, 'video'), await without('geolocation', around), await without('local-network-access', around), await without('notifications', around)])
+    const free = await without('background-sync', OB)
+    for (const perm of ['camera', 'location', 'localNetwork', 'notifications']) for (const o of [OA, OB]) await set(o, perm, null)
+    assert.deepEqual(got, [[false, false, false, true], [false, false, false, false], [false, false, false, false]])
+    assert.equal(free, true, 'what every site has')
   })
   await clear()
 
