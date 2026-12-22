@@ -9,7 +9,7 @@
 //       (404) for a day is left out once they are over four weeks old and half of the lists come; with none in hand the lists that came are used and due again.
 //       Without the scriptlet file there is no new set of lists
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
-//   N8  what was blocked on a tab is forgotten when the tab closes
+//   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
 //   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
@@ -251,6 +251,18 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
       await t.waitFor((s) => !s.items.some((i) => i.id === id), 'the tab closed')
       await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), `the record of a closed tab in a ${kind} window to go`, 5000)
     }
+  })
+
+  await part('N8b', 'the record of a favorite goes when closing unloads it', async () => {
+    const url = site('example.net', '/n8-favorite')
+    const id = await open(url)
+    await t.dispatch('tab.favorite', { id })
+    assert.equal(await asked(url, '/n-ad.js?n8-favorite'), 'blocked')
+    await t.waitFor((s) => s.adblockStats?.perTab?.[id] === 1, 'the count of the favorite')
+    await t.dispatch('tab.close', { id })
+    await until(() => inPage(url, '1'), (v) => v === 'no page', 'the favorite unloaded')
+    const s = await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), 'the record of the unloaded favorite to go', 5000)
+    assert.ok(s.items.some((i) => i.id === id && i.section === 'favorites'), 'the favorite stays in the grid')
   })
 
   await part('N12', "media of another site under the same public suffix is blocked, a site's own is not", async () => {

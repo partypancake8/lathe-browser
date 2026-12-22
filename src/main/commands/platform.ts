@@ -226,7 +226,6 @@ function notifyPlatform(): void {
   notifyTimer = setTimeout(() => {
     notifyTimer = null
     if (!P) return
-    P.adblock.keepTabs(P.core.store.state.items)
     // one list for every window: it does not depend on the window
     const extensions = P.extensions.list(liveSessions())
     for (const w of P.core.windows) {

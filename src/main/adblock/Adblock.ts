@@ -150,6 +150,8 @@ export class Adblock {
   readonly stats: AdblockStats = { blocked: 0, perTab: {} }
   /** the addresses blocked on each tab's current page (Site Settings lists them) */
   private readonly blockedUrls = new Map<string, string[]>()
+  /** the webContents each tab's count and addresses were made for, by tab */
+  private readonly recordOf = new Map<string, number>()
   lists: 'bundled' | 'full' = 'bundled'
   /** the lists are being read or fetched */
   private fetching = false
@@ -363,10 +365,24 @@ export class Adblock {
     return shown ? from : undefined
   }
 
+  /** the records of a tab go with the page contents they were made for (the tab closes or unloads) */
+  private dropWith(item: string, webContentsId: number): void {
+    if (this.recordOf.get(item) === webContentsId) return
+    this.recordOf.set(item, webContentsId)
+    webContents.fromId(webContentsId)?.once('destroyed', () => {
+      if (this.recordOf.get(item) !== webContentsId) return
+      this.recordOf.delete(item)
+      this.blockedUrls.delete(item)
+      delete this.stats.perTab[item]
+      this.host.changed()
+    })
+  }
+
   private count(webContentsId: number | undefined, url: string): void {
     this.stats.blocked += 1
     const item = this.host.itemIdFor(webContentsId)
-    if (item) {
+    if (item && webContentsId !== undefined) {
+      this.dropWith(item, webContentsId)
       this.stats.perTab[item] = (this.stats.perTab[item] ?? 0) + 1
       const list = this.blockedUrls.get(item) ?? []
       if (list.length < BLOCKED_LIST_LIMIT) list.push(url.slice(0, 2048))
@@ -670,16 +686,5 @@ export class Adblock {
     }
     this.earlyScripts.set(wc, { frame: frameKey(wc.mainFrame), url, given: scripts, ran: new Set() })
     return scripts
-  }
-
-  /** drop what was blocked on tabs that are closed; `items` are the ids of the tabs there are */
-  keepTabs(items: ReadonlyArray<{ id: string }>): void {
-    const gone = new Set([...Object.keys(this.stats.perTab), ...this.blockedUrls.keys()])
-    if (!gone.size) return
-    for (const item of items) gone.delete(item.id)
-    for (const id of gone) {
-      delete this.stats.perTab[id]
-      this.blockedUrls.delete(id)
-    }
   }
 }
