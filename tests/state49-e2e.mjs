@@ -1,0 +1,712 @@
+// Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1613), in hidden launches with temporary profiles
+// and local pages only.
+//   C1  Clear Browsing Data's history choice takes the closed tabs of the range out of the archive, and out of the backup
+//       and the kept copies of the state; another profile's, notes, Live Folders and everything saved stay
+//   C2  history and cookies cleared together: a site only the history of an earlier run names loses its cookies
+//   C3  the icon cookies in swyr's own session, what played and the suggestions of typed words go too
+//   C4  a private window's Clear takes its own closed tabs only
+//   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
+//   P2  a link rule or bookmark of a private window's profile never reaches state.json
+//   P3  a state.json that does not parse is kept without its private entries, and everything else as it was
+//   P4  an error in a private window's own sidebar gives the log the kind of event only
+//   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
+//   D2  only the page that was asked can answer that its last edit is saved; a page that dies meanwhile holds nothing up
+//   I1  each internal page runs its own commands and no other page's; every command in the pages' code is listed
+//   I2  an internal file asked for by nobody the engine names is refused; every internal page still loads
+//   S1  only the newest copies of damaged state files are kept
+//   S2  a damaged state.json that could not be copied at the start is copied later, and saving goes on
+//   S3  a partition no version of swyr wrote is the profile's own default; a deleted profile's cookie copy goes
+//   T1  Function.prototype.toString's own error has the engine's stack
+// STATE49_ONLY=C1[,P1] runs only those parts; every part runs even when an earlier one failed.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+import * as entries from '../src/main/state/privateEntries.ts'
+
+watchdog('state49', 14)
+const only = (process.env.STATE49_ONLY || '').split(',').filter(Boolean)
+const failures = []
+/** checks of one part that stand on their own: a failed one is kept and the part goes on to the next */
+let missed = []
+const check = (fn) => {
+  try {
+    fn()
+  } catch (err) {
+    missed.push(err)
+  }
+}
+async function part(name, fn) {
+  if (only.length && !only.includes(name.split(' ')[0])) return
+  console.log('state49:', name)
+  missed = []
+  try {
+    await fn()
+    if (missed.length) throw Object.assign(new Error(), { stack: missed.map((e) => String(e.stack).split('\n')[0]).join('\n') })
+    console.log('state49: PASS', name)
+  } catch (err) {
+    for (const e of missed) console.log('  missed:', String(e.message).split('\n')[0])
+    console.log('state49: FAIL', name, '\n  ', String(err?.stack || err).split('\n').slice(0, 8).join('\n   '))
+    failures.push(name)
+  }
+}
+
+let asked = 0
+const server = http.createServer((req, res) => {
+  const url = req.url || '/'
+  if (url.startsWith('/ac')) {
+    asked++
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify([new URL(url, 'http://x').searchParams.get('q'), ['one suggestion']]))
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...(url.startsWith('/sets') ? { 'set-cookie': 'seen=1; Path=/; Max-Age=86400' } : {}) })
+  const name = url.replace(/[^a-z0-9]/gi, '')
+  res.end(`<!doctype html><title>${name}</title><p>page ${name}</p>${url.startsWith('/frame') ? '<iframe id="f"></iframe>' : ''}`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
+const HOUR = 3600_000
+const ev = (t, fn, arg) => t.app.evaluate(fn, arg)
+const dispatchIn = (t, id, command, payload) => ev(t, (_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
+const tabJs = (t, code) => ev(t, (_e, c) => globalThis.__swyr.evalInActiveTab(c), code)
+/** run code in the first live page whose address starts with prefix */
+const pageJs = (t, prefix, code) =>
+  ev(
+    t,
+    ({ webContents }, [p, c]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      return wc ? wc.executeJavaScript(c, true) : 'no page'
+    },
+    [prefix, code]
+  )
+async function until(fn, pred, label, ms = 10000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await fn()
+    if (pred(last)) return last
+    await sleep(100)
+  }
+  throw new Error('timeout waiting for ' + label + ': ' + JSON.stringify(last)?.slice(0, 300))
+}
+const invoke = (command, payload) => `window.swyr.invoke(${JSON.stringify(command)}, ${JSON.stringify(payload ?? {})}).then((r) => r, (e) => 'refused: ' + e.message)`
+const firstWindow = (t) => t.waitFor((s) => s.windows?.length >= 1, 'window')
+const withEnv = async (env, fn) => {
+  const saved = { ...process.env }
+  Object.assign(process.env, env)
+  try {
+    return await fn()
+  } finally {
+    process.env = saved
+  }
+}
+
+// ----- state files
+const now = Date.now()
+const theme = { colors: ['#222222', '#333333'], angle: 160, noise: 0, appearance: 'dark' }
+const item = (id, over = {}) => ({
+  id, kind: 'tab', profileId: 'main', spaceId: 'space-main', parentId: null, section: 'today', order: 0, url: A('/' + id), title: id, customTitle: null, pinnedUrl: null, favicon: null, createdAt: now - 90 * 24 * HOUR, lastActiveAt: now - 60 * 24 * HOUR, ...over
+})
+const closed = (id, ago, over = {}, entry = {}) => ({ id: 'arch-' + id, item: item(id, over), archivedAt: now - ago, reason: 'closed', ...entry })
+const baseState = (over = {}) => ({
+  schemaVersion: 1,
+  profiles: ['main', 'other'].map((id) => ({ id, name: id, partition: `persist:profile-${id}`, createdAt: now })),
+  spaces: ['main', 'other'].map((id, order) => ({ id: 'space-' + id, name: id, icon: 'home', profileId: id, order, theme })),
+  items: [item('open-tab'), item('pinned-tab', { section: 'pinned', pinnedUrl: A('/pinned-tab') }), item('favorite', { section: 'favorites', spaceId: null, pinnedUrl: A('/favorite') })],
+  archive: [],
+  bookmarks: [{ id: 'bm', url: A('/bookmark'), profileId: 'main', title: 'bookmark', folder: '', createdAt: now - 60_000 }],
+  settings: {},
+  styles: [],
+  ...over
+})
+const write = (dir, name, data) => {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true })
+  fs.writeFileSync(path.join(dir, name), typeof data === 'string' ? data : JSON.stringify(data))
+}
+const readState = (dir, name = 'state.json') => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+const archiveIds = (s) => s.archive.map((a) => a.id).sort()
+
+// ===================================================================================== C1
+await part('C1 clearing history takes the closed tabs of the range out of the archive and every copy of it', async () => {
+  const dir = tmpDir('swyr-state49-c1-')
+  const min = 60_000
+  const archive = [
+    closed('recent', 10 * min),
+    closed('old', 3 * HOUR),
+    closed('other-recent', 10 * min, { profileId: 'other', spaceId: 'space-other' }),
+    closed('deleted-profile', 10 * min, { profileId: 'gone', spaceId: 'space-gone' }),
+    // swyr archived these by itself minutes ago: one last used long before, one whose page the history saw in the range
+    closed('auto-old', 5 * min, {}, { reason: 'auto' }),
+    closed('auto-used', 5 * min, {}, { reason: 'auto' }),
+    closed('note', 10 * min, { kind: 'note', url: 'swyr://note/note_abc' }),
+    {
+      ...closed('folder', 10 * min, { kind: 'folder', url: '', section: 'pinned' }),
+      children: [item('in-folder', { parentId: 'folder' }), item('note-in-folder', { parentId: 'folder', kind: 'note', url: 'swyr://note/note_def' })]
+    },
+    {
+      ...closed('split', 10 * min, { kind: 'split', url: '', panes: { itemIds: ['pane', 'pane-note'], layout: 'horizontal', ratios: [0.5, 0.5] } }),
+      children: [item('pane', { parentId: 'split' }), item('pane-note', { parentId: 'split', kind: 'canvas', url: 'swyr://canvas/canvas_abc' })]
+    },
+    {
+      ...closed('live', 10 * min, { kind: 'liveFolder', url: '', section: 'pinned', live: { source: 'test', sourceConfig: {}, lastRefreshedAt: 0, error: null } }),
+      children: [item('feed-page', { parentId: 'live' })]
+    }
+  ]
+  const state = baseState({ archive })
+  write(dir, 'state.json', state)
+  write(dir, 'state.json.corrupt-1700000000000', { ...state, spaces: 'damaged' })
+  write(dir, 'history/main.json', [
+    { url: A('/visited-old'), title: '', visitedAt: now - 3 * HOUR },
+    { url: A('/auto-used'), title: '', visitedAt: now - 10 * min }
+  ])
+  write(dir, 'history/main.json.corrupt-1700000000000', '[{"url":"' + A('/damaged-history'))
+  write(dir, 'history/other.json.corrupt-1700000000000', '[{"url":"' + A('/damaged-history'))
+  const t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const before = archiveIds(await t.state())
+    assert.equal(before.length, archive.length, 'the whole archive was loaded')
+    console.log('  archive before:', before.join(' '))
+    const only = { cookies: false, cache: false, downloads: false }
+    // another choice than history leaves the archive alone
+    await t.dispatch('browsingData.clear', { range: 'all', history: false, cookies: false, cache: false, downloads: true })
+    assert.deepEqual(archiveIds(await t.state()), before)
+    const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, ...only })
+    const s = await t.state()
+    console.log('  archive after the last hour:', archiveIds(s).join(' '))
+    const left = ['arch-auto-old', 'arch-folder', 'arch-live', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-split']
+    assert.deepEqual(archiveIds(s), left)
+    assert.equal(r.archive, 6, 'entries reported: ' + JSON.stringify(r))
+    const entry = (id) => s.archive.find((a) => a.id === id)
+    assert.deepEqual(entry('arch-folder').children.map((c) => c.id), ['note-in-folder'], 'the folder keeps its note')
+    assert.equal(entry('arch-split').item.id, 'pane-note', 'the canvas of a split stands on its own')
+    assert.deepEqual(entry('arch-live').children, [], 'the Live Folder stays without its feed\'s pages')
+    // on disk at once, in the state and in every copy of it
+    const gone = ['/recent', '/deleted-profile', '/auto-used', '/in-folder', '/pane"', '/feed-page']
+    for (const f of ['state.json', 'state.json.backup', 'state.json.corrupt-1700000000000']) {
+      const text = fs.readFileSync(path.join(dir, f), 'utf8')
+      assert.deepEqual(gone.filter((g) => text.includes(g)), [], `${f} still names cleared pages`)
+      for (const kept of ['/old', '/other-recent', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
+    }
+    assert.ok(fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'a range leaves the damaged history file: its times are unknown')
+    // all time
+    await t.dispatch('browsingData.clear', { range: 'all', history: true, ...only })
+    const all = await t.state()
+    console.log('  archive after all time:', archiveIds(all).join(' '))
+    assert.deepEqual(archiveIds(all), ['arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-split'])
+    assert.deepEqual(all.bookmarks.map((b) => b.id), ['bm'])
+    for (const id of ['open-tab', 'pinned-tab', 'favorite']) assert.ok(all.items.some((i) => i.id === id), id + ' stays')
+    assert.ok(!fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'the damaged history file of the profile went')
+    assert.ok(fs.existsSync(path.join(dir, 'history/other.json.corrupt-1700000000000')), 'the other profile keeps its own')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== C2
+await part('C2 history and cookies cleared together: a site of an earlier run in the range loses its cookies', async () => {
+  const dir = tmpDir('swyr-state49-c2-')
+  const partition = 'persist:profile-main'
+  const cookies = (t) => ev(t, async ({ session }, [p, u]) => (await session.fromPartition(p).cookies.get({ url: u })).map((c) => c.name), [partition, A('/')])
+  write(dir, 'state.json', baseState({ items: [] }))
+  let t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const id = await t.dispatch('tab.new', { url: A('/sets') })
+    await until(() => cookies(t), (c) => c.includes('seen'), 'the cookie')
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'sets', 'the page')
+    await t.dispatch('tab.close', { id, force: true })
+    await ev(t, ({ session }, p) => session.fromPartition(p).cookies.flushStore(), partition)
+  } finally {
+    await t.close({ keepProfile: true })
+  }
+  t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    assert.deepEqual(await cookies(t), ['seen'], 'the cookie is there after the relaunch')
+    await t.dispatch('browsingData.clear', { range: 'hour', history: true, cookies: true, cache: false, downloads: false })
+    assert.deepEqual(await cookies(t), [], 'the site visited in the range keeps its cookie')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== C3
+await part('C3 icon cookies of swyr\'s own session, what played and suggestions go with their choice', async () => {
+  await withEnv({ SWYR_SUGGEST_URL: A('/ac?q={query}') }, async () => {
+    const t = await launch({})
+    try {
+      await firstWindow(t)
+      const uiCookies = () => ev(t, async ({ session }) => (await session.defaultSession.cookies.get({})).length)
+      await ev(t, ({ session }) => session.defaultSession.cookies.set({ url: 'https://icons.example.com/', name: 'icon', value: '1', expirationDate: Date.now() / 1000 + 9999 }))
+      assert.equal(await uiCookies(), 1)
+      await t.dispatch('tab.new', { url: A('/plays') })
+      const play = await until(
+        () =>
+          ev(t, ({ webContents }, p) => {
+            const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+            return wc ? wc.emit('media-started-playing') : false
+          }, A('/plays')),
+        (v) => v === true,
+        'the page that plays'
+      )
+      assert.equal(play, true)
+      const recent = async () => (await t.dispatch('library.mediaRecent')).map((m) => m.url)
+      assert.deepEqual(await recent(), [A('/plays')])
+      const suggest = () => t.dispatch('search.suggest', { query: 'words typed' })
+      asked = 0
+      assert.deepEqual(await suggest(), ['one suggestion'])
+      await suggest()
+      assert.equal(asked, 1, 'the second answer came from memory')
+      const none = { history: false, cookies: false, cache: false, downloads: false }
+      await t.dispatch('browsingData.clear', { range: 'hour', ...none, history: true })
+      const played = await recent()
+      check(() => assert.deepEqual(played, [], 'what played in the range is still listed'))
+      await suggest()
+      check(() => assert.equal(asked, 2, 'the typed words were still in memory'))
+      assert.equal(await uiCookies(), 1, 'cookies stay when only history is cleared')
+      await t.dispatch('browsingData.clear', { range: 'hour', ...none, cookies: true })
+      const icons = await uiCookies()
+      check(() => assert.equal(icons, 0, 'icon cookies are still there'))
+    } finally {
+      await t.close()
+    }
+  })
+})
+
+// ===================================================================================== C4
+await part('C4 a private window\'s Clear takes its own closed tabs only', async () => {
+  const dir = tmpDir('swyr-state49-c4-')
+  write(dir, 'state.json', baseState({ archive: [closed('regular', 60_000)] }))
+  const t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const priv = await t.dispatch('window.newIncognito', { url: A('/private-stays') })
+    const tab = await dispatchIn(t, priv, 'tab.new', { url: A('/private-closed') })
+    await dispatchIn(t, priv, 'tab.close', { id: tab, force: true })
+    await t.waitFor((s) => s.archive.length === 2, 'both closed tabs')
+    await dispatchIn(t, priv, 'browsingData.clear', { range: 'all' })
+    assert.deepEqual(archiveIds(await t.state()), ['arch-regular'])
+    assert.deepEqual(archiveIds(readState(dir)), ['arch-regular'])
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== P1
+await part('P1 a private window\'s canvas, playing tab and find words stay in it', async () => {
+  const t = await launch({})
+  try {
+    const normal = (await firstWindow(t)).windows[0].id
+    await t.dispatch('tab.new', { url: 'swyr://library/' })
+    await until(() => pageJs(t, 'swyr://library', `document.querySelector('#root')?.children.length > 0`), (v) => v === true, 'the Library')
+    await pageJs(t, 'swyr://library', `window.heard = []; addEventListener('doc-updated', (e) => window.heard.push(e.detail.docId)); true`)
+    const heard = () => pageJs(t, 'swyr://library', 'window.heard')
+    const PNG = 'data:image/png;base64,iVBORw0KGgo='
+    const priv = await t.dispatch('window.newIncognito', { url: A('/private-plays') })
+    const board = async (win) => {
+      const id = await dispatchIn(t, win, 'canvas.new', { activate: false })
+      const docId = (await t.state()).items.find((i) => i.id === id).url.split('/').pop()
+      assert.equal((await dispatchIn(t, win, 'canvas.save', { docId, elements: [], thumbnail: PNG }))?.ok, true)
+      return docId
+    }
+    const secret = await board(priv)
+    const shown = await board(normal)
+    await until(heard, (l) => l.includes(shown), 'the regular canvas')
+    const ids = await heard()
+    check(() => assert.ok(!ids.includes(secret), 'the regular window heard the private canvas\'s id'))
+    // a playing tab
+    await until(
+      () =>
+        ev(t, ({ webContents }, p) => {
+          const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+          return wc ? wc.emit('media-started-playing') : false
+        }, A('/private-plays')),
+      (v) => v === true,
+      'the private page'
+    )
+    assert.deepEqual((await dispatchIn(t, priv, 'library.media')).map((m) => m.url), [A('/private-plays')], 'the private window lists its own')
+    const playing = await dispatchIn(t, normal, 'library.media')
+    check(() => assert.deepEqual(playing, [], 'the regular window lists the private tab'))
+    // find words
+    await dispatchIn(t, priv, 'find.update', { query: 'private words' })
+    await dispatchIn(t, normal, 'tab.new', { url: A('/finds') })
+    const query = async (win) => {
+      await dispatchIn(t, win, 'find.open')
+      const s = await t.waitFor((x) => x.windows.find((w) => w.id === win)?.overlay?.kind === 'find', 'the find bar')
+      await dispatchIn(t, win, 'find.close')
+      return s.windows.find((w) => w.id === win).overlay.query
+    }
+    const words = await query(normal)
+    check(() => assert.equal(words, '', 'the regular find bar opened with the private window\'s words'))
+    assert.equal(await query(priv), 'private words')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== P2
+await part('P2 a link rule or bookmark of a private profile never reaches state.json', async () => {
+  const t = await launch({})
+  try {
+    const s = await firstWindow(t)
+    const priv = await t.dispatch('window.newIncognito')
+    const profileId = (await t.waitFor((x) => x.profiles.some((p) => p.incognito), 'the private profile')).profiles.find((p) => p.incognito).id
+    assert.ok(await t.dispatch('linkRules.add', { pattern: 'secret.example.com', spaceId: s.spaces[0].id, profileId }))
+    assert.ok(await t.dispatch('linkRules.add', { pattern: 'regular.example.com', spaceId: s.spaces[0].id }))
+    const file = () => (fs.existsSync(path.join(t.userData, 'state.json')) ? fs.readFileSync(path.join(t.userData, 'state.json'), 'utf8') : '')
+    await until(file, (x) => x.includes('regular.example.com'), 'the regular rule on disk')
+    assert.ok(!file().includes('secret.example.com'), 'the private profile\'s rule is on disk')
+    await dispatchIn(t, priv, 'window.close')
+    await t.waitFor((x) => x.windows.length === 1, 'the private window closed')
+    await t.dispatch('linkRules.add', { pattern: 'later.example.com', spaceId: s.spaces[0].id })
+    await until(file, (x) => x.includes('later.example.com'), 'the later rule on disk')
+    assert.ok(!file().includes('secret.example.com'), 'the rule is on disk after the private window closed')
+  } finally {
+    await t.close()
+  }
+  const st = { ...baseState(), profiles: [{ id: 'main', partition: 'persist:profile-main' }, { id: 'priv', partition: 'incognito-3', incognito: true }] }
+  st.bookmarks = [{ id: 'keep', profileId: 'main' }, { id: 'go', profileId: 'priv' }, { id: 'late', profileId: 'private_0123456789ab' }]
+  st.settings = { linkRules: [{ id: 'keep', profileId: 'main', spaceId: 'space-main' }, { id: 'go', profileId: 'priv', spaceId: 'space-main' }, { id: 'late', profileId: 'private_0123456789ab', spaceId: 'space-main' }] }
+  const text = JSON.stringify(st)
+  entries.purgePrivateEntries(st)
+  assert.deepEqual(st.settings.linkRules.map((r) => r.id), ['keep'])
+  assert.deepEqual(st.bookmarks.map((b) => b.id), ['keep'])
+  const orig = JSON.parse(text)
+  const copy = entries.withoutPrivateEntries(orig)
+  assert.equal(JSON.stringify(orig), text, 'the state given was changed')
+  assert.equal(copy.profiles.length, 1)
+})
+
+// ===================================================================================== P3
+await part('P3 a state.json that does not parse is kept without its private entries', async () => {
+  const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
+  st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
+  st.spaces.push({ id: 'space-priv', name: 'secret-space', icon: 'home', profileId: 'priv', order: 5, theme, incognito: true })
+  st.items.splice(1, 0, item('secret-tab', { profileId: 'priv', spaceId: 'space-priv', title: 'a "quoted" } secret-title' }))
+  const cut = JSON.stringify(st).slice(0, -40)
+  const whole = JSON.stringify(st)
+  const dir = tmpDir('swyr-state49-p3-')
+  write(dir, 'state.json', cut)
+  write(dir, 'state.json.backup', whole)
+  const t = await launch({ userData: dir })
+  try {
+    const s = await firstWindow(t)
+    assert.ok(s.items.some((i) => i.id === 'open-tab'), 'restored from the backup')
+    const copies = fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-'))
+    assert.equal(copies.length, 1)
+    const kept = fs.readFileSync(path.join(dir, copies[0]), 'utf8')
+    assert.ok(!/secret|incognito-2/.test(kept), 'the kept copy holds private entries')
+    for (const x of ['/open-tab', '/pinned-tab', '/kept-archive', '/bookmark']) assert.ok(kept.includes(x), 'the kept copy lost ' + x)
+    assert.ok(!/secret|incognito-2/.test(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8')), 'the backup it was restored from still holds them')
+  } finally {
+    await t.close()
+  }
+  // the rule itself: also with the start of the file gone, and with the cut inside a private entry
+  const inside = whole.slice(0, whole.indexOf('/secret-archive') + 15)
+  for (const [name, text] of Object.entries({ 'cut at the end': cut, 'cut in a private entry': inside, 'start gone': whole.slice(20), 'a stray quote': whole.replace('"schemaVersion"', '"schemaVersion') })) {
+    const out = entries.redactPrivateText(text)
+    assert.ok(!/secret|incognito-2/.test(out), `${name}: private entries left: ${out.slice(Math.max(0, out.search(/secret|incognito-2/) - 200)).slice(0, 400)}`)
+    for (const x of ['/open-tab', '/pinned-tab', '/favorite', 'space-other']) assert.ok(out.includes(x), `${name}: lost ${x}`)
+    if (name !== 'cut in a private entry') for (const x of ['/kept-archive', '/bookmark']) assert.ok(out.includes(x), `${name}: lost ${x}`)
+  }
+  const regular = JSON.stringify(baseState()).slice(0, -5)
+  assert.equal(entries.redactPrivateText(regular), regular, 'a file with nothing private is kept as it is')
+})
+
+// ===================================================================================== P4
+await part('P4 an error in a private window\'s own sidebar is logged without its text', async () => {
+  const logDir = tmpDir('swyr-state49-p4-')
+  const t = await withEnv({ SWYR_ERROR_LOG: '1', SWYR_ERROR_LOG_DIR: logDir }, () => launch({}))
+  try {
+    const normal = (await firstWindow(t)).windows[0].id
+    const priv = await t.dispatch('window.newIncognito')
+    await t.waitFor((s) => s.windows.length === 2, 'the private window')
+    const fail = (win, text) => ev(t, (_e, [w, x]) => globalThis.__swyr.shellEvalIn(w, `console.error(${JSON.stringify(x)}); true`), [win, text])
+    await fail(priv, 'Secret Page Title')
+    await fail(normal, 'Regular Page Title')
+    const file = path.join(logDir, 'errors.jsonl')
+    const text = await until(() => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''), (x) => x.includes('Regular Page Title'), 'the log')
+    assert.ok(!text.includes('Secret'), 'the private window\'s text is in the log')
+    assert.ok(text.split('\n').some((l) => l.includes('"private":true') && l.includes('renderer-console')), 'the private event is counted')
+  } finally {
+    await t.close()
+  }
+})
+
+// ----- a stand-in that makes writes to the documents folder, or of a damaged file's copy, fail while told to
+const failing = path.join(tmpDir('swyr-state49-pre-'), 'fail.cjs')
+fs.writeFileSync(
+  failing,
+  `const fs = require('node:fs')
+globalThis.__fail = { docs: false, corrupt: process.env.STATE49_FAIL_CORRUPT === '1' }
+const bad = (f) => (globalThis.__fail.docs && String(f).includes('/documents/')) || (globalThis.__fail.corrupt && String(f).includes('.corrupt-'))
+const wrap = (name, at) => { const own = fs[name]; fs[name] = (...a) => { if (bad(a[at])) throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' }); return own(...a) } }
+wrap('writeFileSync', 0); wrap('copyFileSync', 1); wrap('renameSync', 1)
+`
+)
+
+// ===================================================================================== D1
+await part('D1 a note that changes all the time is saved meanwhile, and one not on disk is written by a forced quit', async () => {
+  const dir = tmpDir('swyr-state49-d1-')
+  const t = await launch({ userData: dir, require: [failing] })
+  try {
+    await firstWindow(t)
+    const docOf = async (id) => (await t.state()).items.find((i) => i.id === id).url.split('/').pop()
+    const docId = await docOf(await t.dispatch('note.new', { activate: false }))
+    const file = path.join(dir, 'documents', docId + '.json')
+    await until(() => fs.existsSync(file), (v) => v, 'the new note')
+    // a change every 100 ms for 5 s, and what the file holds 4 s in
+    await ev(t, (_e, id) => {
+      let n = 0
+      globalThis.__typing = setInterval(() => void globalThis.__swyr.dispatch('note.setContent', { docId: id, markdown: 'typed ' + ++n }), 100)
+    }, docId)
+    await sleep(4000)
+    const during = JSON.parse(fs.readFileSync(file, 'utf8')).markdown
+    await ev(t, () => clearInterval(globalThis.__typing))
+    check(() => assert.match(during, /^typed \d+$/, 'nothing was saved while the note kept changing'))
+    // its writes fail (a full disk), often enough that the next try is far off; then the quit hangs until the watchdog
+    await ev(t, async (_e, [id, out]) => {
+      globalThis.__fail.docs = true
+      await globalThis.__swyr.dispatch('note.setContent', { docId: id, markdown: 'the last words' })
+      for (let i = 0; i < 8; i++) await globalThis.__swyr.dispatch('data.export', { path: out })
+    }, [docId, path.join(dir, 'export.json')])
+    t.expectExit('killed')
+    await ev(t, ({ app }) => {
+      const emit = app.emit
+      app.emit = function (name, ...args) {
+        if (name !== 'will-quit') return emit.call(this, name, ...args)
+        args[0]?.preventDefault?.()
+        setTimeout(() => (globalThis.__fail.docs = false), 500)
+        return true
+      }
+      setTimeout(() => app.quit(), 0)
+    }).catch(() => undefined)
+    await until(() => t.exit !== null, (v) => v, 'the end of the quit', 20000)
+    check(() => assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).markdown, 'the last words', 'the last edit was lost'))
+  } finally {
+    await t.close().catch(() => undefined)
+  }
+})
+
+// ===================================================================================== D2
+await part('D2 only the page asked can say its last edit is saved; a page that dies holds nothing up', async () => {
+  const t = await launch({})
+  try {
+    await firstWindow(t)
+    await t.dispatch('tab.new', { url: 'swyr://library/' })
+    await until(() => pageJs(t, 'swyr://library', `document.querySelector('#root')?.children.length > 0`), (v) => v === true, 'the Library')
+    const noteWindow = async () => {
+      const win = await t.dispatch('window.new', {})
+      await t.waitFor((s) => s.windows.some((w) => w.id === win), 'the window')
+      const id = await dispatchIn(t, win, 'note.new', {})
+      const url = (await t.state()).items.find((i) => i.id === id).url
+      await until(() => pageJs(t, url, `Boolean(document.querySelector('.note-prose'))`), (v) => v === true, 'the note')
+      return { win, url }
+    }
+    const open = async (win) => (await t.state()).windows.some((w) => w.id === win)
+    const one = await noteWindow()
+    // an answer without a question
+    const docId = one.url.split('/').pop()
+    const unasked = await pageJs(t, one.url, invoke('document.flushed', { docId }))
+    check(() => assert.notEqual(unasked, true, 'an answer nobody asked for counts'))
+    // the page is made silent, its window closes, and the Library answers in its place
+    await ev(t, ({ webContents }, p) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      const send = wc.send.bind(wc)
+      wc.send = (c, d) => (d?.flush ? (globalThis.__asked = (globalThis.__asked ?? 0) + 1) : send(c, d))
+    }, one.url)
+    await ev(t, ({ BaseWindow }, id) => void BaseWindow.fromId(id).close(), one.win)
+    await until(() => ev(t, () => globalThis.__asked ?? 0), (n) => n > 0, 'the page was asked', 3000)
+    const other = await pageJs(t, 'swyr://library', invoke('document.flushed', { docId }))
+    check(() => assert.notEqual(other, true, 'another page ended the wait for the note\'s last edit'))
+    await until(() => open(one.win), (v) => !v, 'the window closed')
+    // a page that dies while it is asked
+    const two = await noteWindow()
+    const lines = []
+    t.app.process().stderr?.on('data', (d) => lines.push(String(d)))
+    await ev(t, ({ webContents, BaseWindow }, [p, id]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      const send = wc.send.bind(wc)
+      wc.send = (c, d) => {
+        if (!d?.flush) return send(c, d)
+        setImmediate(() => wc.close())
+      }
+      BaseWindow.fromId(id).close()
+    }, [two.url, two.win])
+    await until(() => open(two.win), (v) => !v, 'the window with the dead page closed')
+    assert.ok(!/uncaught|unhandled|has been destroyed/i.test(lines.join('')), lines.join('').slice(0, 400))
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== I1, I2
+const PAGES = ['newtab', 'settings', 'archive', 'library', 'extensions', 'history', 'styles', 'note', 'canvas', 'onboarding', 'error']
+await part('I1 each internal page runs its own commands and no other page\'s', async () => {
+  // every command named in a page's code is on that page's list
+  const read = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n')
+  const known = new Set([...read(path.join(repo, 'src/main')).matchAll(/\bregister\('([a-zA-Z.]+)'/g)].map((m) => m[1]))
+  assert.ok(known.size > 100, 'commands found: ' + known.size)
+  const uses = /const PAGE_USES[\s\S]*?\n}\n/.exec(fs.readFileSync(path.join(repo, 'src/main/ipc.ts'), 'utf8'))?.[0]
+  assert.ok(uses, 'pages have no list of their own commands')
+  const shared = { library: ['archive/ArchiveView.tsx'], extensions: ['settings/usePlatformPage.ts'] }
+  for (const p of PAGES) {
+    const listed = new Set([...(new RegExp(`\\n  ${p}: new Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(uses)?.[1] ?? '').matchAll(/'([a-zA-Z.]+)'/g)].map((m) => m[1]))
+    const code = [read(path.join(repo, 'src/renderer/pages', p)), ...(shared[p] ?? []).map((f) => fs.readFileSync(path.join(repo, 'src/renderer/pages', f), 'utf8'))].join('\n')
+    const calls = new Set([...code.matchAll(/(?:invoke|run)(?:<[^(]*>)?\(\s*'([a-zA-Z.]+)'|command: '([a-zA-Z.]+)'|\['(import\.[a-z]+)'/g)].map((m) => m[1] ?? m[2] ?? m[3]).filter((c) => known.has(c)))
+    const missing = [...calls].filter((c) => !listed.has(c) && c !== 'link.openExternal')
+    assert.deepEqual(missing, [], `${p} sends commands it may not run`)
+    assert.ok(listed.size > 0, p + ' has a list')
+  }
+  const t = await launch({})
+  try {
+    await firstWindow(t)
+    const go = async (url) => {
+      await t.dispatch('tab.new', { url })
+      await until(() => tabJs(t, `location.href.startsWith(${JSON.stringify(url)}) && document.querySelector('#root')?.children.length > 0`).catch(() => false), (v) => v === true, url)
+    }
+    const setting = async () => (await t.state()).settings.appearance
+    await go('swyr://library')
+    const changed = await tabJs(t, invoke('settings.set', { appearance: 'dark' }))
+    check(() => assert.match(String(changed), /^refused/, 'the Library changed a setting'))
+    assert.equal(await setting(), 'auto')
+    const exported = await tabJs(t, invoke('data.export'))
+    check(() => assert.match(String(exported), /^refused/))
+    assert.ok(Array.isArray(await tabJs(t, invoke('documents.list'))), 'the Library lists documents')
+    await go('swyr://settings')
+    assert.equal((await tabJs(t, invoke('settings.set', { appearance: 'dark' })))?.appearance, 'dark', 'Settings changes a setting')
+    const visits = await tabJs(t, invoke('history.query'))
+    check(() => assert.match(String(visits), /^refused/, 'Settings read the history'))
+    assert.ok(Array.isArray(await tabJs(t, invoke('shortcuts.list'))))
+    await go('swyr://history')
+    assert.ok(Array.isArray(await tabJs(t, invoke('history.query', { query: '' }))))
+    await go('swyr://styles')
+    assert.ok(Array.isArray(await tabJs(t, invoke('style.list'))))
+    await go('swyr://extensions')
+    assert.ok((await tabJs(t, invoke('platform.state')))?.extensions, 'Extensions reads its list')
+    await go('swyr://archive')
+    assert.match(String(await tabJs(t, invoke('settings.reset'))), /^refused/)
+    await go('swyr://newtab')
+    assert.equal(await tabJs(t, invoke('commandbar.open', { mode: 'new' })), true)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I2 an internal file asked for by nobody is refused, and every internal page still loads', async () => {
+  const t = await launch({})
+  try {
+    await firstWindow(t)
+    for (const p of PAGES.filter((x) => x !== 'note' && x !== 'canvas')) {
+      const id = await t.dispatch('tab.new', { url: 'swyr://' + p })
+      await until(() => tabJs(t, `location.hostname === ${JSON.stringify(p)} && document.querySelector('#root')?.children.length > 0`).catch(() => false), (v) => v === true, 'swyr://' + p)
+      await t.dispatch('tab.close', { id, force: true })
+    }
+    for (const kind of ['note', 'canvas']) {
+      await t.dispatch(kind + '.new', {})
+      await until(() => tabJs(t, `location.hostname === '${kind}' && Boolean(document.querySelector('${kind === 'note' ? '.note-prose' : '.excalidraw canvas'}'))`).catch(() => false), (v) => v === true, kind, 20000)
+    }
+    const file = fs.readdirSync(path.join(repo, 'out/renderer/assets')).find((f) => /^newtab-.*\.js$/.test(f))
+    const get = (url) => ev(t, ({ session }, [p, u]) => session.fromPartition(p).fetch(u).then((r) => r.status, (e) => 'error ' + e.message), [t.partition, url])
+    t.partition = await ev(t, () => globalThis.__swyr.activePartition())
+    assert.equal(await get('swyr://newtab/'), 200, 'swyr itself loads a page')
+    assert.equal(await get(`swyr://newtab/assets/${file}`), 403, 'a file was served to nobody the engine names')
+    assert.equal(await get('swyr://nosuchpage/'), 404)
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== S1, S2, S3
+await part('S1 only the newest copies of damaged state files are kept', async () => {
+  const dir = tmpDir('swyr-state49-s1-')
+  write(dir, 'state.json', JSON.stringify(baseState()).slice(0, -9))
+  write(dir, 'state.json.backup', baseState())
+  for (let i = 1; i <= 8; i++) write(dir, `state.json.corrupt-170000000000${i}`, 'copy ' + i)
+  write(dir, 'state.json.corrupt-mine', 'not swyr\'s')
+  const t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const copies = fs.readdirSync(dir).filter((f) => /^state\.json\.corrupt-\d+$/.test(f)).sort()
+    assert.equal(copies.length, 5, copies.join(' '))
+    assert.deepEqual(copies.slice(0, 4), [5, 6, 7, 8].map((i) => `state.json.corrupt-170000000000${i}`))
+    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-mine')), 'a file swyr did not make stays')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S2 a damaged state.json that could not be copied at first is copied later, and saving goes on', async () => {
+  const dir = tmpDir('swyr-state49-s2-')
+  const damaged = JSON.stringify(baseState()).slice(0, -9)
+  write(dir, 'state.json', damaged)
+  const t = await withEnv({ STATE49_FAIL_CORRUPT: '1' }, () => launch({ userData: dir, require: [failing] }))
+  try {
+    await firstWindow(t)
+    await sleep(1500)
+    assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), damaged, 'the only copy was overwritten')
+    await ev(t, () => (globalThis.__fail.corrupt = false))
+    await t.dispatch('space.new', { name: 'Made later' })
+    await until(() => fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), (x) => x.includes('Made later'), 'the state is saved', 20000)
+    const copies = fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-'))
+    assert.deepEqual(copies.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')), [damaged], 'the damaged file was kept')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S3 an unknown partition is the profile\'s own default; a deleted profile\'s cookie copy goes', async () => {
+  const dir = tmpDir('swyr-state49-s3-')
+  const st = baseState()
+  st.profiles.push({ id: 'odd', name: 'odd', partition: 'persist:../outside', createdAt: now }, { id: 'memory', name: 'memory', partition: 'custom-thing', createdAt: now }, { id: 'renamed', name: 'renamed', partition: 'persist:older-name', createdAt: now })
+  write(dir, 'state.json', st)
+  const copy = path.join(dir, 'Partitions/profile-other/swyr-session-cookies.bin')
+  write(dir, 'Partitions/profile-other/swyr-session-cookies.bin', '{}')
+  const t = await launch({ userData: dir })
+  try {
+    const s = await firstWindow(t)
+    const part = Object.fromEntries(s.profiles.map((p) => [p.id, p.partition]))
+    assert.deepEqual(part, { main: 'persist:profile-main', other: 'persist:profile-other', odd: 'persist:profile-odd', memory: 'persist:profile-memory', renamed: 'persist:older-name' })
+    assert.ok(fs.existsSync(copy), 'the cookie copy is there: the profile was not opened')
+    assert.equal(await t.dispatch('profile.delete', { id: 'other' }), 'main')
+    await until(() => fs.existsSync(copy), (v) => !v, 'the deleted profile\'s cookie copy to go')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== T1
+await part('T1 toString\'s own error has the engine\'s stack', async () => {
+  const t = await launch({})
+  try {
+    await firstWindow(t)
+    const id = await t.dispatch('tab.new', { url: A('/frame') })
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'frame', 'the page')
+    // a frame's own Function.prototype.toString is the engine's: the same calls through both, shallow and deep
+    const r = await tabJs(t, `(() => {
+      const probe = (W, x, depth) => { if (depth) return probe(W, x, depth - 1); try { W.Function.prototype.toString.call(x) } catch (e) { return [e.name, e.message, ...e.stack.split('\\n').slice(1)].map((l) => l.replace(/:\\d+:\\d+/, '')) } return null }
+      const frame = document.getElementById('f').contentWindow
+      const all = (W) => [{}, null, 1, 'x'].flatMap((x) => [0, 30].map((d) => probe(W, x, d)))
+      const limit = Error.stackTraceLimit
+      return { ours: all(window), engine: all(frame), limit, after: Error.stackTraceLimit, plain: Function.prototype.toString.call(Function.prototype.toString) }
+    })()`)
+    assert.deepEqual(r.ours, r.engine)
+    assert.ok(r.engine[0], 'the engine throws')
+    assert.equal(r.after, r.limit)
+    assert.equal(r.plain, 'function toString() { [native code] }')
+  } finally {
+    await t.close()
+  }
+})
+
+server.close()
+if (failures.length) {
+  console.log(`state49: ${failures.length} failed:\n  ` + failures.join('\n  '))
+  process.exit(1)
+}
+console.log('state49 e2e passed')
+process.exit(0)
