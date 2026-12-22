@@ -1,6 +1,7 @@
 // Link Rules: route URLs that arrive from outside swyr to a chosen space (and its profile).
 // A pattern is a hostname ("github.com", also matching its subdomains) or a glob ("*.github.com",
-// "github.com/org/*"); globs with a slash match host + path.
+// "github.com/org/*"); globs with a slash match host + path. A path without a * ("github.com/org") covers that path and
+// everything below it, not longer names ("github.com/organisation"). Capitals never matter.
 // Round 5: a rule may also (or only) name the app the link came from (sourceApp, matched against the frontmost app
 // when the link arrived; see SourceApp.ts).
 import type { LinkRule } from '@shared/types'
@@ -38,8 +39,9 @@ export function ruleMatches(pattern: string, url: string): boolean {
   if (p.includes('/')) {
     const target = host + u.pathname
     if (p.includes('*')) return globToRegExp(p).test(target) || globToRegExp(p).test(target.replace(/^www\./, ''))
-    const h = host.replace(/^www\./, '')
-    return target.startsWith(p) || (h + u.pathname).startsWith(p)
+    // the pattern is lowercase, a URL's path keeps its capitals
+    const full = target.toLowerCase()
+    return [full, full.replace(/^www\./, '')].some((x) => x === p || x.startsWith(p + '/'))
   }
   if (p.includes('*')) {
     const re = globToRegExp(p)
