@@ -199,7 +199,11 @@ export async function runAsSender(core: Core, sender: Sender, command: unknown, 
   if (command === 'link.openExternal' && sender.role === 'internalPage') return clone(await canvasMailLink(core, sender, payload))
   // a note or canvas page saved its last edit when asked to: its own answer only, never another page's
   if (command === 'document.flushed') return sender.role === 'internalPage' && isRecord(payload) && documentFlushed(sender.wc, payload.docId)
-  if (sender.role === 'internalPage' && !pageMayRun(sender.url, command)) throw new Error(`not allowed: ${command}`)
+  if (sender.role === 'internalPage' && !pageMayRun(sender.url, command)) {
+    // the yes or no questions of the error pages have a no of their own
+    if (command === 'httpsFirst.continue' || command === 'cert.proceed') return false
+    throw new Error(`not allowed: ${command}`)
+  }
   const p = historyPagePayload(core, sender, command, payload) ?? rendererPayload(command, payload)
   // Continue on the "no secure connection" notice: only the page showing that notice, for that very address
   if (command === 'httpsFirst.continue') return sender.role === 'internalPage' && httpsFirstContinue(sender.wc, typeof p.url === 'string' ? p.url : '')
