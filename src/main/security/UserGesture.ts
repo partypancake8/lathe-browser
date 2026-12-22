@@ -15,8 +15,8 @@
 // Which frame it belongs to: Electron (45) does not say which frame an input event went to, nor which frame asks
 // for a window: the window.open handler gets the URL, the features and the referrer. So an activation is bound to
 // origins: a key belongs to the frame that has focus (webContents.focusedFrame, where the key goes); a click to the
-// frame under its point, looked up in the top document and down through the frames (never the focus, which a script
-// can move into another frame after the click); and both to all of that frame's ancestors up to the top document
+// frame of the top document under its point (never the focus, which a script can move into another frame after the
+// click); and both to all of that frame's ancestors up to the top document
 // (activation reaches up the frame tree, as in Chromium) and to frames of those origins. Whoever asks is known by the origin of its
 // referrer; a request that hides its referrer is honoured only when the action was in the top page or a frame of the
 // top page's origin (it could otherwise be a frame next to the one the person clicked in).
@@ -36,9 +36,7 @@ import type { View, WebContents, WebFrameMain } from 'electron'
 export const GESTURE_MS = 5000
 /** a character this soon after a key-down is the same key press */
 const SAME_PRESS_MS = 1000
-/** how many frames deep the frame under a click is looked for */
-const HIT_DEPTH = 4
-/** the isolated world the top document's part of that search runs in (out of the page's reach) */
+/** the isolated world the search for the frame under a click runs in (out of the page's reach) */
 const HIT_WORLD = 1072
 /** two reports of input this close together, of the same kind, are the same action (input-event and its twin) */
 const SAME_ACTION_MS = 40
@@ -166,57 +164,17 @@ function readFocus(wc: WebContents, a: Activation): void {
 }
 
 /**
- * in one frame's document: the element at a point (CSS pixels of that frame's viewport), looked for down through open
- * shadow roots; when it is a frame, which one, and the point inside it. Which one: its index among the document's
- * child frames (the engine's frame tree order, the same as WebFrameMain.frames). The page's own list of child frames
- * leaves out the frames inside shadow trees, so where it is shorter than the engine's (total) an index says nothing:
- * the frame is then named by the site it was given (src; '' for none) and how many frames of the page were given that
- * site (n), which shadowChild holds against the frames the engine has.
+ * in the top document, in an isolated world: the element at a point (CSS pixels); when it is a frame, its index in the
+ * page's list of child frames, and how long that list is. The engine offers no way to say which frame an element
+ * holds, so the index is only good where the page's list and the engine's (WebFrameMain.frames) are the same frames in
+ * the same order; findClickedFrame holds them against each other.
  */
-const HIT_CHECK = `((x, y, total) => {
-  let el = document.elementFromPoint(x, y)
-  for (let d = 0; el && el.shadowRoot && d < 32; d++) {
-    const inner = el.shadowRoot.elementFromPoint(x, y)
-    if (!inner || inner === el) break
-    el = inner
-  }
+const HIT_CHECK = `((x, y) => {
+  const el = document.elementFromPoint(x, y)
   if (!el || !('contentWindow' in el) || !el.contentWindow) return null
-  const r = el.getBoundingClientRect()
-  const at = { x: x - r.left - el.clientLeft, y: y - r.top - el.clientTop }
-  if (window.length === total) {
-    const i = Array.prototype.indexOf.call(window, el.contentWindow)
-    return i < 0 ? null : { i, ...at }
-  }
-  const siteOf = (e) => {
-    try {
-      const o = e.hasAttribute('srcdoc') ? 'null' : new URL(e.src || e.data).origin
-      return o === 'null' ? '' : o
-    } catch {
-      return ''
-    }
-  }
-  const site = siteOf(el)
-  let n = 0
-  const walk = (root) => {
-    for (const e of root.querySelectorAll('*')) {
-      if ('contentWindow' in e && e.contentWindow && siteOf(e) === site) n++
-      if (e.shadowRoot) walk(e.shadowRoot)
-    }
-  }
-  walk(document)
-  return { site, n, src: String(el.src || el.data || ''), ...at }
+  const i = Array.prototype.indexOf.call(window, el.contentWindow)
+  return i < 0 ? null : { i, n: window.length }
 })`
-
-/**
- * the child frame a page with frames inside shadow trees named by site: only when the engine has exactly as many
- * child frames on that site as the page gave it to (none has moved to another site, and none is hidden in a closed
- * shadow tree), so whichever of them it is, the click is that site's. sure: it is the very frame, not one of several.
- */
-function shadowChild(frame: WebFrameMain, site: string, n: number, src: string): { child: WebFrameMain; sure: boolean } | null {
-  const same = frame.frames.filter((f) => (originOfUrl(f.url) ?? '') === site)
-  if (!same.length || same.length !== n) return null
-  return { child: same.find((f) => f.url === src) ?? same[0], sure: same.length === 1 }
-}
 
 /** a mouse event's point as reported: in the widget it went to, and on the screen when known */
 interface MousePoint {
@@ -265,44 +223,36 @@ async function pagePoint(wc: WebContents, m: MousePoint): Promise<{ x: number; y
   }
 }
 
+/** the frames a document holds now, as the engine lists them */
+const childKeys = (frame: WebFrameMain): string => frame.frames.map((f) => frameKey(f.processId, f.routingId)).join()
+
 /**
- * the frame a click landed in: the frame element under its point in the top document (asked in an isolated world the
- * page cannot reach), then inside that frame, and so on; each frame found counts at once, so a pop-up asked for
- * while the search goes deeper is judged by the frame found so far. Nothing found: the top document.
+ * the frame a click landed in: the page's frame under its point, asked in an isolated world the page cannot reach.
+ * Nothing found: the top document. A click counts for a frame only when it is certain which frame it was:
+ *  - the page's list of child frames leaves out the ones inside shadow trees and the engine's does not, so with any
+ *    frame in a shadow tree (a closed one hides it from this search too) the two lists differ in length and an index
+ *    may name another frame: nobody is credited. The same when the engine's list changed while the page was asked.
+ *    A frame's address is never evidence: a page gives it one and sends it somewhere else.
+ *  - a frame inside that frame is not looked for: it could be asked only in the frame's own world, where the frame
+ *    can answer that the click was in any frame it holds. The click stays with the frame that was found.
+ * A click credited to nobody is asked about again or refused; one credited to the wrong frame would let that frame act.
  */
 async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoint): Promise<void> {
-  if (!a.pointer || wc.isDestroyed()) return
-  const point = await pagePoint(wc, mouse)
-  if (!point || wc.isDestroyed() || last.get(wc) !== a) return
-  const zoom = wc.getZoomFactor() || 1
-  let x = point.x / zoom
-  let y = point.y / zoom
-  let frame: WebFrameMain = wc.mainFrame
-  for (let depth = 0; depth < HIT_DEPTH; depth++) {
-    const code = `${HIT_CHECK}(${JSON.stringify(x)}, ${JSON.stringify(y)}, ${frame.frames.length})`
-    let hit: unknown
-    try {
-      hit = depth === 0 ? await wc.executeJavaScriptInIsolatedWorld(HIT_WORLD, [{ code }], false) : await frame.executeJavaScript(code)
-    } catch {
-      return
-    }
+  try {
+    if (!a.pointer || wc.isDestroyed()) return
+    const point = await pagePoint(wc, mouse)
+    if (!point || wc.isDestroyed() || last.get(wc) !== a) return
+    const zoom = wc.getZoomFactor() || 1
+    const before = childKeys(wc.mainFrame)
+    const code = `${HIT_CHECK}(${JSON.stringify(point.x / zoom)}, ${JSON.stringify(point.y / zoom)})`
+    const hit = (await wc.executeJavaScriptInIsolatedWorld(HIT_WORLD, [{ code }], false)) as { i?: unknown; n?: unknown } | null
     if (!hit || typeof hit !== 'object' || wc.isDestroyed() || last.get(wc) !== a) return
-    const h = hit as { i?: unknown; site?: unknown; n?: unknown; src?: unknown; x?: unknown; y?: unknown }
-    if (typeof h.x !== 'number' || typeof h.y !== 'number') return
-    let child: WebFrameMain | undefined
-    let sure = true
-    if (typeof h.i === 'number') child = frame.frames[h.i]
-    else if (typeof h.site === 'string' && typeof h.n === 'number') {
-      const found = shadowChild(frame, h.site, h.n, String(h.src))
-      child = found?.child
-      sure = found?.sure === true
-    }
-    if (!child) return
-    frame = child
-    a.pointer.frame = child
-    if (!sure) return
-    x = h.x
-    y = h.y
+    const main = wc.mainFrame
+    const frames = main.frames
+    if (typeof hit.i !== 'number' || hit.n !== frames.length || childKeys(main) !== before) return
+    a.pointer.frame = frames[hit.i] ?? null
+  } catch {
+    /* the page or a frame of it went away: the click counts for the top document only */
   }
 }
 
