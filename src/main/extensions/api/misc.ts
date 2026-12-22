@@ -20,6 +20,7 @@ import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
 import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
+import type { TabValues } from './tabValues'
 import { downloadFilenameRefusal, downloadMatchesQuery, isInternalAddress, isInternalHost, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
 
 const WINDOW_ID_CURRENT = -2
@@ -288,22 +289,36 @@ export function badgeColorOf(c: unknown): number[] | undefined {
 
 export class MiscApis {
   readonly state: MiscState = { notifications: [] }
-  private readonly notes = new Map<string, NotificationRecord>()
+  /** the notifications of each profile session: the same extension in two profiles keeps two sets */
+  private readonly notes = new WeakMap<Session, Map<string, NotificationRecord>>()
   private readonly downloads = new Map<Session, Map<number, DownloadRecord>>()
   private readonly waitingDownloads = new Map<
     Session,
     Array<{ url: string; shownUrl?: string; firstUrl?: string; chain?: string[]; done?: () => void; resolve: (id: number) => void; refuse: (err: Error) => void }>
   >()
-  /** extension id -> badge text colour per tab id ('all' for every tab) */
-  private readonly badgeTextColors = new Map<string, Map<number | 'all', number[]>>()
+  /** per profile session: extension id -> badge text colour per tab id ('all' for every tab) */
+  private readonly badgeTextColors = new WeakMap<Session, Map<string, Map<number | 'all', number[]>>>()
 
   constructor(
     private readonly host: ExtensionApiHost,
     private readonly tabsOf: (ses: Session) => TabsInternals | undefined,
     private readonly access: TabAccess,
     private readonly menusOf: (ses: Session) => Map<string, Map<string | number, Record<string, unknown>>> | undefined,
-    private readonly activeTab: ActiveTabGrants
+    private readonly activeTab: ActiveTabGrants,
+    private readonly tabValues: TabValues
   ) {}
+
+  private notesOf(ses: Session): Map<string, NotificationRecord> {
+    let m = this.notes.get(ses)
+    if (!m) this.notes.set(ses, (m = new Map()))
+    return m
+  }
+
+  private badgeTextColorsOf(ses: Session): Map<string, Map<number | 'all', number[]>> {
+    let m = this.badgeTextColors.get(ses)
+    if (!m) this.badgeTextColors.set(ses, (m = new Map()))
+    return m
+  }
 
   install(ctx: LibraryContext): void {
     const r = ctx.router
@@ -312,9 +327,9 @@ export class MiscApis {
     apiHandler(r, 'tabs.discard', (e, tabId) => this.discard(e, ctx, tabId))
     apiHandler(r, 'contextMenus.update', (e, id, props) => this.menuUpdate(e, ctx, id, props), 'contextMenus')
     apiHandler(r, 'notifications.create', (e, a, b) => this.notify(e, ctx, a, b), 'notifications')
-    apiHandler(r, 'notifications.update', (e, id, opts) => this.notifyUpdate(e, id, opts), 'notifications')
+    apiHandler(r, 'notifications.update', (e, id, opts) => this.notifyUpdate(e, ctx, id, opts), 'notifications')
     apiHandler(r, 'notifications.clear', (e, id) => this.notifyClear(e, ctx, id), 'notifications')
-    apiHandler(r, 'notifications.getAll', (e) => Object.fromEntries([...this.notes.values()].filter((n) => n.extensionId === e.extension.id).map((n) => [n.id, true])), 'notifications')
+    apiHandler(r, 'notifications.getAll', (e) => Object.fromEntries([...this.notesOf(ctx.session).values()].filter((n) => n.extensionId === e.extension.id).map((n) => [n.id, true])), 'notifications')
     apiHandler(r, 'notifications.getPermissionLevel', () => 'granted', 'notifications')
     this.installDownloads(ctx)
     apiHandler(r, 'identity.launchWebAuthFlow', (e, details) => this.webAuthFlow(e, ctx, details), 'identity')
@@ -329,34 +344,39 @@ export class MiscApis {
     apiHandler(r, 'identity.clearAllCachedAuthTokens', () => undefined, 'identity')
     // action.setBadgeTextColor / getBadgeTextColor: remembered per extension and tab (the toolbar draws badge text in
     // its own colour)
-    apiHandler(r, 'action.swyrSetBadgeTextColor', (e, details) => this.setBadgeTextColor(e, details))
-    apiHandler(r, 'action.swyrGetBadgeTextColor', (e, details) => this.getBadgeTextColor(e, details))
+    apiHandler(r, 'action.swyrSetBadgeTextColor', (e, details) => this.setBadgeTextColor(e, ctx, details))
+    apiHandler(r, 'action.swyrGetBadgeTextColor', (e, details) => this.getBadgeTextColor(e, ctx, details))
     ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
-      this.badgeTextColors.delete(ext.id)
-      for (const [key, n] of [...this.notes]) {
+      this.badgeTextColorsOf(ctx.session).delete(ext.id)
+      const notes = this.notesOf(ctx.session)
+      for (const [key, n] of [...notes]) {
         if (n.extensionId !== ext.id) continue
         n.native?.close()
-        this.notes.delete(key)
+        notes.delete(key)
       }
     })
   }
 
   // ----- action badge text colour
 
-  private setBadgeTextColor(e: ApiEvent, details: unknown): undefined {
+  private setBadgeTextColor(e: ApiEvent, ctx: LibraryContext, details: unknown): undefined {
     if (!isRecord(details)) throw new Error('Invalid badge text color.')
     const color = details.color === null ? null : badgeColorOf(details.color)
     if (color === undefined) throw new Error('The color specification could not be parsed.')
-    const own = this.badgeTextColors.get(e.extension.id) ?? new Map<number | 'all', number[]>()
-    this.badgeTextColors.set(e.extension.id, own)
+    const byExt = this.badgeTextColorsOf(ctx.session)
+    const own = byExt.get(e.extension.id) ?? new Map<number | 'all', number[]>()
+    byExt.set(e.extension.id, own)
     const key = typeof details.tabId === 'number' ? details.tabId : 'all'
     if (color === null) own.delete(key)
     else own.set(key, color)
+    // a tab's own colour ends with the tab's page
+    const wc = key === 'all' ? undefined : ctx.store.getTabById(key)
+    if (wc && key !== 'all') this.tabValues.set(wc, `${e.extension.id}:textColor`, () => byExt.get(e.extension.id)?.delete(key))
     return undefined
   }
 
-  private getBadgeTextColor(e: ApiEvent, details: unknown): number[] {
-    const own = this.badgeTextColors.get(e.extension.id)
+  private getBadgeTextColor(e: ApiEvent, ctx: LibraryContext, details: unknown): number[] {
+    const own = this.badgeTextColorsOf(ctx.session).get(e.extension.id)
     const tabId = isRecord(details) && typeof details.tabId === 'number' ? details.tabId : undefined
     return [...((tabId !== undefined ? own?.get(tabId) : undefined) ?? own?.get('all') ?? [255, 255, 255, 255])]
   }
@@ -478,9 +498,10 @@ export class MiscApis {
     const opts = (isRecord(a) ? a : b) as Record<string, unknown> | undefined
     if (!isRecord(opts) || typeof opts.title !== 'string' || typeof opts.message !== 'string') throw new Error('Some of the required properties are missing: type, iconUrl, title and message.')
     const key = `${e.extension.id}:${id}`
-    this.notes.get(key)?.native?.close()
+    const notes = this.notesOf(ctx.session)
+    notes.get(key)?.native?.close()
     const rec: NotificationRecord = { extensionId: e.extension.id, id, options: opts }
-    this.notes.set(key, rec)
+    notes.set(key, rec)
     if (this.host.test) {
       // test runs never put a notification on screen
       this.state.notifications.push({ extensionId: e.extension.id, id, title: opts.title, message: opts.message })
@@ -490,8 +511,8 @@ export class MiscApis {
       const n = new Notification({ title: opts.title, body: opts.message, silent: opts.silent === true })
       n.on('click', () => ctx.router.sendEvent(e.extension.id, 'notifications.onClicked', id))
       n.once('close', () => {
-        if (this.notes.get(key) !== rec) return
-        this.notes.delete(key)
+        if (notes.get(key) !== rec) return
+        notes.delete(key)
         ctx.router.sendEvent(e.extension.id, 'notifications.onClosed', id, true)
       })
       rec.native = n
@@ -500,8 +521,8 @@ export class MiscApis {
     return id
   }
 
-  private notifyUpdate(e: ApiEvent, id: unknown, opts: unknown): boolean {
-    const rec = this.notes.get(`${e.extension.id}:${String(id)}`)
+  private notifyUpdate(e: ApiEvent, ctx: LibraryContext, id: unknown, opts: unknown): boolean {
+    const rec = this.notesOf(ctx.session).get(`${e.extension.id}:${String(id)}`)
     if (!rec || !isRecord(opts)) return false
     rec.options = { ...rec.options, ...opts }
     return true
@@ -509,9 +530,10 @@ export class MiscApis {
 
   private notifyClear(e: ApiEvent, ctx: LibraryContext, id: unknown): boolean {
     const key = `${e.extension.id}:${String(id)}`
-    const rec = this.notes.get(key)
+    const notes = this.notesOf(ctx.session)
+    const rec = notes.get(key)
     if (!rec) return false
-    this.notes.delete(key)
+    notes.delete(key)
     rec.native?.close()
     ctx.router.sendEvent(e.extension.id, 'notifications.onClosed', String(id), false)
     return true

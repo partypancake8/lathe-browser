@@ -6,16 +6,34 @@
 //    own file as Chrome resolves it (relative to the calling page or worker, or a full chrome-extension:// address).
 //  - enable / disable, for every tab or one tab, and action.isEnabled: a disabled button shows disabled in the
 //    toolbar and a click on it (or its _execute_action key) does nothing (Extensions.openPopup asks isEnabled).
+// What an extension set for one tab, here and in the library (badge, title, popup), ends with the tab's page
+// (tabValues.ts).
 // The library keeps its own copy of the icon (served on crx://extension-icon), updated through its own handler.
 import { nativeImage, type Session, type WebContents } from 'electron'
 import path from 'node:path'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type Router } from './common'
 import type { ExtensionApiHost } from './host'
+import type { TabValues } from './tabValues'
 
 /** the largest side of an icon given as pixels, and how many sizes one call may give */
 export const ICON_MAX_SIDE = 128
 const ICON_MAX_SIZES = 8
 const ICON_SHOWN = 32
+
+/** the library's own state of the buttons: what it keeps for one tab, per extension */
+export interface LibraryActions {
+  actionMap?: Map<string, { tabs: Record<number, Record<string, unknown> | undefined> }>
+  onUpdate?(): void
+}
+
+/** the library's setters, and the fields each one writes */
+const LIBRARY_SETTERS: Record<string, string[]> = {
+  'browserAction.setBadgeBackgroundColor': ['color'],
+  'browserAction.setBadgeText': ['text'],
+  'browserAction.setTitle': ['title'],
+  'browserAction.setPopup': ['popup'],
+  'browserAction.setIcon': ['icon', 'iconModified']
+}
 
 interface TabState {
   enabled?: boolean
@@ -88,7 +106,10 @@ const toolbarIcon = (img: Electron.NativeImage): string => img.resize({ width: I
 export class ActionApi {
   private readonly bySession = new Map<Session, Map<string, ActionState>>()
 
-  constructor(private readonly host: ExtensionApiHost) {}
+  constructor(
+    private readonly host: ExtensionApiHost,
+    private readonly tabValues: TabValues
+  ) {}
 
   private state(ses: Session, extensionId: string): ActionState {
     let all = this.bySession.get(ses)
@@ -116,8 +137,9 @@ export class ActionApi {
     return this.bySession.get(ses)?.get(extensionId)?.enabled === false
   }
 
-  install(ctx: LibraryContext): void {
+  install(ctx: LibraryContext, library: LibraryActions | undefined): void {
     const r = ctx.router
+    this.endLibraryValues(ctx, library)
     const ses = ctx.session
     apiHandler(r, 'action.swyrSetIcon', (e, details) => this.setIcon(e, ctx, details))
     apiHandler(r, 'action.swyrEnable', (e, tabId) => this.setEnabled(e, ctx, tabId, true))
@@ -150,10 +172,46 @@ export class ActionApi {
     return tabId as number
   }
 
-  private watchTab(ctx: LibraryContext, extensionId: string, tabId: number): void {
+  /** a field an extension set for one tab: it goes with the tab's page */
+  private endWithPage(ctx: LibraryContext, extensionId: string, tabId: number, field: keyof TabState): void {
     const wc = ctx.store.getTabById(tabId)
     if (!wc) return
-    wc.once('destroyed', () => this.bySession.get(ctx.session)?.get(extensionId)?.tabs.delete(tabId))
+    this.tabValues.set(wc, `${extensionId}:${field}`, () => {
+      const tabs = this.bySession.get(ctx.session)?.get(extensionId)?.tabs
+      const t = tabs?.get(tabId)
+      if (!tabs || !t) return
+      delete t[field]
+      if (t.enabled === undefined && !t.iconDataUrl) tabs.delete(tabId)
+      this.showTab(ctx, extensionId, tabId)
+      this.host.changed()
+    })
+  }
+
+  /** the library keeps what its setters set for a tab until the tab closes: it goes with the tab's page too */
+  private endLibraryValues(ctx: LibraryContext, library: LibraryActions | undefined): void {
+    const handlers = (ctx.router as Router & { handlers?: Map<string, { callback: (ev: ApiEvent, ...a: unknown[]) => unknown }> }).handlers
+    for (const [name, fields] of Object.entries(LIBRARY_SETTERS)) {
+      const h = handlers?.get(name)
+      if (!h) continue
+      const orig = h.callback
+      h.callback = (e, details, ...a) => {
+        const tabId = isRecord(details) && typeof details.tabId === 'number' ? details.tabId : undefined
+        const wc = tabId === undefined ? undefined : ctx.store.getTabById(tabId)
+        const id = e.extension?.id
+        if (wc && id && tabId !== undefined) {
+          this.tabValues.set(wc, `${id}:${name}`, () => {
+            const tabs = library?.actionMap?.get(id)?.tabs
+            const tab = tabs?.[tabId]
+            if (!tabs || !tab) return
+            for (const f of fields) delete tab[f]
+            // the library's getters look at what is set for every tab only while the tab has no record at all
+            if (!Object.keys(tab).length) delete tabs[tabId]
+            library?.onUpdate?.()
+          })
+        }
+        return orig(e, details, ...a)
+      }
+    }
   }
 
   /** what the shell shows for one tab of the extension's button */
@@ -174,10 +232,7 @@ export class ActionApi {
   private tabEntry(ctx: LibraryContext, extensionId: string, tabId: number): TabState {
     const s = this.state(ctx.session, extensionId)
     let t = s.tabs.get(tabId)
-    if (!t) {
-      s.tabs.set(tabId, (t = {}))
-      this.watchTab(ctx, extensionId, tabId)
-    }
+    if (!t) s.tabs.set(tabId, (t = {}))
     return t
   }
 
@@ -187,6 +242,7 @@ export class ActionApi {
     if (id === undefined) this.state(ctx.session, e.extension.id).enabled = enabled
     else {
       this.tabEntry(ctx, e.extension.id, id).enabled = enabled
+      this.endWithPage(ctx, e.extension.id, id, 'enabled')
       this.showTab(ctx, e.extension.id, id)
     }
     this.host.changed()
@@ -248,6 +304,7 @@ export class ActionApi {
     if (tabId === undefined) this.state(ctx.session, e.extension.id).iconDataUrl = dataUrl
     else {
       this.tabEntry(ctx, e.extension.id, tabId).iconDataUrl = dataUrl
+      this.endWithPage(ctx, e.extension.id, tabId, 'iconDataUrl')
       this.showTab(ctx, e.extension.id, tabId)
     }
     // the library's copy (its crx://extension-icon answers)

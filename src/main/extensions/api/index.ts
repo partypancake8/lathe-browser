@@ -8,7 +8,7 @@
 // included (their results and events are filtered here, per extension).
 import type { ContextMenuParams, Input, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { reloadPage } from '../../dialogs/PageDialogs'
-import { ActionApi } from './action'
+import { ActionApi, type LibraryActions } from './action'
 import { ActiveTabGrants } from './activeTab'
 import { AuthProviders } from './authProvider'
 import { API_ERROR_KEY, apiError, apiHandler, hasPermission, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type Router, type TabsInternals } from './common'
@@ -24,6 +24,7 @@ import { MiscApis, type TabAccess } from './misc'
 import { extensionMayReachPage, matchesPattern } from './patterns'
 import { PrivacyApi } from './privacy'
 import { StaticRulesets } from './rulesets'
+import { TabValues } from './tabValues'
 import { installLibraryGates } from './libraryGates'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
@@ -71,6 +72,7 @@ interface LibraryInternals {
   ctx: LibraryContext
   api: {
     tabs: TabsInternals
+    browserAction?: LibraryActions
     contextMenus: {
       menus: Map<string, Map<string | number, Record<string, unknown>>>
       onClicked(extensionId: string, menuItemId: string | number, wc: WebContents, params: ContextMenuParams): void
@@ -93,6 +95,8 @@ export class ExtensionApis {
   readonly privacy = new PrivacyApi()
   readonly authProviders = new AuthProviders()
   readonly staticRulesets = new StaticRulesets()
+  /** what extensions set for one tab, which ends with the tab's page */
+  private readonly tabValues = new TabValues()
   /** action setIcon with pixels, enable / disable / isEnabled (the toolbar reads them) */
   readonly action: ActionApi
   /** tabs.move, highlight and detectLanguage */
@@ -121,9 +125,9 @@ export class ExtensionApis {
       mayRead: (ext, wc) => this.mayReadTab(ext, wc),
       view: (ses, ext, details) => this.tabFor(ses, ext, details)
     }
-    this.misc = new MiscApis(host, tabsOf, this.access, (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab)
+    this.misc = new MiscApis(host, tabsOf, this.access, (ses) => this.internals.get(ses)?.api.contextMenus.menus, this.activeTab, this.tabValues)
     this.zoom = new ZoomApi(host)
-    this.action = new ActionApi(host)
+    this.action = new ActionApi(host, this.tabValues)
     this.tabsExtra = new TabsExtra(host, this.misc, this.access, tabsOf)
     this.commands = new ExtensionCommands((ses, extensionId, name, tab, w) => this.runCommand(ses, extensionId, name, tab, w))
   }
@@ -313,7 +317,7 @@ export class ExtensionApis {
     this.privacy.install(lib.ctx)
     this.authProviders.install(lib.ctx)
     this.staticRulesets.install(lib.ctx)
-    this.action.install(lib.ctx)
+    this.action.install(lib.ctx, lib.api.browserAction)
     this.tabsExtra.install(lib.ctx)
     this.extensionInfo.install(lib.ctx)
     this.installed.install(lib.ctx)
@@ -346,7 +350,10 @@ export class ExtensionApis {
     if (params.frameURL) contexts.add('frame')
     if (params.selectionText) contexts.add('selection')
     if (params.isEditable) contexts.add('editable')
-    if (contexts.size === 1 || params.pageURL) contexts.add('page')
+    // as in Chrome, "page" is the least specific context: only where no link, media, selection or field is (a frame's
+    // page still counts)
+    const media = Boolean(params.mediaType) && params.mediaType !== 'none'
+    if (!params.linkURL && !params.selectionText && !params.isEditable && !media) contexts.add('page')
     const target = params.srcURL || params.linkURL
     const doc = params.frameURL || params.pageURL || wc.getURL()
     const matches = (props: Record<string, unknown>): boolean => {
