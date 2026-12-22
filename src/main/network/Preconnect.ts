@@ -9,7 +9,8 @@
 // Every rule is checked here in main, whoever asks: never in a private window, https only and only to a public name on
 // the default port (never an IP address or a name of the local network), only an origin in this profile's own history
 // or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), never a site the
-// content blocker would stop, and at most one connection per origin in REWARM_MS.
+// content blocker would stop, and at most one connection per origin in REWARM_MS. The bar keeps two limits of its own
+// (CommandBar.tsx): each site once, and a few sites at most, per opening.
 import type { Session } from 'electron'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'

@@ -7,7 +7,7 @@
 //   P5  nothing is opened to this Mac, a name of the local network, an IP address or a port other than 443, even one
 //       visited before
 //   P6  only typing connects: the top row and the row the arrow keys reach, never a row the mouse is over nor the address
-//       the bar opens with; each site once per opening, 4 sites at most
+//       the bar opens with; each site once per opening, 4 sites at most, refused ones not counted
 //   P7  a page that takes another title while the bar is open, which puts another row on top, connects to nothing
 //   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
 //       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the
@@ -278,6 +278,12 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       // 4 sites per opening
       n = await bar({ mode: 'new' })
       const asked = []
+      // (sites main refuses take none of the 4 places)
+      for (const x of ['u1', 'u2', 'u3', 'u4', 'u5']) {
+        await put(at(x + '.example.com'))
+        assert.deepEqual(await since(n), [])
+      }
+      assert.deepEqual((await hook(t, 'preconnects')).slice(n).map((x) => x.refused), Array(5).fill('unknown'))
       for (const x of sites) {
         await put(at(x, '/zebra'))
         asked.push((await since(n)).length)

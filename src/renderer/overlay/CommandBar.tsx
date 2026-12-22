@@ -19,7 +19,7 @@ interface Props {
   initialQuery: string
 }
 
-/** the sites one opening of the bar may connect to ahead of Enter */
+/** the sites one opening of the bar may connect to ahead of Enter (kept by the bar itself, not by main) */
 const WARM_PER_OPENING = 4
 
 const originOf = (url: string): string => {
@@ -379,8 +379,9 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
   // (network/Preconnect.ts: only a site in this profile's history or favorites, https, never in a private window). It is
   // made whether or not Enter is then pressed; a search query connects to the search engine. Only for a row chosen by typing,
-  // never one the mouse passes over, nor for the address the bar opened with; each site once per opening of the bar
-  // (it is mounted afresh each time), and WARM_PER_OPENING sites at most
+  // never one the mouse passes over, nor for the address the bar opened with. Two limits live here, in the bar: each
+  // site once per opening (the bar is mounted afresh each time) and WARM_PER_OPENING sites at most, counting only asks
+  // main accepted. The rules on which sites, and one ask per site every 2 s, are main's, whatever the bar asks
   const warmed = useRef(new Set<string>())
   const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
   useEffect(() => {
@@ -388,7 +389,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
     const t = window.setTimeout(() => {
       if (warmed.current.has(next) || warmed.current.size >= WARM_PER_OPENING) return
       warmed.current.add(next)
-      void invoke('address.preconnect', { url: next + '/' }).catch(() => undefined)
+      // (its place is held while main answers, and given back when main refused)
+      void invoke('address.preconnect', { url: next + '/' })
+        .catch(() => false)
+        .then((made) => made === true || warmed.current.delete(next))
     }, 50)
     return () => window.clearTimeout(t)
   }, [next])
