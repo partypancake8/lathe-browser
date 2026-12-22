@@ -38,12 +38,14 @@ const MANY = 5000
 const GONE = 500
 /** and this many of them are read when the page never has any */
 const GONE_BUSY = 50
+/** class attributes remembered as split; when it is full it starts again, which only costs splitting them again */
+const CLASS_LISTS = 5000
 
 const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
 
 function watch(): void {
   const known = { ids: new Set<string>(), classes: new Set<string>(), hrefs: new Set<string>() }
-  /** whole class attributes already split */
+  /** whole class attributes already split, so that the same one is not split again */
   const classLists = new Set<string>()
   let fresh = { ids: [] as string[], classes: [] as string[], hrefs: [] as string[] }
   const add = (kind: keyof typeof known, v: string): void => {
@@ -57,6 +59,7 @@ function watch(): void {
     if (id !== null) add('ids', id)
     const list = el.getAttribute('class')
     if (list && !classLists.has(list)) {
+      if (classLists.size >= CLASS_LISTS) classLists.clear()
       classLists.add(list)
       for (const c of list.split(/[\t\n\f\r ]+/)) if (c) add('classes', c)
     }

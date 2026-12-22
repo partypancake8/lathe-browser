@@ -70,7 +70,7 @@ if (plain) {
       show: false,
       width: 1280,
       height: 820,
-      webPreferences: { sandbox: true, contextIsolation: true, offscreen: { deviceScaleFactor: 2 } }
+      webPreferences: { sandbox: true, contextIsolation: true, disableDialogs: true, offscreen: { deviceScaleFactor: 2 } }
     })
     win.webContents.setAudioMuted(true)
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
