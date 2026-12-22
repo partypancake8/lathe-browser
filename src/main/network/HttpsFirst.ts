@@ -3,7 +3,8 @@
 // within FALLBACK_TIMEOUT_MS, or the site sends the tab back to http://), the tab shows swyr's "no secure
 // connection" page in place (swyr://error with https=1) before anything loads over http; Continue loads the http
 // address and remembers the site for the rest of the session (per profile session, so a private window's sites stay
-// in that window's session).
+// in that window's session). An attempt that failed because the Mac is offline or the name did not resolve shows the
+// ordinary error page instead, with no Continue.
 //
 // How: the upgrade is made on the request path every top-level request already passes (the ad blocker's built-in
 // request extension in profile sessions, the session hooks in private ones; see adblock/requestExtension.ts), so no
@@ -28,7 +29,7 @@ import { app, session, webContents, type Session, type WebContents } from 'elect
 import { isInternalHost } from '../extensions/api/patterns'
 import { startLoad } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
-import { ERROR_PAGE, isErrorPageUrl } from '../errorpage/ErrorPage'
+import { ERROR_PAGE, errorPageUrl, isErrorPageUrl } from '../errorpage/ErrorPage'
 import { captiveExempt, captiveFallBack } from './Network'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
@@ -104,6 +105,13 @@ export function interstitialUrl(httpUrl: string, code: number, name: string): st
   const q = new URLSearchParams({ code: String(code), name, url: httpUrl, https: '1' })
   return `${ERROR_PAGE}?${q.toString()}`
 }
+
+/** net error codes that say nothing about the site's https: this Mac is offline, or the name did not resolve */
+const NO_NETWORK = new Set([
+  -105, // NAME_NOT_RESOLVED
+  -106, // INTERNET_DISCONNECTED
+  -137 // NAME_RESOLUTION_FAILED
+])
 
 /** the http address a "no secure connection" page is about, or null when the URL is not one */
 export function interstitialTarget(url: string): string | null {
@@ -247,12 +255,17 @@ export function httpsFirstRestore<E extends { url: string; pageState?: string }>
   return next
 }
 
-/** the HTTPS attempt failed: the "no secure connection" page (or the http page, for a site already allowed) */
+/**
+ * the HTTPS attempt failed: the "no secure connection" page, or the http page for a site already allowed. When it
+ * failed because the Mac is offline or the name did not resolve, it is the ordinary error page instead, for the http
+ * address: loading that again (Retry, or the network coming back) is upgraded like any other http address.
+ */
 function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, name: string): void {
   clear(wc)
   const direct = isAllowed(a.ses, hostOf(httpUrl)) || captiveFallBack(wc, hostOf(httpUrl))
-  const target = direct ? httpUrl : interstitialUrl(httpUrl, code, name)
-  log(direct ? 'http' : 'interstitial', httpUrl, name)
+  const noNetwork = NO_NETWORK.has(code)
+  const target = direct ? httpUrl : noNetwork ? errorPageUrl(code, name, httpUrl) : interstitialUrl(httpUrl, code, name)
+  log(direct ? 'http' : noNetwork ? 'network-error' : 'interstitial', httpUrl, name)
   setImmediate(() => {
     if (wc.isDestroyed()) return
     startLoad(wc, target, false)

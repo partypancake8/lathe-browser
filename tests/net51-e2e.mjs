@@ -1,0 +1,575 @@
+// The content blocker's network side and the network checks (BUGS rows 1750 and up), in hidden launches with temporary
+// profiles. Local servers on 127.0.0.1 only (the example names below are mapped to it); the filter lists are a few lines
+// of text written here.
+//   N1  a $csp rule of the lists adds its policy beside the site's own Content-Security-Policy headers, in a profile
+//       window and in a private one
+//   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
+//   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
+//   L6  a refresh in which a filter list or the scriptlet file is answered with an error status keeps what is in hand; with
+//       no lists in hand but the built-in one, the lists that came are used and are due again
+//   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
+//   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
+//   W9  the network sign-in row is checked again after a check that got no answer
+//   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
+//   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
+//       the address again when the network is back
+//   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
+//   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
+//   W23 a tab restored at launch is watched for failures a network sign-in page causes
+//   E1  a scriptlet that failed before the page's scripts ran gets its later run, and one that worked does not run twice
+// NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('net51', 8)
+const only = (process.env.NET51_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const wanted = (...ids) => !only.length || ids.some((id) => only.includes(id))
+const failed = []
+async function part(id, label, fn) {
+  if (!wanted(id)) return
+  console.log('--', id, label)
+  try {
+    await fn()
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
+  }
+}
+async function until(fn, ok, label, ms = 10000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await Promise.resolve(fn()).catch((err) => 'error: ' + err.message)
+    if (ok(last)) return last
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for ${label}; last: ${JSON.stringify(last)}`)
+}
+
+// ----- the servers: one answer for both schemes; `routes` holds what a part adds, by path
+const dir = tmpDir('swyr-net51-')
+const NAMES = ['example.com', 'example.org', 'example.net', 'shop.co.uk', 'other.co.uk']
+const key = path.join(dir, 'site.key')
+const crt = path.join(dir, 'site.crt')
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')}`], { stdio: 'ignore' })
+const cert = fs.readFileSync(crt, 'utf8')
+/** every request the servers got: "host path" */
+const seen = []
+const routes = new Map()
+const answer = (req, res) => {
+  const p = req.url.split('?')[0]
+  seen.push(`${String(req.headers.host).replace(/:\d+$/, '')} ${req.url}`)
+  const fn = routes.get(p)
+  if (fn) return fn(req, res)
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' })
+  res.end(`<!doctype html><title>${p.slice(1)}</title><p>A plain local test page.</p>`)
+}
+/** what the network check page answers: a status, or 'cut' for no answer; 200 says Success */
+let probeAnswer = 200
+let probes = 0
+routes.set('/probe', (_req, res) => {
+  probes++
+  if (probeAnswer === 'cut') return res.destroy()
+  res.writeHead(probeAnswer, probeAnswer === 302 ? { location: '/login' } : { 'content-type': 'text/html' })
+  res.end(probeAnswer === 200 ? 'Success' : 'something else')
+})
+const plain = http.createServer(answer)
+const secure = https.createServer({ key: fs.readFileSync(key, 'utf8'), cert }, answer)
+await new Promise((r) => plain.listen(0, '127.0.0.1', r))
+await new Promise((r) => secure.listen(0, '127.0.0.1', r))
+const HP = plain.address().port
+const SP = secure.address().port
+const PROBE = `http://127.0.0.1:${HP}/probe`
+const site = (host, p = '/') => `https://${host}:${SP}${p}`
+process.env.SWYR_TEST_HOST_RULES = NAMES.flatMap((n) => [n, `*.${n}`]).map((n) => `MAP ${n} 127.0.0.1`).join(',')
+process.env.SWYR_TEST_HTTPS_FIRST_PORTS = `${HP}:${SP}`
+process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('base64')
+process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
+fs.writeFileSync(
+  process.env.SWYR_ADBLOCK_FILTERS,
+  [
+    // N1: the list's policy allows inline scripts, which the pages' own policies do not
+    "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'",
+    // N4, N5, N8: an ad address
+    '/n-ad.js',
+    // N12: media
+    '/n12-',
+    // E1: two scriptlets
+    'early.example.com##+js(n-works)',
+    'early.example.com##+js(n-fails-first)',
+  ].join('\n') + '\n'
+)
+process.env.SWYR_ADBLOCK_RESOURCES = path.join(dir, 'resources.json')
+fs.writeFileSync(
+  process.env.SWYR_ADBLOCK_RESOURCES,
+  JSON.stringify({
+    redirects: [],
+    scriptlets: [
+      { name: 'n-works.js', aliases: [], dependencies: [], body: 'function nWorks() { window.works = (window.works || 0) + 1 }' },
+      { name: 'n-fails-first.js', aliases: [], dependencies: [], body: "function nFailsFirst() { window.tries = (window.tries || 0) + 1; if (window.tries === 1) throw new Error('too early') }" }
+    ]
+  })
+)
+
+let t
+const inPage = (url, js) =>
+  t.app.evaluate(({ webContents }, [u, code]) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+    return wc ? wc.executeJavaScript(code, false) : 'no page'
+  }, [url, js])
+/** how a page's own request for an address on its server ends */
+const asked = (url, p) => inPage(url, `fetch(${JSON.stringify(p)}).then(() => 'reached', () => 'blocked')`)
+const loaded = (url) => until(() => inPage(url, 'document.readyState'), (v) => v === 'complete', 'the page ' + url, 20000)
+async function start(opts) {
+  await t?.close()
+  t = await launch(opts)
+  await t.waitFor((s) => s.windows?.length === 1, 'window')
+}
+async function open(url) {
+  const id = await t.dispatch('tab.new', { url })
+  await loaded(url)
+  return id
+}
+const signInRow = async () => (await t.dispatch('platform.state')).captivePortal
+/** a profile window and a private one, by id */
+async function bothWindows() {
+  if (!(await t.state()).windows.some((w) => w.incognito)) await t.dispatch('window.newIncognito')
+  const s = await t.waitFor((s) => s.windows.some((w) => w.incognito === true), 'private window')
+  return { profile: s.windows.find((w) => !w.incognito).id, private: s.windows.find((w) => w.incognito).id }
+}
+async function openIn(windowId, url) {
+  await t.app.evaluate((_e, [w, u]) => globalThis.__swyr.dispatchIn(w, 'tab.new', { url: u }), [windowId, url])
+  await loaded(url)
+}
+
+try {
+  await start()
+
+  await part('N1', "a $csp rule never replaces the site's own policy", async () => {
+    const body = (p) => `<!doctype html><title>start</title><script nonce="own">document.title += ' own'</script><script>document.title += ' injected'</script><img src="/pixel${p}">`
+    const own = {
+      '/n1-one': [['Content-Security-Policy', "script-src 'nonce-own'"]],
+      // the stricter of the site's two policies comes second
+      '/n1-two': [['Content-Security-Policy', "script-src 'self' 'unsafe-inline'"], ['content-security-policy', "script-src 'nonce-own'"]],
+      // a byte that is not text in another directive of the same header
+      '/n1-byte': [['Content-Security-Policy', "script-src 'nonce-own'; report-uri /\xff"]]
+    }
+    for (const [p, headers] of Object.entries(own))
+      routes.set(p, (_req, res) => {
+        res.writeHead(200, ['content-type', 'text/html', 'cache-control', 'no-store', ...headers.flat()])
+        res.end(body(p))
+      })
+    const windows = await bothWindows()
+    const got = {}
+    for (const [kind, id] of Object.entries(windows))
+      for (const p of Object.keys(own)) {
+        const url = site('example.com', `${p}?${kind}`)
+        await openIn(id, url)
+        got[`${kind} ${p}`] = await inPage(url, 'document.title')
+      }
+    console.log('N1 measured', JSON.stringify(got))
+    for (const [k, title] of Object.entries(got)) assert.equal(title, 'start own', `${k}: a script the site's own policy forbids ran, or its own script did not`)
+    assert.deepEqual(seen.filter((r) => r.includes('/pixel/n1-')), [], "the list's own policy no longer applies: an image it forbids was asked for")
+  })
+
+  await part('N4', 'turning blocking back on at a subdomain of an allowed site blocks there again', async () => {
+    const url = site('sub.example.com', '/n4')
+    await t.dispatch('settings.set', { adblockAllow: ['example.com', 'example.org'] })
+    await open(url)
+    assert.equal(await asked(url, '/n-ad.js?n4-allowed'), 'reached')
+    assert.equal(await t.dispatch('adblock.allowSite', { host: 'sub.example.com' }), false)
+    assert.equal(await asked(url, '/n-ad.js?n4'), 'blocked', 'the site is still allowed')
+    assert.deepEqual((await t.state()).settings.adblockAllow, ['example.org'], 'another entry stays')
+    await t.dispatch('settings.set', { adblockAllow: [] })
+  })
+
+  await part('N5', "an allowed site's service worker is not blocked, unless a page that is not allowed frames the site", async () => {
+    routes.set('/n5-sw.js', (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/javascript' })
+      res.end(`self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
+self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => 'reached', () => 'blocked').then((v) => e.ports[0].postMessage(v)))`)
+    })
+    // http on this machine: a worker needs a secure address, and the test certificate is not enough for one
+    const own = `http://127.0.0.1:${HP}/n5`
+    const outer = `http://localhost:${HP}/n5-outer`
+    routes.set('/n5-outer', (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(`<!doctype html><title>outer</title><iframe src="${own}"></iframe>`)
+    })
+    const viaWorker = (tag) => `navigator.serviceWorker.register('/n5-sw.js').then(() => navigator.serviceWorker.ready).then((r) => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = (e) => done(e.data); r.active.postMessage(${JSON.stringify(tag)}, [c.port2]) }))`
+    const inFrame = (tag) =>
+      t.app.evaluate(({ webContents }, [u, f, code]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).mainFrame.framesInSubtree.find((x) => x.url === f).executeJavaScript(code), [outer, own, viaWorker(tag)])
+    const windows = await bothWindows()
+    const got = {}
+    await openIn(windows.private, own + '?private')
+    const id = await t.dispatch('tab.new', { url: own })
+    await loaded(own)
+    for (const [kind, url] of [['profile', own], ['private', own + '?private']]) {
+      await t.dispatch('settings.set', { adblockAllow: [] })
+      got[kind + ' not allowed'] = await inPage(url, viaWorker(kind + '-1'))
+      await t.dispatch('settings.set', { adblockAllow: ['127.0.0.1'] })
+      got[kind + ' allowed'] = await inPage(url, viaWorker(kind + '-2'))
+    }
+    const outerId = await open(outer)
+    got.framed = await inFrame('framed')
+    got['own tab while framed'] = await inPage(own, viaWorker('both'))
+    await t.dispatch('tab.close', { id })
+    await until(() => inPage(own, '1'), (v) => v === 'no page', 'the tab closed')
+    got['framed alone'] = await inFrame('framed-alone')
+    // many requests in a row look through the tabs few times: count the looks this class makes
+    await t.dispatch('tab.new', { url: own })
+    await loaded(own)
+    await t.dispatch('tab.close', { id: outerId })
+    await until(() => inPage(outer, '1'), (v) => v === 'no page', 'the framing tab closed')
+    await until(() => inPage(own, viaWorker('again')), (v) => v === 'reached', 'the worker let through again')
+    await t.app.evaluate(({ webContents }) => {
+      const all = webContents.getAllWebContents.bind(webContents)
+      globalThis.__looks = 0
+      webContents.getAllWebContents = () => {
+        if (/workerPage/.test(new Error().stack ?? '')) globalThis.__looks++
+        return all()
+      }
+    })
+    await sleep(1100)
+    const t0 = Date.now()
+    for (let i = 0; i < 40; i++) assert.equal(await inPage(own, viaWorker('many-' + i)), 'reached')
+    const looks = await t.app.evaluate(() => globalThis.__looks)
+    const most = Math.ceil((Date.now() - t0) / 1000) + 1
+    console.log('N5 looks for 40 requests', looks, 'in', Date.now() - t0, 'ms')
+    assert.ok(looks >= 1 && looks <= most, `${looks} looks through the tabs, at most ${most} expected`)
+    // a page load ends the kept answer: with the clock of the app stopped, its age cannot
+    const looksNow = () => t.app.evaluate(() => globalThis.__looks)
+    await t.app.evaluate(() => {
+      const at = Date.now()
+      globalThis.__clock = Date.now
+      Date.now = () => at
+    })
+    try {
+      await inPage(own, viaWorker('kept'))
+      const before = await looksNow()
+      await inPage(own, viaWorker('kept-2'))
+      assert.equal(await looksNow(), before, 'the answer was not kept')
+      await open(outer)
+      got['framed again'] = await inFrame('framed-again')
+      assert.ok((await looksNow()) > before, 'no new look after a page load')
+    } finally {
+      await t.app.evaluate(() => void (Date.now = globalThis.__clock))
+    }
+    await t.dispatch('settings.set', { adblockAllow: [] })
+    console.log('N5 measured', JSON.stringify(got))
+    assert.deepEqual(got, {
+      'profile not allowed': 'blocked',
+      'profile allowed': 'reached',
+      'private not allowed': 'blocked',
+      'private allowed': 'reached',
+      framed: 'blocked',
+      'own tab while framed': 'blocked',
+      'framed alone': 'blocked',
+      'framed again': 'blocked'
+    })
+  })
+
+  await part('N8', 'the blocked count and addresses of a closed tab are dropped', async () => {
+    const windows = await bothWindows()
+    for (const [kind, windowId] of Object.entries(windows)) {
+      const url = site('example.net', `/n8?${kind}`)
+      await openIn(windowId, url)
+      const id = (await t.state()).items.find((i) => i.url === url).id
+      assert.equal(await asked(url, `/n-ad.js?n8-${kind}`), 'blocked')
+      await t.waitFor((s) => s.adblockStats?.perTab?.[id] === 1, 'the count of the tab')
+      await t.app.evaluate((_e, [w, i]) => globalThis.__swyr.dispatchIn(w, 'tab.close', { id: i }), [windowId, id])
+      await t.waitFor((s) => !s.items.some((i) => i.id === id), 'the tab closed')
+      await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), `the record of a closed tab in a ${kind} window to go`, 5000)
+    }
+  })
+
+  await part('N8b', 'the record of a favorite goes when closing unloads it', async () => {
+    const url = site('example.net', '/n8-favorite')
+    const id = await open(url)
+    await t.dispatch('tab.favorite', { id })
+    assert.equal(await asked(url, '/n-ad.js?n8-favorite'), 'blocked')
+    await t.waitFor((s) => s.adblockStats?.perTab?.[id] === 1, 'the count of the favorite')
+    await t.dispatch('tab.close', { id })
+    await until(() => inPage(url, '1'), (v) => v === 'no page', 'the favorite unloaded')
+    const s = await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), 'the record of the unloaded favorite to go', 5000)
+    assert.ok(s.items.some((i) => i.id === id && i.section === 'favorites'), 'the favorite stays in the grid')
+  })
+
+  await part('N12', "media of another site under the same public suffix is blocked, a site's own is not", async () => {
+    const url = site('www.shop.co.uk', '/n12')
+    await open(url)
+    const media = (src) => inPage(url, `new Promise((done) => { const a = new Audio(); a.onerror = () => done('ended'); a.src = ${JSON.stringify(src)}; a.load() })`)
+    await media(site('media.shop.co.uk', '/n12-own.mp3'))
+    await media(site('ads.other.co.uk', '/n12-other.mp3'))
+    const hosts = seen.filter((r) => r.includes('/n12-')).map((r) => r.split(' ')[0])
+    assert.ok(hosts.includes('media.shop.co.uk'), "the site's own media was blocked")
+    assert.ok(!hosts.includes('ads.other.co.uk'), "another site's media was let through as the site's own")
+  })
+
+  await part('E1', 'only a scriptlet that failed early is run again later', async () => {
+    const url = site('early.example.com', '/e1')
+    await open(url)
+    await sleep(1500)
+    assert.deepEqual(await inPage(url, '({ works: window.works, tries: window.tries })'), { works: 1, tries: 2 })
+  })
+
+  // (more parts in the first launch go above)
+  /** a launch without the test filter file, whose list downloads are answered by a stand-in for net.fetch */
+  async function startLists(mode, { check, userData }) {
+    const stand = path.join(dir, 'lists.cjs')
+    fs.writeFileSync(
+      stand,
+      `const { net } = require('electron')
+const RESOURCES = JSON.stringify({ redirects: [], scriptlets: [{ name: 'l-mark.js', aliases: [], dependencies: [], body: 'function lMark() { window.marked = true }' }] })
+const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
+net.fetch = async (url) => {
+  const name = String(url).split('/').pop()
+  if (name === 'easylist.txt') g.rounds++
+  if (g.mode === 'offline') throw new Error('offline')
+  if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
+  if (g.mode === 'all-404' && !name.endsWith('.json')) return new Response('404: Not Found', { status: 404 })
+  if (g.mode === 'all-429') return new Response('no', { status: 429 })
+  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response('404: Not Found', { status: 404 }) : new Response(RESOURCES)
+  return new Response('/n-list-' + name.replace('.txt', '.js') + (name === 'serverlist.txt' ? '\\nexample.org##+js(l-mark)' : ''))
+}
+`
+    )
+    const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
+    delete process.env.SWYR_ADBLOCK_FILTERS
+    delete process.env.SWYR_ADBLOCK_RESOURCES
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check) })
+    if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
+    try {
+      await start({ userData, require: [stand] })
+    } finally {
+      Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS']) delete process.env[k]
+    }
+  }
+  const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
+  const rounds = () => t.app.evaluate(() => globalThis.__lists.rounds)
+  const LISTED = site('example.org', '/lists')
+  /** whether the rule of one list blocks */
+  const has = async (list) => (await asked(LISTED, `/n-list-${list}.js`)) === 'blocked'
+  const DAY = 24 * 3600 * 1000
+
+  await part('L6', 'a list answered with an error does not take the place of a good one', async () => {
+    const userData = tmpDir('swyr-net51-lists-')
+    const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+    const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
+    const setAge = (days) => fs.utimesSync(cache, new Date(), new Date(Date.now() - days * DAY))
+    await startLists('429', { check: 100, userData })
+    await open(LISTED)
+    // nothing good in hand: the lists that came are used, and are due again at once
+    await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
+    assert.equal(await has('easylist'), false)
+    assert.ok(age() > 1000, 'a partial set of lists is kept as a fresh one')
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the missing list')
+    assert.ok(age() < 1)
+    // a week later: an error answer keeps the good lists
+    for (const status of [429, 500, 404]) {
+      await setLists(status)
+      const n = await rounds()
+      setAge(8)
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await sleep(3000)
+      assert.equal(await has('easylist'), true, `the list was lost to an answer with ${status}`)
+      assert.ok(age() > 7, `an answer with ${status} counted as a refresh`)
+    }
+    // the same with lists in hand that are over a month old, and when all lists are gone while the scriptlets come
+    for (const mode of [500, 404, 'all-404']) {
+      await setLists(mode)
+      const n = await rounds()
+      setAge(40)
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await sleep(3000)
+      for (const list of ['easylist', 'serverlist']) assert.equal(await has(list), true, `${list} was lost to ${mode}`)
+      assert.ok(age() > 39, `${mode} counted as a refresh`)
+    }
+    // the lists come but the scriptlets do not: the blocker in hand stays, scriptlets included
+    const marked = async (tag) => {
+      const url = `${LISTED}?${tag}`
+      await open(url)
+      return inPage(url, 'window.marked === true')
+    }
+    assert.equal(await marked('before'), true, 'the scriptlet of the lists in hand')
+    await setLists('resources-404')
+    setAge(40)
+    const k = await rounds()
+    await until(rounds, (v) => v > k, 'a fetch of the lists')
+    await sleep(3000)
+    assert.equal(await marked('after'), true, 'the scriptlets were lost')
+    assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
+    // every list answered with an error: nothing changes
+    await setLists('all-429')
+    setAge(40)
+    const m = await rounds()
+    await until(rounds, (v) => v > m, 'a fetch of the lists')
+    await sleep(3000)
+    assert.equal(await has('serverlist'), true)
+    assert.ok(age() > 39)
+  })
+
+  await part('L7', 'the full lists come without a restart', async () => {
+    // the network coming back
+    await startLists('offline', { check: 3600000, userData: tmpDir('swyr-net51-lists-') })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 4, 'the tries at launch')
+    await sleep(500)
+    assert.equal(await has('easylist'), false)
+    await setLists('ok')
+    await sleep(1500)
+    assert.equal(await has('easylist'), false, 'the lists came before the network was back')
+    await t.dispatch('network.captiveCheck', { networkChanged: true })
+    await until(() => has('easylist'), (v) => v === true, 'the lists after the network came back')
+    // no such event: the regular look at the lists
+    await startLists('offline', { check: 500, userData: tmpDir('swyr-net51-lists-') })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 4, 'the tries at launch')
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the lists from the regular look')
+  })
+
+  if (wanted('W9', 'W10', 'W22')) await start()
+
+  await part('W9', 'the sign-in row goes once signed in, also after a check without an answer', async () => {
+    probeAnswer = 302
+    assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), 'portal')
+    probeAnswer = 'cut'
+    const n = probes
+    await until(() => probes, (v) => v > n, 'the first check again (20 s)', 25000)
+    probeAnswer = 200
+    await until(signInRow, (v) => v === null, 'the row to go (20 s more)', 25000)
+  })
+
+  await part('W10', 'a page that still failed right after a wake loads once the network works', async () => {
+    const later = http.createServer(answer)
+    await new Promise((r) => later.listen(0, '127.0.0.1', r))
+    const { port } = later.address()
+    await new Promise((r) => later.close(r))
+    const url = `http://127.0.0.1:${port}/w10`
+    await t.dispatch('tab.new', { url })
+    const failures = () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith('swyr://error') && new URL(w.getURL()).searchParams.get('url') === u).length, url)
+    await until(failures, (n) => n === 1, 'the error page')
+    await t.app.evaluate(({ powerMonitor }) => powerMonitor.emit('resume'))
+    await sleep(1500)
+    assert.equal(await failures(), 1, 'the load at the wake failed')
+    await new Promise((r) => later.listen(port, '127.0.0.1', r))
+    try {
+      await until(() => inPage(url, 'document.title'), (v) => v === 'w10', 'the page (25 s)', 25000)
+    } finally {
+      later.close()
+      later.closeAllConnections()
+    }
+  })
+
+  await part('N11', 'no network is a network error, not a missing secure connection', async () => {
+    // a name that does not resolve: the app's own rules for test names map to this machine only
+    const names = path.join(dir, 'names.cjs')
+    fs.writeFileSync(names, `require('electron').app.commandLine.appendSwitch('host-resolver-rules', ${JSON.stringify('MAP missing.example.com ~NOTFOUND,' + process.env.SWYR_TEST_HOST_RULES)})\n`)
+    const rules = process.env.SWYR_TEST_HOST_RULES
+    delete process.env.SWYR_TEST_HOST_RULES
+    try {
+      await start({ require: [names] })
+    } finally {
+      process.env.SWYR_TEST_HOST_RULES = rules
+    }
+    const errorFor = async (httpUrl) => {
+      const url = await until(
+        () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().map((w) => w.getURL()).find((x) => x.startsWith('swyr://error') && new URL(x).searchParams.get('url') === u) ?? '', httpUrl),
+        Boolean,
+        'an error page for ' + httpUrl
+      )
+      const q = new URL(url).searchParams
+      return { code: Number(q.get('code')), notice: q.get('https') }
+    }
+    const missing = `http://missing.example.com:${HP}/n11`
+    await t.dispatch('tab.new', { url: missing })
+    assert.deepEqual(await errorFor(missing), { code: -105, notice: null })
+    const id = await open(site('www.example.org', '/n11-first'))
+    const tab = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).id, site('www.example.org', '/n11-first'))
+    const offline = (on) =>
+      t.app.evaluate(async ({ webContents }, [i, v]) => {
+        const d = webContents.fromId(i).debugger
+        if (!d.isAttached()) d.attach('1.3')
+        await d.sendCommand('Network.enable')
+        await d.sendCommand('Network.emulateNetworkConditions', { offline: v, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+        if (!v) d.detach()
+      }, [tab, on])
+    const there = `http://www.example.com:${HP}/n11`
+    await offline(true)
+    await t.dispatch('tab.navigate', { itemId: id, url: there })
+    assert.deepEqual(await errorFor(there), { code: -106, notice: null })
+    await offline(false)
+    assert.deepEqual(seen.filter((r) => r.startsWith('www.example.com')), [])
+    await t.dispatch('network.captiveCheck', { networkChanged: true })
+    await loaded(site('www.example.com', '/n11'))
+    assert.ok(!(await t.dispatch('httpsFirst.testLog')).some((e) => e.event === 'http'), 'an http page was loaded')
+  })
+
+  await part('W22', 'no sign-in row for an error answer or without a network', async () => {
+    for (const [status, says] of [[503, 'unknown'], [404, 'unknown'], [204, 'unknown'], [511, 'portal'], [200, 'open'], [302, 'portal']]) {
+      probeAnswer = status
+      assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), says, `an answer with ${status}`)
+      if (says === 'open') assert.equal(await signInRow(), null)
+      if (status === 503) assert.equal(await signInRow(), null, 'a row for an error answer')
+    }
+    assert.ok(await signInRow())
+    probeAnswer = 'cut'
+    await t.app.evaluate(({ net }) => {
+      globalThis.__isOnline = net.isOnline
+      net.isOnline = () => false
+    })
+    try {
+      await until(signInRow, (v) => v === null, 'the row to go offline (15 s)', 20000)
+    } finally {
+      await t.app.evaluate(({ net }) => void (net.isOnline = globalThis.__isOnline))
+      probeAnswer = 200
+    }
+  })
+
+  await part('W23', 'the failed load of a tab restored at launch runs the network check', async () => {
+    const userData = tmpDir('swyr-net51-restore-')
+    const url = `http://127.0.0.1:${HP}/w23`
+    await start({ userData })
+    await open(url)
+    await sleep(1500)
+    probeAnswer = 200
+    let failedLoads = 0
+    // well after the check every launch makes, the connection is reset
+    routes.set('/w23', (req) => void setTimeout(() => (failedLoads++, req.socket.resetAndDestroy()), 2000))
+    process.env.SWYR_CAPTIVE_PROBE_URL = PROBE
+    const n = probes
+    try {
+      await start({ userData })
+    } finally {
+      delete process.env.SWYR_CAPTIVE_PROBE_URL
+    }
+    await until(() => failedLoads, (v) => v > 0, 'the restored tab to load', 20000)
+    await until(() => probes - n, (v) => v >= 2, 'a check after the failed load')
+  })
+
+  // (parts with a launch of their own go above)
+} finally {
+  await t?.close().catch((err) => failed.push('close: ' + err.message))
+  plain.close()
+  secure.close()
+  plain.closeAllConnections()
+  secure.closeAllConnections()
+}
+
+if (failed.length) {
+  console.log(`net51: failed: ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('net51: all passed')

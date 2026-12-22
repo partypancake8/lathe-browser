@@ -743,7 +743,8 @@ export function registerPlatformCommands(c: Commands): void {
     const list = core.store.state.settings.adblockAllow ?? []
     const allow = typeof p.allow === 'boolean' ? p.allow : !hostAllowed(host, list)
     const h = host.toLowerCase()
-    core.store.update((s) => (s.settings.adblockAllow = allow ? [...new Set([...list, h])] : list.filter((x) => x !== h)))
+    // blocking again: an entry for a parent domain allows this host too, so it goes as well
+    core.store.update((s) => (s.settings.adblockAllow = allow ? [...new Set([...list, h])] : list.filter((x) => !hostAllowed(h, [x]))))
     w?.toast(allow ? `Ads allowed on ${h}` : `Blocking ads on ${h}`)
     return allow
   })

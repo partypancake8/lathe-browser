@@ -7,24 +7,29 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
-import { ElectronBlocker } from '@ghostery/adblocker-electron'
+import { ElectronBlocker, fromElectronDetails } from '@ghostery/adblocker-electron'
 import { parse } from 'tldts-experimental'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { newRules } from './newRules'
-import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
+import { RequestExtension, type ExtRequest, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 import { httpsFirstRequest } from '../network/HttpsFirst'
+import { onNetworkBack } from '../network/Network'
 import { privacyHeaderList } from '../privacy/PrivacySignals'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
 /** how many blocked addresses Site Settings can list for one page */
 const BLOCKED_LIST_LIMIT = 500
-/** the cached lists are fetched again once they are a week old */
+/** the cached lists are due to be fetched again once they are a week old */
 const LIST_MAX_AGE_MS = 7 * 24 * 3600 * 1000
 /** how long after launch a refresh starts, so it never competes with the first page loads */
 const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_REFRESH_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_REFRESH_MS) : 120000
+/** while the browser runs, how often it looks whether the lists are missing or due (a test run may look more often) */
+const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_CHECK_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_CHECK_MS) : 3600 * 1000
+/** a refresh is started again at the earliest this long after the last one: a day */
+const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -48,10 +53,13 @@ const TEST_RESOURCES = (() => {
     return undefined
   }
 })()
+const CSP_HEADER = 'content-security-policy'
+/** how long the answer whether a worker's site is shown by allowed pages only is kept at most (see workerPage) */
+const WORKER_PAGE_MS = 1000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
-/** the page script's report that it ran every early scriptlet it was given (only then does the later answer skip them) */
+/** the page script's report of the early scriptlets it was given that failed (the later answer skips the others) */
 export const EARLY_DONE_CHANNEL = 'swyr:adblock-early-done'
 /** a frame's identity across messages: its renderer process and routing id */
 const frameKey = (f: { processId: number; routingId: number }): string => `${f.processId}:${f.routingId}`
@@ -75,9 +83,12 @@ export function hostAllowed(host: string, allow: string[]): boolean {
 const MEDIA_HOSTS = /(^|\.)(googlevideo\.com|ytimg\.com|ggpht\.com)$/i
 const YOUTUBE_HOSTS = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i
 
-/** the last two labels of a host: enough to tell a site's own media from a third party's */
+/**
+ * the site a host belongs to, to tell a site's own media from a third party's: the name under its public suffix (a
+ * shared one like co.uk or a hosting service's included), or the host itself when it has none (an IP address)
+ */
 function siteOf(host: string): string {
-  return host.toLowerCase().split('.').slice(-2).join('.')
+  return parse(host, { allowPrivateDomains: true }).domain ?? host.toLowerCase()
 }
 
 /**
@@ -138,7 +149,16 @@ export class Adblock {
   readonly stats: AdblockStats = { blocked: 0, perTab: {} }
   /** the addresses blocked on each tab's current page (Site Settings lists them) */
   private readonly blockedUrls = new Map<string, string[]>()
+  /** the webContents each tab's count and addresses were made for, by tab */
+  private readonly recordOf = new Map<string, number>()
+  /** by session and site of a worker: whether its requests may count as an allowed page's (see workerPage) */
+  private workerSites = new WeakMap<Session, Map<string, { ok: boolean; at: number; allow: string[] }>>()
   lists: 'bundled' | 'full' = 'bundled'
+  /** the lists are being read or fetched */
+  private fetching = false
+  /** when the last refresh started */
+  private refreshedAt = 0
+  private refreshTimer: NodeJS.Timeout | null = null
   private readonly sessions = new Set<Session>()
   /** profile sessions whose built-in request listeners are in place */
   private readonly requestsReady = new WeakSet<Session>()
@@ -147,10 +167,11 @@ export class Adblock {
   private preloadPath: string | null = null
   private readonly requests: RequestExtension
   /**
-   * top documents that were given their scriptlets before their own scripts ran (see earlyScriptlets), by frame: the
-   * address, how many were given and whether the page reported running them all
+   * the scriptlets a tab's top document was given before its own scripts ran (see earlyScriptlets): the frame, the
+   * address, the scriptlets, and once the page reported, the ones that are not to run again. One record for each tab,
+   * which goes with the tab
    */
-  private readonly earlyScripts = new Map<string, { url: string; count: number; ran: boolean }>()
+  private readonly earlyScripts = new WeakMap<WebContents, { frame: string; url: string; given: string[]; ran: Set<string> }>()
   /**
    * the hiding rules the document a page shows got for its ids, classes and links. `doc` is the mark the page script made
    * up for its document, so a record can never be taken for one of another document, whatever was refused in between
@@ -161,6 +182,13 @@ export class Adblock {
     private readonly host: AdblockHost,
     private readonly cacheDir: string
   ) {
+    app.on('web-contents-created', (_e, wc) => {
+      const forget = (): void => void (this.workerSites = new WeakMap())
+      forget()
+      wc.on('did-start-navigation', forget)
+      wc.on('did-frame-navigate', forget)
+      wc.once('destroyed', forget)
+    })
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
     if (TEST_RESOURCES !== undefined) {
       try {
@@ -180,57 +208,109 @@ export class Adblock {
     }
   }
 
-  /** fetch (or read from cache) the prebuilt EasyList + EasyPrivacy engine; stays on the bundled list when offline */
+  /**
+   * read the EasyList + EasyPrivacy engine from the cache, or fetch it. Without either swyr stays on the bundled list and
+   * tries again when the network comes back and at each look (LIST_CHECK_MS); an old engine is fetched again then too.
+   */
   async loadFullLists(): Promise<void> {
     if (TEST_FILTERS !== undefined) return
+    setInterval(() => this.lookAtLists(), LIST_CHECK_MS).unref()
+    onNetworkBack(() => this.lookAtLists())
+    await this.firstLists()
+  }
+
+  private lookAtLists(): void {
+    if (this.lists === 'bundled') void this.firstLists()
+    else this.scheduleRefresh()
+  }
+
+  private readonly cachePath = (): string => path.join(this.cacheDir, 'engine-ads-tracking.bin')
+
+  private async firstLists(): Promise<void> {
+    if (this.fetching) return
+    this.fetching = true
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
-      const cachePath = path.join(this.cacheDir, 'engine-ads-tracking.bin')
-      const fetchImpl = (url: string) => net.fetch(url)
-      const full = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
-        path: cachePath,
-        read: async (p: string) => new Uint8Array(await fs.promises.readFile(p)),
-        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
-        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
-      })
-      this.engine = full
+      // there are no better lists to keep: what comes is used, also when a list is answered with an error
+      this.engine = await this.fetchLists(async (p) => new Uint8Array(await fs.promises.readFile(p)), true)
       this.lists = 'full'
       this.host.changed()
-      this.scheduleRefresh(cachePath)
+      this.scheduleRefresh()
     } catch (err) {
       console.warn('[swyr] ad blocker: using the bundled list (prebuilt lists unavailable)', (err as Error).message)
+    } finally {
+      this.fetching = false
     }
   }
 
-  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while after launch */
-  private scheduleRefresh(cachePath: string): void {
-    let age: number
+  /**
+   * the cached engine, or one made from the lists and written to the cache. A file answered with an error status is not
+   * read as a list, and there is no new engine then. The first fetch (`first`) is different: there is no readable cache
+   * to keep, so the bundled list stands in for a missing one and the cache is marked as due for a refresh.
+   */
+  private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
+    let came = 0
+    let missing = 0
+    const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
+      const res = await net.fetch(url)
+      const resources = url.endsWith('.json')
+      if (res.ok) {
+        if (!resources) came += 1
+        return res
+      }
+      // never without the scriptlets and redirect bodies: an engine made without them has none
+      if (resources || !first) throw new Error(`status ${res.status} for ${url}`)
+      missing += 1
+      return { text: async () => BUNDLED_FILTERS }
+    }
+    return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
+      path: this.cachePath(),
+      read,
+      // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
+      write: async (p: string, buf: Uint8Array) => {
+        if (!came) throw new Error('every list was answered with an error')
+        try {
+          await writeFileAtomic(p, buf)
+          if (missing) await fs.promises.utimes(p, new Date(), new Date(0))
+        } catch (err) {
+          // a refresh fails; on the first fetch the new engine is used all the same
+          if (!first) throw err
+          console.warn('[swyr] ad blocker: the lists could not be written to the cache', (err as Error).message)
+        }
+      }
+    })
+  }
+
+  private listAge(): number {
     try {
-      age = Date.now() - fs.statSync(cachePath).mtimeMs
+      return Date.now() - fs.statSync(this.cachePath()).mtimeMs
     } catch {
-      return
+      return 0
     }
-    if (age < LIST_MAX_AGE_MS) return
-    const timer = setTimeout(() => void this.refresh(cachePath), REFRESH_DELAY_MS)
-    timer.unref()
   }
 
-  private async refresh(cachePath: string): Promise<void> {
+  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while later */
+  private scheduleRefresh(): void {
+    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || this.listAge() < LIST_MAX_AGE_MS) return
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      void this.refresh()
+    }, REFRESH_DELAY_MS)
+    this.refreshTimer.unref()
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.fetching) return
+    this.fetching = true
+    this.refreshedAt = Date.now()
     try {
-      const fetchImpl = (url: string) => net.fetch(url)
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
-      const fresh = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
-        path: cachePath,
-        read: async () => {
-          throw new Error('refresh')
-        },
-        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
-        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
-      })
-      this.engine = fresh
+      this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), false)
       this.host.changed()
     } catch (err) {
       console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)
+    } finally {
+      this.fetching = false
     }
   }
 
@@ -245,10 +325,61 @@ export class Adblock {
     return this.host.enabled() && !this.pageAllowed(pageUrl)
   }
 
+  /**
+   * the page a request without a tab counts as coming from, or undefined. Such a request can come from a service worker
+   * or shared worker, whose own address then stands for the page, but only when its site is allowed, a tab shows that
+   * site, and no page that is not allowed has a frame of it: the worker does not say which of them it works for. The
+   * tabs are looked through only when the site is on the allow list, and the answer is kept for up to
+   * WORKER_PAGE_MS. A changed allow list, a page or frame that starts loading and a page that opens or closes end that sooner.
+   */
+  private workerPage(from: string, ses: Session): string | undefined {
+    if (!this.pageAllowed(from)) return undefined
+    const { origin } = new URL(from)
+    let known = this.workerSites.get(ses)
+    if (!known) this.workerSites.set(ses, (known = new Map()))
+    const allow = this.host.allowList()
+    const last = known.get(origin)
+    if (last && last.allow === allow && Date.now() - last.at < WORKER_PAGE_MS) return last.ok ? from : undefined
+    const ok = this.onlyAllowedShow(origin, ses)
+    known.set(origin, { ok, at: Date.now(), allow })
+    return ok ? from : undefined
+  }
+
+  private onlyAllowedShow(origin: string, ses: Session): boolean {
+    let shown = false
+    for (const wc of webContents.getAllWebContents()) {
+      if (wc.isDestroyed() || wc.session !== ses) continue
+      if (this.pageAllowed(wc.getURL())) {
+        if (new URL(wc.getURL()).origin === origin) shown = true
+        continue
+      }
+      try {
+        if (wc.mainFrame.framesInSubtree.some((f) => f.origin === origin)) return false
+      } catch {
+        return false
+      }
+    }
+    return shown
+  }
+
+  /** the records of a tab go with the page contents they were made for (the tab closes or unloads) */
+  private dropWith(item: string, webContentsId: number): void {
+    if (this.recordOf.get(item) === webContentsId) return
+    this.recordOf.set(item, webContentsId)
+    webContents.fromId(webContentsId)?.once('destroyed', () => {
+      if (this.recordOf.get(item) !== webContentsId) return
+      this.recordOf.delete(item)
+      this.blockedUrls.delete(item)
+      delete this.stats.perTab[item]
+      this.host.changed()
+    })
+  }
+
   private count(webContentsId: number | undefined, url: string): void {
     this.stats.blocked += 1
     const item = this.host.itemIdFor(webContentsId)
-    if (item) {
+    if (item && webContentsId !== undefined) {
+      this.dropWith(item, webContentsId)
       this.stats.perTab[item] = (this.stats.perTab[item] ?? 0) + 1
       const list = this.blockedUrls.get(item) ?? []
       if (list.length < BLOCKED_LIST_LIMIT) list.push(url.slice(0, 2048))
@@ -276,7 +407,7 @@ export class Adblock {
         callback(this.beforeRequest(details, details.webContents, ses))
       })
       ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-        this.headersReceived(details, details.webContents, callback)
+        callback(this.headersReceived(details, details.webContents))
       })
     }
     if (this.preloadPath) {
@@ -347,7 +478,7 @@ export class Adblock {
       if (up && 'cancel' in up) return { cancel: true }
       return up ? { redirectURL: up.redirectUrl } : {}
     }
-    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : undefined
+    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : details.webContentsId === undefined ? this.workerPage(details.referrer, ses) : undefined
     if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
     let out: Electron.CallbackResponse = {}
     try {
@@ -364,15 +495,30 @@ export class Adblock {
     return out
   }
 
-  /** the blocker's $csp rules on documents */
-  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined, callback: (res: Electron.HeadersReceivedResponse) => void): void {
+  /**
+   * the policy the lists' $csp rules give a tab's document, or undefined. It is sent as one more
+   * Content-Security-Policy header beside the site's own, which are all kept: the engine holds a page to each such
+   * header. The blocker package's own answer is not used, because it joins all of them into one header with the list's
+   * rules first, where a directive of the site that the list also names no longer counts.
+   */
+  private listPolicy(details: BlockDetails, wc: WebContents | undefined): string | undefined {
     const pageUrl = details.resourceType === 'mainFrame' ? details.url : wc && !wc.isDestroyed() ? wc.getURL() : undefined
-    if (!this.active(pageUrl)) return callback({})
+    if (!this.active(pageUrl)) return undefined
     try {
-      this.engine.onHeadersReceived(details as Electron.OnHeadersReceivedListenerDetails, callback)
+      return this.engine.getCSPDirectives(fromElectronDetails(details as Electron.OnBeforeRequestListenerDetails)) || undefined
     } catch {
-      callback({})
+      return undefined
     }
+  }
+
+  /** a session hook's answer: the response headers with the lists' policy added, or no change */
+  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined): Electron.HeadersReceivedResponse {
+    const policy = /^(main|sub)Frame$/.test(details.resourceType) ? this.listPolicy(details, wc) : undefined
+    if (!policy) return {}
+    const headers = { ...details.responseHeaders }
+    const name = Object.keys(headers).find((k) => k.toLowerCase() === CSP_HEADER) ?? CSP_HEADER
+    headers[name] = [...(headers[name] ?? []), policy]
+    return { responseHeaders: headers }
   }
 
   /** the built-in extension's requests, in the shape the session hooks get */
@@ -384,16 +530,9 @@ export class Adblock {
       if (r.redirectURL) return { redirectUrl: r.redirectURL }
       return null
     },
-    headersReceived: (_ses, d, headers) => {
-      const responseHeaders: Record<string, string[]> = {}
-      for (const h of headers) (responseHeaders[h.name] ??= []).push(h.value)
-      let out: Header[] | null = null
-      this.headersReceived({ ...electronDetails(d), responseHeaders }, tabContents(d.tabId), (res) => {
-        if (!res.responseHeaders) return
-        out = []
-        for (const [name, v] of Object.entries(res.responseHeaders)) for (const value of Array.isArray(v) ? v : [v]) out.push({ name, value: String(value) })
-      })
-      return out
+    addedHeaders: (_ses, d) => {
+      const policy = this.listPolicy(electronDetails(d), tabContents(d.tabId))
+      return policy ? [{ name: CSP_HEADER, value: policy }] : null
     },
     sendHeaders: (_ses, url, hints) => {
       const record: Record<string, string> = {}
@@ -462,13 +601,12 @@ export class Adblock {
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
         const first = !msg || typeof msg !== 'object'
-        // the first answer for a document whose scriptlets already ran before its own scripts carries only its styles;
-        // the record is this frame's own, and only a run the page reported complete counts
-        const frame = event.senderFrame
-        const key = frame ? frameKey(frame) : ''
-        const early = first && key ? this.earlyScripts.get(key) : undefined
-        const ranEarly = Boolean(early && early.ran && early.url === url)
-        if (first && key) this.earlyScripts.delete(key)
+        // the first answer for a document leaves out the scriptlets that ran before its own scripts; the record must be
+        // this frame's own, and the page must have reported
+        const early = this.earlyScripts.get(wc)
+        const own = Boolean(first && early && event.senderFrame && early.frame === frameKey(event.senderFrame))
+        const ranEarly = own && early?.url === url ? early.ran : undefined
+        if (own) this.earlyScripts.delete(wc)
         const doc = first ? undefined : (msg as { doc?: unknown }).doc
         let had = this.ruled.get(wc)
         if (typeof doc !== 'string') had = undefined
@@ -485,7 +623,10 @@ export class Adblock {
             })
           },
           // the library asks for a user gesture; the page never gets one from swyr (see frameCosmetics)
-          executeJavaScript: (code: string) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), false))
+          executeJavaScript: (code: string) => {
+            const script = scopedScriptlet(code)
+            return ranEarly?.has(script) ? Promise.resolve(undefined) : wc.executeJavaScript(script, false)
+          }
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
         return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
@@ -494,10 +635,10 @@ export class Adblock {
     )
     // top frames only (sub-frames are refused); the address is the frame's own committed one, never one the page sends
     onSync(EARLY_SCRIPTLETS_CHANNEL, ['webPage'], (sender) => this.earlyScriptlets(sender.wc))
-    on(EARLY_DONE_CHANNEL, ['webPage'], (sender, n) => {
+    on(EARLY_DONE_CHANNEL, ['webPage'], (sender, failed) => {
       const f = sender.wc.mainFrame
-      const rec = this.earlyScripts.get(frameKey(f))
-      if (rec && rec.url === f.url && n === rec.count) rec.ran = true
+      const rec = this.earlyScripts.get(sender.wc)
+      if (rec && rec.frame === frameKey(f) && rec.url === f.url && Array.isArray(failed)) rec.ran = new Set(rec.given.filter((_code, i) => !failed.includes(i)))
     })
     handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => sender.role === 'webPage' && this.sessions.has(event.sender.session) && this.hidesByContent(event.senderFrame?.url), { subframes: true })
   }
@@ -540,14 +681,7 @@ export class Adblock {
     } catch {
       return []
     }
-    // a record no later answer consumed (the page went away first) is dropped with the rest past a bound
-    if (this.earlyScripts.size > 256) this.earlyScripts.clear()
-    this.earlyScripts.set(frameKey(wc.mainFrame), { url, count: scripts.length, ran: false })
+    this.earlyScripts.set(wc, { frame: frameKey(wc.mainFrame), url, given: scripts, ran: new Set() })
     return scripts
-  }
-
-  forgetTab(itemId: string): void {
-    delete this.stats.perTab[itemId]
-    this.blockedUrls.delete(itemId)
   }
 }

@@ -6,7 +6,7 @@
 //
 // Captive portal: on a network change (the Mac comes back online, wakes from sleep) or when a page fails to load in
 // a way a sign-in page causes, swyr fetches a plain-http check page. The expected "Success" means the network is
-// open; a redirect or any other answer means a sign-in page stands in the way. The sidebar then shows a quiet
+// open; a redirect, another page or status 511 means a sign-in page stands in the way. The sidebar then shows a quiet
 // "Sign in to network" row that opens the sign-in page in an ordinary tab. swyr never opens a pop-up or a small
 // window for it. Test runs probe only a local server they name, never the internet.
 // HTTPS-first: the check page's own host stays on http. The sign-in page the check was sent to is not exempt by
@@ -16,7 +16,7 @@
 // the sign-in: it ends when the host loads over https in that tab, when the tab goes to another site, or when the
 // check finds the network open.
 //
-// Coming back: when the Mac wakes or comes back online, tabs left on swyr's error page by a network failure load the
+// Coming back: when the Mac wakes (and once more some seconds later) or comes back online, tabs left on swyr's error page by a network failure load the
 // failed address again (as their Retry button does), and the listeners added with onNetworkBack run (interrupted
 // downloads resume). Certificate errors and other failures stay on their error page.
 import { app, net, powerMonitor, webContents, type ConfigureHostResolverOptions, type WebContents } from 'electron'
@@ -96,6 +96,11 @@ const FAIL_PROBE_GAP_MS = 60_000
 /** while a sign-in page stands in the way, look again this often (it goes away once signed in) */
 const RECHECK_MS = 20_000
 const ONLINE_POLL_MS = 15_000
+/**
+ * the second try after a wake comes with the first look at the network at least this long after it that finds the Mac
+ * online; a look that finds it online again after one that found it offline brings it sooner
+ */
+const WAKE_AGAIN_MS = 5000
 
 /** net error codes a network sign-in page causes: DNS answers that go nowhere, cut connections, bad certificates */
 const PORTAL_ERRORS = new Set([
@@ -149,7 +154,7 @@ export function retryTarget(errorPageUrl: string): string | null {
 }
 
 const backListeners: Array<(reason: string) => void> = []
-/** run fn whenever the Mac wakes or comes back online */
+/** run fn whenever the Mac wakes (and once more some seconds later) or comes back online */
 export function onNetworkBack(fn: (reason: string) => void): void {
   backListeners.push(fn)
 }
@@ -171,7 +176,10 @@ function reloadErrorTabs(): number {
 
 export type ProbeAnswer = { status: number; location?: string; body?: string } | null
 
-/** what one answer of the check page means: 'open', a sign-in page (its address) or 'unknown' (no answer) */
+/**
+ * what one answer of the check page means: 'open', a sign-in page (its address) or 'unknown' (no answer, or one that is
+ * neither: an error of the check page's own server says nothing about the network)
+ */
 export function readProbe(probeUrl: string, a: ProbeAnswer): 'open' | 'unknown' | { url: string } {
   if (!a) return 'unknown'
   if (a.status >= 300 && a.status < 400) {
@@ -184,6 +192,8 @@ export function readProbe(probeUrl: string, a: ProbeAnswer): 'open' | 'unknown' 
     }
     return { url }
   }
+  // 511 is the status for "this network wants you to sign in"
+  if (a.status !== 200 && a.status !== 511) return 'unknown'
   if (a.status === 200 && /\bSuccess\b/.test(a.body ?? '')) return 'open'
   return { url: probeUrl }
 }
@@ -287,6 +297,16 @@ export function captiveRuntime(): CaptivePortalRuntime | null {
   return N && N.portal && N.portal.url !== N.dismissed ? { ...N.portal } : null
 }
 
+/** while a sign-in page stands in the way, the check runs again after RECHECK_MS */
+function armRecheck(): void {
+  if (!N) return
+  if (N.recheck) clearTimeout(N.recheck)
+  N.recheck = null
+  if (!N.portal) return
+  N.recheck = setTimeout(() => void probe('recheck'), RECHECK_MS)
+  N.recheck.unref?.()
+}
+
 function setPortal(found: CaptivePortalRuntime | null): void {
   if (!N) return
   const before = JSON.stringify(captiveRuntime())
@@ -295,16 +315,11 @@ function setPortal(found: CaptivePortalRuntime | null): void {
     N.dismissed = null
     N.signIn = null
   }
-  if (N.recheck) clearTimeout(N.recheck)
-  N.recheck = null
-  if (found) {
-    N.recheck = setTimeout(() => void probe('recheck'), RECHECK_MS)
-    N.recheck.unref?.()
-  }
+  armRecheck()
   if (JSON.stringify(captiveRuntime()) !== before) N.notify()
 }
 
-/** run the check now: 'open', 'portal', 'unknown' (no answer) or 'off' (no check page, as in tests that name none) */
+/** run the check now: 'open', 'portal', 'unknown' (see readProbe) or 'off' (no check page, as in tests that name none) */
 export function probe(_reason: string): Promise<string> {
   if (!N || !N.probeUrl) return Promise.resolve('off')
   if (N.running) return N.running
@@ -312,7 +327,10 @@ export function probe(_reason: string): Promise<string> {
   N.running = fetchProbe(url)
     .then((a) => {
       const r = readProbe(url, a)
-      if (r === 'unknown') return 'unknown'
+      if (r === 'unknown') {
+        armRecheck()
+        return 'unknown'
+      }
       if (r === 'open') {
         setPortal(null)
         return 'open'
@@ -330,6 +348,10 @@ function networkChanged(reason: string): void {
   if (!N) return
   N.dismissed = null
   N.signIn = null
+  networkBack(reason)
+}
+
+function networkBack(reason: string): void {
   void probe(reason)
   reloadErrorTabs()
   for (const fn of backListeners) {
@@ -387,11 +409,25 @@ export function startNetwork(core: Core, notify: () => void): void {
   applyDns()
   core.store.onChange(() => applyDns())
   app.on('web-contents-created', (_e, wc) => watchLoads(wc))
-  powerMonitor.on('resume', () => networkChanged('resume'))
+  // a wake comes before Wi-Fi is back, and Wi-Fi can be back before the next look below: what the wake started is then
+  // tried once more, without ending a sign-in begun since
+  let woke = 0
+  powerMonitor.on('resume', () => {
+    networkChanged('resume')
+    woke = Date.now()
+  })
   let online = net.isOnline()
   const poll = setInterval(() => {
     const now = net.isOnline()
-    if (now && !online) networkChanged('online')
+    if (now && !online) {
+      woke = 0
+      networkChanged('online')
+    } else if (now && woke && Date.now() - woke >= WAKE_AGAIN_MS) {
+      woke = 0
+      networkBack('woke')
+    }
+    // no network, so no sign-in page of one
+    if (!now && N?.portal) setPortal(null)
     online = now
   }, ONLINE_POLL_MS)
   poll.unref?.()

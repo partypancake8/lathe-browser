@@ -36,7 +36,8 @@ export interface Header {
 
 export interface RequestHandlers {
   beforeRequest(ses: Session, d: ExtRequest): { cancel?: boolean; redirectUrl?: string } | null
-  headersReceived(ses: Session, d: ExtRequest, headers: Header[]): Header[] | null
+  /** headers to add to a document's response; the ones it came with are never changed */
+  addedHeaders(ses: Session, d: ExtRequest): Header[] | null
   sendHeaders(ses: Session, url: string, hints: Header[]): Header[] | null
   /** the client hint headers a secure request carries in Chrome (fixed values) */
   hintHeaders(ses: Session): Header[]
@@ -106,8 +107,8 @@ const PAGE_SCRIPT = `'use strict'
     return { requestHeaders: headers }
   }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'requestHeaders', 'extraHeaders'])
   chrome.webRequest.onHeadersReceived.addListener((d) => {
-    const out = ask('headersReceived', brief(d), (d.responseHeaders || []).map((h) => ({ name: h.name, value: h.value ?? '' })))
-    return Array.isArray(out) ? { responseHeaders: out } : undefined
+    const added = ask('addedHeaders', brief(d))
+    return Array.isArray(added) ? { responseHeaders: (d.responseHeaders || []).concat(added) } : undefined
   }, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] }, ['blocking', 'responseHeaders', 'extraHeaders'])
   // the privacy signals on every request (rule 3); main calls this again when the Do Not Track setting changes
   const privacy = () => {
@@ -345,10 +346,9 @@ export class RequestExtension {
           const d = readRequest(a)
           return d ? this.handlers.beforeRequest(ses, d) : null
         }
-        case 'headersReceived': {
+        case 'addedHeaders': {
           const d = readRequest(a)
-          const h = readHeaders(b)
-          return d && h ? this.handlers.headersReceived(ses, d, h) : null
+          return d ? this.handlers.addedHeaders(ses, d) : null
         }
         case 'sendHeaders': {
           const h = readHeaders(b)
