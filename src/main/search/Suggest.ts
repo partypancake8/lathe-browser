@@ -1,13 +1,23 @@
 // Live search suggestions for the Command Bar. The overlay never talks to the network: it runs 'search.suggest'
 // through the IPC guard and main fetches the engine's suggest endpoint without cookies, aborting the window's
-// previous request and caching answers per query for the session. Private windows get none; failures give none.
+// previous request and caching answers per query for the session. Private windows get none; failures give none. Only text that is
+// plainly a search phrase is ever sent (isPlainSearchPhrase): addresses, local paths and sign-ins typed there are not.
+import { session, type Session } from 'electron'
 import type { Commands } from '../commands/Commands'
 import { parseSuggestions, suggestEndpoint } from '@shared/commandbarRank'
-import { DEFAULT_SEARCH, cleanSuggestTemplate } from '@shared/url'
+import { DEFAULT_SEARCH, cleanSuggestTemplate, isPlainSearchPhrase, resolveWithSettings } from '@shared/url'
 import type { Settings } from '@shared/types'
 
 const cache = new Map<string, string[]>()
 const CACHE_MAX = 500
+
+/**
+ * the session suggestions are fetched in: Chromium's network stack, so the system proxy and the Secure DNS setting
+ * apply; its own, in memory only, so no profile's cookies, sign-ins or cache are ever part of a request
+ */
+let suggestSession: Session | null = null
+const ownSession = (): Session => (suggestSession ??= session.fromPartition('swyr-suggest', { cache: false }))
+
 const inflight = new Map<number, AbortController>()
 
 /**
@@ -20,20 +30,31 @@ export function endpointFor(settings: Pick<Settings, 'searchEngine' | 'searchSug
   return cleanSuggestTemplate(settings.searchSuggest)
 }
 
+/** the answer's text in the encoding its content type names (some services answer in ISO-8859-1), else UTF-8 */
+function decodeBody(body: ArrayBuffer, contentType: string | null): string {
+  const charset = /charset\s*=\s*"?([^\s";]+)/i.exec(contentType ?? '')?.[1]
+  try {
+    return new TextDecoder(charset || 'utf-8').decode(body)
+  } catch {
+    return new TextDecoder().decode(body) // an encoding nobody knows
+  }
+}
+
 export async function fetchSuggestions(endpoint: string, query: string, signal?: AbortSignal): Promise<string[]> {
   const url = endpoint.replace('{query}', encodeURIComponent(query))
   const key = url
   const hit = cache.get(key)
   if (hit) return hit
   const timeout = AbortSignal.timeout(3000)
-  const res = await fetch(url, {
+  const res = await ownSession().fetch(url, {
     credentials: 'omit',
+    cache: 'no-store',
     redirect: 'error',
     headers: { accept: 'application/json' },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
   })
   if (!res.ok) return []
-  const text = await res.text()
+  const text = decodeBody(await res.arrayBuffer(), res.headers.get('content-type'))
   if (text.length > 100_000) return []
   const list = parseSuggestions(JSON.parse(text))
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string)
@@ -43,9 +64,12 @@ export async function fetchSuggestions(endpoint: string, query: string, signal?:
 
 export function registerSuggest(c: Commands): void {
   c.register('search.suggest', async ({ core, w }, p) => {
-    const query = typeof p.query === 'string' ? p.query.trim().slice(0, 200) : ''
-    if (!query || !w || w.incognito) return []
-    const endpoint = endpointFor(core.store.state.settings)
+    const query = typeof p.query === 'string' ? p.query.trim() : ''
+    if (!w || w.incognito || !isPlainSearchPhrase(query)) return []
+    const settings = core.store.state.settings
+    // words for a site search keyword ("yt cats") are for that site, not for the engine
+    if (resolveWithSettings(query, settings).kind !== 'search') return []
+    const endpoint = endpointFor(settings)
     if (!endpoint) return []
     const winId = w.id
     inflight.get(winId)?.abort()

@@ -41,6 +41,51 @@ export function looksLikeUrl(input: string): boolean {
   return SCHEME_RE.test(t) || typedAddress(t) !== null
 }
 
+/** a search engine's own operators, the only words with something right after their colon in text sent for suggestions */
+const SEARCH_OPERATOR_RE = /^-?(site|filetype|ext|intitle|inurl|intext|define|before|after):/i
+/** a time or a ratio: 12:30, 16:9, 1:02:03 */
+const TIME_OR_RATIO_RE = /^\d{1,3}:\d{1,3}(:\d{2})?$/
+/** an ordinary word with a colon after it, as in a title (Star Wars: Andor); a host name or an IP address is none */
+const WORD_COLON_RE = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}'\u2019&+-]*["'\u2019\u201d)\]]*:$/u
+/** text that ends in the start of an address (ftp: before its //) */
+const ENDS_IN_SCHEME_RE = /(^|\s)["'(]*(https?|wss?|s?ftps?|ssh|smb|cifs|afp|nfs|vnc|rdp|telnet|ldaps?|file|data|blob|javascript|vbscript|view-source|mailto|tel|sms):$/i
+/** two plain words with one slash (and/or, TCP/IP, 24/7), or a date */
+const PLAIN_SLASH_RE = /^([\p{L}\p{N}]+\/[\p{L}\p{N}]+|\d{1,4}\/\d{1,2}\/\d{1,4})$/u
+
+/** quotes, brackets and punctuation around a word, in any script */
+const OPENING_RE = /^["'([{<\p{Ps}\p{Pi}\u201a\u201e]+/u
+const CLOSING_RE = /["')\]}>,;\p{Pe}\p{Pf}\u201c\u2026\u3001\u3002\uff0c\uff1b]+$/u
+/** 13 digits or more, as in a card number: together, or with a space of any kind, a dot or a dash between them */
+const CARD_RE = /\d(?:[\s.\u2010-\u2015\u2212-]?\d){12,}/
+
+/** one word of a search phrase: not part of an address, a local path, a sign-in or a key */
+function plainWord(typed: string): boolean {
+  const word = typed.replace(OPENING_RE, '').replace(CLOSING_RE, '').replace(SEARCH_OPERATOR_RE, '')
+  if (/[@\uff20\\]/.test(word) || word.startsWith('~')) return false
+  if (word.includes(':') && !TIME_OR_RATIO_RE.test(word) && !WORD_COLON_RE.test(word)) return false
+  if (word.includes('/') && !PLAIN_SLASH_RE.test(word)) return false
+  // a name joined to its value (password=..., ?id=...)
+  if (/[^=]=+[^=]|[?&#][^=]*=/.test(word)) return false
+  // a key or token: a long run with letters mixed with digits (or longer than any word)
+  for (const [run] of word.matchAll(/[\x21-\x7e]{20,}/g)) if ((/\d/.test(run) && /[a-z]/i.test(run)) || run.length >= 40) return false
+  return true
+}
+
+/**
+ * whether typed text is plainly words to search for, the only text that may go to a suggestion service while it is
+ * being typed. Text shaped like an address, a local path, a user name with a password, a name=value, a long key or a
+ * card number is not, which costs only the suggestions; searching for it with Enter still works. It judges the shape
+ * of the text as it stands: a bare password, a single host name, word/word, and the first characters of a key typed
+ * by hand look like words and pass.
+ */
+export function isPlainSearchPhrase(input: string): boolean {
+  const t = input.trim()
+  // eslint-disable-next-line no-control-regex
+  if (!t || t.length > 200 || /[\x00-\x1f\x7f\u2028\u2029]/.test(t)) return false
+  if (looksLikeUrl(t) || ENDS_IN_SCHEME_RE.test(t) || CARD_RE.test(t)) return false
+  return t.split(/\s+/).every(plainWord)
+}
+
 /**
  * a search address typed into Settings: an http or https URL with %s where the search words go, no user name or
  * password in it; null when it is not one (script, file and other addresses are never kept)
