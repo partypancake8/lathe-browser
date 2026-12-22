@@ -462,9 +462,10 @@ function ask(
 /**
  * a page can put a question up, start a navigation that takes it down (one that never replaces the page, or a reload)
  * and ask again. When its pages took down LOOP_DROPS questions within LOOP_WINDOW_MS in this tab, each with no click or
- * key press in the page since it came up, what they ask next is refused until a new click or key press; the next one
- * taken down like that stops them again. The person navigating the tab through swyr starts it over. App links have limits of their own
- * (droppedAppLinks), and a screen sharing picker needs a click each time.
+ * key press in the page since it came up, what they ask next is refused until a new click or key press, or until
+ * LOOP_WINDOW_MS after the first of the last LOOP_DROPS; the next one taken down like that may stop them again. The
+ * person navigating the tab through swyr starts it over. App links have limits of their own (droppedAppLinks), and a
+ * screen sharing picker needs a click each time.
  */
 const takenDown = new WeakMap<WebContents, number[]>()
 const LOOP_DROPS = 3
