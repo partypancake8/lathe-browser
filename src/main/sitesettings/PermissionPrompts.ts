@@ -464,9 +464,8 @@ function ask(
  * and ask again. When its pages took down LOOP_DROPS questions within LOOP_WINDOW_MS in this tab, each with no click or
  * key press in the page since it came up, what they ask next is refused until a new click or key press, or until
  * LOOP_WINDOW_MS after the first of the last LOOP_DROPS; the next one taken down like that may stop them again. The
- * new document of some navigations by the person (an address typed in the address field, the Reload command; not a
- * trackpad swipe) starts it over. App links have limits of their own (droppedAppLinks), and a screen sharing picker
- * needs a click each time.
+ * new document of some navigations by the person, such as a load from the address field or a Reload, starts it over.
+ * App links have limits of their own (droppedAppLinks), and a screen sharing picker needs a click each time.
  */
 const takenDown = new WeakMap<WebContents, number[]>()
 const LOOP_DROPS = 3
@@ -578,12 +577,12 @@ const pendingAppLink = new WeakSet<WebContents>()
  * app link prompts the person dismissed (closed without Allow or Block) in this tab, by origin and scheme: when the
  * last one was dismissed and how many were. The same site and scheme asks again only after a new click or key press
  * in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals. It holds through the page's own reloads and
- * its navigations on the same site (a page cannot clear it without the person), and ends when the person navigates
- * the tab through swyr (Reload, the address field, the Back command; not a trackpad swipe), the tab shows another site, or the tab closes.
+ * its navigations on the same site (a page cannot clear it without the person), and ends with some
+ * navigations by the person, such as a load from the address field or a Reload, and when the tab shows another site.
  * refused: when the last app link prompts of this tab were dismissed or blocked, whatever their site and scheme. After
  * REFUSALS_PER_ACTION of them with no click or key press in the page since the first, no app link question comes up until
- * there is one, until some navigations by the person (an address typed in the address field, the Reload command; not a
- * trackpad swipe on the same site), or until the tab shows another site.
+ * there is one, until some navigations by the person, such as a load from the address field or a Reload, or until the
+ * tab shows another site.
  */
 const dismissedAppLinks = new WeakMap<WebContents, { site: string; refused: number[]; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
