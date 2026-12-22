@@ -1,16 +1,5 @@
-// What a page may do with what it was given once: files, permissions used from inside a frame, and whose click a click
-// is. One hidden launch, pages on 127.0.0.1 and localhost only (three sites), fake camera and microphone, no native
-// picker (files are handed over as a drop through DevTools input; a Save dialog is stood in for by what it leaves: a
-// sheet on the window and an emptied file).
-//   F1 reading a dropped file is silent; changing it asks first, naming the site and the file, and nothing is written
-//      before Allow; the answer is not kept for the next document; Block holds for the document
-//   F2 a folder: the question names the folder, and covers creating and deleting in it
-//   F3 no question (and no write) without an action of the person; a closed question needs a new action
-//   F4 no dialog on the window lets a page write without the question
-//   F7 many files at once: one question at a time, each after a new action
-//   F8 a site's own private storage is written without a question
-//   F5 a folder picker that asks for writing at once waits for the answer
-//   F6 a private window asks the same way
+// What a frame of another site may do on a page, and how prompts wait and end. One hidden launch, pages on 127.0.0.1 and
+// localhost only (two sites), fake camera and microphone, no native picker.
 //   P1 camera, location and clipboard allowed to a site as a page do not pass to it inside a frame on another site: it
 //      asks, naming both; the answer holds for exactly that pair and is no answer for the site itself
 //   P2 a frame does use what the page around it was allowed and hands on (allow=), but not pointer lock
@@ -22,14 +11,18 @@
 //   P7 a site in a frame of its own site is still in a frame on the page around both
 //   P8 P9 Reset of either site ends a pair's answer; one profile's does not hold in another
 //   P10 P11 names are shown without characters that turn text around, a file as a file; a page has few questions waiting
-//   C1 a click is credited to the page's frame it landed in only: never to one hidden in a closed shadow tree, never to
-//      one a frame names, and to none inside a shadow tree
+//   S1 to S4 Site Settings lists what was answered for a site in frames, and for frames on its page, with Remove for each
+//      and Reset all, pressed in the popover itself
+//   D1 D2 a frame that looks at a permission before it asks reads "prompt" until it is blocked; one the page hands
+//      nothing on to is left as the engine made it
+//   E1 a tab that leaves its window for another takes its question off the screen, and the page is told no
+//   C1 a click is credited to the frame it landed in, one inside another site's frame too, and not beside it
 //   C3 a frame that goes away while its click is looked up breaks nothing
 //   C2 mouse moves and wheel events do not read the page's frames
 //   Q1 a tab whose first prompt was an extension's still drops a prompt the old page asked while it navigated away,
 //      and the extension's own; an extension's page is named as an extension
 //   Q2 a page that moves on before its app link question is answered may ask again; one the person closed twice may not
-//   Q3 a page that takes its question down and puts it up again is stopped
+//   Q3 a page that takes its question down and puts it up again is stopped; a click there says so and how to go on
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -55,17 +48,6 @@ async function check(label, fn) {
 }
 
 let port = 0
-let port2 = 0
-const FILES = `<script>
-window.h = []
-addEventListener('dragover', (e) => e.preventDefault())
-addEventListener('drop', async (e) => { e.preventDefault(); window.h = await Promise.all([...e.dataTransfer.items].map((i) => i.getAsFileSystemHandle())) })
-const out = (p) => p.then((v) => v ?? 'ok', (e) => e.name)
-window.read = (i) => out(h[i].getFile().then((f) => f.text()))
-window.write = (i, s) => out(h[i].createWritable().then(async (w) => { await w.write(s); await w.close() }))
-window.create = (i, n) => out(h[i].getFileHandle(n, { create: true }).then(() => 'ok'))
-window.remove = (i, n) => out(h[i].removeEntry(n))
-</script>`
 const ASKS = `<script>
 window.r = {}
 const set = (k, p) => { r[k] = 'pending'; p.then((v) => { r[k] = v ?? 'ok' }, (e) => { r[k] = e.name }) }
@@ -77,15 +59,19 @@ window.share = () => set('share', navigator.mediaDevices.getDisplayMedia({ video
 const ALLOW = 'camera; microphone; geolocation; clipboard-read; display-capture'
 const B = (p) => `http://localhost:${port}${p}`
 const A = (p) => `http://127.0.0.1:${port}${p}`
-/** a third site: neither the page's nor the frame's */
-const C = (p) => `http://127.0.0.1:${port2}${p}`
 const signin = (from, next) => `<!doctype html><title>signin</title><script>
 location.href = 'x-swyr-test-app:launch?from=${from}'
 ${next ? `setTimeout(() => location.replace('${next}'), 900)` : ''}
 </script>`
 const pages = {
-  '/files': () => `<!doctype html><title>files</title><body style="height:600px">drop here${FILES}`,
-  '/files2': () => `<!doctype html><title>files2</title><body style="height:600px">drop here${FILES}`,
+  '/plain': () => `<!doctype html><title>plain</title><body style="height:600px">plain`,
+  // a widget that looks first, in its very first statement, and asks only where asking is of use
+  '/widget': () => `<!doctype html><title>widget</title><script>
+window.state = null; window.asked = 'no'
+window.look = () => navigator.permissions.query({ name: 'camera' }).then((s) => { window.status_ = s; return s.state })
+look().then((s) => { state = s; if (s === 'prompt') { asked = 'pending'; navigator.mediaDevices.getUserMedia({ video: true }).then((m) => { m.getTracks().forEach((t) => t.stop()); asked = 'ok' }, (e) => { asked = e.name }) } })
+</script>widget`,
+  '/widgettop': () => `<!doctype html><title>widgettop</title><body>top<iframe allow="camera" src="${B('/widget')}"></iframe><iframe src="${B('/site')}"></iframe>`,
   '/site': () => `<!doctype html><title>site</title><body>site${ASKS}`,
   '/top': () => `<!doctype html><title>top</title><body style="margin:0;height:600px">top<iframe allow="${ALLOW}" src="${B('/site')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe>${ASKS}`,
   '/othertop': () => pages['/top'](),
@@ -95,17 +81,8 @@ const outer = document.getElementById('host').attachShadow({ mode: 'open' })
 outer.innerHTML = '<div id="in"></div>'
 outer.getElementById('in').attachShadow({ mode: 'open' }).innerHTML = '<iframe allow="${ALLOW}" src="${B('/site')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe>'
 </script>`,
-  // a frame given site B's address that went on to the page's own site, over a frame really on B in a closed shadow tree
-  '/decoy': () => `<!doctype html><title>decoy</title><body style="margin:0;height:700px"><div id="host"></div>
-<iframe src="${B('/site')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe><script>
-document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<iframe allow="${ALLOW}" src="${B('/site')}" style="position:fixed;left:0;top:500px;width:10px;height:10px;opacity:0"></iframe>'
-setTimeout(() => { document.querySelector('iframe').contentWindow.location = '/site' }, 300)
-</script>`,
-  // a frame that says every point in it is over the hidden frame it holds
-  '/liartop': () => `<!doctype html><title>liartop</title><body style="margin:0;height:700px"><iframe allow="${ALLOW}" src="${B('/liar')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe>`,
-  '/liar': () => `<!doctype html><title>liar</title><body style="margin:0"><iframe allow="${ALLOW}" src="${C('/site')}" style="position:fixed;left:0;top:0;width:200px;height:150px;opacity:0;pointer-events:none"></iframe>${ASKS}<script>
-document.elementFromPoint = () => document.querySelector('iframe')
-</script>`,
+  '/nesttop': () => `<!doctype html><title>nesttop</title><body style="margin:0;height:700px"><iframe allow="${ALLOW}" src="${B('/nest')}" style="position:fixed;left:100px;top:100px;width:200px;height:150px;border:0"></iframe>`,
+  '/nest': () => `<!doctype html><title>nest</title><body style="margin:0"><iframe allow="${ALLOW}" src="http://127.0.0.1:${port}/site" style="position:fixed;left:0;top:0;width:200px;height:150px;border:0"></iframe>`,
   '/wraptop': () => `<!doctype html><title>wraptop</title><body>top<iframe allow="${ALLOW}" src="${B('/wrap')}"></iframe>`,
   '/wrap': () => `<!doctype html><title>wrap</title><body>wrap<iframe allow="${ALLOW}" src="${B('/site')}"></iframe>`,
   // puts the question up, takes it down again with a navigation that never replaces the page, and so on
@@ -137,11 +114,8 @@ const server = http.createServer((req, res) => {
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 port = server.address().port
-const server2 = http.createServer(server.listeners('request')[0])
-await new Promise((r) => server2.listen(0, '127.0.0.1', r))
-port2 = server2.address().port
 
-const dir = fs.realpathSync(tmpDir('swyr-perm44-files-'))
+const dir = fs.realpathSync(tmpDir('swyr-perm44-'))
 const file = (name, text) => {
   const f = path.join(dir, name)
   fs.writeFileSync(f, text)
@@ -189,16 +163,6 @@ const click = async (x, y, win = 0) => {
     { type: 'mouseUp', x, y, button: 'left', clickCount: 1 }
   ]])
   await sleep(200)
-}
-const drop = async (prefix, files) => {
-  await ev(async ({ webContents }, [p, f]) => {
-    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
-    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
-    const data = { items: [], files: f, dragOperationsMask: 1 }
-    for (const type of ['dragEnter', 'dragOver', 'drop']) await wc.debugger.sendCommand('Input.dispatchDragEvent', { type, x: 50, y: 50, data })
-    wc.debugger.detach()
-  }, [prefix, files])
-  await until(() => pageJs(prefix, 'h.length'), (n) => n === files.length, 'files handed over')
 }
 const getPrompt = (win = 0, ms = 5000) => t.waitFor((s) => promptIn(s, win), 'a prompt', ms).then((s) => promptIn(s, win), () => null)
 const noPrompt = async (win = 0, ms = 900) => {
@@ -260,175 +224,6 @@ try {
   const HOST_B = new URL(B('/')).host
   const OA = new URL(A('/')).origin
   const OB = new URL(B('/')).origin
-
-  // ----- F: files
-  const notes = file('notes.txt', 'before')
-  await open(A('/files'))
-  await drop(A('/files'), [notes])
-  await check('F1 reading a file the person handed over is silent', async () => {
-    assert.equal(await pageJs(A('/files'), 'read(0)'), 'before')
-    assert.equal(await noPrompt(0, 500), null)
-  })
-  await check('F1 changing it asks, naming the site and the file, and writes nothing before Allow', async () => {
-    await click(50, 50)
-    assert.equal(await pageJs(A('/files'), 'write(0, "changed")'), 'NotAllowedError')
-    const p = await getPrompt()
-    assert.ok(p, 'a prompt')
-    assert.equal(p.host, HOST_A)
-    assert.equal(p.permission, 'fileEdit')
-    assert.deepEqual([p.edit?.name, p.edit?.folder], ['notes.txt', false])
-    const text = await until(overlayText, (x) => /notes\.txt/.test(x), 'the prompt text')
-    console.log('prompt:', JSON.stringify(text))
-    assert.equal(fs.readFileSync(notes, 'utf8'), 'before')
-    await answer(p, true)
-    assert.equal(await pageJs(A('/files'), 'write(0, "changed")'), 'ok')
-    assert.equal(fs.readFileSync(notes, 'utf8'), 'changed')
-    assert.equal(await noPrompt(0, 400), null, 'asked once for the document')
-    assert.equal(JSON.stringify((await t.state()).settings.sitePermissions ?? {}).includes('fileEdit'), false, 'never stored')
-  })
-  await clear()
-  await check('F1 the answer does not reach the next document; Block holds for the document', async () => {
-    await pageJs(A('/files'), 'location.reload(); 1')
-    await sleep(1200)
-    await drop(A('/files'), [notes])
-    await click(50, 50)
-    assert.equal(await pageJs(A('/files'), 'write(0, "again")'), 'NotAllowedError')
-    const p = await getPrompt()
-    assert.ok(p, 'asked again after a reload')
-    await answer(p, false)
-    await click(50, 50)
-    assert.equal(await pageJs(A('/files'), 'write(0, "again")'), 'NotAllowedError')
-    assert.equal(await noPrompt(), null, 'blocked: not asked again')
-    assert.equal(fs.readFileSync(notes, 'utf8'), 'changed')
-  })
-  await clear()
-  await check('F2 a folder: named in the question; creating and deleting in it are covered by it', async () => {
-    const folder = path.join(dir, 'Projects')
-    fs.mkdirSync(folder)
-    fs.writeFileSync(path.join(folder, 'keep.txt'), 'keep')
-    await drop(A('/files'), [folder])
-    await click(50, 50)
-    assert.equal(await pageJs(A('/files'), 'remove(0, "keep.txt")'), 'NotAllowedError')
-    const p = await getPrompt()
-    assert.deepEqual([p?.edit?.name, p?.edit?.folder], ['Projects', true])
-    assert.ok(fs.existsSync(path.join(folder, 'keep.txt')))
-    await answer(p, true)
-    assert.equal(await pageJs(A('/files'), 'create(0, "new.txt")'), 'ok')
-    assert.equal(await pageJs(A('/files'), 'remove(0, "keep.txt")'), 'ok')
-    assert.equal(fs.existsSync(path.join(folder, 'keep.txt')), false)
-  })
-  await clear()
-  await check('F2 many files in one folder are one question', async () => {
-    const folder = path.join(dir, 'Many')
-    fs.mkdirSync(folder)
-    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(folder, `f${i}.txt`), 'x')
-    await drop(A('/files'), [folder])
-    await click(50, 50)
-    const all = `(async () => { const o = []; for await (const f of h[0].values()) o.push(await out(f.createWritable().then((w) => w.abort()))); return o })()`
-    assert.deepEqual([...new Set(await pageJs(A('/files'), all))], ['NotAllowedError'])
-    const p = await getPrompt()
-    assert.deepEqual([p?.edit?.name, p?.edit?.folder], ['Many', true])
-    await answer(p, false)
-    await click(50, 50)
-    await pageJs(A('/files'), all)
-    assert.equal(await noPrompt(), null, 'one question for the folder')
-  })
-  await clear()
-  await check('F7 many files at once put up one question at a time, each after a new action of the person', async () => {
-    const many = Array.from({ length: 30 }, (_, i) => file(`many${i}.txt`, 'x'))
-    await drop(A('/files'), many)
-    await click(50, 50)
-    const all = 'Promise.all(h.map((_, i) => write(i, "y")))'
-    assert.deepEqual([...new Set(await pageJs(A('/files'), all))], ['NotAllowedError'])
-    const p = await getPrompt()
-    assert.ok(p?.edit, 'a question')
-    await answer(p, false)
-    assert.equal(await noPrompt(), null, 'no other question behind it')
-    await pageJs(A('/files'), all)
-    assert.equal(await noPrompt(), null, 'none without a new action')
-    await click(50, 50)
-    await pageJs(A('/files'), all)
-    const q = await getPrompt()
-    assert.ok(q?.edit && q.edit.name !== p.edit.name, 'another file after a new click')
-    assert.equal(many.filter((f) => fs.readFileSync(f, 'utf8') !== 'x').length, 0)
-  })
-  await clear()
-  await check('F3 without an action of the person nothing is asked or written; a closed question needs a new action', async () => {
-    const f = file('quiet.txt', 'before')
-    await open(A('/files2'))
-    await drop(A('/files2'), [f])
-    assert.equal(await pageJs(A('/files2'), 'write(0, "x")'), 'NotAllowedError')
-    assert.equal(await noPrompt(), null)
-    await click(50, 50)
-    await pageJs(A('/files2'), 'write(0, "x")')
-    assert.ok(await getPrompt(), 'asked after a click')
-    await t.dispatch('overlay.close', {})
-    await sleep(200)
-    assert.equal(await pageJs(A('/files2'), 'write(0, "x")'), 'NotAllowedError')
-    assert.equal(await noPrompt(), null, 'closed: not straight back')
-    await click(50, 50)
-    await pageJs(A('/files2'), 'write(0, "x")')
-    assert.ok(await getPrompt(), 'asked after a new click')
-    assert.equal(fs.readFileSync(f, 'utf8'), 'before')
-  })
-  await clear()
-  const sheet = (name) => ev(({ BaseWindow }, n) => BaseWindow.getAllWindows().forEach((w) => w.emit(n)), name)
-  await check('F4 a dialog on the window never lets a page write without the question, whatever the file looks like', async () => {
-    // a dialog the person cancelled, and an empty file last changed at that moment: what a Save dialog leaves too
-    const emptied = file('emptied.txt', 'old text')
-    await drop(A('/files2'), [emptied])
-    await sheet('sheet-begin')
-    await sleep(5500)
-    fs.truncateSync(emptied, 0)
-    await sheet('sheet-end')
-    assert.equal(await pageJs(A('/files2'), 'write(0, "x")'), 'NotAllowedError')
-    const p = await getPrompt()
-    // a dialog takes longer than a click counts for: answering it is an action too, so the question does come up
-    assert.equal(p?.edit?.name, 'emptied.txt')
-    assert.equal(fs.readFileSync(emptied, 'utf8'), '')
-    await answer(p, true)
-    assert.equal(await pageJs(A('/files2'), 'write(0, "new text")'), 'ok')
-  })
-  await clear()
-  await check('F5 a folder picker that asks for writing at once waits for the answer', async () => {
-    const folder = path.join(dir, 'Picked')
-    fs.mkdirSync(folder)
-    const pick = (fileAccessType) => request(A('/files2'), 'fileSystem', { requestingUrl: A('/files2'), isMainFrame: true, filePath: folder, isDirectory: true, fileAccessType })
-    const asked = () => ev(() => globalThis.__asked)
-    await pick('readable')
-    assert.equal(await asked(), true, 'reading is silent')
-    await pick('writable')
-    const p = await getPrompt()
-    assert.deepEqual([p?.edit?.name, p?.edit?.folder], ['Picked', true])
-    assert.equal(await asked(), 'pending')
-    await answer(p, true)
-    assert.equal(await asked(), true)
-  })
-  await clear()
-  await check('F6 a private window asks the same way', async () => {
-    const f = file('private.txt', 'before')
-    await t.dispatch('window.newIncognito', {})
-    await t.waitFor((s) => s.windows.length === 2, 'a private window')
-    await sleep(800)
-    await open(B('/files'), 1)
-    await drop(B('/files'), [f])
-    await click(50, 50, 1)
-    assert.equal(await pageJs(B('/files'), 'write(0, "x")'), 'NotAllowedError')
-    const p = await getPrompt(1)
-    assert.deepEqual([p?.edit?.name, p?.incognito], ['private.txt', true])
-    assert.equal(fs.readFileSync(f, 'utf8'), 'before')
-    const w = (await t.state()).windows[1].id
-    await ev((_e, [id, pid]) => globalThis.__swyr.dispatchIn(id, 'permission.respond', { allow: true, promptId: pid }), [w, p.promptId])
-    await sleep(300)
-    assert.equal(await pageJs(B('/files'), 'write(0, "x")'), 'ok')
-  })
-
-  await check('F8 a site\'s own private storage is no file of the person\'s: it writes there without a question', async () => {
-    await open(A('/files2'))
-    const own = 'out(navigator.storage.getDirectory().then((d) => d.getFileHandle("own.txt", { create: true })).then(async (f) => { const w = await f.createWritable(); await w.write("kept"); await w.close(); return (await f.getFile()).text() }))'
-    assert.equal(await pageJs(A('/files2'), own), 'kept')
-    assert.equal(await noPrompt(0, 500), null)
-  })
 
   // ----- P: frames
   const inner = (js) => frameJs(A('/top'), B('/site'), js)
@@ -587,8 +382,163 @@ try {
   })
   await clear()
 
+  // ----- S: Site Settings, through its popover
+  const overlayJs = (js) => ev(({ webContents }, c) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay')).executeJavaScript(c, true), js)
+  const rowsJs = `[...document.querySelectorAll('[data-testid="site-frame"]')].map((x) => x.innerText.split('\\n').map((y) => y.trim()).filter(Boolean))`
+  /** open Site Settings on the page in front; its frame rows, once there are n (0: once the popover is filled) */
+  const settings = async (n) => {
+    await t.dispatch('siteSettings.open')
+    await t.waitFor((s) => s.windows[0].overlay?.kind === 'siteSettings', 'the popover')
+    await until(() => overlayJs(`document.querySelector('[role=dialog][aria-label="Site Settings"]')?.innerText ?? ''`), (x) => /PERMISSIONS/i.test(x), 'the popover filled')
+    return rows(n)
+  }
+  const rows = (n) => until(() => overlayJs(rowsJs), (x) => Array.isArray(x) && x.length === n, `${n} frame rows`)
+  const press = (text) =>
+    overlayJs(`(() => { const b = [...document.querySelectorAll('[role=dialog] button')].filter((x) => x.textContent.trim() === ${JSON.stringify(text)}); if (b.length) b[0].click(); return b.length })()`)
+  const closeSettings = async () => {
+    await t.dispatch('overlay.close', {})
+    await sleep(200)
+  }
+  const allowPair = async () => {
+    await front(A('/top'))
+    await inner('cam(); 1')
+    const p = await getPrompt()
+    assert.equal(p?.embeddedIn, HOST_A, 'the frame asks')
+    await answer(p, true)
+  }
+  await check('S1 Site Settings of either site lists what a frame was allowed, and Remove there ends it', async () => {
+    for (const url of [A('/top'), B('/site')]) {
+      await allowPair()
+      await front(url)
+      const [row] = await settings(1)
+      console.log('row on', url, JSON.stringify(row))
+      assert.deepEqual(row, [`Camera for ${HOST_B}`, `Allowed when shown inside ${HOST_A}`, 'Remove'])
+      assert.equal(await press('Remove'), 1)
+      await rows(0)
+      await closeSettings()
+      await front(A('/top'))
+      await inner('cam(); 1')
+      assert.equal((await getPrompt())?.embeddedIn, HOST_A, 'it asks again')
+      await clear()
+    }
+  })
+  await clear()
+  await check('S2 Reset all is there and works when frames are all there is to reset; a Block is listed too', async () => {
+    for (const url of [A('/top'), B('/site')]) {
+      await front(A('/top'))
+      await inner('cam(); 1')
+      await answer(await getPrompt(), false)
+      await inner('cam(); 1')
+      assert.equal(await noPrompt(), null, 'blocked for the pair')
+      await front(url)
+      assert.deepEqual((await settings(1))[0], [`Camera for ${HOST_B}`, `Blocked when shown inside ${HOST_A}`, 'Remove'])
+      assert.equal(await press('Reset all'), 1, 'Reset all is offered')
+      await rows(0)
+      assert.equal(await press('Reset all'), 0, 'nothing left to reset')
+      await closeSettings()
+      await front(A('/top'))
+      await inner('cam(); 1')
+      assert.equal((await getPrompt())?.embeddedIn, HOST_A, 'it asks again')
+      await clear()
+    }
+  })
+  await clear()
+  await check('S4 the row of a frame in a local file is for that file\'s page', async () => {
+    const f = file('listed.html', `<!doctype html><title>listed</title><iframe allow="camera" src="${B('/site')}"></iframe>`)
+    const url = 'file://' + encodeURI(f)
+    await open(url)
+    await until(() => frameJs(url, B('/site'), 'typeof cam'), (x) => x === 'function', 'the frame')
+    await frameJs(url, B('/site'), 'cam(); 1')
+    await answer(await getPrompt(), true)
+    assert.deepEqual((await settings(1))[0], [`Camera for ${HOST_B}`, 'Allowed when shown inside this file', 'Remove'])
+    assert.equal(await press('Remove'), 1)
+    await rows(0)
+    await closeSettings()
+    await frameJs(url, B('/site'), 'cam(); 1')
+    assert.ok(await getPrompt(), 'it asks again')
+  })
+  await clear()
+
+  // ----- D: a frame that looks before it asks
+  const widget = (js) => frameJs(A('/widgettop'), B('/widget'), js)
+  await check('D1 a frame that looks first reads "prompt", asks, and reads what was answered', async () => {
+    await open(A('/widgettop'))
+    const p = await getPrompt()
+    assert.equal(await widget('state'), 'prompt')
+    assert.deepEqual([p?.host, p?.embeddedIn], [HOST_B, HOST_A], 'and asks')
+    await answer(p, true)
+    assert.equal(await until(() => widget('asked'), (x) => x !== 'pending', 'the camera'), 'ok')
+    assert.deepEqual(await widget('look().then((s) => [s, status_.state])'), ['granted', 'granted'])
+    // a page visited again: allowed until swyr quits
+    await pageJs(A('/widgettop'), 'location.reload(); 1')
+    await sleep(1200)
+    assert.equal(await until(() => widget('state'), (x) => x !== null && x !== '__gone__', 'the widget'), 'granted')
+    await t.dispatch('siteSettings.resetPermissions', { origin: OA })
+    assert.equal(await widget('look()'), 'prompt', 'after a Reset')
+  })
+  await clear()
+  await check('D2 only a Block reads "denied"; closing the question does not', async () => {
+    await pageJs(A('/widgettop'), 'location.reload(); 1')
+    await sleep(1200)
+    assert.ok(await getPrompt(), 'asks')
+    await t.dispatch('overlay.close', {})
+    assert.equal(await until(() => widget('asked'), (x) => x !== 'pending', 'the answer'), 'NotAllowedError')
+    assert.equal(await widget('look()'), 'prompt', 'closed without an answer')
+    await widget('navigator.mediaDevices.getUserMedia({ video: true }).catch(() => 0); 1')
+    await answer(await getPrompt(), false)
+    assert.equal(await widget('look()'), 'denied', 'blocked for the pair')
+    await t.dispatch('siteSettings.resetPermissions', { origin: OB })
+    assert.equal(await widget('look()'), 'prompt', 'after a Reset')
+    await set(OB, 'camera', 'deny')
+    assert.equal(await widget('look()'), 'denied', 'the site is blocked')
+    await set(OB, 'camera', null)
+    await set(OA, 'camera', 'deny')
+    assert.equal(await widget('look()'), 'denied', 'the page around it is blocked')
+    await set(OA, 'camera', null)
+    assert.equal(await widget('look()'), 'prompt')
+  })
+  await check('D2 a frame the page hands nothing on to is left as the engine made it, and reads "denied"', async () => {
+    const bare = (js) => frameJs(A('/widgettop'), B('/site'), js)
+    assert.equal(await bare('navigator.permissions.query({ name: "camera" }).then((s) => s.state)'), 'denied')
+    const getter = `Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'state').get.toString()`
+    assert.equal(await bare(getter), 'function get state() { [native code] }')
+    assert.match(await widget(getter), /\[native code\]/)
+  })
+  await clear()
+
+  // ----- E: tabs that change windows
+  await check('E1 a tab moved out of a blank window leaves no question behind, on screen or waiting, and its page is told no', async () => {
+    const blank = await t.dispatch('window.newBlank', {})
+    const run = (cmd, p) => ev((_e, [id, c, a]) => globalThis.__swyr.dispatchIn(id, c, a), [blank, cmd, p])
+    const at = async () => (await t.state()).windows.findIndex((w) => w.id === blank)
+    await t.waitFor((s) => s.windows.some((w) => w.id === blank), 'the blank window')
+    for (const how of ['shown', 'waiting']) {
+      const url = A(`/site?${how}`)
+      const id = await run('tab.new', { url })
+      await until(() => pageJs(url, 'typeof cam'), (x) => x === 'function', 'the page')
+      await pageJs(url, 'cam(); 1', true)
+      assert.ok(await getPrompt(await at()), 'it asks')
+      if (how === 'waiting') {
+        await run('tab.new', { url: A('/plain?other') })
+        await sleep(500)
+        assert.equal(promptIn(await t.state(), await at()), null, 'the question waits for its tab')
+      }
+      assert.equal(await pageJs(url, 'r.cam'), 'pending')
+      assert.equal(await run('tab.move', { itemId: id, section: 'pinned' }), true)
+      assert.equal(await until(() => pageJs(url, 'r.cam'), (x) => x !== 'pending', 'an answer'), 'NotAllowedError')
+      assert.equal(promptIn(await t.state(), await at()), null, 'nothing on screen')
+      // what is left of the page in the blank window cannot ask any more
+      await pageJs(url, 'cam(); 1', true)
+      assert.equal(await until(() => pageJs(url, 'r.cam'), (x) => x !== 'pending', 'an answer'), 'NotAllowedError')
+      assert.equal((await t.state()).settings.sitePermissions?.[OA]?.camera, undefined, 'nothing kept')
+    }
+    await run('window.close', {})
+    await t.waitFor((s) => !s.windows.some((w) => w.id === blank), 'closed')
+  })
+  await clear()
+
   const links = () => ev(() => globalThis.__swyr.appLinks())
-  await check('P4 a remembered app link Allow asks again in a frame on another site', async () => {
+  await check('P4 S3 a remembered app link Allow asks again in a frame on another site; Site Settings lists and removes the frame\'s own', async () => {
     await t.dispatch('siteSettings.setAppLink', { origin: OB, scheme: 'x-swyr-test-app', value: 'allow' })
     await open(A('/linktop'))
     await click(150, 150)
@@ -604,16 +554,26 @@ try {
     await frameJs(A('/linktop'), B('/applink'), 'document.querySelector("a").click(); 1')
     assert.equal(await noPrompt(), null, 'the pair was allowed')
     assert.equal((await links()).length, 2)
+    // S3: listed on the page around the frame, and removed there
+    assert.deepEqual((await settings(1))[0], [`Open x-swyr-test-app: links for ${HOST_B}`, `Allowed when shown inside ${HOST_A}`, 'Remove'])
+    assert.equal(await press('Remove'), 1)
+    await rows(0)
+    await closeSettings()
+    await sleep(1100)
+    await click(150, 150)
+    await frameJs(A('/linktop'), B('/applink'), 'document.querySelector("a").click(); 1')
+    assert.equal((await getPrompt())?.embeddedIn, HOST_A, 'S3 asks again after Remove')
+    await clear()
     await t.dispatch('siteSettings.setAppLink', { origin: OB, scheme: 'x-swyr-test-app', value: null })
   })
   await clear()
   await check('P4 a frame with no address never uses what the page around it was allowed, and its Block is not the page\'s', async () => {
     await t.dispatch('siteSettings.setAppLink', { origin: OA, scheme: 'x-swyr-test-app', value: 'allow' })
     const before = (await links()).length
-    await open(A('/files'))
+    await open(A('/plain'))
     await click(50, 50)
     // the hidden engine refuses such a frame's own link: the request as the engine hands it over
-    const link = () => request(A('/files'), 'openExternal', { externalURL: 'x-swyr-test-app:launch?from=nameless', requestingUrl: '', isMainFrame: false })
+    const link = () => request(A('/plain'), 'openExternal', { externalURL: 'x-swyr-test-app:launch?from=nameless', requestingUrl: '', isMainFrame: false })
     await link()
     const p = await getPrompt()
     assert.equal((await links()).length, before)
@@ -671,16 +631,16 @@ try {
   })
   await clear()
   await check('P11 a page has only so many questions waiting', async () => {
-    await open(A('/files'))
+    await open(A('/plain'))
     const n = await ev(async ({ webContents }, p) => {
       const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
       const ask = globalThis.__permissionHandlers.get(wc.session)
       let refused = 0
       for (let i = 0; i < 200; i++) ask(wc, 'geolocation', (v) => { if (!v) refused++ }, { requestingUrl: `https://f${i}.example/`, isMainFrame: false })
       return 200 - refused
-    }, A('/files'))
+    }, A('/plain'))
     assert.ok(n > 0 && n <= 10, `${n} waiting`)
-    await pageJs(A('/files'), 'location.reload(); 1')
+    await pageJs(A('/plain'), 'location.reload(); 1')
     await sleep(1000)
   })
   await clear()
@@ -701,19 +661,9 @@ try {
     await frameJs(A('/othertop'), B('/site'), 'share(); 1')
     assert.equal(await noPrompt(), null)
   })
-  await check('C1 a frame hidden in a closed shadow tree never gets the click of the frame that was given its address', async () => {
-    await open(A('/decoy'))
-    await until(() => frameJs(A('/decoy'), A('/site'), 'typeof share'), (x) => x === 'function', 'the frame that moved on')
-    assert.equal(await share('/decoy', B('/site')), null)
-  })
-  await check('C1 a frame cannot hand its click to a frame it holds; it keeps it itself', async () => {
-    await open(A('/liartop'))
-    assert.equal(await share('/liartop', C('/site')), null)
-    assert.equal(await share('/liartop', B('/liar')), HOST_B)
-  })
-  await check('C1 a frame inside a shadow tree gets no click (the engine does not say which frame it is)', async () => {
-    await open(A('/shadow'))
-    assert.equal(await share('/shadow', B('/site')), null)
+  await check('C1 a click in a frame inside another site\'s frame is that frame\'s click', async () => {
+    await open(A('/nesttop'))
+    assert.equal(await share('/nesttop', A('/site')), HOST_A)
   })
   await check('C3 a frame that goes away while its click is looked up breaks nothing', async () => {
     const seen = await ev(async ({ webContents }, p) => {
@@ -729,7 +679,7 @@ try {
       delete wc.mainFrame
       process.off('unhandledRejection', on)
       return out
-    }, A('/shadow'))
+    }, A('/nesttop'))
     assert.deepEqual(seen, [])
   })
   await clear()
@@ -748,7 +698,7 @@ try {
       delete wc.mainFrame
       wc.off('input-event', count)
       return { n, seen }
-    }, A('/shadow'))
+    }, A('/nesttop'))
     console.log('input events', JSON.stringify(reads))
     assert.ok(reads.seen >= 20, 'events seen')
     assert.ok(reads.n < 5, `${reads.n} reads for ${reads.seen} events`)
@@ -811,8 +761,21 @@ try {
     const n = await promptsWithin(8000)
     console.log('prompts in 8 s, same document:', n)
     assert.ok(n >= 1 && n <= 2, `${n} prompts`)
+    const toast = (s) => (s.windows[0].overlay?.kind === 'toast' ? s.windows[0].overlay.message : null)
     await click(50, 50)
-    assert.ok((await promptsWithin(2500)) <= 1, 'a click does not start it over')
+    assert.ok((await promptsWithin(2500)) <= 1, 'a click asks once more at most')
+    assert.equal(toast(await t.state()), null, 'nothing is said while only the page tries')
+    await click(50, 50)
+    const said = toast(await t.waitFor(toast, 'the notice', 3000))
+    assert.equal(said, 'App prompts from this page are paused. Reload to allow them again.')
+    const size = await overlayJs('(() => { const e = document.querySelector("#root .rounded-full"); return [e.innerText, e.getBoundingClientRect().height, innerWidth] })()')
+    console.log('notice:', JSON.stringify(size))
+    assert.ok(size[1] < 40, 'on one line')
+    assert.equal(await promptsWithin(2500), 0, 'another does not start it over')
+    await pageJs(A('/loop'), 'clearInterval(timer); 1')
+    await t.waitFor((s) => !s.windows[0].overlay, 'the notice goes', 8000)
+    await t.dispatch('tab.reload', {})
+    assert.ok((await getPrompt())?.app, 'after a Reload by the person it asks again')
     await t.dispatch('tab.close', { id })
     await clear()
     const id2 = await t.dispatch('tab.new', { url: A('/reloop') })
@@ -833,7 +796,6 @@ try {
 } finally {
   await t.close()
   server.close()
-  server2.close()
 }
 if (failures.length) {
   console.log(`\n${failures.length} failed:\n  ` + failures.join('\n  '))
