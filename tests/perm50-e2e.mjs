@@ -5,6 +5,7 @@
 //   A1 an answered prompt leaves the screen while another tab's question waits in the background
 //   V1 view-source: of a page a web page may not go to is refused like the page itself
 //   H1 sftp, scp and the like, schemes carried over ssh and an editor's remote links are not handed to an app
+//   K1 after three app link questions were closed or blocked in a tab, the next asks only after a click or key press
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -173,6 +174,53 @@ try {
     assert.deepEqual(never.filter((s) => appForLink(`${s}://host/path`, () => 'Some App.app') !== null || !neverAppScheme(s)), [])
     for (const s of ['x-some-sign-in', 'sshow', 'cursory', 'ideas']) assert.equal(appForLink(`${s}://go`, () => 'Sign In.app'), 'Sign In', s)
   })
+
+  const frameJs = (prefix, frameUrl, js) =>
+    ev(({ webContents }, [p, f, c]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      const fr = wc?.mainFrame.framesInSubtree.find((x) => x !== wc.mainFrame && x.url.startsWith(f))
+      return fr ? fr.executeJavaScript(c, true) : '__gone__'
+    }, [prefix, frameUrl, js])
+  async function until(get, ok, label, ms = 8000) {
+    const t0 = Date.now()
+    let v
+    while (Date.now() - t0 < ms) {
+      v = await get().catch((e) => String(e))
+      if (ok(v)) return v
+      await sleep(100)
+    }
+    throw new Error(`timeout: ${label} (last ${JSON.stringify(v)})`)
+  }
+  await check('K1 after three app link questions closed or blocked in a tab the next asks only after a click', async () => {
+    const page = A('/site?k')
+    const frame = sites.com + '/k'
+    const id = await open(page)
+    await pageJs(page, `{ const f = document.createElement('iframe'); f.src = ${JSON.stringify(frame)}; document.body.append(f) } 1`)
+    await until(() => frameJs(page, frame, '1'), (x) => x === 1, 'the frame')
+    const go = (scheme) => `location.href = '${scheme}:launch?x'; 1`
+    const refuse = async (what, how) => {
+      const p = await getPrompt()
+      assert.ok(p?.app, what + ' asks')
+      if (how === 'close') await t.dispatch('overlay.close', {})
+      else await t.dispatch('permission.respond', { allow: false, promptId: p.promptId })
+      await sleep(300)
+    }
+    await pageJs(page, go('x-swyr-test-app'))
+    await refuse('the first', 'close')
+    await pageJs(page, go('x-swyr-test-other'))
+    await refuse('the second', 'block')
+    await frameJs(page, frame, go('x-swyr-test-app'))
+    await refuse('the third', 'close')
+    await frameJs(page, frame, go('x-swyr-test-other'))
+    assert.equal(await noPrompt(), null, 'no fourth without a click')
+    await click(400, 400)
+    await frameJs(page, frame, go('x-swyr-test-other'))
+    assert.equal((await getPrompt())?.app, 'swyr Other App', 'it asks after a click')
+    await clear()
+    await t.dispatch('siteSettings.setAppLink', { origin: new URL(page).origin, scheme: 'x-swyr-test-other', value: null })
+    await close(id)
+  })
+  await clear()
 } finally {
   await t.close()
   server.close()

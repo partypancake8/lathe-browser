@@ -578,9 +578,13 @@ const pendingAppLink = new WeakSet<WebContents>()
  * in the page, and not at all after APP_LINK_DISMISS_LIMIT dismissals. It holds through the page's own reloads and
  * its navigations on the same site (a page cannot clear it without the person), and ends when the person navigates
  * the tab through swyr (Reload, the address field, Back), the tab shows another site, or the tab closes.
+ * refused: when the last app link prompts of this tab were dismissed or blocked, whatever their site and scheme. After
+ * REFUSALS_PER_ACTION of them with no click or key press in the page since the first, no app link question comes up until
+ * there is one, so a page cannot go on through one scheme after another.
  */
-const dismissedAppLinks = new WeakMap<WebContents, { site: string; keys: Map<string, { at: number; count: number }> }>()
+const dismissedAppLinks = new WeakMap<WebContents, { site: string; refused: number[]; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
+const REFUSALS_PER_ACTION = 3
 /**
  * app link prompts that went away because their page navigated, per tab. A sign-in that goes through a page or two
  * on its own is no refusal (it may ask on the last one), but a page could put its question up, start a navigation
@@ -596,12 +600,19 @@ const DROPS_PER_TAB = 3
 const DROP_WINDOW_MS = 10 * 60_000
 const visitWatched = new WeakSet<WebContents>()
 
-function noteAppLinkDismissed(wc: WebContents, key: string): void {
+/** the person said no to an app link question in this tab, by closing it or with Block */
+function noteAppLinkRefused(wc: WebContents): Map<string, { at: number; count: number }> {
   let m = dismissedAppLinks.get(wc)
-  if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), keys: new Map() }))
-  const d = m.keys.get(key)
-  m.keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
+  if (!m) dismissedAppLinks.set(wc, (m = { site: siteKey(wc.getURL()), refused: [], keys: new Map() }))
+  m.refused = [...m.refused, Date.now()].slice(-REFUSALS_PER_ACTION)
   watchVisit(wc)
+  return m.keys
+}
+
+function noteAppLinkDismissed(wc: WebContents, key: string): void {
+  const keys = noteAppLinkRefused(wc)
+  const d = keys.get(key)
+  keys.set(key, { at: Date.now(), count: (d?.count ?? 0) + 1 })
 }
 
 function noteAppLinkDropped(wc: WebContents, document: number): void {
@@ -641,9 +652,11 @@ function dropsExhausted(wc: WebContents): boolean {
 export const APP_LINKS_PAUSED = 'App prompts from this page are paused. Reload to allow them again.'
 const PAUSED_NOTICE_MS = 5000
 
-/** whether a prompt for this site and scheme that was dismissed or dropped may come back now (it uses up the click or key press) */
+/** whether an app link prompt may come up now, after others were dismissed, blocked or dropped (where it needs a new click or key press for that site and scheme, it uses it up) */
 function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
-  const dismissed = dismissedAppLinks.get(wc)?.keys.get(key)
+  const held = dismissedAppLinks.get(wc)
+  if (held && held.refused.length >= REFUSALS_PER_ACTION && held.refused[0] > inputAt(wc)) return false
+  const dismissed = held?.keys.get(key)
   if (dismissed && dismissed.count >= APP_LINK_DISMISS_LIMIT) return false
   // the action has to be newer than this (a dismissal itself happens in swyr, not in the page)
   let since = dismissed?.at ?? 0
@@ -724,6 +737,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
       if (wc.isDestroyed()) return
       if (allow) handOff(url)
       else if (ending === 'closed' || (nameless && ending === 'answered')) noteAppLinkDismissed(wc, key)
+      else if (ending === 'answered') noteAppLinkRefused(wc)
       else if (ending === 'dropped') noteAppLinkDropped(wc, document)
     },
     undefined,
