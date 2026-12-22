@@ -4,6 +4,8 @@
 //   P2  nothing is opened for an address never visited, an http one, a site the blocker stops or a private window
 //   P3  a favorite never visited is connected to; a visit removed from history no longer counts
 //   P4  neither a web page nor one of swyr's own pages in a tab can ask for a connection
+//   P5  nothing is opened to this Mac, a name of the local network, an IP address or a port other than 443, even one
+//       visited before
 //   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
 //       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the
 //       page has an unseen link focused
@@ -46,15 +48,14 @@ async function part(id, label, fn) {
 }
 
 // ----- the server: every TLS connection by the name it asked for, every request by name and path
-const names = ['one.test', 'two.test', 'three.test', 'four.test', 'fave.test', 'gone.test', 'new.test', 'ads.test', 'plain.test']
+const names = ['one.example.com', 'two.example.com', 'three.example.com', 'four.example.com', 'fave.example.com', 'gone.example.com', 'new.example.com', 'ads.example.com', 'plain.example.com']
 const dir = tmpDir('swyr-feel41-')
-execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'), '-days', '2', '-subj', '/CN=one.test', '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`], { stdio: 'ignore' })
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'), '-days', '2', '-subj', '/CN=one.example.com', '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`], { stdio: 'ignore' })
 const cert = fs.readFileSync(path.join(dir, 'c'), 'utf8')
 process.env.SWYR_FEEL_SPKI = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
-process.env.SWYR_TEST_HOST_RULES = 'MAP * 127.0.0.1'
 process.env.SWYR_WARM_TABS = '4'
 process.env.SWYR_RENDERER_LIMIT = '16'
-fs.writeFileSync(path.join(dir, 'filters.txt'), '||ads.test^\n')
+fs.writeFileSync(path.join(dir, 'filters.txt'), '||ads.example.com^\n')
 process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
 
 const lines = []
@@ -85,9 +86,12 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const plain = http.createServer(handler)
 plain.on('connection', () => lines.push('http'))
 await new Promise((r) => plain.listen(0, '127.0.0.1', r))
+// default ports, as every address a connection may be made ahead to; https://one.example.com:PORT works as well
 const port = server.address().port
-const at = (host, p = '/') => `https://${host}:${port}${p}`
-const httpAt = (p = '/') => `http://plain.test:${plain.address().port}${p}`
+const plainPort = plain.address().port
+process.env.SWYR_FEEL_RULES = `MAP plain.example.com 127.0.0.1:${plainPort}, MAP *.example.com 127.0.0.1:${port}, MAP * 127.0.0.1:9`
+const at = (host, p = '/') => `https://${host}${p}`
+const httpAt = (p = '/') => `http://plain.example.com:${plainPort}${p}`
 
 const start = () => launch({ require: [path.join(repo, 'qa/find/feel-probe.cjs')] })
 const until = async (fn, label, ms = 15000) => {
@@ -154,49 +158,46 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
   const t = await start()
   try {
     const main = (await t.state()).windows[0].id
-    await visit(t, at('one.test'), 'one.test/')
-    await visit(t, at('gone.test'), 'gone.test/')
-    await visit(t, at('ads.test'), 'ads.test/')
-    await visit(t, httpAt(), 'plain.test/')
+    await visit(t, at('one.example.com'), 'one.example.com/')
+    await visit(t, at('gone.example.com'), 'gone.example.com/')
+    await visit(t, at('ads.example.com'), 'ads.example.com/')
+    await visit(t, httpAt(), 'plain.example.com/')
     await sleep(2200)
 
     await part('P1', 'a visited site is connected to while typed, with no request', async () => {
-      const r = await type(t, main, `https://one.test:${port}/private/path?q=typed`)
-      assert.deepEqual(r.lines, ['one.test'])
+      const r = await type(t, main, at('one.example.com', '/private/path?q=typed'))
+      assert.deepEqual(r.lines, ['one.example.com'])
       assert.deepEqual(r.requests, [])
-      assert.deepEqual(r.log, [{ origin: `https://one.test:${port}` }])
+      assert.deepEqual(r.log, [{ origin: 'https://one.example.com' }])
     })
     await part('P2', 'nothing for a new, http or blocked address, nor in a private window', async () => {
-      let r = await type(t, main, at('new.test'))
+      let r = await type(t, main, at('new.example.com'))
       assert.deepEqual(r.lines, [])
       assert.deepEqual(r.log.map((x) => x.refused), ['unknown'])
       r = await type(t, main, httpAt())
       assert.deepEqual([r.lines, r.log], [[], []])
-      r = await type(t, main, at('ads.test'))
+      r = await type(t, main, at('ads.example.com'))
       assert.deepEqual(r.lines, [])
       assert.deepEqual(r.log.map((x) => x.refused), ['blocked'])
-      // a visited https address whose port was never visited is another origin
-      r = await type(t, main, `https://one.test:${port + 1}/`)
-      assert.deepEqual(r.log.map((x) => x.refused), ['unknown'])
       await t.dispatch('window.newIncognito', {})
       const priv = (await t.waitFor((s) => s.windows.some((w) => w.incognito), 'a private window')).windows.find((w) => w.incognito).id
-      r = await type(t, priv, at('one.test'))
+      r = await type(t, priv, at('one.example.com'))
       assert.deepEqual([r.lines, r.log], [[], []])
       // main refuses it too, should the bar ever ask
-      assert.equal(await hook(t, 'dispatchIn', priv, 'address.preconnect', { url: at('one.test') }), false)
+      assert.equal(await hook(t, 'dispatchIn', priv, 'address.preconnect', { url: at('one.example.com') }), false)
       assert.equal((await hook(t, 'preconnects')).at(-1).refused, 'private')
       await hook(t, 'dispatchIn', priv, 'window.close', {})
       await sleep(500)
     })
     await part('P3', 'a favorite counts, a visit removed from history does not', async () => {
-      const id = await t.dispatch('tab.new', { url: at('fave.test'), section: 'favorites' })
-      await titled(t, 'fave.test/')
-      await t.dispatch('history.remove', { url: at('fave.test') })
-      await t.dispatch('history.remove', { url: at('gone.test') })
+      const id = await t.dispatch('tab.new', { url: at('fave.example.com'), section: 'favorites' })
+      await titled(t, 'fave.example.com/')
+      await t.dispatch('history.remove', { url: at('fave.example.com') })
+      await t.dispatch('history.remove', { url: at('gone.example.com') })
       await sleep(2200)
-      let r = await type(t, main, at('fave.test'))
-      assert.deepEqual(r.lines, ['fave.test'])
-      r = await type(t, main, at('gone.test'))
+      let r = await type(t, main, at('fave.example.com'))
+      assert.deepEqual(r.lines, ['fave.example.com'])
+      r = await type(t, main, at('gone.example.com'))
       assert.deepEqual(r.lines, [])
       assert.deepEqual(r.log.map((x) => x.refused), ['unknown'])
       await t.dispatch('tab.close', { id, force: true })
@@ -205,16 +206,29 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       const n = (await hook(t, 'preconnects')).length
       await t.dispatch('tab.new', {})
       await until(() => contentsOf(t, 'swyr://newtab/').then((x) => x ?? contentsOf(t, 'swyr://newtab')), 'the new tab page')
-      const said = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://newtab')).executeJavaScript(`window.swyr.invoke('address.preconnect', { url: ${JSON.stringify(u)} }).then((v) => 'ran ' + v, (e) => 'refused')`), at('one.test'))
+      const said = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://newtab')).executeJavaScript(`window.swyr.invoke('address.preconnect', { url: ${JSON.stringify(u)} }).then((v) => 'ran ' + v, (e) => 'refused')`), at('one.example.com'))
       assert.equal(said, 'refused')
-      assert.equal(await js(t, at('one.test'), 'typeof window.swyr'), 'undefined')
+      assert.equal(await js(t, at('one.example.com'), 'typeof window.swyr'), 'undefined')
       assert.equal((await hook(t, 'preconnects')).length, n)
+    })
+    await part('P5', 'nothing for this Mac, the local network, an IP address or another port, visited or not', async () => {
+      const visited = `https://one.example.com:${port}/ported`
+      await visit(t, visited, 'one.example.com/ported')
+      await sleep(2200)
+      const n = lines.length
+      const from = (await hook(t, 'preconnects')).length
+      const urls = [visited, 'https://localhost/', 'https://localhost./', 'https://a.localhost/', 'https://127.0.0.1/', 'https://2130706433/', 'https://0x7f.1/', 'https://[::1]/', 'https://10.0.0.1/', 'https://192.168.1.1/', 'https://8.8.8.8/', 'https://8.8.8.8./', 'https://[2606:4700::1111]/', 'https://router/', 'https://printer.local/', 'https://nas.lan/', 'https://box.home.arpa/', 'https://x.internal/', 'https://user:pass@one.example.com/']
+      for (const url of urls) assert.equal(await hook(t, 'dispatchIn', main, 'address.preconnect', { url }), false, url)
+      const log = (await hook(t, 'preconnects')).slice(from)
+      assert.deepEqual(log.map((x) => x.refused), urls.map(() => 'address'))
+      await sleep(500)
+      assert.deepEqual(lines.slice(n), [])
     })
     await part('L1', 'pressing a link connects to nothing ahead of the click', async () => {
       // the link's site is one the person has been to: the only kind a connection could ever be made to
-      await visit(t, at('two.test'), 'two.test/')
-      const from = at('three.test', '/from?to=' + at('two.test'))
-      await visit(t, from, 'three.test/from')
+      await visit(t, at('two.example.com'), 'two.example.com/')
+      const from = at('three.example.com', '/from?to=' + at('two.example.com'))
+      await visit(t, from, 'three.example.com/from')
       await sleep(2200)
       for (const button of ['left', 'middle']) {
         const r = await press(t, from, button, async () => {
@@ -237,45 +251,45 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
   const t = await start()
   try {
     const main = (await t.state()).windows[0].id
-    await visit(t, at('one.test'), 'one.test/')
+    await visit(t, at('one.example.com'), 'one.example.com/')
     await part('S1', 'one blank page is kept ready and the next new tab uses it', async () => {
       const s = await spare(t)
       assert.equal(s.url, 'about:blank')
       assert.equal(s.partition, await hook(t, 'partitionOf', main))
       const st = await t.state()
       assert.ok(!st.items.some((i) => i.url === 'about:blank'), 'no tab lists it')
-      await visit(t, at('two.test'), 'two.test/')
-      const c = await contentsOf(t, at('two.test'))
+      await visit(t, at('two.example.com'), 'two.example.com/')
+      const c = await contentsOf(t, at('two.example.com'))
       assert.deepEqual([c.id, c.pid], [s.id, s.pid])
       // the next one is another page in another process
       const n = await spare(t)
       assert.ok(n.id !== s.id && n.pid !== s.pid)
     })
     await part('S2', 'a tab made from it is like any other', async () => {
-      const c = await contentsOf(t, at('two.test'))
+      const c = await contentsOf(t, at('two.example.com'))
       assert.deepEqual([c.entries, c.back], [1, false])
-      assert.deepEqual((await js(t, at('two.test'), 'window.early')).slice(1), ['undefined', 'undefined', ''])
-      assert.equal(await js(t, at('two.test'), 'history.length'), 1)
+      assert.deepEqual((await js(t, at('two.example.com'), 'window.early')).slice(1), ['undefined', 'undefined', ''])
+      assert.equal(await js(t, at('two.example.com'), 'history.length'), 1)
       const st = await t.state()
       const id = st.windows[0].activeItemId
       assert.equal(st.windows[0].tabs[id].canGoBack, false)
       // the same preferences and process flags as a tab made on the spot (the first one)
       const flags = (pid) => execFileSync('ps', ['-o', 'args=', '-p', String(pid)]).toString().split(' --').slice(1).map((x) => x.trim()).filter((x) => !/^(renderer-client-id|launch-time-ticks|trace-process-track-uuid|seatbelt-client|field-trial-handle|time-ticks-at-unix-epoch)/.test(x)).sort()
-      const first = await contentsOf(t, at('one.test'))
+      const first = await contentsOf(t, at('one.example.com'))
       assert.deepEqual(c.prefs, first.prefs)
       assert.deepEqual(flags(c.pid), flags(first.pid))
-      await t.dispatch('tab.navigate', { url: at('two.test', '/next') })
-      await titled(t, 'two.test/next')
+      await t.dispatch('tab.navigate', { url: at('two.example.com', '/next') })
+      await titled(t, 'two.example.com/next')
       await t.dispatch('tab.back', {})
-      await until(() => contentsOf(t, at('two.test')), 'Back')
-      assert.equal(await js(t, at('two.test'), 'history.length'), 2)
-      assert.equal((await contentsOf(t, at('two.test'))).back, false)
+      await until(() => contentsOf(t, at('two.example.com')), 'Back')
+      assert.equal(await js(t, at('two.example.com'), 'history.length'), 2)
+      assert.equal((await contentsOf(t, at('two.example.com'))).back, false)
     })
     await part('S3', 'never for a private window or another profile', async () => {
       const s = await spare(t)
       await t.dispatch('window.newIncognito', {})
       const priv = (await t.waitFor((x) => x.windows.some((w) => w.incognito), 'a private window')).windows.find((w) => w.incognito).id
-      const url = at('three.test', '/private')
+      const url = at('three.example.com', '/private')
       await hook(t, 'dispatchIn', priv, 'tab.new', { url })
       const c = await until(() => contentsOf(t, url), 'the private page')
       assert.notEqual(c.id, s.id)
@@ -290,8 +304,8 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       const home = (await t.state()).windows[0].activeSpaceId
       const space = await t.dispatch('space.new', { name: 'Other', profileId: other, activate: false })
       const before = await spare(t)
-      await t.dispatch('tab.new', { url: at('four.test', '/other'), spaceId: space })
-      const o = await until(() => contentsOf(t, at('four.test', '/other')), 'the other profile’s page')
+      await t.dispatch('tab.new', { url: at('four.example.com', '/other'), spaceId: space })
+      const o = await until(() => contentsOf(t, at('four.example.com', '/other')), 'the other profile’s page')
       assert.notEqual(o.id, before.id)
       // the one kept from here on is for the profile in front, and it goes with that profile
       const own = await until(async () => {
@@ -306,54 +320,54 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       assert.ok(!left || left.partition !== own.partition)
     })
     await part('S4', 'one whose process died is not used', async () => {
-      await visit(t, at('one.test', '/four'), 'one.test/four')
+      await visit(t, at('one.example.com', '/four'), 'one.example.com/four')
       const s = await spare(t)
       process.kill(s.pid, 'SIGKILL')
       // a tab opened in the very moment it dies, and one opened once swyr knows
-      await visit(t, at('one.test', '/during'), 'one.test/during')
+      await visit(t, at('one.example.com', '/during'), 'one.example.com/during')
       const n = await spare(t)
       process.kill(n.pid, 'SIGKILL')
       await until(async () => (await hook(t, 'sparePage'))?.id !== n.id, 'the dead spare page gone')
-      await visit(t, at('one.test', '/after'), 'one.test/after')
-      assert.notEqual((await contentsOf(t, at('one.test', '/after'))).id, n.id)
+      await visit(t, at('one.example.com', '/after'), 'one.example.com/after')
+      assert.notEqual((await contentsOf(t, at('one.example.com', '/after'))).id, n.id)
     })
     await part('S5', 'a download as its first address leaves the new tab page', async () => {
       const s = await spare(t)
-      const id = await t.dispatch('tab.new', { url: at('one.test', '/file') })
+      const id = await t.dispatch('tab.new', { url: at('one.example.com', '/file') })
       const st = await t.waitFor((x) => x.items.find((i) => i.id === id)?.url.startsWith('swyr://newtab'), 'the new tab page')
       assert.ok(!st.items.some((i) => i.url === 'about:blank'))
       assert.equal((await until(() => contentsOf(t, 'swyr://newtab/').then((x) => x ?? contentsOf(t, 'swyr://newtab')), 'its page')).id, s.id)
     })
     await part('S6', 'a reload or a new address before its first page', async () => {
       await spare(t)
-      await t.dispatch('tab.new', { url: at('one.test', '/slow') })
+      await t.dispatch('tab.new', { url: at('one.example.com', '/slow') })
       await until(() => held.length, 'the slow request')
       await t.dispatch('tab.reload', {})
       await sleep(300)
       for (const send of held.splice(0)) send()
       await until(async () => {
         for (const send of held.splice(0)) send()
-        return (await contentsOf(t, at('one.test', '/slow')))?.entries === 1
+        return (await contentsOf(t, at('one.example.com', '/slow')))?.entries === 1
       }, 'the slow page')
-      await titled(t, 'one.test/slow')
+      await titled(t, 'one.example.com/slow')
       await spare(t)
-      await t.dispatch('tab.new', { url: at('two.test', '/slow') })
+      await t.dispatch('tab.new', { url: at('two.example.com', '/slow') })
       await until(() => held.length, 'the slow request')
-      await t.dispatch('tab.navigate', { url: at('two.test', '/instead') })
-      await titled(t, 'two.test/instead')
-      const c = await contentsOf(t, at('two.test', '/instead'))
+      await t.dispatch('tab.navigate', { url: at('two.example.com', '/instead') })
+      await titled(t, 'two.example.com/instead')
+      const c = await contentsOf(t, at('two.example.com', '/instead'))
       assert.deepEqual([c.entries, c.back], [1, false])
       for (const send of held.splice(0)) send()
     })
     await part('S7', 'an unloaded tab comes back with its history', async () => {
-      const id = await visit(t, at('three.test', '/a'), 'three.test/a')
-      await t.dispatch('tab.navigate', { url: at('three.test', '/b') })
-      await titled(t, 'three.test/b')
-      for (let i = 0; i < 6; i++) await visit(t, at('four.test', '/n' + i), 'four.test/n' + i)
+      const id = await visit(t, at('three.example.com', '/a'), 'three.example.com/a')
+      await t.dispatch('tab.navigate', { url: at('three.example.com', '/b') })
+      await titled(t, 'three.example.com/b')
+      for (let i = 0; i < 6; i++) await visit(t, at('four.example.com', '/n' + i), 'four.example.com/n' + i)
       await t.waitFor((s) => !s.windows[0].loaded.includes(id), 'the tab unloaded')
       await spare(t)
       await t.dispatch('tab.activate', { id })
-      const c = await until(() => contentsOf(t, at('three.test', '/b')), 'the tab again')
+      const c = await until(() => contentsOf(t, at('three.example.com', '/b')), 'the tab again')
       assert.deepEqual([c.entries, c.back], [2, true])
     })
     /** a tab sent to url, made from the spare page or on the spot; its item and page ids */
@@ -361,7 +375,7 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       const s = await spare(t)
       if (kind === 'spare') return { item: await t.dispatch('tab.new', { url }), wc: s.id }
       // the spare page goes to another tab, and the next one is not ready yet
-      await t.dispatch('tab.new', { url: at('four.test', '/filler') })
+      await t.dispatch('tab.new', { url: at('four.example.com', '/filler') })
       const ids = () => t.app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.id))
       const before = await ids()
       const item = await t.dispatch('tab.new', { url })
@@ -376,9 +390,9 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
         for (const [how, reload] of [['stop', 'tab.reload'], ['stophard', 'tab.hardReload'], ['empty', 'tab.reload'], ['app', 'tab.reload']]) {
           const label = `${kind} ${how}`
           const path_ = `/${how}-${kind}`
-          const url = at('three.test', path_)
+          const url = at('three.example.com', path_)
           const { item, wc } = await openAs(kind, url)
-          await until(() => count('three.test' + path_) === 1, label + ': the first request')
+          await until(() => count('three.example.com' + path_) === 1, label + ': the first request')
           if (how.startsWith('stop')) await t.dispatch('tab.stop', {})
           const page = () => t.app.evaluate(({ webContents }, i) => ({ loading: webContents.fromId(i).isLoading(), url: webContents.fromId(i).getURL() }), wc)
           await until(async () => !(await page()).loading, label + ': the load ended')
@@ -389,10 +403,10 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
           await t.app.evaluate(({ webContents }, i) => webContents.fromId(i).reload(), wc)
           await sleep(300)
           assert.equal(await urlOf(item), url, label + ': the address after the blank page reloaded')
-          const n = count('three.test' + path_)
+          const n = count('three.example.com' + path_)
           await t.dispatch(reload, {})
-          await titled(t, 'three.test' + path_)
-          assert.equal(count('three.test' + path_), n + 1, label + ': one request for the reload')
+          await titled(t, 'three.example.com' + path_)
+          assert.equal(count('three.example.com' + path_), n + 1, label + ': one request for the reload')
           assert.equal(await urlOf(item), url, label + ': the address after the reload')
           const c = await contentsOf(t, url)
           assert.deepEqual([c.id, c.entries, c.back], [wc, 1, false], label)
@@ -405,9 +419,9 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       await t.app.evaluate(({ clipboard }) => void (clipboard.writeText = () => undefined))
       const said = {}
       for (const kind of ['spare', 'fresh']) {
-        const url = at('three.test', '/stop-ask-' + kind)
+        const url = at('three.example.com', '/stop-ask-' + kind)
         const { item } = await openAs(kind, url)
-        await until(() => count('three.test/stop-ask-' + kind) === 1, 'the request')
+        await until(() => count('three.example.com/stop-ask-' + kind) === 1, 'the request')
         await t.dispatch('tab.stop', {})
         await sleep(300)
         said[kind] = {
@@ -417,7 +431,7 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
           markdown: (await t.dispatch('page.copyUrlMarkdown', {})).endsWith(`](${url})`)
         }
         // unloaded and selected again it loads its address: no history of a blank page was kept for it
-        for (let i = 0; i < 6; i++) await visit(t, at('four.test', `/${kind}${i}`), `four.test/${kind}${i}`)
+        for (let i = 0; i < 6; i++) await visit(t, at('four.example.com', `/${kind}${i}`), `four.example.com/${kind}${i}`)
         await t.waitFor((s) => !s.windows[0].loaded.includes(item), 'the tab unloaded')
         assert.equal(await urlOf(item), url)
         await t.dispatch('tab.activate', { id: item })
@@ -429,9 +443,9 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
     })
     await part('S10', 'going back at once never reaches the blank page', async () => {
       for (const kind of ['spare', 'fresh']) {
-        const url = at(kind === 'spare' ? 'one.test' : 'two.test', '/goback')
+        const url = at(kind === 'spare' ? 'one.example.com' : 'two.example.com', '/goback')
         const { item, wc } = await openAs(kind, url)
-        await titled(t, `${kind === 'spare' ? 'one' : 'two'}.test/goback`)
+        await titled(t, `${kind === 'spare' ? 'one' : 'two'}.example.com/goback`)
         await sleep(500)
         const c = await contentsOf(t, url)
         assert.deepEqual([c.id, c.entries, c.back], [wc, 1, false], kind)

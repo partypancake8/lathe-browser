@@ -27,8 +27,8 @@ const probe = path.join(path.dirname(fileURLToPath(import.meta.url)), 'feel-prob
 
 // ----- the fixture: one https server for every site, and the slow line in front of it
 const dir = tmpDir('swyr-feel-')
-const sites = Array.from({ length: RUNS + 4 }, (_, i) => `feel${i}.test`)
-execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'), '-days', '2', '-subj', '/CN=feel.test', '-addext', `subjectAltName=${sites.map((s) => `DNS:${s}`).join(',')}`], { stdio: 'ignore' })
+const sites = Array.from({ length: RUNS + 4 }, (_, i) => `feel${i}.example.com`)
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'), '-days', '2', '-subj', '/CN=feel.example.com', '-addext', `subjectAltName=${sites.map((s) => `DNS:${s}`).join(',')}`], { stdio: 'ignore' })
 const cert = fs.readFileSync(path.join(dir, 'c'), 'utf8')
 const spki = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
 const server = https.createServer({ key: fs.readFileSync(path.join(dir, 'k')), cert }, (req, res) => {
@@ -53,12 +53,11 @@ const line = net.createServer((a) => {
   pass(b, a)
 })
 await new Promise((r) => line.listen(0, '127.0.0.1', r))
-const port = line.address().port
-const at = (i, p = '/', to) => `https://${sites[i]}:${port}${p}${to ? '?to=' + to : ''}`
+const at = (i, p = '/', to) => `https://${sites[i]}${p}${to ? '?to=' + to : ''}`
 
 // ----- one launch of one app
 async function launchApp(root, profile) {
-  const env = { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_TEST_VISIBLE_PAGES: '1', SWYR_USER_DATA: profile, SWYR_SKIP_ONBOARDING: '1', SWYR_TEST_HOST_RULES: 'MAP * 127.0.0.1', SWYR_FEEL_SPKI: spki, SWYR_RENDERER_LIMIT: '64' }
+  const env = { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_TEST_VISIBLE_PAGES: '1', SWYR_USER_DATA: profile, SWYR_SKIP_ONBOARDING: '1', SWYR_FEEL_RULES: `MAP *.example.com 127.0.0.1:${line.address().port}, MAP * 127.0.0.1:9`, SWYR_FEEL_SPKI: spki, SWYR_RENDERER_LIMIT: '64' }
   delete env.SWYR_WARM_TABS
   const proc = spawn(testElectron(), ['-r', probe, path.join(root, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', process.env.SWYR_DEBUG === '1' ? 'inherit' : 'ignore'] })
   const waiting = new Map()
@@ -168,7 +167,7 @@ async function round(label, root) {
       r = await t.feel('go', 'tab.forward', other)
       put('forward: loaded', r.dom)
       await rest()
-      r = await t.feel('type', `${sites[i + 2]}:${port}/typed`, at(i + 2, '/typed'), 250)
+      r = await t.feel('type', `${sites[i + 2]}/typed`, at(i + 2, '/typed'), 250)
       put('typed address: loaded', r.dom)
       const typed = (await t.call('getState')).windows[0].activeItemId
       await rest()

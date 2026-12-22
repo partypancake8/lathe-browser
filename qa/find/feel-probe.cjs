@@ -8,6 +8,8 @@ if (process.env.SWYR_TEST === '1') {
   // the fixture's one certificate counts as valid for every name: a connection made ahead of a page has no
   // certificate-error event to be trusted by
   if (process.env.SWYR_FEEL_SPKI) app.commandLine.appendSwitch('ignore-certificate-errors-spki-list', process.env.SWYR_FEEL_SPKI)
+  // the names and ports a run points at this Mac, default ports included (the app's own test switch maps no ports)
+  if (/^(MAP [a-z0-9.*-]+ 127\.0\.0\.1:\d+(, ?|$))+$/.test(process.env.SWYR_FEEL_RULES ?? '')) app.commandLine.appendSwitch('host-resolver-rules', process.env.SWYR_FEEL_RULES)
   const now = () => performance.now()
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   /** every main-frame step of every page: { t, ev, id, url } */
