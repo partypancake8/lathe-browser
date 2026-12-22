@@ -54,6 +54,8 @@ const CLASS_LISTS = 5000
 const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
 
 function watch(): void {
+  /** tells main which document asks: this script runs once in each */
+  const doc = `${performance.timeOrigin}-${Math.random()}`
   const known = { ids: new Set<string>(), classes: new Set<string>(), hrefs: new Set<string>() }
   /** whole class attributes already split, so that the same one is not split again */
   const classLists = new Set<string>()
@@ -85,7 +87,7 @@ function watch(): void {
     const f = fresh
     if (!f.ids.size && !f.classes.size && !f.hrefs.size) return
     fresh = none()
-    ask({ type: 'features', ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })
+    ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })
   }
 
   const whole = (): void => {

@@ -20,6 +20,8 @@
 //       a second time
 //   S12 a page that never has enough idle time is still read: an ad added after more work than fits is hidden in time
 //   S13 a class html shares with another element: the general rule hides both, and so the page
+//   S14 a document whose first question was refused (blocker off, site allowed, address too long) gets the rules the
+//       document before it had, once it may
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -294,6 +296,55 @@ try {
     await open(`http://127.0.0.1:${port}/shared`, 'shared')
     await until(hidden('.ad-first'), 'the element')
     assert.equal(await page(hidden('html')), true)
+  })
+  await part('S14', 'a document never goes without rules because the one before it had them', async () => {
+    const frame = () => t.app.evaluate(({ webContents }, part) => {
+      const f = webContents.getAllWebContents().find((w) => w.getURL().includes(part)).mainFrame
+      return `${f.processId}:${f.routingId}`
+    }, '/again')
+    const reload = async () => {
+      await page('(() => { globalThis.old = true; setTimeout(() => location.reload(), 0); return true })()')
+      await until('globalThis.old === undefined && document.readyState === "complete"', 'the reload')
+      await sleep(800)
+    }
+    // a new document in the same frame, which keeps its id
+    const rewrite = async () => {
+      await page(`(() => { globalThis.old = true; setTimeout(() => { location.href = 'javascript:' + encodeURIComponent(JSON.stringify('<title>again</title><div class="ad-first">first</div>')) }, 0); return true })()`)
+      await until('globalThis.old === undefined && document.querySelector(".ad-first") !== null', 'the document of the javascript: address')
+      await sleep(800)
+    }
+    // an address without a rule of its own for .ad-first: the page's names bring it in
+    const refusals = {
+      'the blocker off, then on': [{ adblock: false }, { adblock: true }, reload],
+      'the site allowed, then not': [{ adblockAllow: ['127.0.0.1'] }, { adblockAllow: [] }, reload],
+      'the blocker off, then on, in one frame': [{ adblock: false }, { adblock: true }, rewrite],
+      'the site allowed, then not, in one frame': [{ adblockAllow: ['127.0.0.1'] }, { adblockAllow: [] }, rewrite]
+    }
+    for (const [label, [refuse, allow, renew]] of Object.entries(refusals)) {
+      await open(`http://127.0.0.1:${port}/again`, 'again')
+      await until(hidden('.ad-first'), `${label}: the first document`)
+      const before = await frame()
+      await t.dispatch('settings.set', refuse)
+      await renew()
+      assert.equal(await page(hidden('.ad-first')), false, `${label}: refused`)
+      console.log(`   ${label}: the frame ${before === (await frame()) ? 'kept its id' : 'is a new one'} in the second document`)
+      await t.dispatch('settings.set', allow)
+      // the page script of a document the blocker was off for starts to watch when the address changes
+      await page(`(() => { history.pushState(1, '', '/again?2'); return true })()`)
+      await until(hidden('.ad-first'), `${label}: the second document`)
+    }
+    await open(`http://127.0.0.1:${port}/again`, 'again')
+    await until(hidden('.ad-first'), 'the document before the long address')
+    await page(`(() => { setTimeout(() => location.assign('/again?' + 'x'.repeat(9000)), 0); return true })()`)
+    await until('location.search.length > 9000 && document.readyState === "complete"', 'the long address')
+    await sleep(800)
+    assert.equal(await page(hidden('.ad-first')), false, 'a long address is refused')
+    await page(`(() => {
+      history.replaceState(1, '', '/again')
+      for (const c of ['ad-toggled', 'ad-late']) { const d = document.createElement('p'); d.className = c; document.body.append(d) }
+      return true
+    })()`)
+    for (const s of ['.ad-toggled', '.ad-late']) await until(hidden(s), 'names that come after the address is short again')
   })
 } catch (err) {
   failed.push('run')

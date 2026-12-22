@@ -151,8 +151,11 @@ export class Adblock {
    * address, how many were given and whether the page reported running them all
    */
   private readonly earlyScripts = new Map<string, { url: string; count: number; ran: boolean }>()
-  /** the hiding rules each page got for its ids, classes and links, for the document it shows now */
-  private readonly ruled = new WeakMap<WebContents, { frame: string; rules: Set<string> }>()
+  /**
+   * the hiding rules the document a page shows got for its ids, classes and links. `doc` is the mark the page script made
+   * up for its document, so a record can never be taken for one of another document, whatever was refused in between
+   */
+  private readonly ruled = new WeakMap<WebContents, { doc: string; rules: Set<string> }>()
 
   constructor(
     private readonly host: AdblockHost,
@@ -466,17 +469,18 @@ export class Adblock {
         const early = first && key ? this.earlyScripts.get(key) : undefined
         const ranEarly = Boolean(early && early.ran && early.url === url)
         if (first && key) this.earlyScripts.delete(key)
-        // a new document starts with the first question
+        const doc = first ? undefined : (msg as { doc?: unknown }).doc
         let had = this.ruled.get(wc)
-        if (first || !had || had.frame !== key) this.ruled.set(wc, (had = { frame: key, rules: new Set() }))
-        const { rules } = had
+        if (typeof doc !== 'string') had = undefined
+        else if (had?.doc !== doc) this.ruled.set(wc, (had = { doc, rules: new Set() }))
+        const rules = had?.rules
         const scopedSender = {
           insertCSS: async (css: string, options?: Electron.InsertCSSOptions) => {
-            const fresh = first ? css : newRules(css, rules)
+            const fresh = rules ? newRules(css, rules) : css
             if (!fresh) return ''
             return wc.insertCSS(fresh, options).catch((err: unknown) => {
               // it is not in the page after all
-              rules.clear()
+              rules?.clear()
               throw err
             })
           },
