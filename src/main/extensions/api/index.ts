@@ -120,7 +120,7 @@ export class ExtensionApis {
     this.sidePanels = new SidePanels(host, this.userActions)
     this.contexts = new ExtensionContexts(host, (id, ses) => this.sidePanels.contextsOf(id, ses))
     this.debugger = new DebuggerApi(host)
-    this.tabGroups = new TabGroups(host, tabsOf)
+    this.tabGroups = new TabGroups(host, tabsOf, (e, ctx, tabs, props) => this.tabsExtra.moveTogether(e, ctx, tabs, props))
     this.access = {
       mayRead: (ext, wc) => this.mayReadTab(ext, wc),
       view: (ses, ext, details) => this.tabFor(ses, ext, details)

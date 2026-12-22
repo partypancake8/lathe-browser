@@ -6,7 +6,7 @@
 // is -1 to every other extension), so one extension can neither read nor rearrange another's. The sidebar shows the
 // group a tab joined last.
 import type { Session, WebContents } from 'electron'
-import { apiHandler, isRecord, type LibraryContext, type TabsInternals } from './common'
+import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
 import { GROUP_COLORS, globMatch, isGroupColor, type GroupColor } from './patterns'
 
@@ -38,7 +38,9 @@ export class TabGroups {
 
   constructor(
     private readonly host: ExtensionApiHost,
-    private readonly tabsOf: (ses: Session) => TabsInternals | undefined
+    private readonly tabsOf: (ses: Session) => TabsInternals | undefined,
+    /** puts tabs next to each other at an index of their window's tab order (TabsExtra.moveTogether); true when one moved */
+    private readonly moveTabs: (e: ApiEvent, ctx: LibraryContext, tabs: WebContents[], props: unknown) => boolean
   ) {}
 
   install(ctx: LibraryContext): void {
@@ -49,7 +51,7 @@ export class TabGroups {
     apiHandler(r, 'tabGroups.get', (e, id) => this.get(ses, e.extension.id, id), 'tabGroups')
     apiHandler(r, 'tabGroups.query', (e, q) => this.query(ses, e.extension.id, q), 'tabGroups')
     apiHandler(r, 'tabGroups.update', (e, id, props) => this.update(ctx, e.extension.id, id, props), 'tabGroups')
-    apiHandler(r, 'tabGroups.move', (e, id) => this.get(ses, e.extension.id, id), 'tabGroups')
+    apiHandler(r, 'tabGroups.move', (e, id, props) => this.move(e, ctx, id, props), 'tabGroups')
     // Chrome gates tabs.group and ungroup on the tabs API itself
     apiHandler(r, 'tabs.group', (e, opts) => this.group(ctx, e.extension.id, opts))
     apiHandler(r, 'tabs.ungroup', (e, ids) => this.ungroup(ctx, e.extension.id, ids))
@@ -97,15 +99,26 @@ export class TabGroups {
     const g = typeof id === 'number' ? this.state(ctx.session, extensionId).groups.get(id) : undefined
     if (!g) throw new Error(`No group with id: ${String(id)}.`)
     const p = isRecord(props) ? props : {}
+    // checked first: a refused update changes nothing
+    if (p.color !== undefined && !isGroupColor(p.color)) throw new Error(`Invalid color: ${String(p.color)}.`)
     if (typeof p.title === 'string') g.title = p.title
-    if (p.color !== undefined) {
-      if (!isGroupColor(p.color)) throw new Error(`Invalid color: ${String(p.color)}.`)
-      g.color = p.color
-    }
+    if (isGroupColor(p.color)) g.color = p.color
     if (typeof p.collapsed === 'boolean') g.collapsed = p.collapsed
     ctx.router.sendEvent(extensionId, 'tabGroups.onUpdated', { ...g })
     this.showMembers(ctx, extensionId, g.id)
     return { ...g }
+  }
+
+  /** the group's tabs move together, in the order they have; each stays in its section and folder (as in tabs.move) */
+  private move(e: ApiEvent, ctx: LibraryContext, id: unknown, props: unknown): TabGroup {
+    const extensionId = e.extension.id
+    const g = this.get(ctx.session, extensionId, id)
+    const tabs = [...this.state(ctx.session, extensionId).member]
+      .filter(([, gid]) => gid === g.id)
+      .map(([tabId]) => ctx.store.getTabById(tabId))
+      .filter((wc): wc is WebContents => !!wc && !wc.isDestroyed())
+    if (this.moveTabs(e, ctx, tabs, props)) ctx.router.sendEvent(extensionId, 'tabGroups.onMoved', { ...g })
+    return g
   }
 
   private tabIds(ids: unknown): number[] {
@@ -114,15 +127,18 @@ export class TabGroups {
     return list as number[]
   }
 
+  private tabsById(ctx: LibraryContext, ids: unknown): Array<{ id: number; wc: WebContents }> {
+    return this.tabIds(ids).map((id) => {
+      const wc = ctx.store.getTabById(id)
+      if (!wc || wc.isDestroyed()) throw new Error(`No tab with id: ${id}.`)
+      return { id, wc }
+    })
+  }
+
   private group(ctx: LibraryContext, extensionId: string, opts: unknown): number {
     if (!isRecord(opts)) throw new Error('Invalid options.')
     const s = this.state(ctx.session, extensionId)
-    const ids = this.tabIds(opts.tabIds)
-    const tabs = ids.map((id) => {
-      const wc = ctx.store.getTabById(id)
-      if (!wc || wc.isDestroyed()) throw new Error(`No tab with id: ${id}.`)
-      return wc
-    })
+    const tabs = this.tabsById(ctx, opts.tabIds).map((x) => x.wc)
     let g: TabGroup | undefined
     if (opts.groupId !== undefined) {
       g = typeof opts.groupId === 'number' ? s.groups.get(opts.groupId) : undefined
@@ -151,9 +167,8 @@ export class TabGroups {
   private ungroup(ctx: LibraryContext, extensionId: string, ids: unknown): undefined {
     const s = this.state(ctx.session, extensionId)
     const left = new Set<number>()
-    for (const id of this.tabIds(ids)) {
-      const wc = ctx.store.getTabById(id)
-      if (!wc || wc.isDestroyed()) throw new Error(`No tab with id: ${id}.`)
+    // every tab is looked up first: a refused call changes nothing
+    for (const { id, wc } of this.tabsById(ctx, ids)) {
       const g = s.member.get(id)
       if (g === undefined) continue
       s.member.delete(id)

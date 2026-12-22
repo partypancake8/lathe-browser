@@ -10,8 +10,8 @@
 //    the others are only checked to exist, never loaded (a sleeping tab stays asleep).
 //  - move and highlight take at most MAX_TAB_LIST ids or indices; the caller, and the window or tabs being of its own
 //    profile, are checked before any tab is touched.
-//  - detectLanguage: what the page declares (its lang attribute, else a content-language meta), as BCP 47, else "und";
-//    read in an isolated world, never on swyr's own pages or other non-web pages.
+//  - detectLanguage: what the page declares (its lang attribute, else a content-language meta, else the Content-Language header
+//    it came with), as BCP 47, else "und"; read in an isolated world, never on swyr's own pages or other non-web pages.
 import type { WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type Router, type TabsInternals } from './common'
 import type { ApiWindow, ExtensionApiHost } from './host'
@@ -23,22 +23,34 @@ export const MAX_TAB_LIST = 200
 /** the isolated world detectLanguage reads the page from */
 const LANGUAGE_WORLD = 1207
 
+/** the longest language tag taken from a page (RFC 5646 asks for room for 35 characters) */
+const MAX_TAG = 35
+
 /** a language tag as a page wrote it, in BCP 47 case (fr-ca -> fr-CA), or 'und' */
 export function languageTag(raw: unknown): string {
   if (typeof raw !== 'string') return 'und'
   const first = raw.split(',')[0].trim().replace(/_/g, '-')
-  if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(first)) return 'und'
+  if (first.length > MAX_TAG || !/^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(first)) return 'und'
   return first
     .split('-')
     .map((p, i) => (i === 0 ? p.toLowerCase() : p.length === 2 ? p.toUpperCase() : p.length === 4 ? p[0].toUpperCase() + p.slice(1).toLowerCase() : p.toLowerCase()))
     .join('-')
 }
 
+// the header shows only in the locale the engine gives a document that names none itself: its computed style
 const READ_LANGUAGE = `(() => {
   const lang = document.documentElement ? document.documentElement.getAttribute('lang') || '' : ''
   const meta = [...document.querySelectorAll('meta[http-equiv]')].find((m) => m.httpEquiv.toLowerCase() === 'content-language')
-  return [lang, meta ? meta.content || '' : '']
+  const own = document.documentElement ? getComputedStyle(document.documentElement).webkitLocale || '' : ''
+  return [lang, meta ? meta.content || '' : '', own.replace(/^"|"$/g, '')].map((x) => String(x).slice(0, 200))
 })()`
+
+interface Moved {
+  wc: WebContents
+  w: ApiWindow
+  from: number
+  to: number
+}
 
 export class TabsExtra {
   constructor(
@@ -79,8 +91,44 @@ export class TabsExtra {
     const list = Array.isArray(ids) ? ids : [ids]
     if (list.length > MAX_TAB_LIST) throw new Error(`Error in invocation of tabs.move: at most ${MAX_TAB_LIST} tab ids at once.`)
     if (!list.length || !list.every((x) => Number.isInteger(x))) throw new Error("Error in invocation of tabs.move: 'tabIds' must be a tab id or a list of tab ids.")
-    if (!isRecord(props) || typeof props.index !== 'number' || !Number.isInteger(props.index) || props.index < -1) throw new Error("Error in invocation of tabs.move: 'moveProperties.index' must be an integer of -1 or more.")
     const tabs = list.map((id) => this.tab(ctx, id))
+    let index = this.checkMove(e, ctx, 'tabs.move', tabs, props)
+    const moved: Moved[] = []
+    for (const { wc, w } of tabs) {
+      const r = this.host.moveTab(wc, index)
+      if (typeof r === 'string') throw new Error(r)
+      moved.push({ wc, w, from: r.from, to: r.to })
+      // the next tab goes right after this one
+      if (index >= 0) index = r.to + 1
+    }
+    this.tellMoved(ctx, moved)
+    const fresh = tabs.map(({ wc }) => this.view(e, ctx, wc))
+    return Array.isArray(ids) ? fresh : fresh[0]
+  }
+
+  /**
+   * tabGroups.move: the tabs go next to each other, in the order they have now, the first at the index (-1: at the end),
+   * each kept in its section and folder; true when one of them has another place than before
+   */
+  moveTogether(e: ApiEvent, ctx: LibraryContext, wcs: WebContents[], props: unknown): boolean {
+    const tabs = wcs.map((wc) => this.tab(ctx, wc.id))
+    const index = this.checkMove(e, ctx, 'tabGroups.move', tabs, props)
+    const before = tabs.map((t) => ({ ...t, from: this.host.tabIndex(t.wc) })).sort((a, b) => a.from - b.from)
+    const put = (wc: WebContents, i: number): void => {
+      const r = this.host.moveTab(wc, i)
+      if (typeof r === 'string') throw new Error(r)
+    }
+    // first to the end one after the other, so none of them is counted before the index they go to
+    for (const { wc } of before) put(wc, -1)
+    if (index >= 0) before.forEach(({ wc }, i) => put(wc, index + i))
+    const moved = before.map((t) => ({ ...t, to: this.host.tabIndex(t.wc) })).filter((t) => t.from !== t.to)
+    this.tellMoved(ctx, moved)
+    return moved.length > 0
+  }
+
+  /** the index a move asks for, once nothing stands in its way: a refused move moves no tab */
+  private checkMove(e: ApiEvent, ctx: LibraryContext, what: string, tabs: Array<{ wc: WebContents; w: ApiWindow }>, props: unknown): number {
+    if (!isRecord(props) || typeof props.index !== 'number' || !Number.isInteger(props.index) || props.index < -1) throw new Error(`Error in invocation of ${what}: 'moveProperties.index' must be an integer of -1 or more.`)
     if (props.windowId !== undefined && props.windowId !== null) {
       const want = props.windowId === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e) : props.windowId
       const target = typeof want === 'number' ? this.host.windowById(want) : undefined
@@ -89,20 +137,17 @@ export class TabsExtra {
       if (!this.host.windowShowsProfileOf(target, ctx.session)) throw new Error('Tabs can only be moved between windows in the same profile.')
       if (tabs.some((t) => t.w.id !== target.id)) throw new Error('Tabs cannot be moved to another window in swyr: a tab stays in the window it was opened in.')
     }
-    let index = props.index
-    for (const { wc, w } of tabs) {
-      const r = this.host.moveTab(wc, index)
-      if (typeof r === 'string') throw new Error(r)
-      if (r.from !== r.to) ctx.router.broadcastEvent('tabs.onMoved', wc.id, { windowId: w.id, fromIndex: r.from, toIndex: r.to })
-      // the next tab goes right after this one
-      if (index >= 0) index = r.to + 1
-    }
+    const stuck = tabs.find((t) => this.host.tabIndex(t.wc) < 0)
+    if (stuck) throw new Error(`Tab ${stuck.wc.id} cannot be moved: it is inside a split view or a closed folder.`)
+    return props.index
+  }
+
+  private tellMoved(ctx: LibraryContext, moved: Moved[]): void {
+    for (const { wc, w, from, to } of moved) if (from !== to) ctx.router.broadcastEvent('tabs.onMoved', wc.id, { windowId: w.id, fromIndex: from, toIndex: to })
     // the library keeps each tab's details (index included) until something changes them: every tab of the profile is
     // read again, so tabs.get and the events after this see the new order
     const lib = this.tabsOf(ctx.session)
     for (const wc of ctx.store.tabs) if (!wc.isDestroyed()) lib?.onUpdated(wc.id)
-    const fresh = tabs.map(({ wc }) => this.view(e, ctx, wc))
-    return Array.isArray(ids) ? fresh : fresh[0]
   }
 
   private async highlight(e: ApiEvent, ctx: LibraryContext, info: unknown): Promise<unknown> {
@@ -137,8 +182,6 @@ export class TabsExtra {
     const read = wc.executeJavaScriptInIsolatedWorld(LANGUAGE_WORLD, [{ code: READ_LANGUAGE }]) as Promise<unknown>
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
     const got = await Promise.race([read.catch(() => null), timeout])
-    const [lang, meta] = Array.isArray(got) ? got : ['', '']
-    const fromLang = languageTag(lang)
-    return fromLang !== 'und' ? fromLang : languageTag(meta)
+    return (Array.isArray(got) ? got : []).map(languageTag).find((tag) => tag !== 'und') ?? 'und'
   }
 }
