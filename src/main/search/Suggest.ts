@@ -2,6 +2,7 @@
 // through the IPC guard and main fetches the engine's suggest endpoint without cookies, aborting the window's
 // previous request and caching answers per query for the session. Private windows get none; failures give none. Only text that is
 // plainly a search phrase is ever sent (isPlainSearchPhrase): addresses, local paths and sign-ins typed there are not.
+import { session, type Session } from 'electron'
 import type { Commands } from '../commands/Commands'
 import { parseSuggestions, suggestEndpoint } from '@shared/commandbarRank'
 import { DEFAULT_SEARCH, cleanSuggestTemplate, isPlainSearchPhrase, resolveWithSettings } from '@shared/url'
@@ -9,6 +10,14 @@ import type { Settings } from '@shared/types'
 
 const cache = new Map<string, string[]>()
 const CACHE_MAX = 500
+
+/**
+ * the session suggestions are fetched in: Chromium's network stack, so the system proxy and the Secure DNS setting
+ * apply; its own, in memory only, so no profile's cookies, sign-ins or cache are ever part of a request
+ */
+let suggestSession: Session | null = null
+const ownSession = (): Session => (suggestSession ??= session.fromPartition('swyr-suggest', { cache: false }))
+
 const inflight = new Map<number, AbortController>()
 
 /**
@@ -27,8 +36,9 @@ export async function fetchSuggestions(endpoint: string, query: string, signal?:
   const hit = cache.get(key)
   if (hit) return hit
   const timeout = AbortSignal.timeout(3000)
-  const res = await fetch(url, {
+  const res = await ownSession().fetch(url, {
     credentials: 'omit',
+    cache: 'no-store',
     redirect: 'error',
     headers: { accept: 'application/json' },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
