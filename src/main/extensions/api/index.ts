@@ -327,7 +327,7 @@ export class ExtensionApis {
     this.guardTabs(lib.ctx)
     this.documents.install(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
-      this.activeTab.forgetExtension(ext.id)
+      this.activeTab.forgetExtension(lib.ctx.session, ext.id)
       this.userActions.forgetExtension(lib.ctx.session, ext.id)
     })
   }
