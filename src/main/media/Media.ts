@@ -203,7 +203,7 @@ export class MediaTracker {
     const item = this.w.core.store.state.items.find((i) => i.id === id)
     const url = item?.url || (wc.isDestroyed() ? '' : wc.getURL())
     if (!url) return
-    remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true }, this.w.space().profileId)
+    remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true }, item?.profileId ?? this.w.space().profileId)
   }
 
   /** a tab's page went: its marks go; muted stays only while the tab itself does (unloaded, or loading again) */
