@@ -14,6 +14,7 @@
 //   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
 //       the address again when the network is back
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
+//   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -423,6 +424,27 @@ net.fetch = async (url) => {
     await t.dispatch('network.captiveCheck', { networkChanged: true })
     await loaded(site('www.example.com', '/n11'))
     assert.ok(!(await t.dispatch('httpsFirst.testLog')).some((e) => e.event === 'http'), 'an http page was loaded')
+  })
+
+  await part('W22', 'no sign-in row for an error answer or without a network', async () => {
+    for (const [status, says] of [[503, 'unknown'], [404, 'unknown'], [204, 'unknown'], [511, 'portal'], [200, 'open'], [302, 'portal']]) {
+      probeAnswer = status
+      assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), says, `an answer with ${status}`)
+      if (says === 'open') assert.equal(await signInRow(), null)
+      if (status === 503) assert.equal(await signInRow(), null, 'a row for an error answer')
+    }
+    assert.ok(await signInRow())
+    probeAnswer = 'cut'
+    await t.app.evaluate(({ net }) => {
+      globalThis.__isOnline = net.isOnline
+      net.isOnline = () => false
+    })
+    try {
+      await until(signInRow, (v) => v === null, 'the row to go offline (15 s)', 20000)
+    } finally {
+      await t.app.evaluate(({ net }) => void (net.isOnline = globalThis.__isOnline))
+      probeAnswer = 200
+    }
   })
 
   // (parts with a launch of their own go above)

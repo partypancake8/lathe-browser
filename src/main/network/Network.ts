@@ -6,7 +6,7 @@
 //
 // Captive portal: on a network change (the Mac comes back online, wakes from sleep) or when a page fails to load in
 // a way a sign-in page causes, swyr fetches a plain-http check page. The expected "Success" means the network is
-// open; a redirect or any other answer means a sign-in page stands in the way. The sidebar then shows a quiet
+// open; a redirect, another page or status 511 means a sign-in page stands in the way. The sidebar then shows a quiet
 // "Sign in to network" row that opens the sign-in page in an ordinary tab. swyr never opens a pop-up or a small
 // window for it. Test runs probe only a local server they name, never the internet.
 // HTTPS-first: the check page's own host stays on http. The sign-in page the check was sent to is not exempt by
@@ -173,7 +173,10 @@ function reloadErrorTabs(): number {
 
 export type ProbeAnswer = { status: number; location?: string; body?: string } | null
 
-/** what one answer of the check page means: 'open', a sign-in page (its address) or 'unknown' (no answer) */
+/**
+ * what one answer of the check page means: 'open', a sign-in page (its address) or 'unknown' (no answer, or one that is
+ * neither: an error of the check page's own server says nothing about the network)
+ */
 export function readProbe(probeUrl: string, a: ProbeAnswer): 'open' | 'unknown' | { url: string } {
   if (!a) return 'unknown'
   if (a.status >= 300 && a.status < 400) {
@@ -186,6 +189,8 @@ export function readProbe(probeUrl: string, a: ProbeAnswer): 'open' | 'unknown' 
     }
     return { url }
   }
+  // 511 is the status for "this network wants you to sign in"
+  if (a.status !== 200 && a.status !== 511) return 'unknown'
   if (a.status === 200 && /\bSuccess\b/.test(a.body ?? '')) return 'open'
   return { url: probeUrl }
 }
@@ -418,6 +423,8 @@ export function startNetwork(core: Core, notify: () => void): void {
       woke = 0
       networkBack('woke')
     }
+    // no network, so no sign-in page of one
+    if (!now && N?.portal) setPortal(null)
     online = now
   }, ONLINE_POLL_MS)
   poll.unref?.()
