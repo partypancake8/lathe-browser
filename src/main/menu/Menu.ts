@@ -48,6 +48,7 @@ export class AppMenu {
       item?.section,
       s.settings.shortcuts,
       s.settings.sidebarVisible,
+      s.settings.appsReadPages === true,
       w?.fullscreen,
       item ? w?.media.muted.has(item.id) : false
     ])
@@ -83,6 +84,8 @@ export class AppMenu {
           this.cmd('Extensions', 'extensions.open'),
           this.cmd('Clear Browsing Data…', 'browsingData.open'),
           this.cmd('Make swyr the Default Browser', 'browser.makeDefault'),
+          // also here, not only in Settings: a person whose reader needs it cannot read Settings before it is on
+          { ...this.cmd('Let Other Apps Read Web Pages', 'settings.set', { appsReadPages: s.settings.appsReadPages !== true }), type: 'checkbox', checked: s.settings.appsReadPages === true },
           sep,
           { role: 'services' },
           sep,

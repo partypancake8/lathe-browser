@@ -28,6 +28,7 @@ import { flushDocumentPages } from './commands/documents'
 import { sweepSaveStages } from './commands/savePage'
 import { documents } from './documents/DocumentStore'
 import { installErrorLog } from './util/errorLog'
+import { limitAccessibility, startAccessibility } from './util/Accessibility'
 
 const TEST = process.env.SWYR_TEST === '1'
 // test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
@@ -76,6 +77,8 @@ if (TEST && process.env.SWYR_TEST_TRUST_CERT) {
 
 // round 8: every renderer sandboxed, secure web preferences and the navigation policy on every webContents
 installHardening()
+// other apps no longer switch on the accessibility tree of every page; swyr does when macOS needs it (util/Accessibility.ts)
+limitAccessibility()
 // a site that asks for a client certificate: swyr asks which one, never the first one silently (security/ClientCerts.ts)
 installClientCertificates()
 // a certificate error the person chose to pass (Proceed on the error page) loads for that host until swyr quits
@@ -156,6 +159,7 @@ if (!gotLock) {
     sweepSaveStages()
     core = new Core()
     initPlatform(core)
+    startAccessibility(core)
     installPageDialogs(core)
     core.commands.register('archive.runAuto', ({ core: c }, p) => runAutoArchive(c, typeof p.now === 'number' && Number.isFinite(p.now) ? p.now : undefined))
     const c0 = core

@@ -1,0 +1,200 @@
+// The hiding rules for a tab's top document: the page's own ids, classes and link addresses go to main, which answers
+// with the rules that can match them (Adblock.ts, the blocker's cosmetic call). It takes the place of the blocker
+// package's page script, which did this work 25 ms after every change, scanned the whole subtree again when one class on
+// it changed, and scanned elements that were already gone: 25 percent of the speed of a page that keeps changing.
+// Here a change is only noted; the noted elements are read when the page is idle. Once the oldest of them has waited a
+// second they are all read, idle or not. Only elements that have left the page again have no such promise.
+import { ipcRenderer } from './adblockIpc'
+
+interface El {
+  readonly nodeType: number
+  readonly isConnected: boolean
+  readonly nodeName: string
+  getAttribute(name: string): string | null
+  querySelectorAll(selector: string): Iterable<El>
+}
+interface Mutation {
+  type: string
+  target: El
+  addedNodes: Iterable<El>
+}
+interface Page {
+  top: unknown
+  location: { href: string }
+  document: { documentElement: El | null }
+  addEventListener(type: string, fn: () => void, opts: { once: boolean; passive: boolean }): void
+  navigation?: { addEventListener(type: 'currententrychange', fn: () => void, opts: { once: boolean }): void }
+  requestIdleCallback(fn: (d: { didTimeout: boolean; timeRemaining(): number }) => void, opts: { timeout: number }): number
+  MutationObserver: new (fn: (m: Mutation[]) => void) => { observe(el: El, opts: object): void; disconnect(): void }
+}
+
+const page = globalThis as unknown as Page
+const FEATURES = '[id],[class],[href]'
+/** html and body: their own ids and classes bring in no general rules, which would blank the page. Another element with the same class still does */
+const IGNORED = new Set(['html', 'body', 'br', 'head', 'link', 'meta', 'script', 'style', 's'])
+/** the longest a change waits for an idle moment */
+const LATEST_MS = 1000
+/**
+ * How many ids, classes and links, of each, are remembered as sent. When a list is full nothing more goes into it. An id
+ * or link that is not in it is sent each time it is read; a class that is not in it is sent when an element has it in a
+ * class attribute that is not remembered (CLASS_LISTS). Main leaves out rules the document already got this way.
+ */
+const KNOWN = 20_000
+/** more noted elements than this and the whole document is read once instead */
+const MANY = 5000
+/** elements that were gone again before they were read: this many wait for spare time, the newest */
+const GONE = 500
+/** and this many of them are read when the page never has any */
+const GONE_BUSY = 50
+/**
+ * Class attributes remembered as read: while one is remembered, an element with the very same attribute has none of its
+ * classes looked at again. When the list is full it starts again.
+ */
+const CLASS_LISTS = 5000
+
+const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
+
+function watch(): void {
+  /** tells main which document asks: this script runs once in each */
+  const doc = `${performance.timeOrigin}-${Math.random()}`
+  const known = { ids: new Set<string>(), classes: new Set<string>(), hrefs: new Set<string>() }
+  /** whole class attributes already split, so that the same one is not split again */
+  const classLists = new Set<string>()
+  const none = (): typeof known => ({ ids: new Set(), classes: new Set(), hrefs: new Set() })
+  let fresh = none()
+  const add = (kind: keyof typeof known, v: string): void => {
+    if (known[kind].has(v)) return
+    if (known[kind].size < KNOWN) known[kind].add(v)
+    fresh[kind].add(v)
+  }
+  const read = (el: El): void => {
+    if (IGNORED.has(el.nodeName.toLowerCase())) return
+    const id = el.getAttribute('id')
+    if (id !== null) add('ids', id)
+    const list = el.getAttribute('class')
+    if (list && !classLists.has(list)) {
+      if (classLists.size >= CLASS_LISTS) classLists.clear()
+      classLists.add(list)
+      for (const c of list.split(/[\t\n\f\r ]+/)) if (c) add('classes', c)
+    }
+    const href = el.getAttribute('href')
+    if (href !== null) add('hrefs', href)
+  }
+  const readTree = (root: El): void => {
+    read(root)
+    for (const el of root.querySelectorAll(FEATURES)) read(el)
+  }
+  const send = (): void => {
+    const f = fresh
+    if (!f.ids.size && !f.classes.size && !f.hrefs.size) return
+    fresh = none()
+    ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })
+  }
+
+  const whole = (): void => {
+    if (page.document.documentElement) readTree(page.document.documentElement)
+  }
+  whole()
+  send()
+
+  /** elements added with what is in them, and elements whose own attributes changed */
+  const added = new Set<El>()
+  const changed = new Set<El>()
+  /** noted, but not in the page when their turn came; an ad that is shown for moments only is hidden the next time */
+  const gone = new Set<El>()
+  let everything = false
+  let waiting = false
+  /** when the oldest change that is not read yet was noted; 0 when all are read */
+  let since = 0
+  const later = (): void => {
+    if (!since) since = performance.now()
+    if (waiting) return
+    waiting = true
+    page.requestIdleCallback(
+      (idle) => {
+        waiting = false
+        // a page can leave a little idle time in every frame and never enough: what is left over keeps its age
+        const due = idle.didTimeout || performance.now() - since >= LATEST_MS
+        const time = (): boolean => due || idle.timeRemaining() > 0
+        if (everything) {
+          everything = false
+          whole()
+        }
+        for (const [set, fn] of [[added, readTree], [changed, read]] as const) {
+          for (const el of set) {
+            if (!time()) break
+            set.delete(el)
+            if (el.isConnected) fn(el)
+            else {
+              gone.add(el)
+              if (gone.size > GONE) for (const oldest of gone) {
+                gone.delete(oldest)
+                break
+              }
+            }
+          }
+        }
+        let busyReads = GONE_BUSY
+        for (const el of gone) {
+          if (added.size || changed.size || (due ? busyReads-- <= 0 : idle.timeRemaining() <= 0)) break
+          gone.delete(el)
+          readTree(el)
+        }
+        send()
+        if (!added.size && !changed.size) since = 0
+        if (added.size || changed.size || gone.size) later()
+      },
+      // 0 would mean no limit
+      { timeout: Math.max(1, since + LATEST_MS - performance.now()) }
+    )
+  }
+  const start = (root: El): void => {
+    new page.MutationObserver((mutations) => {
+      if (!everything) {
+        for (const m of mutations) {
+          if (m.type === 'attributes') changed.add(m.target)
+          else for (const node of m.addedNodes) if (node.nodeType === 1) added.add(node)
+        }
+        if (added.size + changed.size > MANY) {
+          everything = true
+          added.clear()
+          changed.clear()
+        }
+      }
+      if (everything || added.size || changed.size) later()
+    }).observe(root, { attributes: true, attributeFilter: ['class', 'id', 'href'], childList: true, subtree: true })
+    // what changed while main answered
+    everything = true
+    later()
+  }
+  const path = (): string => page.location.href.split('#')[0]
+  /** whether changes can bring in rules depends on the address, which a page can change without a new document */
+  const decide = (again: boolean): void => {
+    const asked = path()
+    void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
+      (on) => {
+        const root = page.document.documentElement
+        if (on === true && root) {
+          if (again) {
+            // what was sent for the old address got no general rules
+            for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
+          }
+          start(root)
+          return
+        }
+        const moved = (): void => {
+          if (path() !== asked) decide(true)
+          else page.navigation?.addEventListener('currententrychange', moved, { once: true })
+        }
+        moved()
+      },
+      () => undefined
+    )
+  }
+  decide(false)
+}
+
+if ((globalThis as unknown) === page.top && !page.location.href.startsWith('devtools://')) {
+  ask()
+  page.addEventListener('DOMContentLoaded', watch, { once: true, passive: true })
+}

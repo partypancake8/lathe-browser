@@ -410,7 +410,7 @@ function sanitizeSettings(v: Record<string, unknown>, cur: Settings, spaces: Spa
   else skip('secureDns')
   skip('secureDnsTemplate')
   // never from a file: what grants a site or an app something, what belongs to this Mac, and secrets
-  for (const k of ['sitePermissions', 'appLinks', 'adblockAllow', 'extensions', 'githubToken', 'windows', 'windowBounds', 'onboarded', 'wasDefaultBrowser', 'openAtLogin', 'downloadDirectory', 'askDownloadLocation']) skip(k)
+  for (const k of ['appsReadPages', 'sitePermissions', 'appLinks', 'adblockAllow', 'extensions', 'githubToken', 'windows', 'windowBounds', 'onboarded', 'wasDefaultBrowser', 'openAtLogin', 'downloadDirectory', 'askDownloadLocation']) skip(k)
   return { settings: next, skipped: [...new Set(skipped)] }
 }
 

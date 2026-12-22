@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>DOM work in the top document</title>
+<!-- The speed finder's own page (qa/find/speed.mjs, --page dom). Speedometer runs every workload inside a frame, so it
+     says nothing about what swyr puts into a tab's top document; this page does the same kind of work there: build, change
+     and remove rows, with style, layout and the frame that follows inside the time, as Speedometer counts it. -->
+<style>
+  .row { display: flex; padding: 2px 4px; border-bottom: 1px solid #ddd; }
+  .row.done .label { text-decoration: line-through; color: #999; }
+  .row .label::before { content: '- '; }
+  .list > .row:nth-child(2n) { background: #f6f6f6; }
+</style>
+<div id="info-progress"></div><span id="result-number"></span><span id="confidence-number"></span>
+<div id="app" class="list"></div>
+<script>
+  const app = document.getElementById('app')
+  let serial = 0
+  const steps = {
+    build() {
+      for (let i = 0; i < 400; i++) {
+        const row = document.createElement('div')
+        row.className = 'row item-' + (serial % 50)
+        row.id = 'row-' + serial++
+        const box = document.createElement('input')
+        box.type = 'checkbox'
+        const label = document.createElement('span')
+        label.className = 'label'
+        label.textContent = 'Something to do ' + i
+        const link = document.createElement('a')
+        link.href = '#/item/' + i
+        link.textContent = 'open'
+        row.append(box, label, link)
+        app.append(row)
+      }
+      return app.offsetHeight
+    },
+    toggle() {
+      let h = 0
+      const rows = [...app.children]
+      for (let i = 0; i < rows.length; i++) {
+        rows[i].classList.toggle('done')
+        if (i % 40 === 0) h += rows[i].offsetTop
+      }
+      return h + app.offsetHeight
+    },
+    remove() {
+      while (app.lastChild) app.lastChild.remove()
+      return app.offsetHeight
+    }
+  }
+  const measure = (fn) =>
+    new Promise((resolve) => {
+      let t0 = 0
+      requestAnimationFrame(() => {
+        t0 = performance.now()
+        fn()
+      })
+      requestAnimationFrame(() => setTimeout(() => resolve(performance.now() - t0), 0))
+    })
+  const client = (globalThis.benchmarkClient = { _hasResults: false, metrics: {} })
+  async function main() {
+    const n = Number(new URLSearchParams(location.search).get('iterationCount')) || 10
+    const values = []
+    const tests = Object.fromEntries(Object.keys(steps).map((k) => [k, []]))
+    for (let i = 0; i < n; i++) {
+      let product = 1
+      let count = 0
+      for (let j = 0; j < 8; j++)
+        for (const [name, fn] of Object.entries(steps)) {
+          const ms = await measure(fn)
+          tests[name].push(ms)
+          product *= ms ** (1 / 24)
+          count++
+        }
+      values.push(count ? 1000 / product : 0)
+    }
+    const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
+    for (const [name, a] of Object.entries(tests)) client.metrics[name] = { name, mean: mean(a), children: [0] }
+    client.metrics.Score = { name: 'Score', mean: mean(values), values, children: [] }
+    client._hasResults = true
+    document.getElementById('result-number').textContent = mean(values).toFixed(1)
+    location.hash = '#summary'
+  }
+  addEventListener('load', () => setTimeout(main, 1000))
+</script>

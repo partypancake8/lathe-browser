@@ -85,7 +85,7 @@ export function AdvancedPane(): ReactNode {
           </Button>
         </Row>
         {imported && <Row label="Import" detail={imported} />}
-        <Row setting="reset" label="Reset settings" detail="Puts every setting and shortcut back to its default. Spaces, tabs, extensions and Link Rules stay.">
+        <Row setting="reset" label="Reset settings" detail="Puts every setting and shortcut back to its default. Spaces, tabs, extensions, Link Rules and Let other apps read web pages stay.">
           {confirmReset ? (
             <>
               <Button onClick={() => setConfirmReset(false)}>Cancel</Button>

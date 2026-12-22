@@ -366,6 +366,13 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         >
           <Toggle label="Send a Do Not Track request" on={s.doNotTrack === true} onChange={(v) => set({ doNotTrack: v })} />
         </Row>
+        <Row
+          setting="appsReadPages"
+          label="Let other apps read web pages"
+          detail="Turn this on for screen readers, dictation, launcher and text tools that did not come with macOS: with it they can always read web pages, the sidebar and this page. It makes every page slower. While it is off, swyr keeps them out except while a macOS feature that reads the screen, such as VoiceOver, is on. If one was on when swyr started, or swyr could not tell, they can get in until you quit swyr. The macOS features need no setting. This is also in the swyr menu."
+        >
+          <Toggle label="Let other apps read web pages" on={s.appsReadPages === true} onChange={(v) => set({ appsReadPages: v })} />
+        </Row>
       </Section>
 
       <Section title="Network">

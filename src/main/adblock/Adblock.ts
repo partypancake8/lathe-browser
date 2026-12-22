@@ -8,9 +8,11 @@ import path from 'node:path'
 import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
+import { parse } from 'tldts-experimental'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
+import { newRules } from './newRules'
 import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 import { httpsFirstRequest } from '../network/HttpsFirst'
@@ -149,6 +151,11 @@ export class Adblock {
    * address, how many were given and whether the page reported running them all
    */
   private readonly earlyScripts = new Map<string, { url: string; count: number; ran: boolean }>()
+  /**
+   * the hiding rules the document a page shows got for its ids, classes and links. `doc` is the mark the page script made
+   * up for its document, so a record can never be taken for one of another document, whatever was refused in between
+   */
+  private readonly ruled = new WeakMap<WebContents, { doc: string; rules: Set<string> }>()
 
   constructor(
     private readonly host: AdblockHost,
@@ -462,8 +469,21 @@ export class Adblock {
         const early = first && key ? this.earlyScripts.get(key) : undefined
         const ranEarly = Boolean(early && early.ran && early.url === url)
         if (first && key) this.earlyScripts.delete(key)
+        const doc = first ? undefined : (msg as { doc?: unknown }).doc
+        let had = this.ruled.get(wc)
+        if (typeof doc !== 'string') had = undefined
+        else if (had?.doc !== doc) this.ruled.set(wc, (had = { doc, rules: new Set() }))
+        const rules = had?.rules
         const scopedSender = {
-          insertCSS: (css: string, options?: Electron.InsertCSSOptions) => wc.insertCSS(css, options),
+          insertCSS: async (css: string, options?: Electron.InsertCSSOptions) => {
+            const fresh = rules ? newRules(css, rules) : css
+            if (!fresh) return ''
+            return wc.insertCSS(fresh, options).catch((err: unknown) => {
+              // it is not in the page after all
+              rules?.clear()
+              throw err
+            })
+          },
           // the library asks for a user gesture; the page never gets one from swyr (see frameCosmetics)
           executeJavaScript: (code: string) => (ranEarly ? Promise.resolve(undefined) : wc.executeJavaScript(scopedScriptlet(code), false))
         }
@@ -479,7 +499,18 @@ export class Adblock {
       const rec = this.earlyScripts.get(frameKey(f))
       if (rec && rec.url === f.url && n === rec.count) rec.ran = true
     })
-    handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => (sender.role === 'webPage' ? this.engine.onIsMutationObserverEnabled(event) : false), { subframes: true })
+    handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => sender.role === 'webPage' && this.sessions.has(event.sender.session) && this.hidesByContent(event.senderFrame?.url), { subframes: true })
+  }
+
+  /**
+   * whether what a page contains (its ids, classes and links) can bring in more hiding rules: not while the blocker is
+   * off or the site is allowed, nor where the lists switch their general rules off. Such a page is not watched at all.
+   */
+  private hidesByContent(url: string | undefined): boolean {
+    if (!url || !this.active(url) || !this.engine.config.enableMutationObserver) return false
+    const { hostname, domain } = parse(url)
+    const none = { getRulesFromDOM: false, getRulesFromHostname: false, getInjectionRules: false, getExtendedRules: false }
+    return this.engine.matchCosmeticFilters({ url, hostname: hostname ?? '', domain: domain ?? '', classes: [], hrefs: [], ids: [], callerContext: undefined, ...none }).allowGenericHides
   }
 
   /**
