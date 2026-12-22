@@ -41,24 +41,6 @@ function excalidrawAssets(): Plugin {
   }
 }
 
-// the ad blocker's page script is bundled into out/preload/adblock.js (a sandboxed preload cannot require it from
-// node_modules), with its import of 'electron' pointed at src/preload/adblockIpc.ts: on pages that are not web pages it
-// asks main for nothing
-const ADBLOCK_PRELOAD = '@ghostery/adblocker-electron-preload'
-function adblockPreloadIpc(): Plugin {
-  const shim = JSON.stringify(r('src/preload/adblockIpc.ts'))
-  return {
-    name: 'swyr-adblock-preload-ipc',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.split(/[\\/]/).join('/').includes('/node_modules/' + ADBLOCK_PRELOAD + '/')) return null
-      const out = code.replace(/from\s*['"]electron['"]/g, `from ${shim}`)
-      if (out === code) throw new Error('the ad blocker page script no longer imports electron as expected')
-      return { code: out, map: null }
-    }
-  }
-}
-
 // the commit a build was made from, for the local error log (src/main/util/errorLog.ts)
 function buildSha(): string {
   try {
@@ -78,9 +60,8 @@ export default defineConfig({
     resolve: { alias: { '@shared': r('src/shared') } }
   },
   preload: {
-    plugins: [adblockPreloadIpc()],
     build: {
-      externalizeDeps: { exclude: [ADBLOCK_PRELOAD] },
+      externalizeDeps: true,
       rollupOptions: {
         input: {
           index: r('src/preload/index.ts'),

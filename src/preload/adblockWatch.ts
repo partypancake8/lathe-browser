@@ -1,0 +1,137 @@
+// The hiding rules for a tab's top document: the page's own ids, classes and link addresses go to main, which answers
+// with the rules that can match them (Adblock.ts, the blocker's cosmetic call). It takes the place of the blocker
+// package's page script, which did this work 25 ms after every change, scanned the whole subtree again when one class on
+// it changed, and scanned elements that were already gone: 25 percent of the speed of a page that keeps changing.
+// Here a change is only noted; the noted elements are read when the page is idle, and at the latest after a second.
+import { ipcRenderer } from './adblockIpc'
+
+interface El {
+  readonly nodeType: number
+  readonly isConnected: boolean
+  readonly nodeName: string
+  getAttribute(name: string): string | null
+  querySelectorAll(selector: string): Iterable<El>
+}
+interface Mutation {
+  type: string
+  target: El
+  addedNodes: Iterable<El>
+}
+interface Page {
+  top: unknown
+  location: { href: string }
+  document: { documentElement: El | null }
+  addEventListener(type: string, fn: () => void, opts: { once: boolean; passive: boolean }): void
+  requestIdleCallback(fn: (d: { didTimeout: boolean; timeRemaining(): number }) => void, opts: { timeout: number }): number
+  MutationObserver: new (fn: (m: Mutation[]) => void) => { observe(el: El, opts: object): void; disconnect(): void }
+}
+
+const page = globalThis as unknown as Page
+const FEATURES = '[id],[class],[href]'
+const IGNORED = new Set(['br', 'head', 'link', 'meta', 'script', 'style', 's'])
+/** the longest a change waits for an idle moment */
+const LATEST_MS = 1000
+/** more noted elements than this and the whole document is read once instead */
+const MANY = 5000
+
+const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
+
+function watch(): void {
+  const known = { ids: new Set<string>(), classes: new Set<string>(), hrefs: new Set<string>() }
+  /** whole class attributes already split */
+  const classLists = new Set<string>()
+  let fresh = { ids: [] as string[], classes: [] as string[], hrefs: [] as string[] }
+  const add = (kind: keyof typeof known, v: string): void => {
+    if (known[kind].has(v)) return
+    known[kind].add(v)
+    fresh[kind].push(v)
+  }
+  const read = (el: El): void => {
+    if (IGNORED.has(el.nodeName.toLowerCase())) return
+    const id = el.getAttribute('id')
+    if (id !== null) add('ids', id)
+    const list = el.getAttribute('class')
+    if (list && !classLists.has(list)) {
+      classLists.add(list)
+      for (const c of list.split(/[\t\n\f\r ]+/)) if (c) add('classes', c)
+    }
+    const href = el.getAttribute('href')
+    if (href !== null) add('hrefs', href)
+  }
+  const readTree = (root: El): void => {
+    read(root)
+    for (const el of root.querySelectorAll(FEATURES)) read(el)
+  }
+  const send = (): void => {
+    const f = fresh
+    if (!f.ids.length && !f.classes.length && !f.hrefs.length) return
+    fresh = { ids: [], classes: [], hrefs: [] }
+    ask({ type: 'features', ...f })
+  }
+
+  const whole = (): void => {
+    if (page.document.documentElement) readTree(page.document.documentElement)
+  }
+  whole()
+  send()
+
+  /** elements added with what is in them, and elements whose own attributes changed */
+  const added = new Set<El>()
+  const changed = new Set<El>()
+  let everything = false
+  let waiting = false
+  const later = (): void => {
+    if (waiting) return
+    waiting = true
+    page.requestIdleCallback(
+      (idle) => {
+        waiting = false
+        const time = (): boolean => idle.didTimeout || idle.timeRemaining() > 0
+        if (everything) {
+          everything = false
+          whole()
+        }
+        for (const [set, fn] of [[added, readTree], [changed, read]] as const) {
+          for (const el of set) {
+            if (!time()) break
+            set.delete(el)
+            // gone again already: nothing to hide, and an element put back is noted again
+            if (el.isConnected) fn(el)
+          }
+        }
+        send()
+        if (added.size || changed.size) later()
+      },
+      { timeout: LATEST_MS }
+    )
+  }
+  void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
+    (on) => {
+      const root = page.document.documentElement
+      if (on !== true || !root) return
+      new page.MutationObserver((mutations) => {
+        if (!everything) {
+          for (const m of mutations) {
+            if (m.type === 'attributes') changed.add(m.target)
+            else for (const node of m.addedNodes) if (node.nodeType === 1) added.add(node)
+          }
+          if (added.size + changed.size > MANY) {
+            everything = true
+            added.clear()
+            changed.clear()
+          }
+        }
+        if (everything || added.size || changed.size) later()
+      }).observe(root, { attributes: true, attributeFilter: ['class', 'id', 'href'], childList: true, subtree: true })
+      // what changed while main answered
+      everything = true
+      later()
+    },
+    () => undefined
+  )
+}
+
+if ((globalThis as unknown) === page.top && !page.location.href.startsWith('devtools://')) {
+  ask()
+  page.addEventListener('DOMContentLoaded', watch, { once: true, passive: true })
+}
