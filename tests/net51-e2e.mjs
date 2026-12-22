@@ -8,6 +8,7 @@
 //   L6  a filter list answered with an error status: good lists in hand stay, except that a list gone from its server
 //       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
+//   N8  what was blocked on a tab is forgotten when the tab closes
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -199,6 +200,20 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
       'own tab while framed': 'blocked',
       'framed alone': 'blocked'
     })
+  })
+
+  await part('N8', 'the blocked count and addresses of a closed tab are dropped', async () => {
+    const windows = await bothWindows()
+    for (const [kind, windowId] of Object.entries(windows)) {
+      const url = site('example.net', `/n8?${kind}`)
+      await openIn(windowId, url)
+      const id = (await t.state()).items.find((i) => i.url === url).id
+      assert.equal(await asked(url, `/n-ad.js?n8-${kind}`), 'blocked')
+      await t.waitFor((s) => s.adblockStats?.perTab?.[id] === 1, 'the count of the tab')
+      await t.app.evaluate((_e, [w, i]) => globalThis.__swyr.dispatchIn(w, 'tab.close', { id: i }), [windowId, id])
+      await t.waitFor((s) => !s.items.some((i) => i.id === id), 'the tab closed')
+      await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), `the record of a closed tab in a ${kind} window to go`, 5000)
+    }
   })
 
   // (more parts in the first launch go above)

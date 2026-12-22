@@ -644,8 +644,14 @@ export class Adblock {
     return scripts
   }
 
-  forgetTab(itemId: string): void {
-    delete this.stats.perTab[itemId]
-    this.blockedUrls.delete(itemId)
+  /** drop what was blocked on tabs that are closed; `items` are the ids of the tabs there are */
+  keepTabs(items: ReadonlyArray<{ id: string }>): void {
+    const gone = new Set([...Object.keys(this.stats.perTab), ...this.blockedUrls.keys()])
+    if (!gone.size) return
+    for (const item of items) gone.delete(item.id)
+    for (const id of gone) {
+      delete this.stats.perTab[id]
+      this.blockedUrls.delete(id)
+    }
   }
 }
