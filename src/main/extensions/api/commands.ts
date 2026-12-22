@@ -89,10 +89,38 @@ export function manifestCommands(manifest: unknown): ExtensionCommand[] {
   return out
 }
 
+const matcherOf = (accelerator: string): ReturnType<typeof parseAccelerator> => parseAccelerator(accelerator, { id: '', command: '', accelerator })
+
 export type CommandRunner = (ses: Session, extensionId: string, name: string, tab: WebContents, w: ApiWindow) => void
 
 export class ExtensionCommands {
+  /** per session: the keys its extensions ask for, read again once one loads or unloads */
+  private readonly asked = new WeakMap<Session, { keys: ReturnType<typeof parseAccelerator>[] | null }>()
+
   constructor(private readonly run: CommandRunner) {}
+
+  /**
+   * whether an extension of the session asks for this key at all. Every key press no swyr binding uses comes here,
+   * plain typing included, so it reads no manifest and no menu: who really gets the key (effective) is worked out only
+   * for a key someone asked for.
+   */
+  private askedFor(ses: Session, input: Input): boolean {
+    // a command's key always has Command, Control or Option, or is a media key (suggestedKeyAccelerator)
+    if (!input.meta && !input.control && !input.alt && !input.code.startsWith('Media')) return false
+    let a = this.asked.get(ses)
+    if (!a) {
+      const made: { keys: ReturnType<typeof parseAccelerator>[] | null } = { keys: null }
+      this.asked.set(ses, (a = made))
+      ses.extensions.on('extension-loaded', () => (made.keys = null))
+      ses.extensions.on('extension-unloaded', () => (made.keys = null))
+    }
+    a.keys ??= ses.extensions
+      .getAllExtensions()
+      .flatMap((ext) => manifestCommands(ext.manifest))
+      .filter((c) => c.accelerator)
+      .map((c) => matcherOf(c.accelerator))
+    return a.keys.some((k) => inputMatches(k, input))
+  }
 
   /** the key each command of an extension actually has in swyr: none when the app or an earlier extension holds it */
   effective(ses: Session): Map<string, ExtensionCommand[]> {
@@ -117,10 +145,11 @@ export class ExtensionCommands {
     const tab = w.activeContents()
     if (!tab || tab.isDestroyed()) return false
     const ses = tab.session
+    if (!this.askedFor(ses, input)) return false
     for (const [extensionId, list] of this.effective(ses)) {
       for (const c of list) {
         if (!c.accelerator) continue
-        if (!inputMatches(parseAccelerator(c.accelerator, { id: '', command: '', accelerator: c.accelerator }), input)) continue
+        if (!inputMatches(matcherOf(c.accelerator), input)) continue
         this.run(ses, extensionId, c.name, tab, w)
         return true
       }
