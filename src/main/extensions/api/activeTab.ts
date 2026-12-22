@@ -6,6 +6,7 @@
 // anything on a page no extension may reach (swyr's own pages, other browser pages, another extension's pages).
 // Handlers that accept activeTab instead of a host permission (tabs.captureVisibleTab, tabs.insertCSS) check it here.
 import type { WebContents } from 'electron'
+import { shownUrl } from '../../views/spareMark'
 import { hasPermission } from './common'
 import { activeTabOrigin as originOf, extensionMayReachPage } from './patterns'
 
@@ -18,7 +19,7 @@ export class ActiveTabGrants {
     if (wc.isDestroyed()) return
     const ext = wc.session.extensions.getExtension(extensionId)
     if (!ext || !hasPermission(ext, 'activeTab')) return
-    const url = wc.getURL()
+    const url = shownUrl(wc)
     if (!extensionMayReachPage(url, extensionId)) return
     const origin = originOf(url)
     if (!origin) return

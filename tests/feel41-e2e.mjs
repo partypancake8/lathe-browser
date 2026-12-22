@@ -24,6 +24,7 @@
 //       reloaded behind swyr's back changes nothing
 //   S9  to swyr's commands such a tab shows nothing: no page to ask, its own address to copy, no history to keep
 //   S10 a page that goes back in its very first script never reaches the blank page
+//   S11 an extension's button gives it nothing (activeTab) on a tab whose first page has not come
 // FEEL41_ONLY=P1,S1 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -552,6 +553,30 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
         assert.deepEqual([c.id, c.entries, c.back], [wc, 1, false], kind)
         assert.equal(await js(t, url, 'history.length'), 1, kind)
         assert.equal(await urlOf(item), url)
+      }
+    })
+    await part('S11', 'the button of an extension grants nothing before the first page came', async () => {
+      const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/ext-activetab') })
+      await t.app.evaluate(async ({ session, BrowserWindow }, [part, id]) => {
+        const win = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
+        await win.loadURL(`chrome-extension://${id}/driver.html`)
+        globalThis.__feelDriver = win
+      }, [await hook(t, 'partitionOf', main), ext.id])
+      const capture = () => t.app.evaluate(() => globalThis.__feelDriver.webContents.executeJavaScript(`chrome.runtime.sendMessage({ type: 'capture' })`, true))
+      try {
+        await visit(t, at('one.example.com', '/granted'), 'one.example.com/granted')
+        assert.equal(await t.dispatch('extensions.openPopup', { id: ext.id }), true)
+        assert.deepEqual(await capture(), { ok: true }, 'a page that came: the button grants it')
+        for (const kind of ['spare', 'fresh']) {
+          await openAs(kind, at('three.example.com', '/stop-grant-' + kind))
+          await until(() => count('three.example.com/stop-grant-' + kind) === 1, 'the request')
+          assert.equal(await t.dispatch('extensions.openPopup', { id: ext.id }), true, kind)
+          assert.match((await capture()).error ?? '', /Cannot access contents/, kind)
+          await t.dispatch('tab.stop', {})
+        }
+      } finally {
+        await t.app.evaluate(() => globalThis.__feelDriver.destroy())
+        await t.dispatch('extensions.remove', { id: ext.id }).catch(() => {})
       }
     })
   } finally {
