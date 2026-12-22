@@ -172,12 +172,20 @@ function CanvasPage(): ReactNode {
   const sceneReady = useRef(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
+  /** each save's number, and the highest one sent: a save still waiting for its thumbnail never replaces a newer one */
+  const saveNo = useRef(0)
+  const sentNo = useRef(0)
   const saver = useMemo(
     () =>
       debounce((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
         setStatus('saving')
+        const no = ++saveNo.current
         void thumbnailOf(elements, appState, files)
-          .then((thumbnail) => invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, ...(thumbnail ? { thumbnail } : {}) }))
+          .then((thumbnail) => {
+            if (no < sentNo.current) return undefined
+            sentNo.current = no
+            return invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, ...(thumbnail ? { thumbnail } : {}) })
+          })
           .then(() => setStatus('saved'))
       }, SAVE_MS, MAX_SAVE_MS),
     []
@@ -192,6 +200,7 @@ function CanvasPage(): ReactNode {
     const waiting = saver.take()
     if (!waiting) return
     const [elements, appState, files] = waiting
+    sentNo.current = ++saveNo.current
     void invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files })
     saver.run(elements, appState, files)
   }, [saver, titleSaver])
