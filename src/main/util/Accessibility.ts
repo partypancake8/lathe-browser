@@ -9,14 +9,15 @@
 // The tree is one for the whole app: the engine cannot keep it for swyr's own sidebar and Settings page and leave it off
 // for web pages. So a person whose reader is not one of macOS's own turns it on in the swyr menu, which macOS draws and
 // every reader can read.
-// What cannot be told counts as on: a page a screen reader cannot read is worse than a slow one. When macOS's settings
-// cannot be read at launch, the engine's own switch stays as it was.
+// When macOS's settings cannot be read, swyr does nothing of its own: at launch the engine's own switch then stays as it
+// was, so VoiceOver and any other app can turn the tree on as in every Electron app; later, what was last known stays.
 import { app } from 'electron'
 import { execFile, spawnSync } from 'node:child_process'
 import path from 'node:path'
 import type { Core } from '../windows/WindowManager'
 
-const TEST = process.env.SWYR_TEST === '1'
+/** never in a packaged app: there the environment decides nothing here */
+const TEST = !app.isPackaged && process.env.SWYR_TEST === '1'
 /** a test may put its own `defaults` and `pgrep` in a folder; otherwise test runs never look at the Mac's settings */
 const TEST_TOOLS = TEST ? process.env.SWYR_TEST_ASSISTIVE_TOOLS : undefined
 const TOOL = { defaults: '/usr/bin/defaults', pgrep: '/usr/bin/pgrep' }
@@ -70,7 +71,7 @@ const OTHER_KEYS: Record<string, string[]> = {
     'headMouseEnabled' // Head pointer
   ],
   [AX]: [
-    'CommandAndControlEnabled', // Voice Control
+    'CommandAndControlEnabled', // Voice Control, see VOICE_CONTROL
     'FullKeyboardAccessEnabled',
     'SpeakThisEnabled', // Speak screen
     'QuickSpeak', // Speak selection
@@ -82,17 +83,18 @@ const OTHER_KEYS: Record<string, string[]> = {
   [SPEECH]: ['SpokenUIUseSpeakingHotKeyFlag'] // Speak selection, where the Mac's Settings app keeps it
 }
 /**
- * Not proven to be the setting of Voice Control on a Mac: its own library does not name its key. So where this one is
- * missing, that is no answer; and Voice Control's process is looked for as well.
+ * Voice Control's setting. A Mac where it was never used may not have the key, which means off, unless its process runs.
  */
-const MUST_BE_THERE = 'CommandAndControlEnabled'
+const VOICE_CONTROL = 'CommandAndControlEnabled'
 /**
  * The second sign, so that one wrong name above cannot shut a person out: macOS runs these features in processes of
  * their own. VoiceOver; Switch Control, the Accessibility Keyboard, Dwell Control and the head pointer; Full Keyboard
- * Access; Speak selection, Speak item under the pointer, typing feedback, Hover Text and the Reader; Voice Control and
- * dictation; Live Speech.
+ * Access; Speak selection, Speak item under the pointer, typing feedback, Hover Text and the Reader; Live Speech.
  */
-const PROCESSES = '(VoiceOver|Assistive Control|KeyboardAccessAgent|AXVisualSupportAgent|DictationIM|LiveSpeech)'
+const PROCESSES = ['VoiceOver', 'Assistive Control', 'KeyboardAccessAgent', 'AXVisualSupportAgent', 'LiveSpeech']
+/** runs Voice Control and also plain dictation, which needs no tree: looked at only where Voice Control's key is missing */
+const DICTATION = 'DictationIM'
+const PATTERN = `(${[...PROCESSES, DICTATION].join('|')})`
 
 /** the value of a top-level key in the text `defaults read <domain>` printed */
 function valueOf(text: string, key: string): string | undefined {
@@ -117,10 +119,15 @@ function readAnswers(processes: Answer, domains: Answer[]): AssistiveState | nul
   if (processes.code !== 0 && processes.code !== 1) return null
   if (domains.length !== DOMAINS.length) return null
   const told = domains.every((d, i) => (d.code === 0 && /^\{\n/.test(d.out)) || (DOMAINS[i] === SPEECH && d.code === 1 && /does not exist/.test(d.out)))
-  if (!told || valueOf(domains[DOMAINS.indexOf(AX)].out, MUST_BE_THERE) === undefined) return null
+  if (!told) return null
   const on = (keys: Record<string, string[]>): boolean => domains.some((d, i) => anyKeyOn(d.out, keys[DOMAINS[i]]))
-  const voiceOver = /^\d+ VoiceOver$/m.test(processes.out)
-  return { reader: voiceOver || on(READER_KEYS), other: (processes.code === 0 && !voiceOver) || on(OTHER_KEYS) }
+  // pgrep prints the pid and the start of the name
+  const running = processes.out.split('\n').flatMap((line) => /^\d+ (.+)$/.exec(line)?.[1] ?? [])
+  const voiceControl = running.includes(DICTATION) && valueOf(domains[DOMAINS.indexOf(AX)].out, VOICE_CONTROL) === undefined
+  return {
+    reader: running.includes('VoiceOver') || on(READER_KEYS),
+    other: running.some((name) => name !== 'VoiceOver' && name !== DICTATION) || voiceControl || on(OTHER_KEYS)
+  }
 }
 
 const tool = (name: keyof typeof TOOL): string => (TEST_TOOLS ? path.join(TEST_TOOLS, name) : TOOL[name])
@@ -136,7 +143,7 @@ function run(file: string, args: string[]): Promise<Answer> {
 }
 
 async function assistiveState(): Promise<AssistiveState | null> {
-  const [processes, ...domains] = await Promise.all([run(tool('pgrep'), ['-lx', PROCESSES]), ...DOMAINS.map((d) => run(tool('defaults'), ['read', d]))])
+  const [processes, ...domains] = await Promise.all([run(tool('pgrep'), ['-lx', PATTERN]), ...DOMAINS.map((d) => run(tool('defaults'), ['read', d]))])
   return readAnswers(processes, domains)
 }
 
@@ -144,7 +151,7 @@ async function assistiveState(): Promise<AssistiveState | null> {
 function assistiveStateNow(): AssistiveState | null {
   const script = `d="$1"; "$d" read ${UA} >&3 2>&1 & a=$!; "$d" read ${AX} >&4 2>&1 & b=$!; "$d" read ${SPEECH} >&5 2>&1 & c=$!; "$2" -lx "$3" >&6; p=$?; wait $a; a=$?; wait $b; b=$?; wait $c; echo "$p $a $b $?"`
   const pipe = 'pipe' as const
-  const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep'), PROCESSES], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', pipe, 'ignore', pipe, pipe, pipe, pipe] })
+  const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep'), PATTERN], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', pipe, 'ignore', pipe, pipe, pipe, pipe] })
   const codes = /^(\d+) (\d+) (\d+) (\d+)$/.exec(String(r.stdout ?? '').trim())
   if (!codes || r.status !== 0) return null
   const answer = (n: number, fd: number): Answer => ({ code: Number(codes[n]), out: String(r.output[fd] ?? '') })
@@ -155,13 +162,14 @@ let state: AssistiveState = { reader: false, other: false }
 
 /**
  * Call once, before app ready: other apps no longer switch the tree on by themselves. Not when a macOS feature needs
- * the tree already, or when that cannot be told: then the engine keeps its own ways of switching it on as well.
+ * the tree already, or when that cannot be told: then the engine keeps its own ways of switching it on, for the whole run.
  */
 export function limitAccessibility(): void {
   if (process.platform !== 'darwin') return
   if (!TEST || TEST_TOOLS) {
-    state = assistiveStateNow() ?? { reader: false, other: true }
-    if (state.reader || state.other) return
+    const now = assistiveStateNow()
+    if (now) state = now
+    if (!now || state.reader || state.other) return
   }
   app.commandLine.appendSwitch('disable-platform-accessibility-integration')
 }
@@ -200,7 +208,8 @@ export function startAccessibility(core: Core): void {
     try {
       do {
         again = false
-        state = (await assistiveState().catch(() => null)) ?? { ...state, other: true }
+        // no answer changes nothing
+        state = (await assistiveState().catch(() => null)) ?? state
         apply()
       } while (again)
     } finally {
