@@ -22,6 +22,7 @@
 // webNavigation, contextMenus, permissions) any library handler the gates do not know is blocked too: an API never
 // runs ungated.
 import { app, type WebContents } from 'electron'
+import fs from 'node:fs'
 import path from 'node:path'
 import { isKnownPermission } from '@shared/extensionAsks'
 import { classify } from '../../security/IpcGuard'
@@ -114,6 +115,8 @@ export interface GateDeps {
   host: ExtensionApiHost
   /** the window a call counts as its own (windows.WINDOW_ID_CURRENT) */
   currentWindowId(e: ApiEvent): number | undefined
+  /** the engine loaded the extension without file access */
+  loadedWithoutFileAccess(extensionId: string): boolean
 }
 
 function urlOf(v: unknown): string {
@@ -135,16 +138,30 @@ function requireCookieHost(ext: Electron.Extension, url: string): void {
 
 const cookieAllowed = (ext: Electron.Extension, cookie: unknown): boolean => isRecord(cookie) && cookieHostFor(ext, cookieUrl(cookie))
 
-/** whether an extension has local file access: unpacked extensions do, store installs do not (Extensions.ts) */
-function hasFileAccess(ext: Electron.Extension): boolean {
+/** where a path really is, links followed and letters as the disk has them; the path itself when it cannot be read */
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync.native(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+/**
+ * whether an extension has local file access: unpacked extensions do, store installs do not (Extensions.ts), by
+ * whatever path they were loaded, nor does one the engine loaded without it
+ */
+function hasFileAccess(ext: Electron.Extension, deps: GateDeps): boolean {
+  if (deps.loadedWithoutFileAccess(ext.id)) return false
   const storeRoot = path.join(app.getPath('userData'), 'extensions')
-  return !path.resolve(ext.path).startsWith(storeRoot + path.sep)
+  const inside = (dir: string, root: string): boolean => dir === root || dir.startsWith(root + path.sep)
+  return !inside(path.resolve(ext.path), storeRoot) && !inside(realPath(ext.path), realPath(storeRoot))
 }
 
 /** the URL an extension asks to open, checked by Chrome's rules; a refusal throws (the caller's lastError) */
-function checkNavigation(e: ApiEvent, url: unknown): void {
+function checkNavigation(e: ApiEvent, url: unknown, deps: GateDeps): void {
   if (typeof url !== 'string') throw new Error('Invalid url.')
-  const refusal = extensionNavigationRefusal(url, e.extension.id, hasFileAccess(e.extension))
+  const refusal = extensionNavigationRefusal(url, e.extension.id, hasFileAccess(e.extension, deps))
   if (refusal) throw new Error(refusal)
 }
 
@@ -250,7 +267,7 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
     apiHandler(router, 'tabs.create', (e, details) => {
       const d = isRecord(details) ? { ...details } : {}
       if (d.url !== undefined) {
-        checkNavigation(e, d.url)
+        checkNavigation(e, d.url, deps)
         // the new tab page: swyr's own, as a new tab without an address opens it
         if (isNewTabUrl(String(d.url))) delete d.url
       }
@@ -272,7 +289,7 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
     apiHandler(router, 'tabs.update', (e, a, b) => {
       const props = typeof a === 'number' ? b : a
       if (!isRecord(props) || props.url === undefined) return update(e, a, b)
-      checkNavigation(e, props.url)
+      checkNavigation(e, props.url, deps)
       const next = isNewTabUrl(String(props.url)) ? { ...props, url: 'swyr://newtab' } : props
       return typeof a === 'number' ? update(e, a, next) : update(e, next)
     })
@@ -282,7 +299,7 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
       const d = isRecord(details) ? { ...details } : {}
       if (d.url !== undefined) {
         const urls = Array.isArray(d.url) ? d.url : [d.url]
-        for (const u of urls) checkNavigation(e, u)
+        for (const u of urls) checkNavigation(e, u, deps)
         const pages = urls.filter((u) => !isNewTabUrl(String(u)))
         if (pages.length) d.url = Array.isArray(d.url) ? pages : pages[0]
         else delete d.url
@@ -392,7 +409,11 @@ function verifyGates(router: RouterInternals): void {
     const own = swyrCallbacks.has(cb as never)
     const gated = GATED_HANDLERS.includes(name) || WHOLLY_GATED.some((p) => name.startsWith(p))
     if (gated && !own) return block(name, 'was registered again after the gates')
-    if (own || known.has(name)) return handle(name, cb, opts)
+    if (own) return handle(name, cb, opts)
+    if (known.has(name)) {
+      note(name, 'was registered again after the gates')
+      return handle(name, cb, opts)
+    }
     // a new name after the gates, not swyr's: noted, and held to its namespace's permission if it has one (its own
     // options, such as who may call it, stay as registered)
     note(name, 'was registered after the gates')

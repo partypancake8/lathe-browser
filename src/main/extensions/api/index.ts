@@ -323,7 +323,7 @@ export class ExtensionApis {
     this.installed.install(lib.ctx)
     this.contexts.install(lib.ctx)
     installSenderKinds(lib.ctx)
-    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e) })
+    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e), loadedWithoutFileAccess: (id) => this.extensionInfo.loadedWithoutFileAccess(lib.ctx.session, id) })
     this.guardTabs(lib.ctx)
     this.documents.install(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
