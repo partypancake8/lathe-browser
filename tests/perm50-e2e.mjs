@@ -2,6 +2,7 @@
 // three example sites of tests/example-sites.mjs, fake camera and microphone.
 //   L1 L2 a page that puts its question up and takes it down by itself is stopped after three until a click; one whose
 //      questions go because the person clicks its links is not
+//   A1 an answered prompt leaves the screen while another tab's question waits in the background
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -135,6 +136,25 @@ try {
     }
     assert.ok(await getPrompt(), 'the last page asks')
     await close(id)
+  })
+  await clear()
+
+  await check('A1 an answered prompt leaves the screen while another tab\'s question waits in the background', async () => {
+    const one = await open(A('/site?one'))
+    await pageJs(A('/site?one'), 'cam(); 1', true)
+    const waits = await getPrompt()
+    assert.ok(waits, 'the first tab asks')
+    const two = await open(sites.com + '/two')
+    assert.equal(promptIn(await t.state()), null, 'its question waits')
+    await pageJs(sites.com + '/two', `navigator.geolocation.getCurrentPosition(() => 0, () => 0); 1`, true)
+    const p = await getPrompt()
+    assert.equal(p?.permission, 'location')
+    await t.dispatch('permission.respond', { allow: false, promptId: p.promptId })
+    assert.equal(await noPrompt(), null, 'nothing is left on screen')
+    assert.equal(await pageJs(A('/site?one'), 'r'), 'pending', 'the other question still waits')
+    await t.dispatch('tab.activate', { id: one })
+    assert.equal((await getPrompt())?.promptId, waits.promptId, 'and comes back with its tab')
+    await close(one, two)
   })
   await clear()
 } finally {

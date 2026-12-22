@@ -367,6 +367,8 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
   if (q.length) {
     if (showing || !w.overlayState) show(w)
+    // the questions left wait for tabs in the background: this one still leaves the screen
+    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) w.closeOverlay()
   } else if (showing) {
     w.closeOverlay()
   }
