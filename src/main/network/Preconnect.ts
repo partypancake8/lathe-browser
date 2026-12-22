@@ -1,16 +1,17 @@
 // A connection opened ahead of the page: the lookup, TCP and TLS steps for the site of the row Enter would open in the
-// command bar are done while the person still types, so the page's own request goes out at once. It is made whether or
-// not Enter is then pressed, and the row need not be an address being typed. A connection and nothing else: no request,
-// no cookie, no typed text and no path ever leave with it.
+// command bar are started before Enter, when the rules below allow it, so the page's own request need not wait for all
+// of them. It is made whether or not Enter is then pressed, and the row need not be an address being typed. A connection
+// and nothing else: no request, no cookie and no path, and of what was typed at most the site's name, leave with it.
 // Only the command bar asks for one, never anything in a page (a link pointed at, focused or pressed included): a page
 // chooses its links, and a connection made only to places in the person's history or favorites would show whoever
 // watches the network, or the site linked to, that the person has been there.
-// Every rule is checked here in main, whoever asks: never in a private window, https only and only to a public name on
+// These rules are checked here in main, whoever asks: never in a private window, https only and only to a public name on
 // the default port (never an IP address or a name of the local network), only an origin in this profile's own history
-// or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), never a site the
-// content blocker would stop, and at most one connection per origin in REWARM_MS (refused asks have no limit here). The bar
-// keeps two limits of its own (CommandBar.tsx), per opening and on accepted asks only: each site once, and a few sites
-// at most.
+// or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), not a site whose
+// root swyr's content blocker, while it is on, would stop (BUGS row 1205 says what that leaves out), and no second
+// connection to an origin within REWARM_MS while it is among the RECENT_MAX remembered (refused asks have no limit
+// here). The bar keeps two limits of its own (CommandBar.tsx), per opening and on accepted asks only: each site once,
+// and a few sites at most.
 import type { Session } from 'electron'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -19,13 +20,16 @@ import { profileOf } from '../profiles/Profiles'
 import { historyService } from '../commands/pages'
 import { mayUpgradeHost } from './HttpsFirst'
 
-/** the engine opens nothing while it still has an unused connection to the site; this only bounds how often it is asked */
+/** how long after a connection to an origin another one is refused */
 export const REWARM_MS = 2_000
 /** the origins remembered per session (the oldest goes first) */
 const RECENT_MAX = 200
 
 const recent = new WeakMap<Session, Map<string, number>>()
-/** test runs: every connection asked of the engine, and every ask refused, with why */
+/**
+ * test runs: every connection asked of the engine, and every ask a rule (judge) refused, with why; asks refused by the
+ * 2 s limit are not listed
+ */
 export const preconnectLog: Array<{ origin: string; refused?: string }> = []
 
 /** an IP address as URL gives it: IPv6 in brackets, IPv4 in any notation as four numbers */
