@@ -1,0 +1,149 @@
+// Permission questions, app links and the frames around a frame that asks. One hidden launch, pages on 127.0.0.1 and the
+// three example sites of tests/example-sites.mjs, fake camera and microphone.
+//   L1 L2 a page that puts its question up and takes it down by itself is stopped after three until a click; one whose
+//      questions go because the person clicks its links is not
+// Every failed check is listed at the end, not only the first.
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import path from 'node:path'
+import { launch, repo, sleep } from './harness.mjs'
+import { serveExampleSites } from './example-sites.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('perm50-e2e', 6)
+process.env.SWYR_WARM_TABS ??= '6'
+process.env.SWYR_FAKE_MEDIA = '1'
+
+const failures = []
+async function check(label, fn) {
+  try {
+    await fn()
+    console.log('ok', label)
+  } catch (err) {
+    const line = String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 400)
+    failures.push(`${label}: ${line}`)
+    console.log('FAIL', label, '-', line)
+  }
+}
+
+let port = 0
+const A = (p) => `http://127.0.0.1:${port}${p}`
+const CAM = `window.r = 'none'
+window.cam = () => { r = 'pending'; navigator.mediaDevices.getUserMedia({ video: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); r = 'ok' }, (e) => { r = e.name }) }`
+const pages = {
+  '/site': () => `<!doctype html><title>site</title><body style="height:600px">site<script>${CAM}</script>`,
+  // puts a question up, takes it down again with a navigation that never replaces the page, and so on
+  '/loop': () => `<!doctype html><title>loop</title><body style="height:600px"><script>${CAM}
+window.go = () => { cam(); setTimeout(() => { location.href = '/nocontent' }, 400) }
+go(); window.timer = setInterval(go, 900)
+</script>`,
+  // asks as it loads; the whole page is a link to the next one
+  '/walk': (q) => `<!doctype html><title>walk${q}</title><body style="margin:0"><a href="/walk?${Number(q.slice(1) || 0) + 1}" style="display:block;height:600px">next</a><script>${CAM}
+cam()</script>`
+}
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x')
+  if (u.pathname === '/nocontent') return void res.writeHead(204).end()
+  const body = pages[u.pathname]
+  res.writeHead(body ? 200 : 404, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+  res.end(body ? body(u.search) : 'missing')
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+port = server.address().port
+const sites = await serveExampleSites()
+
+const t = await launch({ require: [path.join(repo, 'tests/fixtures/permission-handlers.cjs')], log: process.env.SWYR_TEST_LOG === '1' })
+const ev = (fn, arg) => t.app.evaluate(fn, arg)
+const promptIn = (s, i = 0) => (s.windows[i]?.overlay?.kind === 'permission' ? s.windows[i].overlay : null)
+const pageJs = (prefix, js, gesture = false) =>
+  ev(({ webContents }, [p, c, g]) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+    return wc ? wc.executeJavaScript(c, g) : '__gone__'
+  }, [prefix, js, gesture])
+async function open(url) {
+  const id = await t.dispatch('tab.new', { url })
+  await t.waitFor((s) => s.items.find((i) => i.id === id)?.title && s.windows[0].activeItemId === id && !s.windows[0].tabs[id]?.loading, 'loaded ' + url)
+  await sleep(300)
+  return id
+}
+const click = async (x, y) => {
+  const id = (await t.state()).windows[0].id
+  await ev((_e, [i, evs]) => globalThis.__swyr.sendInputIn(i, 'page', evs), [id, [
+    { type: 'mouseMove', x, y },
+    { type: 'mouseDown', x, y, button: 'left', clickCount: 1 },
+    { type: 'mouseUp', x, y, button: 'left', clickCount: 1 }
+  ]])
+  await sleep(200)
+}
+const getPrompt = (win = 0, ms = 5000) => t.waitFor((s) => promptIn(s, win), 'a prompt', ms).then((s) => promptIn(s, win), () => null)
+const noPrompt = async (win = 0, ms = 900) => {
+  await sleep(ms)
+  return promptIn(await t.state(), win)
+}
+/** how many different prompts come up in the front window within ms */
+const promptsWithin = async (ms) => {
+  const ids = new Set()
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    const p = promptIn(await t.state())
+    if (p) ids.add(p.promptId)
+    await sleep(60)
+  }
+  return ids.size
+}
+/** leave nothing on screen for the next check */
+const clear = async () => {
+  for (let i = 0; i < 5; i++) {
+    const p = promptIn(await t.state())
+    if (!p) return
+    await t.dispatch('permission.respond', { allow: false, promptId: p.promptId, remember: false })
+    await sleep(200)
+  }
+}
+const close = async (...ids) => {
+  for (const id of ids) await t.dispatch('tab.close', { id })
+  await sleep(200)
+}
+
+try {
+  await t.waitFor((s) => s.windows?.length === 1, 'started')
+
+  await check('L1 a page that puts its question up and takes it down again and again is stopped until the person clicks', async () => {
+    const id = await open(A('/loop'))
+    const n = await promptsWithin(7000)
+    console.log('prompts in 7 s:', n)
+    assert.ok(n >= 1 && n <= 3, `${n} prompts`)
+    assert.equal(await promptsWithin(2500), 0, 'stopped')
+    await click(50, 50)
+    assert.equal(await promptsWithin(3500), 1, 'one more after a click')
+    await pageJs(A('/loop'), 'clearInterval(timer); 1')
+    await sleep(600)
+    await pageJs(A('/loop'), 'cam(); 1')
+    assert.equal(await noPrompt(), null, 'still stopped')
+    await t.dispatch('tab.reload', {})
+    assert.ok(await getPrompt(), 'a Reload by the person starts it over')
+    await close(id)
+  })
+  await clear()
+  await check('L2 a site whose pages ask as they load still asks when the person goes on by its links', async () => {
+    const id = await open(A('/walk'))
+    for (let i = 1; i <= 5; i++) {
+      assert.ok(await getPrompt(), `page ${i} asks`)
+      await click(50, 300)
+      await t.waitFor((s) => s.items.find((x) => x.id === id)?.url.endsWith(`?${i}`), `page ${i + 1}`)
+      await sleep(300)
+    }
+    assert.ok(await getPrompt(), 'the last page asks')
+    await close(id)
+  })
+  await clear()
+} finally {
+  await t.close()
+  server.close()
+  sites.close()
+}
+if (failures.length) {
+  console.log(`\n${failures.length} failed:\n  ` + failures.join('\n  '))
+  process.exit(1)
+}
+console.log('perm50-e2e: all passed')

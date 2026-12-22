@@ -22,7 +22,7 @@ import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
-import { gestureAt, hasGesture, takeGesture } from '../security/UserGesture'
+import { gestureAt, hasGesture, inputAt, takeGesture } from '../security/UserGesture'
 import {
   allowFrameAppLink,
   appLinkDecisionAt,
@@ -434,6 +434,8 @@ function ask(
     same.callbacks.push(callback)
     return
   }
+  // a page that keeps taking its questions down to put them up again
+  if (!picker && !shows.app && takesDownItsQuestions(wc)) return callback(false, undefined, 'refused')
   // a page with many frames, or one that asks for everything, does not pile up questions
   if (q.filter((p) => p.wc === wc && !p.extension).length >= MAX_WAITING) return callback(false, undefined, 'refused')
   const prompt: Prompt = {
@@ -455,6 +457,29 @@ function ask(
   if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
 }
 
+/**
+ * a page can put a question up, start a navigation that takes it down (one that never replaces the page, or a reload)
+ * and ask again. When its pages took down LOOP_DROPS questions within LOOP_WINDOW_MS in this tab, each with no click or
+ * key press in the page since it came up, what they ask next is refused until a new click or key press; the next one
+ * taken down like that stops them again. The person navigating the tab through swyr starts it over. App links have limits of their own
+ * (droppedAppLinks), and a screen sharing picker needs a click each time.
+ */
+const takenDown = new WeakMap<WebContents, number[]>()
+const LOOP_DROPS = 3
+const LOOP_WINDOW_MS = 10 * 60_000
+
+/** the tab's main frame is on its way elsewhere: note a question that was on screen and that nobody acted on */
+function noteTakenDown(wc: WebContents, goes: (p: Prompt) => boolean): void {
+  const acted = inputAt(wc)
+  const lost = [...queues.values()].flat().some((p) => p.wc === wc && goes(p) && !p.extension && !p.app && !p.sources && p.shownAt > acted)
+  if (lost) takenDown.set(wc, [...(takenDown.get(wc) ?? []), Date.now()].slice(-LOOP_DROPS))
+}
+
+function takesDownItsQuestions(wc: WebContents): boolean {
+  const times = takenDown.get(wc) ?? []
+  return times.length >= LOOP_DROPS && Date.now() - times[0] < LOOP_WINDOW_MS && inputAt(wc) <= times[times.length - 1]
+}
+
 const watched = new WeakSet<WebContents>()
 /** schemes a navigation of the page itself loads (anything else is handed to another app or refused) */
 const PAGE_LOADING_SCHEMES = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'swyr', 'chrome-extension', 'view-source', 'chrome', 'devtools'])
@@ -467,11 +492,19 @@ function watch(wc: WebContents): void {
   wc.on('did-start-navigation', (details) => {
     // a page that goes elsewhere takes its prompts with it; a navigation to an app link (which never replaces the
     // page) leaves the prompt up, so the question on screen is never swapped for another one
-    if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) dropFor((p) => p.wc === wc)
+    if (details.isMainFrame && !details.isSameDocument && PAGE_LOADING_SCHEMES.has(schemeOf(details.url))) {
+      noteTakenDown(wc, () => true)
+      dropFor((p) => p.wc === wc)
+    }
   })
   // a question the old page asked while the navigation was under way goes once the new document is in: its answer
   // could only reach the new page (the tab's document count moved on in CaptureGrants first)
-  wc.on('did-navigate', () => dropFor((p) => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)))
+  wc.on('did-navigate', () => {
+    const old = (p: Prompt): boolean => p.wc === wc && p.document !== undefined && p.document !== documentOf(wc)
+    noteTakenDown(wc, old)
+    dropFor(old)
+    if (committedNavigation(wc)?.byPerson) takenDown.delete(wc)
+  })
 }
 
 /**
