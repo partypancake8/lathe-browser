@@ -21,8 +21,11 @@
 //       a second time
 //   S12 a page that never has enough idle time is still read: an ad added after more work than fits is hidden in time
 //   S13 a class html shares with another element: the general rule hides both, and so the page
-//   S14 a document whose first question was refused (blocker off, site allowed, address too long) gets the rules the
-//       document before it had, once it may
+//   S14 the record of rules a document has is never the one of the document before it, also where the frame keeps its id
+//       (a javascript: address does, a reload does not). A document the blocker was off for, or whose site was allowed,
+//       gets its rules once that ends and its address changes. One with an address that is too long is watched, but
+//       refused: only names that first appear after the address is short enough are hidden; names it was refused for
+//       stay visible until a reload. The same for names a watched document sent while the blocker was off (BUGS row 1405)
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -328,7 +331,7 @@ try {
       await t.dispatch('settings.set', refuse)
       await renew()
       assert.equal(await page(hidden('.ad-first')), false, `${label}: refused`)
-      console.log(`   ${label}: the frame ${before === (await frame()) ? 'kept its id' : 'is a new one'} in the second document`)
+      assert.equal(before === (await frame()), renew === rewrite, `${label}: whether the frame kept its id`)
       await t.dispatch('settings.set', allow)
       // the page script of a document the blocker was off for starts to watch when the address changes
       await page(`(() => { history.pushState(1, '', '/again?2'); return true })()`)
@@ -346,6 +349,25 @@ try {
       return true
     })()`)
     for (const s of ['.ad-toggled', '.ad-late']) await until(hidden(s), 'names that come after the address is short again')
+    assert.equal(await page(hidden('.ad-first')), false, 'a name it was refused for stays visible (row 1405)')
+    await reload()
+    await until(hidden('.ad-first'), 'until a reload')
+    // a watched document that sends a name while the blocker is off
+    await t.dispatch('settings.set', { adblock: false })
+    const late = `(() => { const d = document.createElement('p'); d.className = 'ad-late'; document.body.append(d); return true })()`
+    await page(late)
+    await sleep(2000)
+    await t.dispatch('settings.set', { adblock: true })
+    await page(late)
+    await sleep(2000)
+    assert.equal(await page(hidden('.ad-late')), false, 'a name sent while the blocker was off is not sent again (row 1405)')
+    await page(`(() => { history.pushState(1, '', '/again?3'); return true })()`)
+    await page(late)
+    await sleep(2000)
+    assert.equal(await page(hidden('.ad-late')), false, 'nor when the address changes')
+    await reload()
+    await page(late)
+    await until(hidden('.ad-late'), 'until a reload')
   })
 } catch (err) {
   failed.push('run')
