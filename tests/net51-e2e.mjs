@@ -1,0 +1,133 @@
+// The content blocker's network side and the network checks (BUGS rows 1750 and up), in hidden launches with temporary
+// profiles. Local servers on 127.0.0.1 only (the example names below are mapped to it); the filter lists are a few lines
+// of text written here.
+//   N1  a $csp rule of the lists adds its policy beside the site's own Content-Security-Policy headers, in a profile
+//       window and in a private one
+// NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('net51', 8)
+const only = (process.env.NET51_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const wanted = (...ids) => !only.length || ids.some((id) => only.includes(id))
+const failed = []
+async function part(id, label, fn) {
+  if (!wanted(id)) return
+  console.log('--', id, label)
+  try {
+    await fn()
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
+  }
+}
+async function until(fn, ok, label, ms = 10000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await Promise.resolve(fn()).catch((err) => 'error: ' + err.message)
+    if (ok(last)) return last
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for ${label}; last: ${JSON.stringify(last)}`)
+}
+
+// ----- the servers: one answer for both schemes; `routes` holds what a part adds, by path
+const dir = tmpDir('swyr-net51-')
+const NAMES = ['example.com', 'example.org', 'example.net', 'shop.co.uk', 'other.co.uk']
+const key = path.join(dir, 'site.key')
+const crt = path.join(dir, 'site.crt')
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')}`], { stdio: 'ignore' })
+const cert = fs.readFileSync(crt, 'utf8')
+/** every request the servers got: "host path" */
+const seen = []
+const routes = new Map()
+const answer = (req, res) => {
+  const p = req.url.split('?')[0]
+  seen.push(`${String(req.headers.host).replace(/:\d+$/, '')} ${req.url}`)
+  const fn = routes.get(p)
+  if (fn) return fn(req, res)
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' })
+  res.end(`<!doctype html><title>${p.slice(1)}</title><p>A plain local test page.</p>`)
+}
+const plain = http.createServer(answer)
+const secure = https.createServer({ key: fs.readFileSync(key, 'utf8'), cert }, answer)
+await new Promise((r) => plain.listen(0, '127.0.0.1', r))
+await new Promise((r) => secure.listen(0, '127.0.0.1', r))
+const SP = secure.address().port
+const site = (host, p = '/') => `https://${host}:${SP}${p}`
+process.env.SWYR_TEST_HOST_RULES = NAMES.flatMap((n) => [n, `*.${n}`]).map((n) => `MAP ${n} 127.0.0.1`).join(',')
+process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('base64')
+process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
+fs.writeFileSync(
+  process.env.SWYR_ADBLOCK_FILTERS,
+  [
+    // N1: the list's policy allows inline scripts, which the pages' own policies do not
+    "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'"
+  ].join('\n') + '\n'
+)
+
+let t
+const inPage = (url, js) =>
+  t.app.evaluate(({ webContents }, [u, code]) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+    return wc ? wc.executeJavaScript(code, false) : 'no page'
+  }, [url, js])
+const loaded = (url) => until(() => inPage(url, 'document.readyState'), (v) => v === 'complete', 'the page ' + url, 20000)
+
+try {
+  if (wanted('N1')) {
+    t = await launch()
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+  }
+
+  await part('N1', "a $csp rule never replaces the site's own policy", async () => {
+    const body = (p) => `<!doctype html><title>start</title><script nonce="own">document.title += ' own'</script><script>document.title += ' injected'</script><img src="/pixel${p}">`
+    const own = {
+      '/n1-one': [['Content-Security-Policy', "script-src 'nonce-own'"]],
+      // the stricter of the site's two policies comes second
+      '/n1-two': [['Content-Security-Policy', "script-src 'self' 'unsafe-inline'"], ['content-security-policy', "script-src 'nonce-own'"]],
+      // a byte that is not text in another directive of the same header
+      '/n1-byte': [['Content-Security-Policy', "script-src 'nonce-own'; report-uri /\xff"]]
+    }
+    for (const [p, headers] of Object.entries(own))
+      routes.set(p, (_req, res) => {
+        res.writeHead(200, ['content-type', 'text/html', 'cache-control', 'no-store', ...headers.flat()])
+        res.end(body(p))
+      })
+    await t.dispatch('window.newIncognito')
+    const s = await t.waitFor((s) => s.windows.some((w) => w.incognito === true), 'private window')
+    const windows = { profile: s.windows.find((w) => !w.incognito).id, private: s.windows.find((w) => w.incognito).id }
+    const got = {}
+    for (const [kind, id] of Object.entries(windows))
+      for (const p of Object.keys(own)) {
+        const url = site('example.com', `${p}?${kind}`)
+        await t.app.evaluate((_e, [w, u]) => globalThis.__swyr.dispatchIn(w, 'tab.new', { url: u }), [id, url])
+        await loaded(url)
+        got[`${kind} ${p}`] = await inPage(url, 'document.title')
+      }
+    console.log('N1 measured', JSON.stringify(got))
+    for (const [k, title] of Object.entries(got)) assert.equal(title, 'start own', `${k}: a script the site's own policy forbids ran, or its own script did not`)
+    assert.deepEqual(seen.filter((r) => r.includes('/pixel/n1-')), [], "the list's own policy no longer applies: an image it forbids was asked for")
+  })
+} finally {
+  await t?.close().catch((err) => failed.push('close: ' + err.message))
+  plain.close()
+  secure.close()
+  plain.closeAllConnections()
+  secure.closeAllConnections()
+}
+
+if (failed.length) {
+  console.log(`net51: failed: ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('net51: all passed')

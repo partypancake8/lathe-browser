@@ -7,13 +7,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
-import { ElectronBlocker } from '@ghostery/adblocker-electron'
+import { ElectronBlocker, fromElectronDetails } from '@ghostery/adblocker-electron'
 import { parse } from 'tldts-experimental'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { newRules } from './newRules'
-import { RequestExtension, type ExtRequest, type Header, type RequestHandlers, type RequestState } from './requestExtension'
+import { RequestExtension, type ExtRequest, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
 import { httpsFirstRequest } from '../network/HttpsFirst'
 import { privacyHeaderList } from '../privacy/PrivacySignals'
@@ -48,6 +48,7 @@ const TEST_RESOURCES = (() => {
     return undefined
   }
 })()
+const CSP_HEADER = 'content-security-policy'
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
@@ -276,7 +277,7 @@ export class Adblock {
         callback(this.beforeRequest(details, details.webContents, ses))
       })
       ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-        this.headersReceived(details, details.webContents, callback)
+        callback(this.headersReceived(details, details.webContents))
       })
     }
     if (this.preloadPath) {
@@ -364,15 +365,30 @@ export class Adblock {
     return out
   }
 
-  /** the blocker's $csp rules on documents */
-  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined, callback: (res: Electron.HeadersReceivedResponse) => void): void {
+  /**
+   * the policy the lists' $csp rules give a tab's document, or undefined. It is sent as one more
+   * Content-Security-Policy header beside the site's own, which are all kept: the engine holds a page to each such
+   * header. The blocker package's own answer is not used, because it joins all of them into one header with the list's
+   * rules first, where a directive of the site that the list also names no longer counts.
+   */
+  private listPolicy(details: BlockDetails, wc: WebContents | undefined): string | undefined {
     const pageUrl = details.resourceType === 'mainFrame' ? details.url : wc && !wc.isDestroyed() ? wc.getURL() : undefined
-    if (!this.active(pageUrl)) return callback({})
+    if (!this.active(pageUrl)) return undefined
     try {
-      this.engine.onHeadersReceived(details as Electron.OnHeadersReceivedListenerDetails, callback)
+      return this.engine.getCSPDirectives(fromElectronDetails(details as Electron.OnBeforeRequestListenerDetails)) || undefined
     } catch {
-      callback({})
+      return undefined
     }
+  }
+
+  /** a session hook's answer: the response headers with the lists' policy added, or no change */
+  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined): Electron.HeadersReceivedResponse {
+    const policy = /^(main|sub)Frame$/.test(details.resourceType) ? this.listPolicy(details, wc) : undefined
+    if (!policy) return {}
+    const headers = { ...details.responseHeaders }
+    const name = Object.keys(headers).find((k) => k.toLowerCase() === CSP_HEADER) ?? CSP_HEADER
+    headers[name] = [...(headers[name] ?? []), policy]
+    return { responseHeaders: headers }
   }
 
   /** the built-in extension's requests, in the shape the session hooks get */
@@ -384,16 +400,9 @@ export class Adblock {
       if (r.redirectURL) return { redirectUrl: r.redirectURL }
       return null
     },
-    headersReceived: (_ses, d, headers) => {
-      const responseHeaders: Record<string, string[]> = {}
-      for (const h of headers) (responseHeaders[h.name] ??= []).push(h.value)
-      let out: Header[] | null = null
-      this.headersReceived({ ...electronDetails(d), responseHeaders }, tabContents(d.tabId), (res) => {
-        if (!res.responseHeaders) return
-        out = []
-        for (const [name, v] of Object.entries(res.responseHeaders)) for (const value of Array.isArray(v) ? v : [v]) out.push({ name, value: String(value) })
-      })
-      return out
+    addedHeaders: (_ses, d) => {
+      const policy = this.listPolicy(electronDetails(d), tabContents(d.tabId))
+      return policy ? [{ name: CSP_HEADER, value: policy }] : null
     },
     sendHeaders: (_ses, url, hints) => {
       const record: Record<string, string> = {}
