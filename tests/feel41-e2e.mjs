@@ -7,7 +7,7 @@
 //   P5  nothing is opened to this Mac, a name of the local network, an IP address or a port other than 443, even one
 //       visited before
 //   P6  only typing connects: the top row and the row the arrow keys reach, never a row the mouse is over nor the address
-//       the bar opens with; each site once per opening, 4 sites at most, refused ones not counted
+//       the bar opens with; each accepted site once per opening, 4 at most, refused ones not counted
 //   P7  a page that takes another title while the bar is open, which puts another row on top, connects to nothing
 //   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
 //       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the

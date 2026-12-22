@@ -378,10 +378,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
   // (network/Preconnect.ts: only a site in this profile's history or favorites, https, never in a private window). It is
-  // made whether or not Enter is then pressed; a search query connects to the search engine. Only for a row chosen by typing,
-  // never one the mouse passes over, nor for the address the bar opened with. Two limits live here, in the bar: each
-  // site once per opening (the bar is mounted afresh each time) and WARM_PER_OPENING sites at most, counting only asks
-  // main accepted. The rules on which sites, and one ask per site every 2 s, are main's, whatever the bar asks
+  // made whether or not Enter is then pressed. Only for a row chosen by typing or the arrow keys, never one the mouse
+  // passes over, nor for the address the bar opened with. Two limits live here, in the bar, per opening (the bar is
+  // mounted afresh each time) and counting only asks main accepted: each site once and WARM_PER_OPENING sites at most; a
+  // refused site may be asked again. The rules on which sites, and one connection per site every 2 s, are main's
   const warmed = useRef(new Set<string>())
   const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
   useEffect(() => {
