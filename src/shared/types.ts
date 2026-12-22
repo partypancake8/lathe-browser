@@ -557,6 +557,8 @@ export interface Settings {
   httpsFirst?: boolean
   /** send Do Not Track (DNT: 1 and navigator.doNotTrack) with every request; Global Privacy Control is always sent */
   doNotTrack?: boolean
+  /** other apps may read web pages through macOS accessibility, which slows every page (util/Accessibility.ts); unset is off */
+  appsReadPages?: boolean
 }
 
 /** something a page may share through getDisplayMedia: a screen or window (desktopCapturer id) or a tab */

@@ -366,6 +366,13 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         >
           <Toggle label="Send a Do Not Track request" on={s.doNotTrack === true} onChange={(v) => set({ doNotTrack: v })} />
         </Row>
+        <Row
+          setting="appsReadPages"
+          label="Let other apps read web pages"
+          detail="Dictation, launcher and text tools can read what a page shows. Every page runs slower while this is on. VoiceOver and other macOS accessibility features work either way."
+        >
+          <Toggle label="Let other apps read web pages" on={s.appsReadPages === true} onChange={(v) => set({ appsReadPages: v })} />
+        </Row>
       </Section>
 
       <Section title="Network">
