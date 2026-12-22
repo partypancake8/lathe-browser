@@ -3,6 +3,7 @@
 // of text written here.
 //   N1  a $csp rule of the lists adds its policy beside the site's own Content-Security-Policy headers, in a profile
 //       window and in a private one
+//   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -62,6 +63,7 @@ const plain = http.createServer(answer)
 const secure = https.createServer({ key: fs.readFileSync(key, 'utf8'), cert }, answer)
 await new Promise((r) => plain.listen(0, '127.0.0.1', r))
 await new Promise((r) => secure.listen(0, '127.0.0.1', r))
+const HP = plain.address().port
 const SP = secure.address().port
 const site = (host, p = '/') => `https://${host}:${SP}${p}`
 process.env.SWYR_TEST_HOST_RULES = NAMES.flatMap((n) => [n, `*.${n}`]).map((n) => `MAP ${n} 127.0.0.1`).join(',')
@@ -71,7 +73,9 @@ fs.writeFileSync(
   process.env.SWYR_ADBLOCK_FILTERS,
   [
     // N1: the list's policy allows inline scripts, which the pages' own policies do not
-    "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'"
+    "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'",
+    // N4, N5, N8: an ad address
+    '/n-ad.js',
   ].join('\n') + '\n'
 )
 
@@ -81,13 +85,32 @@ const inPage = (url, js) =>
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
     return wc ? wc.executeJavaScript(code, false) : 'no page'
   }, [url, js])
+/** how a page's own request for an address on its server ends */
+const asked = (url, p) => inPage(url, `fetch(${JSON.stringify(p)}).then(() => 'reached', () => 'blocked')`)
 const loaded = (url) => until(() => inPage(url, 'document.readyState'), (v) => v === 'complete', 'the page ' + url, 20000)
+async function start(opts) {
+  await t?.close()
+  t = await launch(opts)
+  await t.waitFor((s) => s.windows?.length === 1, 'window')
+}
+async function open(url) {
+  const id = await t.dispatch('tab.new', { url })
+  await loaded(url)
+  return id
+}
+/** a profile window and a private one, by id */
+async function bothWindows() {
+  if (!(await t.state()).windows.some((w) => w.incognito)) await t.dispatch('window.newIncognito')
+  const s = await t.waitFor((s) => s.windows.some((w) => w.incognito === true), 'private window')
+  return { profile: s.windows.find((w) => !w.incognito).id, private: s.windows.find((w) => w.incognito).id }
+}
+async function openIn(windowId, url) {
+  await t.app.evaluate((_e, [w, u]) => globalThis.__swyr.dispatchIn(w, 'tab.new', { url: u }), [windowId, url])
+  await loaded(url)
+}
 
 try {
-  if (wanted('N1')) {
-    t = await launch()
-    await t.waitFor((s) => s.windows?.length === 1, 'window')
-  }
+  await start()
 
   await part('N1', "a $csp rule never replaces the site's own policy", async () => {
     const body = (p) => `<!doctype html><title>start</title><script nonce="own">document.title += ' own'</script><script>document.title += ' injected'</script><img src="/pixel${p}">`
@@ -103,21 +126,32 @@ try {
         res.writeHead(200, ['content-type', 'text/html', 'cache-control', 'no-store', ...headers.flat()])
         res.end(body(p))
       })
-    await t.dispatch('window.newIncognito')
-    const s = await t.waitFor((s) => s.windows.some((w) => w.incognito === true), 'private window')
-    const windows = { profile: s.windows.find((w) => !w.incognito).id, private: s.windows.find((w) => w.incognito).id }
+    const windows = await bothWindows()
     const got = {}
     for (const [kind, id] of Object.entries(windows))
       for (const p of Object.keys(own)) {
         const url = site('example.com', `${p}?${kind}`)
-        await t.app.evaluate((_e, [w, u]) => globalThis.__swyr.dispatchIn(w, 'tab.new', { url: u }), [id, url])
-        await loaded(url)
+        await openIn(id, url)
         got[`${kind} ${p}`] = await inPage(url, 'document.title')
       }
     console.log('N1 measured', JSON.stringify(got))
     for (const [k, title] of Object.entries(got)) assert.equal(title, 'start own', `${k}: a script the site's own policy forbids ran, or its own script did not`)
     assert.deepEqual(seen.filter((r) => r.includes('/pixel/n1-')), [], "the list's own policy no longer applies: an image it forbids was asked for")
   })
+
+  await part('N4', 'turning blocking back on at a subdomain of an allowed site blocks there again', async () => {
+    const url = site('sub.example.com', '/n4')
+    await t.dispatch('settings.set', { adblockAllow: ['example.com', 'example.org'] })
+    await open(url)
+    assert.equal(await asked(url, '/n-ad.js?n4-allowed'), 'reached')
+    assert.equal(await t.dispatch('adblock.allowSite', { host: 'sub.example.com' }), false)
+    assert.equal(await asked(url, '/n-ad.js?n4'), 'blocked', 'the site is still allowed')
+    assert.deepEqual((await t.state()).settings.adblockAllow, ['example.org'], 'another entry stays')
+    await t.dispatch('settings.set', { adblockAllow: [] })
+  })
+
+  // (more parts in the first launch go above)
+  // (parts with a launch of their own go above)
 } finally {
   await t?.close().catch((err) => failed.push('close: ' + err.message))
   plain.close()
