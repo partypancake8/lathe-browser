@@ -44,7 +44,7 @@ function hardenContents(wc: WebContents): void {
   watchGestures(wc)
   // wheel input and the scrolls made from it, for the trackpad swipe between pages
   watchSwipeInput(wc)
-  // page CSS can never turn part of a tab, side panel or popup into a window drag area (NoWindowDrag.ts)
+  // page CSS does not turn part of a tab, side panel or popup into a window drag area, animations aside (NoWindowDrag.ts)
   blockWindowDrag(wc)
   // no <webview>: swyr never uses one, so a page that manages to add one gets nothing
   wc.on('will-attach-webview', (e) => e.preventDefault())

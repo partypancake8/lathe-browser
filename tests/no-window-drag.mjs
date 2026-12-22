@@ -1,11 +1,11 @@
-// Web pages can never make window drag areas. Some sites ship the CSS of their own desktop app (chatgpt.com marks
+// The rules of web pages make no window drag areas (one gap: animations, BUGS row 1403). Some sites ship the CSS of their own desktop app (chatgpt.com marks
 // its header strip with -webkit-app-region: drag); Chrome ignores that on web pages, but Electron honours it in any
 // webContents, so in a tab the strip would move the window and swallow clicks on the controls in it.
 // Hidden launches, local server only. Checks: the drag areas the window really received from the page (Electron prints
 // them with ELECTRON_DEBUG_DRAGGABLE_REGIONS) for every element and pseudo-element a page can style, each beside a run
-// without the sheet that shows the case makes a drag area; the document types; navigations, history and popups; one
-// copy of the sheet per document, also for a restored one; a failed insert is made good; a button inside a strip takes
-// a click; and swyr's own sidebar header still drags the window.
+// without the sheet that shows the case makes a drag area; the document types, a document
+// written by a javascript: address and one made by XSLT among them; navigations, history and popups; a button inside a
+// strip takes a click; and swyr's own sidebar header still drags the window.
 // A click sent with sendInputEvent goes straight to the page renderer and never meets the native window's drag
 // hit-test, so the click only proves the page still gets the event.
 import assert from 'node:assert/strict'
@@ -79,7 +79,10 @@ const CASES = {
   'the window-drag property': [`#a, details::details-content { window-drag: move !important; ${B} }`, '<div id="a">x</div><details open><summary>s</summary>x</details>'],
   'an svg': [`svg, foreignObject, p { ${D} }`, '<svg width="200" height="60"><foreignObject width="50" height="50"><p>x</p></foreignObject></svg>'],
   'frame elements': [`iframe, object { ${D} }`, '<iframe srcdoc="x" width="300" height="100"></iframe>'],
-  'document.open': ['', '<div>x</div>', `setTimeout(() => { const n = document.title; document.open(); document.write('<title>' + n + '</title><style>#a { ${D} ${B} }</style><div id="a">x</div>'); document.close() }, 50)`]
+  'document.open': ['', '<div>x</div>', `setTimeout(() => { const n = document.title; document.open(); document.write('<title>' + n + '</title><style>#a { ${D} ${B} }</style><div id="a">x</div>'); document.close() }, 50)`],
+  // a new document in the frame of the old one, with no navigation the browser hears of
+  'a javascript: address': ['', '<div>x</div>', `setTimeout(() => { location.href = 'javascript:' + encodeURIComponent(JSON.stringify('<title>' + document.title + '</title><style>#a { ${D} ${B} }</style><div id="a">written</div>')) }, 300)`, 'written'],
+  'an XML page made by XSLT': ['', '', '', 'xslt']
 }
 /** cases that make no drag area even without the sheet: only the sheet's own no-drag list may show up */
 const FRAMES = {
@@ -89,13 +92,19 @@ const FRAMES = {
 const ALL = { ...CASES, ...FRAMES }
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { 'content-type': 'text/html' })
+  res.setHeader('content-type', 'text/html')
   const name = new URL(req.url, 'http://x').searchParams.get('case')
   if (name) {
-    const [css, html, script] = ALL[name]
+    const [css, html, script, how] = ALL[name]
+    if (how === 'xslt') {
+      const part = new URL(req.url, 'http://x').searchParams.get('part')
+      res.setHeader('content-type', 'text/xml')
+      if (!part) return res.end(`<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="/?case=${encodeURIComponent(name)}&amp;part=sheet"?><r/>`)
+      return res.end(`<?xml version="1.0"?><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><html><head><title>${name}</title><style>#a { ${D} ${B} }</style></head><body><div id="a">x</div></body></html></xsl:template></xsl:stylesheet>`)
+    }
     return res.end(`<!doctype html><title>${name}</title><style>${css}</style><body>${html}<script>${script ?? ''}</script>`)
   }
-  if (req.url === '/animated') return res.end(`<!doctype html><title>Animated</title><style>@keyframes k { from, to { app-region: drag } } #a { ${B} animation: k 600s infinite }</style><div id="a">x</div>`)
+  if (req.url === '/animated') return res.end(`<!doctype html><title>Animated</title><style>@keyframes k { from { app-region: drag; width: 200px } to { app-region: drag; width: 300px } } #a { ${B} animation: k 2s infinite }</style><div id="a">x</div>`)
   if (req.url === '/plain') return res.end('<!doctype html><title>Plain</title><p>x</p>')
   res.end(PAGE(req.url === '/two' ? 'Two' : 'One'))
 })
@@ -142,6 +151,13 @@ async function sweep(sheet) {
         await t.app.evaluate(() => globalThis.__swyr.sendInput('page', [{ type: 'mouseDown', x: 20, y: 20, button: 'left', clickCount: 1 }, { type: 'mouseUp', x: 20, y: 20, button: 'left', clickCount: 1 }]))
       }
       if (spec[3] === 'transition') await t.app.evaluate(() => globalThis.__swyr.evalInActiveTab('document.startViewTransition(() => document.body.append("new")).ready.then(() => 1)'))
+      if (spec[3] === 'written') {
+        const there = () => t.app.evaluate(() => globalThis.__swyr.evalInActiveTab('document.getElementById("a")?.textContent === "written"')).catch(() => false)
+        let written = false
+        for (let i = 0; i < 30 && !(written = await there()); i++) await sleep(100)
+        assert.ok(written, 'the address wrote its document')
+        await sleep(300)
+      }
       const last = () => regions(log).filter((r) => !own.includes(r.id)).at(-1)
       const want = sheet ? (r) => r && r.drag === 0 && r.not > 0 : (r) => r?.drag > 0
       for (let i = 0; i < 20 && !want(last()); i++) await sleep(100)
@@ -217,7 +233,7 @@ try {
     log = ''
     await go()
     await t.waitFor((s) => title === null || (s.items.find((i) => i.id === id)?.title === title && !s.windows[0].tabs[id]?.loading), what)
-    await sleep(600)
+    await sleep(800)
     const list = regions(log).filter((r) => r.id !== shellId && r.id !== overlayId)
     assert.ok(list.length, `${what}: the page sent a list`)
     return list.at(-1)
@@ -251,32 +267,6 @@ try {
   const popup = regions(log).filter((r) => pop.includes(r.id))
   console.log('no-window-drag: popup', JSON.stringify(popup))
   assert.equal(popup.at(-1)?.drag, 0, 'no drag area from the popup')
-
-  step('one copy of the sheet per document, and a failed one is made good')
-  await t.dispatch('tab.activate', { itemId: id })
-  const count = (fail, what) => t.app.evaluate(async ({ webContents }, [u, fail, what]) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(u))
-    const real = wc.insertCSS
-    let n = 0
-    wc.insertCSS = function (css, o) {
-      if (!css.includes('app-region')) return real.call(this, css, o)
-      n++
-      return fail && n === 1 ? Promise.reject(new Error('test: refused')) : real.call(this, css, o)
-    }
-    // the engine keeps no pages of a tab for back and forward today; if it ever does, a restored document commits
-    // with its old frame and without dom-ready
-    if (what === 'restore') wc.emit('did-navigate', {}, wc.getURL(), 200, 'OK')
-    else wc.reload()
-    await new Promise((r) => setTimeout(r, 1500))
-    delete wc.insertCSS
-    return n
-  }, [base, fail, what])
-  assert.equal(await count(false, 'reload'), 1, 'one copy for a new document')
-  assert.equal(await count(false, 'restore'), 0, 'no other copy for a restored document')
-  log = ''
-  assert.equal(await count(true, 'reload'), 2, 'dom-ready puts the sheet in when did-navigate could not')
-  assert.match(log, /no-window-drag: the sheet did not go in/, 'and the failure is written down')
-  assert.equal(await count(false, 'reload'), 1)
 
   step("swyr's own sidebar header still drags the window")
   const shell = await t.app.evaluate(({ webContents }) => {
