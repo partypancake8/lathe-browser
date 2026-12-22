@@ -35,8 +35,9 @@ const IGNORED = new Set(['html', 'body', 'br', 'head', 'link', 'meta', 'script',
 /** the longest a change waits for an idle moment */
 const LATEST_MS = 1000
 /**
- * How many ids, classes and links, of each, are remembered as sent. When a list is full nothing more goes into it: names
- * that are not in it are sent each time they are read, and main leaves out rules the page already has.
+ * How many ids, classes and links, of each, are remembered as sent. When a list is full nothing more goes into it. An id
+ * or link that is not in it is sent each time it is read; a class that is not in it is sent when an element has it in a
+ * class attribute that is not remembered (CLASS_LISTS). Main leaves out rules the document already got this way.
  */
 const KNOWN = 20_000
 /** more noted elements than this and the whole document is read once instead */
