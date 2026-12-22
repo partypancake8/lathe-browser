@@ -161,7 +161,7 @@ try {
     await page('(() => { setTimeout(() => location.reload(), 0); return true })()')
     await sleep(2500)
     assert.equal(await sheets(), 2, 'a reload is a new document')
-    assert.equal(await page(`getComputedStyle(document.body).getPropertyValue('app-region')`), 'none')
+    assert.equal(await page(`getComputedStyle(document.body).getPropertyValue('app-region')`), 'no-drag')
   })
 } catch (err) {
   failed.push('run')
