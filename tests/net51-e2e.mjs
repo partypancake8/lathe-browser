@@ -9,6 +9,7 @@
 //       (404) is left out once they are over four weeks old; with none in hand the lists that came are used and due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 //   N8  what was blocked on a tab is forgotten when the tab closes
+//   W9  the network sign-in row is checked again after a check that got no answer
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -64,12 +65,22 @@ const answer = (req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>${p.slice(1)}</title><p>A plain local test page.</p>`)
 }
+/** what the network check page answers: a status, or 'cut' for no answer; 200 says Success */
+let probeAnswer = 200
+let probes = 0
+routes.set('/probe', (_req, res) => {
+  probes++
+  if (probeAnswer === 'cut') return res.destroy()
+  res.writeHead(probeAnswer, probeAnswer === 302 ? { location: '/login' } : { 'content-type': 'text/html' })
+  res.end(probeAnswer === 200 ? 'Success' : 'something else')
+})
 const plain = http.createServer(answer)
 const secure = https.createServer({ key: fs.readFileSync(key, 'utf8'), cert }, answer)
 await new Promise((r) => plain.listen(0, '127.0.0.1', r))
 await new Promise((r) => secure.listen(0, '127.0.0.1', r))
 const HP = plain.address().port
 const SP = secure.address().port
+const PROBE = `http://127.0.0.1:${HP}/probe`
 const site = (host, p = '/') => `https://${host}:${SP}${p}`
 process.env.SWYR_TEST_HOST_RULES = NAMES.flatMap((n) => [n, `*.${n}`]).map((n) => `MAP ${n} 127.0.0.1`).join(',')
 process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('base64')
@@ -103,6 +114,7 @@ async function open(url) {
   await loaded(url)
   return id
 }
+const signInRow = async () => (await t.dispatch('platform.state')).captivePortal
 /** a profile window and a private one, by id */
 async function bothWindows() {
   if (!(await t.state()).windows.some((w) => w.incognito)) await t.dispatch('window.newIncognito')
@@ -316,6 +328,18 @@ net.fetch = async (url) => {
     await until(rounds, (v) => v >= 4, 'the tries at launch')
     await setLists('ok')
     await until(() => has('easylist'), (v) => v === true, 'the lists from the regular look')
+  })
+
+  if (wanted('W9', 'W10', 'W22')) await start()
+
+  await part('W9', 'the sign-in row goes once signed in, also after a check without an answer', async () => {
+    probeAnswer = 302
+    assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), 'portal')
+    probeAnswer = 'cut'
+    const n = probes
+    await until(() => probes, (v) => v > n, 'the first check again (20 s)', 25000)
+    probeAnswer = 200
+    await until(signInRow, (v) => v === null, 'the row to go (20 s more)', 25000)
   })
 
   // (parts with a launch of their own go above)

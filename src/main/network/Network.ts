@@ -287,6 +287,16 @@ export function captiveRuntime(): CaptivePortalRuntime | null {
   return N && N.portal && N.portal.url !== N.dismissed ? { ...N.portal } : null
 }
 
+/** while a sign-in page stands in the way, the check runs again after RECHECK_MS */
+function armRecheck(): void {
+  if (!N) return
+  if (N.recheck) clearTimeout(N.recheck)
+  N.recheck = null
+  if (!N.portal) return
+  N.recheck = setTimeout(() => void probe('recheck'), RECHECK_MS)
+  N.recheck.unref?.()
+}
+
 function setPortal(found: CaptivePortalRuntime | null): void {
   if (!N) return
   const before = JSON.stringify(captiveRuntime())
@@ -295,12 +305,7 @@ function setPortal(found: CaptivePortalRuntime | null): void {
     N.dismissed = null
     N.signIn = null
   }
-  if (N.recheck) clearTimeout(N.recheck)
-  N.recheck = null
-  if (found) {
-    N.recheck = setTimeout(() => void probe('recheck'), RECHECK_MS)
-    N.recheck.unref?.()
-  }
+  armRecheck()
   if (JSON.stringify(captiveRuntime()) !== before) N.notify()
 }
 
@@ -312,7 +317,10 @@ export function probe(_reason: string): Promise<string> {
   N.running = fetchProbe(url)
     .then((a) => {
       const r = readProbe(url, a)
-      if (r === 'unknown') return 'unknown'
+      if (r === 'unknown') {
+        armRecheck()
+        return 'unknown'
+      }
       if (r === 'open') {
         setPortal(null)
         return 'open'
