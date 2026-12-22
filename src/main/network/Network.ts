@@ -316,7 +316,7 @@ function setPortal(found: CaptivePortalRuntime | null): void {
   if (JSON.stringify(captiveRuntime()) !== before) N.notify()
 }
 
-/** run the check now: 'open', 'portal', 'unknown' (no answer) or 'off' (no check page, as in tests that name none) */
+/** run the check now: 'open', 'portal', 'unknown' (no answer, or an error status other than 511) or 'off' (no check page, as in tests that name none) */
 export function probe(_reason: string): Promise<string> {
   if (!N || !N.probeUrl) return Promise.resolve('off')
   if (N.running) return N.running
