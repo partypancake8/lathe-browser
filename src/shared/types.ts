@@ -183,7 +183,7 @@ export type OverlayState =
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   | { kind: 'sidebar'; seq: number }
-  | { kind: 'toast'; message: string; seq: number }
+  | { kind: 'toast'; message: string; wide?: boolean; seq: number }
   | DialogOverlay
   // round 2a
   | { kind: 'splitDrop'; seq: number; edge?: SplitEdge | null; baseId?: string | null }
@@ -629,6 +629,8 @@ export interface SiteInfo {
   permissions: Partial<Record<SitePermission, PermissionDecision>>
   /** the app link schemes this site was allowed or blocked to open */
   appLinks: { scheme: string; decision: PermissionDecision }[]
+  /** answers given for a frame of one site on a page of another, where this site is either of them (names as shown) */
+  frames: { site: string; page: string; siteName: string; pageName: string; permission?: SitePermission; scheme?: string; decision: PermissionDecision }[]
   extensions: { id: string; name: string; iconDataUrl?: string }[]
 }
 

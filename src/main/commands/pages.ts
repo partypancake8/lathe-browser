@@ -16,7 +16,7 @@ import { History, isPrivateProfileId, type VisitRange } from '../history/History
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
-import { attachPermissions, forgetFrames, respond as respondPermission } from '../sitesettings/PermissionPrompts'
+import { attachPermissions, forgetFrames, frameAnswersFor, removeFrameAnswer, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession, regularProfiles } from '../profiles/Profiles'
 import { blockedOnTab, platformRuntime } from './platform'
@@ -186,6 +186,7 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
           .map(([scheme, decision]) => ({ scheme, decision }))
           .sort((a, b) => a.scheme.localeCompare(b.scheme))
       : [],
+    frames: frameAnswersFor(wc, origin),
     extensions: plat.extensions
       .filter((e) => e.enabled && e.profileId === profileId)
       .map((e) => ({ id: e.id, name: e.name, iconDataUrl: e.iconDataUrl }))
@@ -416,6 +417,14 @@ export function registerPageCommands(c: Commands): void {
     // and what was answered for it in a frame on another page, or for frames on its own
     forgetFrames(origin, ses)
     return true
+  })
+  // one answer given for a site in a frame on another site's page, in this tab's profile: forget it
+  c.register('siteSettings.removeFrame', ({ w }, p) => {
+    const site = str(p.site)
+    const permission = str(p.permission) as SitePermission | undefined
+    const scheme = str(p.scheme)
+    if (!site || typeof p.page !== 'string' || (permission === undefined) === (scheme === undefined)) return false
+    return removeFrameAnswer(active(w).wc, { site, page: p.page, permission, scheme })
   })
   // one remembered app link answer (a site and a link scheme): change it, or forget it (value null)
   c.register('siteSettings.setAppLink', ({ core, w }, p) => {

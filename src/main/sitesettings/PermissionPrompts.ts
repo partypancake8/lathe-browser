@@ -14,7 +14,7 @@
 // A frame of another site is never answered for by what its site was allowed as a page of its own (SiteSettings.ts,
 // decisionsAt): it asks, and its prompt names both its own site and the page it is embedded in.
 import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
-import type { PermissionOverlay, ScreenSource, SitePermission } from '@shared/types'
+import type { PermissionOverlay, ScreenSource, SiteInfo, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -30,7 +30,9 @@ import {
   decisions,
   decisionsAt,
   dropFileDecisions,
+  forgetFrameAnswer,
   forgetFrameAnswers,
+  frameAnswersOf,
   isPrivateSession,
   keepsFrameAnswers,
   markPrivateSession,
@@ -44,8 +46,10 @@ import {
   setDecision,
   setFrameDecision,
   setNeverAppSchemes,
+  type FrameAnswer,
   type Place
 } from './SiteSettings'
+import { updateFrames, watchFrames, type FrameStates } from './FrameStates'
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
@@ -91,6 +95,7 @@ function timedOut(w: SwyrWindow, prompt: Prompt): void {
   m.set(quietKey(prompt.scope, prompt.perms), Date.now())
   // the site reads "denied" while it is kept quiet (Chrome's embargo does the same)
   sendPageState(prompt.origin)
+  updateFrames()
   settle(w, prompt, false, false, 'timeout')
 }
 
@@ -137,6 +142,27 @@ export function pageState(core: Core, ses: Session, origin: string): Record<stri
   return out
 }
 
+/**
+ * the same for a frame inside a page, where it is asked: "prompt" while a request of the frame would put up a
+ * question, "denied" only for a Block (or a frame kept quiet). Notifications are left out: the engine refuses them to
+ * frames of another site by itself.
+ */
+function frameState(core: Core, wc: WebContents, ses: Session, at: Place): FrameStates {
+  const out: FrameStates = {}
+  for (const [name, { permission, media }] of Object.entries(PAGE_NAMES)) {
+    if (name === 'notifications') continue
+    if (checkPolicy(core, permission, at.origin, media, ses, at)) {
+      out[name] = 'granted'
+      continue
+    }
+    const types = media ? [media] : undefined
+    const perms = permissionsFor(permission, types)
+    const blocked = remembered(decisionsAt(core, at, permission, ses), perms) === false || (!wc.isDestroyed() && remembered(fileDecisions(wc, scopeOf(at)), perms) === false)
+    out[name] = requestPolicy(permission, at.origin, types) === 'ask' && !blocked && !quieted(ses, scopeOf(at), perms) ? 'prompt' : 'denied'
+  }
+  return out
+}
+
 /** a site's decisions changed: every open page of that origin gets its new state (main frames only) */
 function sendPageState(origin: string): void {
   const core = coreRef
@@ -160,7 +186,14 @@ function wirePageState(core: Core): void {
     const origin = originOf(sender.url)
     return origin ? pageState(core, sender.wc.session, origin) : null
   })
-  onDecisionChange((origin) => sendPageState(origin))
+  watchFrames((wc, url) => {
+    const at = placeOf(wc, originOf(url))
+    return at.framed && classify(wc)?.role === 'webPage' ? () => frameState(core, wc, wc.session, at) : null
+  })
+  onDecisionChange((origin) => {
+    sendPageState(origin)
+    updateFrames()
+  })
 }
 
 const LABELS: Record<SitePermission, string> = {
@@ -287,6 +320,18 @@ function inFront(w: SwyrWindow, wc: WebContents): boolean {
   return Boolean(id) && (w.focusedItemId() === id || w.activeItemId === id || w.tabs.visible().includes(id as string))
 }
 
+/**
+ * the person can still bring this tab to the front in this window. Not once the tab went to another window (one of a
+ * blank window moved to a space): that window loads the page anew, and the one left behind here is listed nowhere
+ */
+function reachable(w: SwyrWindow, wc: WebContents): boolean {
+  if (inFront(w, wc)) return true
+  const id = w.closed || wc.isDestroyed() ? undefined : w.tabs.idOf(wc)
+  const item = id && w.core.store.state.items.find((i) => i.id === id)
+  if (!item) return false
+  return w.blank ? item.blankWindow === w.id : item.blankWindow === undefined && w.mayShowItem(item)
+}
+
 /** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
 function show(w: SwyrWindow): void {
   const head = queues.get(w)?.find((p) => inFront(w, p.wc))
@@ -305,6 +350,8 @@ let parking: string | null = null
 
 /** the window's tabs changed: a prompt whose tab left the front waits; one whose tab came to the front appears */
 function refresh(w: SwyrWindow): void {
+  // nobody could answer these any more: refused now, so the page is not left waiting
+  dropFor((p) => Boolean(queues.get(w)?.includes(p)) && !reachable(w, p.wc))
   const q = queues.get(w)
   if (!q?.length || w.closed) return
   const o = w.overlayState
@@ -408,7 +455,7 @@ function ask(
   const sender = classify(wc)
   const w = sender?.w
   // only web pages in tabs ask; anything else (extension popups, hidden pages) is denied
-  if (!w || sender.role !== 'webPage') return callback(false, undefined, 'refused')
+  if (!w || sender.role !== 'webPage' || !reachable(w, wc)) return callback(false, undefined, 'refused')
   // a prompt for the same thing ran out its time a moment ago
   if (quieted(ses, scope, perms)) return callback(false, undefined, 'refused')
   const q = queues.get(w) ?? []
@@ -471,7 +518,7 @@ export function askExtension(
   callback: (allow: boolean) => void,
   opts?: { deadline?: boolean }
 ): void {
-  if (w.closed || wc.isDestroyed()) return callback(false)
+  if (w.closed || wc.isDestroyed() || !reachable(w, wc)) return callback(false)
   const origin = `chrome-extension://${extension.id}`
   if (quieted(wc.session, origin, [perm])) return callback(false)
   const q = queues.get(w) ?? []
@@ -577,6 +624,18 @@ function watchVisit(wc: WebContents): void {
   })
 }
 
+/** the page's app link questions are at an end until the person navigates the tab (droppedAppLinks) */
+function dropsExhausted(wc: WebContents): boolean {
+  const d = droppedAppLinks.get(wc)
+  if (!d) return false
+  const now = Date.now()
+  return d.times.filter((at) => now - at < DROP_WINDOW_MS).length >= DROPS_PER_TAB || (d.document === documentOf(wc) && d.inDocument >= DROPS_PER_DOCUMENT)
+}
+
+/** said when the person clicks an app link of a page whose questions are at an end: never a click without a word */
+export const APP_LINKS_PAUSED = 'App prompts from this page are paused. Reload to allow them again.'
+const PAUSED_NOTICE_MS = 5000
+
 /** whether a prompt for this site and scheme that was dismissed or dropped may come back now (it uses up the click or key press) */
 function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undefined): boolean {
   const dismissed = dismissedAppLinks.get(wc)?.keys.get(key)
@@ -585,14 +644,9 @@ function mayAskAgain(wc: WebContents, key: string, requestingUrl: string | undef
   let since = dismissed?.at ?? 0
   const dropped = droppedAppLinks.get(wc)
   if (dropped) {
-    const now = Date.now()
-    const lately = dropped.times.filter((at) => now - at < DROP_WINDOW_MS)
-    if (lately.length >= DROPS_PER_TAB) return false
-    if (dropped.document === documentOf(wc)) {
-      if (dropped.inDocument >= DROPS_PER_DOCUMENT) return false
-      const at = dropped.times.at(-1) ?? 0
-      if (now - at < QUIET_AFTER_DROP_MS) since = Math.max(since, at)
-    }
+    if (dropsExhausted(wc)) return false
+    const at = dropped.times.at(-1) ?? 0
+    if (dropped.document === documentOf(wc) && Date.now() - at < QUIET_AFTER_DROP_MS) since = Math.max(since, at)
   }
   return !since || (gestureAt(wc) > since && takeGesture(wc, requestingUrl))
 }
@@ -644,7 +698,11 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
     // a remembered Allow goes straight through, but not twice within APP_LINK_INTERVAL_MS (a page that loops is not a
     // stream of launches): the second one asks instead of being dropped without a word
     if (Date.now() - (lastAppLink.get(wc) ?? 0) >= APP_LINK_INTERVAL_MS) return handOff(url)
-  } else if (!mayAskAgain(wc, key, requestingUrl)) return
+  } else if (!mayAskAgain(wc, key, requestingUrl)) {
+    // only for the person's own click or key press, which it uses up: a page that keeps trying says nothing
+    if (dropsExhausted(wc) && inFront(sender.w, wc) && takeGesture(wc, requestingUrl)) sender.w.toast(APP_LINKS_PAUSED, { ms: PAUSED_NOTICE_MS, wide: true })
+    return
+  }
   if (quieted(ses, scopeOf(at), ['apps'])) return
   pendingAppLink.add(wc)
   const document = documentOf(wc)
@@ -728,6 +786,7 @@ function setFileDecisions(wc: WebContents, file: string, perms: SitePermission[]
   let a = fileAnswers.get(wc)
   if (!a || a.document !== documentOf(wc)) fileAnswers.set(wc, (a = { document: documentOf(wc), by: new Map() }))
   a.by.set(file, site)
+  updateFrames()
 }
 
 /** Reset permissions of a site: what was answered for it in a frame, or for frames on its pages, goes too */
@@ -737,6 +796,33 @@ export function forgetFrames(origin: string, ses?: Session | null): void {
     const by = ses && wc.session !== ses ? undefined : fileAnswers.get(wc)?.by
     for (const scope of [...(by?.keys() ?? [])]) if (!scope.startsWith('/') && scope.split(' ').includes(origin)) by?.delete(scope)
   }
+  updateFrames()
+}
+
+/** Site Settings: the answers given for a site in frames, and for frames on its page (one kept for this visit included) */
+export function frameAnswersFor(wc: WebContents | undefined, origin: string): SiteInfo['frames'] {
+  if (!wc || wc.isDestroyed() || !origin) return []
+  const ses = wc.session
+  const all: FrameAnswer[] = frameAnswersOf(origin, ses)
+  const a = fileAnswers.get(wc)
+  if (a && a.document === documentOf(wc))
+    for (const [scope, site] of a.by) {
+      if (scope.startsWith('/') || !scope.split(' ').includes(origin)) continue
+      const [page, frame] = scope.split(' ')
+      for (const permission of Object.keys(site) as SitePermission[]) if (site[permission]) all.push({ site: frame, page, permission, decision: site[permission] })
+    }
+  return all.map((x) => ({ ...x, siteName: siteLabel(ses, x.site), pageName: x.page === 'file://' ? 'this file' : siteLabel(ses, x.page).replace(/^The /, 'the ') }))
+}
+
+/** Site Settings, Remove on one of those: that frame asks again there */
+export function removeFrameAnswer(wc: WebContents | undefined, one: Pick<FrameAnswer, 'site' | 'page' | 'permission' | 'scheme'>): boolean {
+  if (!wc || wc.isDestroyed()) return false
+  if (keepsFrameAnswers(one.page)) return forgetFrameAnswer(one, wc.session)
+  const site = one.permission ? fileAnswers.get(wc)?.by.get(`${one.page} ${one.site}`) : undefined
+  if (!site || !one.permission || !site[one.permission]) return false
+  delete site[one.permission]
+  updateFrames()
+  return true
 }
 
 let tabChangesWired = false
@@ -850,6 +936,8 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       if (typeof rule === 'boolean') return rule
       ruledBy = rule
     }
+    // a frame kept quiet for a while may be able to ask again by now
+    if (wc && at.framed) updateFrames(wc)
     return checkPolicy(core, permission, ruledBy, mediaType, ses, at)
   })
 }

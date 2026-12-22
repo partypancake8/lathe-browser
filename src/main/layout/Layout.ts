@@ -15,7 +15,7 @@ export const RATIO_MAX = 0.8
 export const MAX_PANES = 4
 
 /** 'content' covers just the content area (split drop zones) */
-export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'content' | 'swipe'
+export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastWide' | 'content' | 'swipe'
 
 export interface SplitLayout {
   layout: 'horizontal' | 'vertical'
@@ -203,8 +203,9 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
     case 'sidebar':
       overlay = { x: 0, y: 0, width: clampSidebar(input.sidebarWidth) + INSET, height }
       break
-    case 'toast': {
-      const w = Math.min(300, content.width)
+    case 'toast':
+    case 'toastWide': {
+      const w = Math.min(input.overlay === 'toastWide' ? 500 : 300, content.width)
       overlay = { x: content.x + Math.round((content.width - w) / 2), y: height - 72, width: w, height: 52 }
       break
     }
