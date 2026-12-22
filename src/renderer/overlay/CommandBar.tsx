@@ -374,7 +374,8 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
 
   // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
-  // (network/Preconnect.ts: a site already visited, https, never in a private window). Only for a row chosen by typing,
+  // (network/Preconnect.ts: only a site in this profile's history or favorites, https, never in a private window). It is
+  // made whether or not Enter is then pressed; a search query connects to the search engine. Only for a row chosen by typing,
   // never one the mouse passes over, nor for the address the bar opened with; each site once per opening of the bar
   // (it is mounted afresh each time), and WARM_PER_OPENING sites at most
   const warmed = useRef(new Set<string>())

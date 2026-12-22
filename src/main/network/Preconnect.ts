@@ -1,12 +1,14 @@
-// A connection opened ahead of the page: the lookup, TCP and TLS steps of a site the person is about to open are done
-// while they still type its address in the command bar, so the page's own request goes out at once. A connection and
-// nothing else: no request, no cookie, no typed text and no path ever leave with it.
+// A connection opened ahead of the page: the lookup, TCP and TLS steps for the site of the row Enter would open in the
+// command bar are done while the person still types, so the page's own request goes out at once. It is made whether or
+// not Enter is then pressed, and the row need not be an address being typed: a search query connects to the search
+// engine, and the arrow keys can pick a bookmark or a visited page. A connection and nothing else: no request, no
+// cookie, no typed text and no path ever leave with it.
 // Only the command bar asks for one, never anything in a page (a link pointed at, focused or pressed included): a page
-// chooses its links, and a connection made only to places already visited would show whoever watches the network, or
+// chooses its links, and a connection made only to places in the person's history or favorites would show whoever watches the network, or
 // the site linked to, that the person has been there.
 // Every rule is checked here in main, whoever asks: never in a private window, https only and only to a public name on
-// the default port (never an IP address or a name of the local network), only an origin already in
-// this profile's own history or favorites (so nothing typed is looked up or sent anywhere new), never a site the
+// the default port (never an IP address or a name of the local network), only an origin in this profile's own history
+// or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), never a site the
 // content blocker would stop, and at most one connection per origin in REWARM_MS.
 import type { Session } from 'electron'
 import type { Core } from '../windows/WindowManager'
@@ -86,7 +88,7 @@ function preconnect(core: Core, w: SwyrWindow, ses: Session, url: unknown): bool
 }
 
 export function registerPreconnectCommands(c: Commands, sessionOf: (core: Core, w: SwyrWindow) => Session): void {
-  // the command bar's row that Enter would open, as the person types (only swyr's own views may run this)
+  // the site of the command bar's row that Enter would open, as the person types (only swyr's own views may run this)
   c.register('address.preconnect', ({ core, w }, p) => {
     if (!w || w.gone()) return false
     return preconnect(core, w, sessionOf(core, w), p.url)
