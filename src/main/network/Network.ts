@@ -97,8 +97,8 @@ const FAIL_PROBE_GAP_MS = 60_000
 const RECHECK_MS = 20_000
 const ONLINE_POLL_MS = 15_000
 /**
- * the second try after a wake comes with the first look at the network at least this long after it; a look that finds the
- * Mac online again after one that found it offline brings it sooner
+ * the second try after a wake comes with the first look at the network at least this long after it that finds the Mac
+ * online; a look that finds it online again after one that found it offline brings it sooner
  */
 const WAKE_AGAIN_MS = 5000
 
@@ -319,7 +319,7 @@ function setPortal(found: CaptivePortalRuntime | null): void {
   if (JSON.stringify(captiveRuntime()) !== before) N.notify()
 }
 
-/** run the check now: 'open', 'portal', 'unknown' (no answer, or an error status other than 511) or 'off' (no check page, as in tests that name none) */
+/** run the check now: 'open', 'portal', 'unknown' (see readProbe) or 'off' (no check page, as in tests that name none) */
 export function probe(_reason: string): Promise<string> {
   if (!N || !N.probeUrl) return Promise.resolve('off')
   if (N.running) return N.running
