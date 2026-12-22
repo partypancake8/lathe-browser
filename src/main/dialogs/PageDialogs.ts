@@ -302,7 +302,7 @@ function personNavigated(wc: WebContents): void {
 function revertItemUrl(wc: WebContents): void {
   const core = coreRef
   if (!core || wc.isDestroyed()) return
-  const url = committedUrl(wc)
+  const url = hasShownPage(wc) ? committedUrl(wc) : ''
   if (!url || isInternalUrl(url)) return
   for (const w of core.windows) {
     const id = w.closed ? undefined : w.tabs.idOf(wc)

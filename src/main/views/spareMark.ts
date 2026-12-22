@@ -1,7 +1,9 @@
 // Whether a page has shown anything yet. A page made on the spot has no address (getURL() is '') until its first load
-// commits; one made ahead (views/SparePage.ts) already shows the blank document it was made with. Everything that asks
-// "has this tab committed a real page" or "what does it show" asks here, so both kinds of tab get the same answer:
-// never read getURL() === '' for it.
+// commits; one made ahead (views/SparePage.ts) already shows the blank document it was made with. Code that acts on
+// "has this tab committed a real page", or shows, keeps or copies the address a tab shows, asks here, so both kinds of
+// tab get the same answer: never read getURL() === '' for it. Code that only tests an address against web, internal or
+// extension addresses still reads getURL(), the checks on what an extension may reach included: '' and about:blank get
+// the same answer there.
 import type { WebContents } from 'electron'
 
 const BLANK = 'about:blank'
