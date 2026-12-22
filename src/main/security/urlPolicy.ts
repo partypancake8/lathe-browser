@@ -132,7 +132,7 @@ const NEVER_APP_SCHEMES = new Set([
 ])
 /**
  * the same for whole families: remote shells, file copies and screens, alone or with more behind a dash, dot or plus;
- * anything carried over one of the remote shells (git+ssh); and an editor's name with more behind it (its remote links)
+ * schemes carried over ssh (git+ssh); and an editor's name with more behind it (its remote links)
  */
 const NEVER_APP_FAMILY = /^(?:(?:ssh|sftp|ftps|scp|rsh|rlogin|telnet|mosh|rsync|sshfs|vnc|rdp)(?:[-.+].*)?|.*\+ssh|(?:vscode|cursor|idea|subl|txmt)[-.+].*)$/
 /** a scheme a page may never hand to another app (an answer for it is never stored as Allow) */

@@ -1,11 +1,11 @@
 // Permission questions, app links and the frames around a frame that asks. One hidden launch, pages on 127.0.0.1 and the
 // three example sites of tests/example-sites.mjs, fake camera and microphone.
 //   L1 L2 a page that puts its question up and takes it down by itself is stopped after three until a click; one whose
-//      questions go because the person clicks its links is not
+//      questions are on screen as the person clicks its links is not
 //   A1 an answered prompt leaves the screen while another tab's question waits in the background
 //   V1 view-source: of a page a web page may not go to is refused like the page itself
 //   H1 sftp, scp and the like, schemes carried over ssh and an editor's remote links are not handed to an app
-//   K1 after three app link questions were closed or blocked in a tab, the next asks only after a click or key press
+//   K1 after three app link questions were closed or blocked in a tab, the next does not come up by itself but does after a click
 //   T1 what a page was allowed does not hold for a third site inside one of its frames
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'

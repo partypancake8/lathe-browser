@@ -463,8 +463,8 @@ function ask(
  * a page can put a question up, start a navigation that takes it down (one that never replaces the page, or a reload)
  * and ask again. When its pages took down LOOP_DROPS questions within LOOP_WINDOW_MS in this tab, each with no click or
  * key press in the page since it came up, what they ask next is refused until a new click or key press, or until
- * LOOP_WINDOW_MS after the first of the last LOOP_DROPS; the next one taken down like that may stop them again. The
- * person navigating the tab through swyr starts it over. App links have limits of their own (droppedAppLinks), and a
+ * LOOP_WINDOW_MS after the first of the last LOOP_DROPS; the next one taken down like that may stop them again. A
+ * new document from the person navigating the tab through swyr starts it over. App links have limits of their own (droppedAppLinks), and a
  * screen sharing picker needs a click each time.
  */
 const takenDown = new WeakMap<WebContents, number[]>()
@@ -581,7 +581,7 @@ const pendingAppLink = new WeakSet<WebContents>()
  * the tab through swyr (Reload, the address field, Back), the tab shows another site, or the tab closes.
  * refused: when the last app link prompts of this tab were dismissed or blocked, whatever their site and scheme. After
  * REFUSALS_PER_ACTION of them with no click or key press in the page since the first, no app link question comes up until
- * there is one, so a page cannot go on through one scheme after another.
+ * there is one, until the person navigates the tab through swyr, or until it shows another site.
  */
 const dismissedAppLinks = new WeakMap<WebContents, { site: string; refused: number[]; keys: Map<string, { at: number; count: number }> }>()
 export const APP_LINK_DISMISS_LIMIT = 2
