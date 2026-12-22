@@ -246,6 +246,31 @@ export class Adblock {
     return this.host.enabled() && !this.pageAllowed(pageUrl)
   }
 
+  /**
+   * the page a request without a tab counts as coming from, or undefined. Such a request can come from a service worker
+   * or shared worker, whose own address then stands for the page, but only when its site is allowed, a tab shows that
+   * site, and no page that is not allowed has a frame of it: the worker does not say which of them it works for. The
+   * tabs are looked through only when the site is on the allow list.
+   */
+  private workerPage(from: string, ses: Session): string | undefined {
+    if (!this.pageAllowed(from)) return undefined
+    const { origin } = new URL(from)
+    let shown = false
+    for (const wc of webContents.getAllWebContents()) {
+      if (wc.isDestroyed() || wc.session !== ses) continue
+      if (this.pageAllowed(wc.getURL())) {
+        if (new URL(wc.getURL()).origin === origin) shown = true
+        continue
+      }
+      try {
+        if (wc.mainFrame.framesInSubtree.some((f) => f.origin === origin)) return undefined
+      } catch {
+        return undefined
+      }
+    }
+    return shown ? from : undefined
+  }
+
   private count(webContentsId: number | undefined, url: string): void {
     this.stats.blocked += 1
     const item = this.host.itemIdFor(webContentsId)
@@ -348,7 +373,7 @@ export class Adblock {
       if (up && 'cancel' in up) return { cancel: true }
       return up ? { redirectURL: up.redirectUrl } : {}
     }
-    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : undefined
+    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : details.webContentsId === undefined ? this.workerPage(details.referrer, ses) : undefined
     if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
     let out: Electron.CallbackResponse = {}
     try {

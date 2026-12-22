@@ -4,6 +4,7 @@
 //   N1  a $csp rule of the lists adds its policy beside the site's own Content-Security-Policy headers, in a profile
 //       window and in a private one
 //   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
+//   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -148,6 +149,53 @@ try {
     assert.equal(await asked(url, '/n-ad.js?n4'), 'blocked', 'the site is still allowed')
     assert.deepEqual((await t.state()).settings.adblockAllow, ['example.org'], 'another entry stays')
     await t.dispatch('settings.set', { adblockAllow: [] })
+  })
+
+  await part('N5', "an allowed site's service worker is not blocked, unless a page that is not allowed frames the site", async () => {
+    routes.set('/n5-sw.js', (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/javascript' })
+      res.end(`self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
+self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => 'reached', () => 'blocked').then((v) => e.ports[0].postMessage(v)))`)
+    })
+    // http on this machine: a worker needs a secure address, and the test certificate is not enough for one
+    const own = `http://127.0.0.1:${HP}/n5`
+    const outer = `http://localhost:${HP}/n5-outer`
+    routes.set('/n5-outer', (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(`<!doctype html><title>outer</title><iframe src="${own}"></iframe>`)
+    })
+    const viaWorker = (tag) => `navigator.serviceWorker.register('/n5-sw.js').then(() => navigator.serviceWorker.ready).then((r) => new Promise((done) => { const c = new MessageChannel(); c.port1.onmessage = (e) => done(e.data); r.active.postMessage(${JSON.stringify(tag)}, [c.port2]) }))`
+    const inFrame = (tag) =>
+      t.app.evaluate(({ webContents }, [u, f, code]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).mainFrame.framesInSubtree.find((x) => x.url === f).executeJavaScript(code), [outer, own, viaWorker(tag)])
+    const windows = await bothWindows()
+    const got = {}
+    await openIn(windows.private, own + '?private')
+    const id = await t.dispatch('tab.new', { url: own })
+    await loaded(own)
+    for (const [kind, url] of [['profile', own], ['private', own + '?private']]) {
+      await t.dispatch('settings.set', { adblockAllow: [] })
+      got[kind + ' not allowed'] = await inPage(url, viaWorker(kind + '-1'))
+      await t.dispatch('settings.set', { adblockAllow: ['127.0.0.1'] })
+      got[kind + ' allowed'] = await inPage(url, viaWorker(kind + '-2'))
+    }
+    await open(outer)
+    got.framed = await inFrame('framed')
+    got['own tab while framed'] = await inPage(own, viaWorker('both'))
+    await t.dispatch('tab.close', { id })
+    await until(() => inPage(own, '1'), (v) => v === 'no page', 'the tab closed')
+    got['framed alone'] = await inFrame('framed-alone')
+    await t.dispatch('settings.set', { adblockAllow: [] })
+    console.log('N5 measured', JSON.stringify(got))
+    assert.deepEqual(got, {
+      'profile not allowed': 'blocked',
+      'profile allowed': 'reached',
+      'private not allowed': 'blocked',
+      'private allowed': 'reached',
+      framed: 'blocked',
+      'own tab while framed': 'blocked',
+      'framed alone': 'blocked'
+    })
   })
 
   // (more parts in the first launch go above)
