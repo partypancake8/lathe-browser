@@ -15,7 +15,7 @@ import { isCommitEnter } from '@shared/keys'
 import { linkCardAddress } from '@shared/url'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
+import { MAX_SAVE_MS, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
 
 const DOC_ID = docIdFromLocation()
 const UNTITLED = 'Untitled canvas'
@@ -179,10 +179,10 @@ function CanvasPage(): ReactNode {
         void thumbnailOf(elements, appState, files)
           .then((thumbnail) => invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, ...(thumbnail ? { thumbnail } : {}) }))
           .then(() => setStatus('saved'))
-      }, SAVE_MS),
+      }, SAVE_MS, MAX_SAVE_MS),
     []
   )
-  const titleSaver = useMemo(() => debounce((t: string) => void invoke('canvas.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300), [])
+  const titleSaver = useMemo(() => debounce((t: string) => void invoke('canvas.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300, MAX_SAVE_MS), [])
   /**
    * the change still waiting is saved at once, without a new thumbnail (making one takes a moment the page may not
    * have: it is closing); the save with the thumbnail follows if the page is still there
