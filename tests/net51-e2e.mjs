@@ -15,6 +15,7 @@
 //       the address again when the network is back
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 //   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
+//   W23 a tab restored at launch is watched for failures a network sign-in page causes
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -445,6 +446,27 @@ net.fetch = async (url) => {
       await t.app.evaluate(({ net }) => void (net.isOnline = globalThis.__isOnline))
       probeAnswer = 200
     }
+  })
+
+  await part('W23', 'the failed load of a tab restored at launch runs the network check', async () => {
+    const userData = tmpDir('swyr-net51-restore-')
+    const url = `http://127.0.0.1:${HP}/w23`
+    await start({ userData })
+    await open(url)
+    await sleep(1500)
+    probeAnswer = 200
+    let failedLoads = 0
+    // well after the check every launch makes, the connection is reset
+    routes.set('/w23', (req) => void setTimeout(() => (failedLoads++, req.socket.resetAndDestroy()), 2000))
+    process.env.SWYR_CAPTIVE_PROBE_URL = PROBE
+    const n = probes
+    try {
+      await start({ userData })
+    } finally {
+      delete process.env.SWYR_CAPTIVE_PROBE_URL
+    }
+    await until(() => failedLoads, (v) => v > 0, 'the restored tab to load', 20000)
+    await until(() => probes - n, (v) => v >= 2, 'a check after the failed load')
   })
 
   // (parts with a launch of their own go above)
