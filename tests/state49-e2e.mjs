@@ -171,7 +171,8 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
       children: [item('again-kid', { parentId: 'long-ago-folder', url: A('/again') }), item('other-kid', { parentId: 'long-ago-folder' })]
     },
     closed('no-time', 0, {}, { archivedAt: undefined }),
-    // no web pages: a local file, an extension's page
+    closed('secure', 10 * min, { url: 'https://example.com/secure' }),
+    // no web pages: a local file, an extension's page, a page's source
     closed('file', 10 * min, { url: 'file:///example/page.html' }),
     closed('ext', 10 * min, { url: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html' }),
     closed('source', 10 * min, { url: 'view-source:' + A('/source') }),
@@ -214,7 +215,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     console.log('  archive after the last hour:', archiveIds(s).join(' '))
     const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-source', 'arch-split']
     assert.deepEqual(archiveIds(s), left)
-    assert.equal(r.archive, 6, 'entries reported: ' + JSON.stringify(r))
+    assert.equal(r.archive, 7, 'entries reported: ' + JSON.stringify(r))
     assert.equal(r.failed, 0)
     const entry = (id) => s.archive.find((a) => a.id === id)
     assert.deepEqual(entry('arch-long-ago-folder').children.map((c) => c.id), ['again-kid', 'other-kid'], 'the old folder is whole')
@@ -223,7 +224,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     assert.equal(entry('arch-split').item.id, 'pane-note', 'the canvas of a split stands on its own')
     assert.deepEqual(entry('arch-live').children, [], 'the Live Folder stays without its feed\'s pages')
     // on disk at once, in the state and in every copy of it
-    const gone = ['/recent', '/auto-used', '/kid-used', '/in-folder', '/pane"', '/feed-page']
+    const gone = ['/recent', '/secure', '/auto-used', '/kid-used', '/in-folder', '/pane"', '/feed-page']
     for (const f of ['state.json', 'state.json.backup', 'state.json.corrupt-1700000000000']) {
       const text = fs.readFileSync(path.join(dir, f), 'utf8')
       assert.deepEqual(gone.filter((g) => text.includes(g)), [], `${f} still names cleared pages`)
