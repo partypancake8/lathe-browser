@@ -10,6 +10,7 @@ import { newId } from '../util/id'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
 import { fitName, isReserved, reservePath, uniquePath } from './fileNames'
+import { fileHead, isPageName, startsAsPage } from './content'
 import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
 
 /** who a session belongs to, for tagging its downloads */
@@ -59,8 +60,8 @@ const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
 const REQUEST_MS = 20_000
 /**
- * how long a Retry waits for its server's answer before its row comes back as failed (the answer, should it still
- * come, is then refused); a test run may shorten it
+ * how long a Retry waits for its server's answer before its row comes back as failed; an answer that comes in the same
+ * time again after that is refused, and then the Retry is forgotten. A test run may shorten it.
  */
 const retryWaitMs = (): number => (process.env.SWYR_TEST === '1' && Number(process.env.SWYR_TEST_RETRY_WAIT_MS)) || 5 * 60_000
 
@@ -303,6 +304,8 @@ interface Restart {
 export class Downloads {
   readonly list: DownloadEntry[] = []
   private readonly items = new Map<string, DownloadItem>()
+  /** downloads that were cut or resumed at any time: what they end with may not be what they began with */
+  private readonly restarted = new WeakSet<DownloadItem>()
   private readonly sessions = new WeakSet<Session>()
   /** where each download came from, for Retry */
   private readonly sources = new Map<string, Source>()
@@ -334,6 +337,13 @@ export class Downloads {
     return d.state === 'interrupted' && item !== undefined && item.getState() === 'interrupted' && item.canResume()
   }
 
+  private resume(id: string): void {
+    const item = this.items.get(id)
+    if (!item) return
+    this.restarted.add(item)
+    item.resume()
+  }
+
   /** its address can be asked again (a data: or blob: one cannot) */
   private canRestart(d: DownloadEntry): boolean {
     return /^(https?|ftp):/i.test(this.sources.get(d.id)?.url ?? '')
@@ -354,18 +364,34 @@ export class Downloads {
    * other window only the regular ones
    */
   visibleTo(viewer: { incognito: boolean; profileId: string } | undefined): DownloadEntry[] {
-    if (!viewer) return this.list
-    return this.list.filter((d) => (viewer.incognito ? d.incognito === true && d.profileId === viewer.profileId : d.incognito !== true))
+    return this.list.filter((d) => this.isVisible(d, viewer))
+  }
+
+  private isVisible(d: DownloadEntry, viewer: { incognito: boolean; profileId: string } | undefined): boolean {
+    if (!viewer) return true
+    return viewer.incognito ? d.incognito === true && d.profileId === viewer.profileId : d.incognito !== true
+  }
+
+  /** waiting Retries whose rows are cleared: the rows do not come back, and their answers are refused */
+  private dropRestarts(which: (d: DownloadEntry) => boolean): void {
+    for (const r of this.restarting) if (!r.late && which(r.entry)) this.refuseLater(r)
+  }
+
+  /** a Retry's time is over: an answer is refused for as long again, then a download of that address is a new one */
+  private refuseLater(r: Restart): void {
+    clearTimeout(r.timer)
+    r.late = true
+    r.timer = setTimeout(() => {
+      const i = this.restarting.indexOf(r)
+      if (i >= 0) this.restarting.splice(i, 1)
+    }, retryWaitMs())
+    r.timer.unref()
   }
 
   /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
   forgetProfile(profileId: string): number {
     // a Retry still waiting for its answer never puts its row back, and its answer is refused
-    for (const r of this.restarting) {
-      if (!r.entry.incognito || r.entry.profileId !== profileId) continue
-      clearTimeout(r.timer)
-      r.late = true
-    }
+    this.dropRestarts((d) => d.incognito === true && d.profileId === profileId)
     const gone = this.list.filter((d) => d.incognito && d.profileId === profileId)
     if (!gone.length) return 0
     for (const d of gone) {
@@ -466,12 +492,20 @@ export class Downloads {
       if (queue.length === 1) void this.nextPanel(key)
     }
     let marked = false
-    // the most bytes and the size seen so far: the engine starts a cut download over when it cannot go on, and then has
-    // fewer, or another size
-    let most = 0
+    // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
+    // another size, once is enough
+    let last = 0
     const size = item.getTotalBytes()
+    const watch = (state: string): void => {
+      const got = item.getReceivedBytes()
+      if (state === 'interrupted' || got < last || (size > 0 && item.getTotalBytes() !== size)) this.restarted.add(item)
+      last = got
+    }
+    // the file's first bytes, read while the first answer is certainly still the one being written
+    let began: Buffer = Buffer.alloc(0)
     item.on('updated', (_e, state) => {
-      most = Math.max(most, item.getReceivedBytes())
+      watch(state)
+      if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(item.getSavePath())
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
@@ -483,10 +517,8 @@ export class Downloads {
       this.changed()
     })
     item.once('done', (_e, ended) => {
-      // started over, and what came is not the file any more (as otherAnswer says): it is not kept. The rest of a file
-      // the server went on with is never judged: such an answer may leave out what the first one said.
-      const startedOver = item.getReceivedBytes() < most || (size > 0 && item.getTotalBytes() !== size)
-      const swapped = ended === 'completed' && startedOver && otherAnswer(answer, { mime: item.getMimeType(), disposition: item.getContentDisposition() })
+      watch(ended)
+      const swapped = ended === 'completed' && this.isSwapped(item, answer, began, path.basename(savePath))
       const state = swapped ? 'interrupted' : ended
       if (swapped && !q) removeHidden(item.getSavePath())
       entry.receivedBytes = item.getReceivedBytes()
@@ -530,6 +562,22 @@ export class Downloads {
       this.changed()
     })
     this.changed()
+  }
+
+  /**
+   * a finished download that is not the file it began as: it was started over, and a page or an error came. A file
+   * that still begins with the bytes it began with is the file: a server that goes on with one may leave its
+   * disposition out. Otherwise the last answer is judged as a Retry's is (the engine reports its type and disposition
+   * once a download was started over), and a page sent under a file's type is told by its own first bytes.
+   */
+  private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string): boolean {
+    const now: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
+    const restarted = this.restarted.has(item) || now.disposition !== first.disposition || now.mime !== first.mime
+    if (!restarted && !began.length) return false
+    const head = fileHead(item.getSavePath())
+    if (began.length && head.subarray(0, began.length).equals(began)) return false
+    if (otherAnswer(first, now)) return true
+    return startsAsPage(head) && !isPageName(name) && !/html/i.test(first.mime)
   }
 
   /** the Retry an answer belongs to, taken off the waiting ones: one still in time, or (late) one whose time ran out */
@@ -728,7 +776,7 @@ export class Downloads {
     let n = 0
     for (const d of this.list) {
       if (!this.canResume(d)) continue
-      this.items.get(d.id)?.resume()
+      this.resume(d.id)
       n++
     }
     return n
@@ -744,7 +792,7 @@ export class Downloads {
     const d = this.get(id)
     if (!d || (d.state !== 'interrupted' && d.state !== 'cancelled')) return false
     if (this.canResume(d)) {
-      this.items.get(id)?.resume()
+      this.resume(id)
       return 'resumed'
     }
     const source = this.sources.get(id)
@@ -759,7 +807,7 @@ export class Downloads {
       entry: d,
       late: false,
       timer: setTimeout(() => {
-        waiting.late = true
+        this.refuseLater(waiting)
         this.putBack(waiting)
       }, retryWaitMs())
     }
@@ -779,6 +827,7 @@ export class Downloads {
 
   /** finished downloads leave the list (the files stay); with `from`, only those started since then (ms) */
   clear(viewer?: { incognito: boolean; profileId: string }, from?: number): number {
+    this.dropRestarts((d) => this.isVisible(d, viewer) && (from === undefined || d.startedAt >= from))
     const mine = new Set(this.visibleTo(viewer))
     const keep = this.list.filter((d) => d.state === 'progressing' || !mine.has(d) || (from !== undefined && d.startedAt < from))
     for (const d of this.list) {

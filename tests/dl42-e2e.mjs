@@ -18,6 +18,15 @@
 //   K2  a file whose mark could not be written warns on its row and asks before it opens; a disk without marks is no
 //       failure; while the mark is being written the file does not open and the app is not held up
 //   K3  swyr quits while a finished, answered download is being marked: it is in its place, marked
+//   K4  a server-chosen file name never turns a failed mark into "this disk has none"; a time out counts as failed
+//   K5  the question before an unmarked file opens gives the real reason
+//   K6  Show in Finder waits for the mark, as opening does
+//   R7  the same after Retry goes on with a download whose size was never told: a longer page
+//   R8  the same when the first answer was not sent as an attachment, also for a page sent under the file's own type
+//   R9  a file the server goes on with (206) and no longer calls an attachment is the file: kept
+//   R10 a Retry that got no answer is forgotten in the end: a later download of that address is saved
+//   R11 Clear drops waiting Retries: no row comes back
+//   S1  what counts as a web page by its first bytes
 //   R4  a Retry whose answer comes after its time saves nothing, asks nothing, and its row is back
 //   R6  a cut download the engine starts over by itself, and gets a sign-in page: not saved, the row says Failed
 //   R5  a Retry refused because too many save panels wait keeps its row
@@ -33,6 +42,9 @@ import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
+import { quarantineFile } from '../src/main/downloads/quarantine.ts'
+import { startsAsPage } from '../src/main/downloads/content.ts'
+import { openWarning } from '../src/main/downloads/openWarning.ts'
 
 watchdog('dl42', 8)
 const only = (process.env.DL42_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
@@ -71,6 +83,7 @@ async function part(id, label, fn) {
 const hits = []
 let count = 0
 let lateNow = false
+let held = null
 const slow = []
 const letGo = () => slow.splice(0).forEach((f) => f())
 const FULL = 300 * 1024
@@ -106,6 +119,28 @@ const server = http.createServer((req, res) => {
     res.write(Buffer.alloc(from ? 16 : 64 * 1024, 7))
     return void setTimeout(() => req.socket.destroy(), 50)
   }
+  if (kind === 'swap') {
+    // /swap/NAME?first=&then=: 64 KB of the file, cut; then a page longer than that (sent in two halves) or the rest
+    const q = u.searchParams
+    if (hits.filter((h) => h.path === u.pathname).length === 1) {
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        ...(q.has('attached') ? { 'content-disposition': `attachment; filename="${name}"` } : {}),
+        ...(q.has('sized') ? { 'content-length': FULL } : {}),
+        ...(q.has('rest') ? { etag: '"r"', 'accept-ranges': 'bytes' } : {})
+      })
+      res.write(Buffer.alloc(64 * 1024, 7))
+      return void setTimeout(() => req.socket.destroy(), 1200)
+    }
+    if (q.has('rest')) {
+      const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0)
+      res.writeHead(206, { 'content-type': 'application/octet-stream', etag: '"r"', 'content-range': `bytes ${from}-${FULL - 1}/${FULL}` })
+      return void res.end(Buffer.alloc(FULL - from, 7))
+    }
+    res.writeHead(200, { 'content-type': q.has('disguised') ? 'application/octet-stream' : 'text/html' })
+    res.write('<!doctype html><title>Sign in</title>' + ' '.repeat(40 * 1024))
+    return void setTimeout(() => res.end(' '.repeat(200 * 1024)), 1200)
+  }
   if (kind === 'expire') {
     // the file cut once, then (the engine asks again by itself) a page for signing in, not sent as a file
     if (hits.filter((h) => h.path === u.pathname).length > 1) return void (res.writeHead(200, { 'content-type': 'text/html' }), res.end('<p>Sign in'))
@@ -116,11 +151,13 @@ const server = http.createServer((req, res) => {
   if (kind === 'late') {
     // the start of the file; once lateNow is set, another answer later than the Retry waits
     if (!lateNow) return head(), void res.write(HALF)
+    // gone.bin: the first one is never answered, later ones at once
+    if (name === 'gone.bin') return held ? (head(), void res.end('late file')) : void (held = res)
     return void setTimeout(() => {
       if (name === 'file.bin') return head(), res.end('late file')
       res.writeHead(200, { 'content-type': 'application/octet-stream' })
       res.end('late sign-in')
-    }, 2500)
+    }, 1500)
   }
   if (kind === 'export' || kind === 'export-tag') {
     if (req.method !== 'POST') return void (res.writeHead(200, { 'content-type': 'text/html' }), res.end('<!doctype html><title>Sign in</title><p>sign in first</p>'))
@@ -167,6 +204,53 @@ const shellJs = (js) => ev(({ webContents }, code) => webContents.getAllWebConte
 await part('D1', 'remote connection files are marked as dangerous', async () => {
   for (const f of ['server.vncloc', 'server.afploc', 'SERVER.VNCLOC', 'server.afploc. ']) assert.equal(isDangerousDownload(f), true, f)
   for (const f of ['server.vnclocx', 'afploc.txt']) assert.equal(isDangerousDownload(f), false, f)
+})
+
+await part('K4', 'the file name never decides whether the disk has marks', async () => {
+  const base = tmpDir('swyr-dl42-names-')
+  const sub = path.join(base, 'xattr: [Errno 45] folder')
+  fs.mkdirSync(sub)
+  const names = ['update [Errno 45].dmg', 'xattr: [Errno 45] x.dmg', '\nxattr: [Errno 102] y.dmg', `quote'"\`$(x).dmg`, '-w', '--', '-rc.dmg', 'plain.dmg']
+  for (const d of [base, sub]) {
+    for (const n of names) {
+      const f = path.join(d, n)
+      fs.writeFileSync(f, 'x')
+      assert.equal(await quarantineFile(f), 'marked', JSON.stringify(n))
+      assert.match(execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', '--', f], { encoding: 'utf8' }), /;swyr;/)
+      // a real refusal: a locked file
+      execFileSync('/usr/bin/chflags', ['uchg', f])
+      try {
+        assert.equal(await quarantineFile(f), 'failed', JSON.stringify(n) + ' locked')
+      } finally {
+        execFileSync('/usr/bin/chflags', ['nouchg', f])
+      }
+    }
+    assert.deepEqual(fs.readdirSync(d).filter((f) => f.startsWith('.')), [], 'a probe file was left')
+  }
+  process.env.SWYR_TEST = '1'
+  try {
+    process.env.SWYR_TEST_QUARANTINE = 'stuck'
+    assert.equal(await quarantineFile(path.join(base, names[0])), 'failed', 'a time out')
+    process.env.SWYR_TEST_QUARANTINE = 'unsupported'
+    assert.equal(await quarantineFile(path.join(base, 'plain.dmg')), 'unsupported')
+  } finally {
+    delete process.env.SWYR_TEST
+    delete process.env.SWYR_TEST_QUARANTINE
+  }
+})
+
+await part('K5', 'the question before an unmarked file opens gives the real reason', async () => {
+  const pdf = openWarning({ filename: 'a.pdf', url: 'https://x.test/a.pdf', unmarked: true }, false)
+  assert.doesNotMatch(pdf.message + pdf.detail, /run code/)
+  assert.match(pdf.detail, /could not record that this file came from the internet/)
+  assert.match(openWarning({ filename: 'a.dmg', url: 'https://x.test/a.dmg' }, true).message, /can run code/)
+  assert.match(openWarning({ filename: 'a.dmg', url: 'https://x.test/a.dmg', unmarked: true }, true).detail, /could not record/)
+})
+
+await part('S1', 'what counts as a web page by its first bytes', async () => {
+  for (const s of ['<!DOCTYPE html>', '  \n<html lang=en>', '\ufeff<!doctype html>', '<!-- x --><head>', '<?xml version="1.0"?>\n<!DOCTYPE html PUBLIC>', '<!--' + 'x'.repeat(2000), '<script>1', '<p>Sign in']) assert.equal(startsAsPage(Buffer.from(s)), true, s.slice(0, 30))
+  assert.equal(startsAsPage(Buffer.from('\ufeff<html>', 'utf16le')), true, 'utf-16')
+  for (const s of ['', '%PDF-1.7 <html>', 'PK\x03\x04', '{"error":"<html>"}', '<?xml version="1.0"?><svg>', '<plist>', 'a,b\n<p>']) assert.equal(startsAsPage(Buffer.from(s)), false, s.slice(0, 30))
 })
 
 try {
@@ -420,7 +504,7 @@ try {
         await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
         lateNow = true
         assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'restarted')
-        await until(list, (l) => l.length === 1 && l[0].id === d.id, 'the failed row back in time', 2200)
+        await until(list, (l) => l.length === 1 && l[0].id === d.id, 'the failed row back in time', 1450)
         // the late answer
         await sleep(3000)
         const l = await list()
@@ -443,6 +527,110 @@ try {
     const l = await list()
     assert.deepEqual(files(), [], 'saved: ' + (files()[0] && read(files()[0]).slice(0, 40)))
     assert.equal(l[0].state, 'interrupted')
+  })
+
+  const swapped = async (url, again) => {
+    await pageDownload(A(url))
+    if (again) {
+      const d = (await until(list, (l) => l[0]?.state === 'interrupted' && url.includes('/' + l[0].filename), 'the download failed', 20000))[0]
+      await sleep(300)
+      assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'resumed')
+    }
+    const p = url.split('?')[0]
+    await until(() => hits.filter((h) => h.path === p).length, (n) => n > 1, 'the server asked again', 20000)
+    const l = await until(list, (l) => l[0].state !== 'progressing' && l[0].receivedBytes !== 0, 'the end', 15000)
+    await sleep(300)
+    return (await list())[0] ?? l[0]
+  }
+
+  await part('R7', 'a longer page after Retry, for a file whose size was never told, is not saved', async () => {
+    const d = await swapped('/swap/nosize.bin?attached', true)
+    assert.deepEqual(files(), [], 'saved')
+    assert.equal(d.state, 'interrupted')
+    assert.equal(d.noRetry, undefined, 'Retry stays available')
+  })
+
+  await part('R8', 'a longer page in place of a file that was no attachment is not saved, whether the engine or Retry started over', async () => {
+    const engine = await swapped('/swap/plain.bin?sized', false)
+    assert.deepEqual(files(), [], 'saved')
+    assert.equal(engine.state, 'interrupted')
+    assert.equal(engine.noRetry, undefined, 'Retry stays available')
+    const disguised = await swapped('/swap/plain3.bin?sized&disguised', false)
+    assert.deepEqual(files(), [], 'a page sent as a file was saved')
+    assert.equal(disguised.state, 'interrupted')
+    const retried = await swapped('/swap/plain2.bin?none', true)
+    assert.deepEqual(files(), [], 'saved')
+    assert.equal(retried.state, 'interrupted')
+  })
+
+  await part('R9', 'the rest of a file sent without its disposition is the file', async () => {
+    const d = await swapped('/swap/rest.bin?attached&sized&rest', false)
+    assert.ok(hits.some((h) => h.path === '/swap/rest.bin' && h.range), 'the server was not asked for the rest')
+    assert.equal(d.state, 'completed')
+    assert.equal(fs.statSync(path.join(dir, d.filename)).size, FULL)
+  })
+
+  const sessionDownload = (url) =>
+    ev(({ session }, [p, u]) => session.fromPartition(p).downloadURL(u), [partition, url])
+  /** a cancelled download whose Retry gets no answer yet */
+  const waitingRetry = async (name) => {
+    lateNow = false
+    await pageDownload(A('/late/' + name))
+    await until(list, (l) => l[0]?.state === 'progressing' && l[0].filename === name, 'running')
+    const d = (await list())[0]
+    await t.dispatch('downloads.cancel', { id: d.id })
+    await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
+    lateNow = true
+    assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'restarted')
+    return d
+  }
+
+  await part('R10', 'a Retry that got no answer is forgotten in the end', async () => {
+    await env('SWYR_TEST_RETRY_WAIT_MS', '300')
+    try {
+      await waitingRetry('gone.bin')
+      await sleep(900)
+      // both times are over: this one is a new download
+      await sessionDownload(A('/late/gone.bin'))
+      await until(files, (f) => f.some((x) => read(x) === 'late file'), 'the later download saved', 5000)
+    } finally {
+      held?.destroy()
+      lateNow = false
+      await env('SWYR_TEST_RETRY_WAIT_MS', null)
+    }
+  })
+
+  await part('R11', 'Clear drops waiting Retries', async () => {
+    await env('SWYR_TEST_RETRY_WAIT_MS', '2000')
+    try {
+      await waitingRetry('signin.bin')
+      await t.dispatch('downloads.clear')
+      await sleep(2500)
+      assert.deepEqual(await list(), [], 'a row came back')
+      assert.deepEqual(files(), [], 'its answer was saved')
+      // Clear Browsing Data
+      await waitingRetry('signin.bin')
+      await t.dispatch('browsingData.clear', { range: 'all', what: ['downloads'], history: false, cookies: false, cache: false, downloads: true })
+      await sleep(2500)
+      assert.deepEqual(await list(), [], 'a row came back after Clear Browsing Data')
+    } finally {
+      lateNow = false
+      await env('SWYR_TEST_RETRY_WAIT_MS', null)
+    }
+  })
+
+  await part('K6', 'Show in Finder waits for the mark', async () => {
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    try {
+      await pageDownload(A('/as/reveal.pdf'))
+      const l = await until(list, (l) => l[0] && fs.existsSync(path.join(dir, 'reveal.pdf')), 'the file on disk', 5000)
+      assert.equal(l[0].state, 'progressing')
+      assert.equal(await t.dispatch('downloads.reveal', { id: l[0].id }), false)
+      await until(list, (l) => l[0].state === 'completed', 'finished')
+      assert.equal(await t.dispatch('downloads.reveal', { id: l[0].id }), true)
+    } finally {
+      await env('SWYR_TEST_QUARANTINE', null)
+    }
   })
 
   await part('R5', 'a Retry refused because too many save panels wait keeps its row', async () => {
