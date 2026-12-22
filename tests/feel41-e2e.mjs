@@ -8,6 +8,7 @@
 //       visited before
 //   P6  only typing connects: the top row and the row the arrow keys reach, never a row the mouse is over nor the address
 //       the bar opens with; each site once per opening, 4 sites at most
+//   P7  a page that takes another title while the bar is open, which puts another row on top, connects to nothing
 //   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
 //       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the
 //       page has an unseen link focused
@@ -289,6 +290,34 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       await put(at(sites[5], '/zebra'))
       assert.deepEqual(await since(n), ['https://' + sites[5]])
       await shut()
+    })
+    await part('P7', 'a row that comes to the top by itself connects to nothing', async () => {
+      const url = at('three.example.com', '/quokka')
+      const id = await visit(t, url, 'three.example.com/quokka')
+      await js(t, url, `document.title = 'quokka wombat'; 1`)
+      await titled(t, 'quokka wombat')
+      await visit(t, at('one.example.com', '/front'), 'one.example.com/front')
+      const over = (code) => hook(t, 'overlayEvalIn', main, code)
+      const top = () => over(`document.querySelector('[data-cmd-row][data-selected="true"]')?.dataset.kind ?? ''`)
+      const put = (text) => over(`document.querySelector('input').select(); document.execCommand('insertText', false, ${JSON.stringify(text)})`)
+      await hook(t, 'dispatchIn', main, 'commandbar.open', { mode: 'new' })
+      await until(() => over(`document.activeElement?.tagName === 'INPUT'`), 'the bar')
+      const n = (await hook(t, 'preconnects')).length
+      const asks = async () => (await hook(t, 'preconnects')).slice(n)
+      await put('wombat')
+      await until(async () => (await top()) === 'tab', 'the tab on top')
+      await sleep(400)
+      assert.deepEqual(await asks(), [])
+      await js(t, url, `document.title = 'nothing'; 1`)
+      await until(async () => (await top()) === 'search', 'the web search on top')
+      await sleep(500)
+      // (every ask is listed, the refused ones too)
+      assert.deepEqual(await asks(), [], 'the page changed the top row')
+      // the same row on top because of a key asks
+      await put('wombats')
+      await until(async () => (await asks()).length === 1, 'an ask for the typed search')
+      await hook(t, 'dispatchIn', main, 'commandbar.close', {})
+      await t.dispatch('tab.close', { id, force: true })
     })
     await part('L1', 'pressing a link connects to nothing ahead of the click', async () => {
       // the link's site is one the person has been to: the only kind a connection could ever be made to

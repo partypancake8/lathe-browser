@@ -364,12 +364,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // the selected row: the first row whenever the query or the top row changes, then wherever the arrows move it
   const [selected, setSelected] = useState(first)
-  // the row chosen by typing: the top row, or the one the arrow keys moved to; none while the mouse has chosen the row
-  const [typedRow, setTypedRow] = useState<string | null>(first)
-  const byMouse = useRef(false)
+  // the row chosen by typing: the top row as the query changed, or the one an arrow key moved to; none once the mouse
+  // chose a row, or the list changed by itself (a tab's page took another title or address, and another row is on top)
+  const [typedRow, setTypedRow] = useState<string | null>(null)
+  const typedQ = useRef(q)
+  const byKey = useRef(false)
   useEffect(() => {
     setSelected(first)
-    setTypedRow(first)
+    setTypedRow(typedQ.current === q ? null : first)
+    typedQ.current = q
   }, [first, q])
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
 
@@ -398,10 +401,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       value={selectedRow?.value ?? ''}
       onValueChange={(v) => {
         setSelected(v)
-        setTypedRow(byMouse.current ? null : v)
+        // (the list also names the top row again by itself when its rows change: that keeps a typed row as it is)
+        const keyed = byKey.current
+        setTypedRow((typed) => (keyed || typed === v ? v : null))
       }}
-      onPointerMoveCapture={() => (byMouse.current = true)}
-      onKeyDownCapture={() => (byMouse.current = false)}
+      onKeyDownCapture={() => {
+        // (the row moves within the key's own event)
+        byKey.current = true
+        window.setTimeout(() => (byKey.current = false), 0)
+      }}
       className="w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
       style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.04)' }}
       onKeyDown={(e) => {

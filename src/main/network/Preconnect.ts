@@ -4,8 +4,8 @@
 // engine, and the arrow keys can pick a bookmark or a visited page. A connection and nothing else: no request, no
 // cookie, no typed text and no path ever leave with it.
 // Only the command bar asks for one, never anything in a page (a link pointed at, focused or pressed included): a page
-// chooses its links, and a connection made only to places in the person's history or favorites would show whoever watches the network, or
-// the site linked to, that the person has been there.
+// chooses its links, and a connection made only to places in the person's history or favorites would show whoever
+// watches the network, or the site linked to, that the person has been there.
 // Every rule is checked here in main, whoever asks: never in a private window, https only and only to a public name on
 // the default port (never an IP address or a name of the local network), only an origin in this profile's own history
 // or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), never a site the
