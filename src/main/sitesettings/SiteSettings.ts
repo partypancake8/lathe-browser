@@ -253,7 +253,6 @@ export function setFrameDecision(at: Place, perm: SitePermission, value: Permiss
   if (!at.framed || !at.origin || !keepsFrameAnswers(at.top)) return
   const map = frameAnswers(ses).sites
   map.set(scopeOf(at), { ...(map.get(scopeOf(at)) ?? {}), [perm]: value })
-  decisionListener?.(at.origin, ses)
 }
 
 /** one answer given for a site in a frame on a page: a permission, or a kind of app link it may open */
@@ -292,7 +291,6 @@ export function forgetFrameAnswer(one: Pick<FrameAnswer, 'site' | 'page' | 'perm
   const site = sites.get(scope)
   if (!site || !one.permission || !site[one.permission]) return false
   delete site[one.permission]
-  decisionListener?.(one.site, ses)
   return true
 }
 

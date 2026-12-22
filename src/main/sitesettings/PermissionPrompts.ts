@@ -49,7 +49,6 @@ import {
   type FrameAnswer,
   type Place
 } from './SiteSettings'
-import { updateFrames, watchFrames, type FrameStates } from './FrameStates'
 import { attachWebShare } from './WebShare'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
@@ -95,7 +94,6 @@ function timedOut(w: SwyrWindow, prompt: Prompt): void {
   m.set(quietKey(prompt.scope, prompt.perms), Date.now())
   // the site reads "denied" while it is kept quiet (Chrome's embargo does the same)
   sendPageState(prompt.origin)
-  updateFrames()
   settle(w, prompt, false, false, 'timeout')
 }
 
@@ -142,27 +140,6 @@ export function pageState(core: Core, ses: Session, origin: string): Record<stri
   return out
 }
 
-/**
- * the same for a frame inside a page, where it is asked: "prompt" while a request of the frame would put up a
- * question, "denied" only for a Block (or a frame kept quiet). Notifications are left out: the engine refuses them to
- * frames of another site by itself.
- */
-function frameState(core: Core, wc: WebContents, ses: Session, at: Place): FrameStates {
-  const out: FrameStates = {}
-  for (const [name, { permission, media }] of Object.entries(PAGE_NAMES)) {
-    if (name === 'notifications') continue
-    if (checkPolicy(core, permission, at.origin, media, ses, at)) {
-      out[name] = 'granted'
-      continue
-    }
-    const types = media ? [media] : undefined
-    const perms = permissionsFor(permission, types)
-    const blocked = remembered(decisionsAt(core, at, permission, ses), perms) === false || (!wc.isDestroyed() && remembered(fileDecisions(wc, scopeOf(at)), perms) === false)
-    out[name] = requestPolicy(permission, at.origin, types) === 'ask' && !blocked && !quieted(ses, scopeOf(at), perms) ? 'prompt' : 'denied'
-  }
-  return out
-}
-
 /** a site's decisions changed: every open page of that origin gets its new state (main frames only) */
 function sendPageState(origin: string): void {
   const core = coreRef
@@ -186,14 +163,7 @@ function wirePageState(core: Core): void {
     const origin = originOf(sender.url)
     return origin ? pageState(core, sender.wc.session, origin) : null
   })
-  watchFrames((wc, url) => {
-    const at = placeOf(wc, originOf(url))
-    return at.framed && classify(wc)?.role === 'webPage' ? () => frameState(core, wc, wc.session, at) : null
-  })
-  onDecisionChange((origin) => {
-    sendPageState(origin)
-    updateFrames()
-  })
+  onDecisionChange((origin) => sendPageState(origin))
 }
 
 const LABELS: Record<SitePermission, string> = {
@@ -786,7 +756,6 @@ function setFileDecisions(wc: WebContents, file: string, perms: SitePermission[]
   let a = fileAnswers.get(wc)
   if (!a || a.document !== documentOf(wc)) fileAnswers.set(wc, (a = { document: documentOf(wc), by: new Map() }))
   a.by.set(file, site)
-  updateFrames()
 }
 
 /** Reset permissions of a site: what was answered for it in a frame, or for frames on its pages, goes too */
@@ -796,7 +765,6 @@ export function forgetFrames(origin: string, ses?: Session | null): void {
     const by = ses && wc.session !== ses ? undefined : fileAnswers.get(wc)?.by
     for (const scope of [...(by?.keys() ?? [])]) if (!scope.startsWith('/') && scope.split(' ').includes(origin)) by?.delete(scope)
   }
-  updateFrames()
 }
 
 /** Site Settings: the answers given for a site in frames, and for frames on its page (one kept for this visit included) */
@@ -821,7 +789,6 @@ export function removeFrameAnswer(wc: WebContents | undefined, one: Pick<FrameAn
   const site = one.permission ? fileAnswers.get(wc)?.by.get(`${one.page} ${one.site}`) : undefined
   if (!site || !one.permission || !site[one.permission]) return false
   delete site[one.permission]
-  updateFrames()
   return true
 }
 
@@ -924,20 +891,20 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
     const origin = originOf(requestingOrigin)
-    // the page around the one that asks is the tab's own, whenever the check comes with a tab: what the engine calls
-    // the embedding origin is not always the top one. Without a tab (a worker, an origin asked about by itself) it is
-    // all there is; a check that names neither is taken for a frame on an unknown page, which no answer covers
+    // the page around the one that asks is the tab's own: what the engine calls the embedding origin can be a frame's.
+    // Without a tab (a worker, an origin asked about by itself) the top page is not known, so nothing that is asked
+    // about is granted: a frame inside a frame of its own site would pass for the site's own page. Notifications are
+    // the exception: a service worker shows them, and its checks always come without a tab
     const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
     const top = d.isMainFrame === true ? origin : wc ? topOf(wc) : originOf(d.embeddingOrigin)
-    const at: Place = { origin, top, framed: top !== origin }
+    const known = Boolean(wc) || (permission === 'notifications' && top === origin)
+    const at: Place = known ? { origin, top, framed: top !== origin } : { origin, top: '', framed: true }
     let ruledBy = origin
     if (isClipboardRead(permission)) {
       const rule = clipboardReadRule(ses, origin, top)
       if (typeof rule === 'boolean') return rule
       ruledBy = rule
     }
-    // a frame kept quiet for a while may be able to ask again by now
-    if (wc && at.framed) updateFrames(wc)
     return checkPolicy(core, permission, ruledBy, mediaType, ses, at)
   })
 }
