@@ -202,6 +202,16 @@ async function runConfig(config) {
   return runElectron('swyr', main, opts)
 }
 
+// Electron answers an app or binary path that is not there with an error box on screen, so every path is checked first
+for (const c of configs) {
+  const [name, ...rest] = c.split(':')
+  const known = /^(chromium|chromium-same|electron|swyr)$/.test(name) || (name.startsWith('swyr=') && /\/out\/main\/index\.js$/.test(name) && fs.existsSync(name.slice(5)))
+  const bin = rest.join(':').split('+').find((o) => o.startsWith('bin='))?.slice(4)
+  if (known && (!bin || fs.existsSync(bin))) continue
+  console.error(`speed: no such configuration or file: ${c}`)
+  process.exit(2)
+}
+
 const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
 const sd = (a) => (a.length < 2 ? 0 : Math.sqrt(a.reduce((s, x) => s + (x - mean(a)) ** 2, 0) / (a.length - 1)))
 

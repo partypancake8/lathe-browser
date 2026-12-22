@@ -93,7 +93,7 @@ if (plain) {
         bump(drag ? 'insertCSS drag' : 'insertCSS other')
         // "drag=<value>": the same rule with another value; "dragplain": without the pseudo-elements
         const value = [...off].find((x) => x.startsWith('drag='))
-        if (drag && value) css = css.replaceAll('no-drag', value.slice(5))
+        if (drag && value) css = css.replace(/(app-region: )[\w-]+/g, '$1' + value.slice(5))
         if (drag && off.has('dragplain')) css = css.replace('*, *::before, *::after', '*')
         if ((drag && off.has('drag')) || (!drag && off.has('cosmetics'))) return Promise.resolve('')
         return f.call(this, css, o)
