@@ -9,8 +9,9 @@
 // The tree is one for the whole app: the engine cannot keep it for swyr's own sidebar and Settings page and leave it off
 // for web pages. So a person whose reader is not one of macOS's own turns it on in the swyr menu, which macOS draws and
 // every reader can read.
-// When macOS's settings cannot be read, swyr does nothing of its own: at launch the engine's own switch then stays as it
-// was, so VoiceOver and any other app can turn the tree on as in every Electron app; later, what was last known stays.
+// When part of macOS's settings cannot be read, only what the rest says is on counts, and otherwise swyr does nothing of
+// its own: at launch the engine's own switch then stays as it was, so VoiceOver and any other app can turn the tree on as
+// in every Electron app; later, what was last known stays.
 import { app } from 'electron'
 import { execFile, spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -110,23 +111,27 @@ interface Answer {
   out: string
 }
 
+interface Told extends AssistiveState {
+  /** every tool answered, so what is not on is off */
+  sure: boolean
+}
+
 /**
- * What the tools answered: pgrep for the processes, then `defaults read` for each of DOMAINS. null: one of them could
- * not tell. The first two domains have content on every Mac, so an error or an empty answer is a refusal, never "nothing
- * is set"; the third is not there until something is set in it, and `defaults` says so.
+ * What the tools answered: pgrep for the processes, then `defaults read` for each of DOMAINS. What one of them says is
+ * on counts also when another could not tell. The first two domains have content on every Mac, so an error or an empty
+ * answer is a refusal, never "nothing is set"; the third is not there until something is set in it, and `defaults` says so.
  */
-function readAnswers(processes: Answer, domains: Answer[]): AssistiveState | null {
-  if (processes.code !== 0 && processes.code !== 1) return null
-  if (domains.length !== DOMAINS.length) return null
-  const told = domains.every((d, i) => (d.code === 0 && /^\{\n/.test(d.out)) || (DOMAINS[i] === SPEECH && d.code === 1 && /does not exist/.test(d.out)))
-  if (!told) return null
-  const on = (keys: Record<string, string[]>): boolean => domains.some((d, i) => anyKeyOn(d.out, keys[DOMAINS[i]]))
-  // pgrep prints the pid and the start of the name
-  const running = processes.out.split('\n').flatMap((line) => /^\d+ (.+)$/.exec(line)?.[1] ?? [])
-  const voiceControl = running.includes(DICTATION) && valueOf(domains[DOMAINS.indexOf(AX)].out, VOICE_CONTROL) === undefined
+function readAnswers(processes: Answer, domains: Answer[]): Told {
+  // pgrep prints the pid and the start of the name; 1 is its word for none
+  const running = processes.code === 0 ? processes.out.split('\n').flatMap((line) => /^\d+ (.+)$/.exec(line)?.[1] ?? []) : []
+  const read = domains.map((d) => (d.code === 0 && /^\{\n/.test(d.out) ? d.out : null))
+  const on = (keys: Record<string, string[]>): boolean => read.some((text, i) => text !== null && anyKeyOn(text, keys[DOMAINS[i]]))
+  const ax = read[DOMAINS.indexOf(AX)]
+  const voiceControl = running.includes(DICTATION) && ax !== null && valueOf(ax, VOICE_CONTROL) === undefined
   return {
     reader: running.includes('VoiceOver') || on(READER_KEYS),
-    other: running.some((name) => name !== 'VoiceOver' && name !== DICTATION) || voiceControl || on(OTHER_KEYS)
+    other: running.some((name) => name !== 'VoiceOver' && name !== DICTATION) || voiceControl || on(OTHER_KEYS),
+    sure: (processes.code === 0 || processes.code === 1) && read.every((text, i) => text !== null || (DOMAINS[i] === SPEECH && domains[i].code === 1 && /does not exist/.test(domains[i].out)))
   }
 }
 
@@ -142,23 +147,27 @@ function run(file: string, args: string[]): Promise<Answer> {
   })
 }
 
-async function assistiveState(): Promise<AssistiveState | null> {
+async function assistiveState(): Promise<Told> {
   const [processes, ...domains] = await Promise.all([run(tool('pgrep'), ['-lx', PATTERN]), ...DOMAINS.map((d) => run(tool('defaults'), ['read', d]))])
   return readAnswers(processes, domains)
 }
 
 /** the same at launch, where the answer is needed before the engine starts: all at once in one shell, about 25 ms */
-function assistiveStateNow(): AssistiveState | null {
+function assistiveStateNow(): Told {
   const script = `d="$1"; "$d" read ${UA} >&3 2>&1 & a=$!; "$d" read ${AX} >&4 2>&1 & b=$!; "$d" read ${SPEECH} >&5 2>&1 & c=$!; "$2" -lx "$3" >&6; p=$?; wait $a; a=$?; wait $b; b=$?; wait $c; echo "$p $a $b $?"`
   const pipe = 'pipe' as const
   const r = spawnSync('/bin/sh', ['-c', script, 'sh', tool('defaults'), tool('pgrep'), PATTERN], { timeout: 2000, maxBuffer: MAX, stdio: ['ignore', pipe, 'ignore', pipe, pipe, pipe, pipe] })
   const codes = /^(\d+) (\d+) (\d+) (\d+)$/.exec(String(r.stdout ?? '').trim())
-  if (!codes || r.status !== 0) return null
+  if (!codes || r.status !== 0) return { reader: false, other: false, sure: false }
   const answer = (n: number, fd: number): Answer => ({ code: Number(codes[n]), out: String(r.output[fd] ?? '') })
   return readAnswers(answer(1, 6), [answer(2, 3), answer(3, 4), answer(4, 5)])
 }
 
 let state: AssistiveState = { reader: false, other: false }
+/** where not every tool answered, what was on before stays on */
+function take(now: Told): void {
+  state = { reader: now.reader || (!now.sure && state.reader), other: now.other || (!now.sure && state.other) }
+}
 
 /**
  * Call once, before app ready: other apps no longer switch the tree on by themselves. Not when a macOS feature needs
@@ -168,8 +177,8 @@ export function limitAccessibility(): void {
   if (process.platform !== 'darwin') return
   if (!TEST || TEST_TOOLS) {
     const now = assistiveStateNow()
-    if (now) state = now
-    if (!now || state.reader || state.other) return
+    take(now)
+    if (!now.sure || state.reader || state.other) return
   }
   app.commandLine.appendSwitch('disable-platform-accessibility-integration')
 }
@@ -208,8 +217,7 @@ export function startAccessibility(core: Core): void {
     try {
       do {
         again = false
-        // no answer changes nothing
-        state = (await assistiveState().catch(() => null)) ?? state
+        take(await assistiveState())
         apply()
       } while (again)
     } finally {
