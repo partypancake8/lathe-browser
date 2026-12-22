@@ -15,7 +15,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { ensureBuilt, repo, sleep, tempProfile } from '../lib.mjs'
 import { testElectron } from '../../tests/harness.mjs'
@@ -36,7 +35,12 @@ if (page === 'dom' || path.isAbsolute(page)) {
   const root = page === 'dom' ? null : fs.realpathSync(page)
   const server = http.createServer((q, res) => {
     let file = path.join(repo, 'qa/find/speed-page.html')
-    if (root) file = path.join(root, path.normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/\/$/, '/index.html'))
+    try {
+      if (root) file = path.join(root, path.normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/\/$/, '/index.html'))
+    } catch {
+      // an address that is no address, or a malformed % escape
+      return res.writeHead(400).end()
+    }
     fs.readFile(file, (err, body) => {
       if (err) return res.writeHead(404).end()
       res.writeHead(200, { 'content-type': `${TYPES[path.extname(file)] ?? 'application/octet-stream'}; charset=utf-8` }).end(body)
@@ -46,13 +50,19 @@ if (page === 'dom' || path.isAbsolute(page)) {
   page = `http://127.0.0.1:${server.address().port}/`
 }
 const url = `${page}?startAutomatically=true&iterationCount=${iterations}${suites ? `&suites=${suites.replaceAll(';', ',')}` : ''}`
+/** the helper, built by this run in its own new folder: one left in a shared place could be anybody's */
+let axBuilt = ''
+function axHelper() {
+  if (axBuilt) return axBuilt
+  const bin = path.join(tempProfile('speed-axset'), 'speed-axset')
+  execFileSync('swiftc', ['-O', '-o', bin, path.join(repo, 'qa/find/speed-axset.swift')])
+  return (axBuilt = bin)
+}
 /** "axtool" in a configuration: another app asks the browser for its accessibility tree ("axtool=<attribute>" which way) */
 async function askForTree(child, opts) {
   const opt = opts.find((o) => /^axtool(=|$)/.test(o))
   if (!opt) return
-  const bin = path.join(os.tmpdir(), 'swyr-speed-axset')
-  const src = path.join(repo, 'qa/find/speed-axset.swift')
-  if (!fs.existsSync(bin) || fs.statSync(bin).mtimeMs < fs.statSync(src).mtimeMs) execFileSync('swiftc', ['-O', '-o', bin, src])
+  const bin = axHelper()
   await sleep(2000)
   const ask = () => execFileSync(bin, [String(child.pid), opt.split('=')[1] ?? 'AXManualAccessibility'], { encoding: 'utf8' }).trim()
   let code = ask()
@@ -62,6 +72,8 @@ async function askForTree(child, opts) {
     code = ask()
   }
   if (code === '-25211') throw new Error('this terminal may not use accessibility (System Settings, Privacy & Security, Accessibility)')
+  // 0: asked; -25205: the app has no such attribute. After anything else nobody asked, and the score would be mislabelled
+  if (code !== '0' && code !== '-25205') throw new Error(`the accessibility tree could not be asked for: result ${code}`)
   console.log(`  (accessibility asked for: result ${code})`)
 }
 const RUN_LIMIT_MS = 90_000 + iterations * 45_000
@@ -100,6 +112,8 @@ const electronMajor = () => {
 
 /** stop our own child by PID when it outlives its limit */
 function run(bin, args, env) {
+  // Electron answers an app or main script that is not there with an error box on screen, so this is asked every time
+  for (const file of [bin, ...args.filter((a) => path.isAbsolute(a))]) if (!fs.existsSync(file)) throw new Error(`no such file, nothing started: ${file}`)
   const child = spawn(bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   const add = (d) => (out += d)
@@ -148,26 +162,22 @@ async function runChromium(bin, extra) {
 }
 
 /**
- * the content blocker's downloaded lists, as every launch after the first finds them on disk: fetched once by a hidden
- * run of the app and kept in the temp folder, then put in each new profile (a first launch has only the small bundled
+ * the content blocker's downloaded lists, as every launch after the first finds them on disk: fetched once per run of
+ * this finder by a hidden run of the app, then put in each new profile (a first launch has only the small bundled
  * list until the download ends, which is not what a person measures)
  */
+let lists = ''
 async function fullLists() {
-  const kept = path.join(os.tmpdir(), 'swyr-speed-lists', 'engine-ads-tracking.bin')
-  if (fs.existsSync(kept)) return kept
+  if (lists) return lists
   const profile = tempProfile('speed-lists')
   const env = { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: profile }
   const { child, done } = run(testElectron(), [path.join(repo, 'out/main/index.js')], env)
   const file = path.join(profile, 'adblock', 'engine-ads-tracking.bin')
   for (let i = 0; i < 60 && !fs.existsSync(file); i++) await sleep(1000)
-  if (fs.existsSync(file)) {
-    fs.mkdirSync(path.dirname(kept), { recursive: true })
-    fs.copyFileSync(file, kept)
-  }
-  process.kill(child.pid, 'SIGTERM')
+  if (child.exitCode === null && child.signalCode === null) process.kill(child.pid, 'SIGTERM')
   await done
-  if (!fs.existsSync(kept)) throw new Error('the blocker lists could not be fetched')
-  return kept
+  if (!fs.existsSync(file)) throw new Error('the blocker lists could not be fetched')
+  return (lists = file)
 }
 
 async function runElectron(kind, main, opts) {
@@ -189,9 +199,15 @@ async function runElectron(kind, main, opts) {
     args = ['-r', hook, main, url]
   }
   const { child, done } = run(bin, args, env)
-  const asking = askForTree(child, off)
+  try {
+    await askForTree(child, off)
+  } catch (err) {
+    // a run that was never asked would be scored under the wrong name
+    if (child.exitCode === null && child.signalCode === null) process.kill(child.pid, 'SIGKILL')
+    await done
+    throw err
+  }
   const out = await done
-  await asking
   const line = /^SPEED (\{.*\})$/m.exec(out)
   if (!line) throw new Error(`no score from ${kind}: ${out.slice(-1500)}`)
   return JSON.parse(line[1])

@@ -7,7 +7,7 @@
 // frames while no window is ever shown. The score goes to stdout as one "SPEED {json}" line; then the app quits.
 /* eslint-disable @typescript-eslint/no-require-imports -- loaded with -r, so CommonJS */
 /* global require, process, setTimeout, setInterval, clearInterval */
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, session } = require('electron')
 
 const url = process.env.SPEED_URL
 const read = process.env.SPEED_READ
@@ -61,6 +61,11 @@ if (plain) {
   if (process.env.SPEED_USER_DATA) app.setPath('userData', process.env.SPEED_USER_DATA)
   if (off.has('nosandbox') === false) app.enableSandbox()
   app.whenReady().then(() => {
+    // the page is a stranger's: it may ask for nothing and open nothing (a window it opens would be on screen)
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false))
+    session.defaultSession.setPermissionCheckHandler(() => false)
+    session.defaultSession.setDevicePermissionHandler(() => false)
+    session.defaultSession.on('will-download', (e) => e.preventDefault())
     const win = new BrowserWindow({
       show: false,
       width: 1280,
@@ -68,6 +73,7 @@ if (plain) {
       webPreferences: { sandbox: true, contextIsolation: true, offscreen: { deviceScaleFactor: 2 } }
     })
     win.webContents.setAudioMuted(true)
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     void win.loadURL(url)
     watch(win.webContents)
   })
