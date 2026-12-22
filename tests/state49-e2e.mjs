@@ -1,4 +1,4 @@
-// Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1613), in hidden launches with temporary profiles
+// Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1619), in hidden launches with temporary profiles
 // and local pages only.
 //   C1  Clear Browsing Data's history choice takes the closed tabs of the range out of the archive, and out of the backup
 //       and the kept copies of the state; another profile's, notes, Live Folders and everything saved stay
@@ -8,10 +8,11 @@
 //   C5  a copy that cannot be cleaned is said so; nothing else is removed when state.json itself cannot be written
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
-//   P3  a state.json that does not parse is kept without its private entries, and every regular entry as it was
+//   P3  a state file that does not parse is never edited: kept as it was, or not at all when it holds private entries
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
 //   D3  real typing and drawing in the pages that never pauses is on disk within 3 s when swyr is killed
+//   D4  a canvas save still waiting for its picture never replaces a newer one
 //   D2  only the page that was asked can answer that its last edit is saved; a page that dies meanwhile holds nothing up
 //   I1  each internal page runs its own commands and no other page's; every command in the pages' code is listed
 //   I2  an internal file asked for by nobody the engine names is refused; every internal page still loads
@@ -170,6 +171,10 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
       children: [item('again-kid', { parentId: 'long-ago-folder', url: A('/again') }), item('other-kid', { parentId: 'long-ago-folder' })]
     },
     closed('no-time', 0, {}, { archivedAt: undefined }),
+    // no web pages: a local file, an extension's page
+    closed('file', 10 * min, { url: 'file:///example/page.html' }),
+    closed('ext', 10 * min, { url: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html' }),
+    closed('source', 10 * min, { url: 'view-source:' + A('/source') }),
     closed('note', 10 * min, { kind: 'note', url: 'swyr://note/note_abc' }),
     {
       ...closed('folder', 10 * min, { kind: 'folder', url: '', section: 'pinned' }),
@@ -207,7 +212,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, ...only })
     const s = await t.state()
     console.log('  archive after the last hour:', archiveIds(s).join(' '))
-    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-split']
+    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-source', 'arch-split']
     assert.deepEqual(archiveIds(s), left)
     assert.equal(r.archive, 6, 'entries reported: ' + JSON.stringify(r))
     assert.equal(r.failed, 0)
@@ -237,7 +242,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     await t.dispatch('browsingData.clear', { range: 'all', history: true, ...only })
     const all = await t.state()
     console.log('  archive after all time:', archiveIds(all).join(' '))
-    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-split'])
+    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-source', 'arch-split'])
     assert.deepEqual(all.bookmarks.map((b) => b.id), ['bm'])
     for (const id of ['open-tab', 'pinned-tab', 'favorite']) assert.ok(all.items.some((i) => i.id === id), id + ' stays')
     assert.ok(!fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'the state copy nobody can read went')
@@ -376,11 +381,18 @@ await part('C5 a copy that cannot be cleaned is said so, and nothing is removed 
     await fail('backup', true)
     assert.equal((await clear()).failed, 1)
     assert.match(await toast(), /^Not everything was cleared/)
+    assert.match(await toast(), /visited pages; 1 damaged copy of swyr's saved data removed$/)
     assert.ok(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8').includes('/one'), 'the backup is as it was')
     assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes('/one'))
     await fail('backup', false)
     assert.equal((await clear()).failed, 0)
-    assert.match(await toast(), /^Browsing data cleared/)
+    assert.equal(await toast(), 'Browsing data cleared')
+    await t.dispatch('tab.new', { url: A('/toast') })
+    const last = (await t.waitFor((s) => s.items.some((i) => i.url === A('/toast')), 'a tab')).items.find((i) => i.url === A('/toast')).id
+    await t.dispatch('tab.close', { id: last, force: true })
+    await t.waitFor((s) => s.archive.length === 1, 'it in the Archive')
+    await clear()
+    assert.equal(await toast(), 'Browsing data cleared; 1 Archive entry removed or trimmed')
     assert.ok(!fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8').includes('/one'), 'cleaned the next time')
     // the dialog says what goes
     await t.dispatch('browsingData.open')
@@ -483,59 +495,70 @@ await part('P2 a link rule or bookmark of a private profile never reaches state.
 })
 
 // ===================================================================================== P3
-await part('P3 a state.json that does not parse is kept without its private entries', async () => {
+await part('P3 a damaged state file that holds private entries is not kept, one without them is kept as it was', async () => {
   const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
   st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
   st.spaces.push({ id: 'space-priv', name: 'secret-space', icon: 'home', profileId: 'priv', order: 5, theme, incognito: true })
-  st.items.splice(1, 0, item('secret-tab', { profileId: 'priv', spaceId: 'space-priv', title: 'a "quoted" } secret-title' }))
-  const cut = JSON.stringify(st).slice(0, -40)
+  st.items.splice(1, 0, item('secret-tab', { profileId: 'priv', spaceId: 'space-priv', title: 'a "quoted" } secret-title' }), item('last-tab'))
   const whole = JSON.stringify(st)
+  const regular = JSON.stringify(baseState()).slice(0, -5)
   const dir = tmpDir('swyr-state49-p3-')
-  write(dir, 'state.json', cut)
+  write(dir, 'state.json', whole.slice(0, -40))
   write(dir, 'state.json.backup', whole)
+  // copies an earlier version kept
+  write(dir, 'state.json.corrupt-1700000000001', whole.slice(0, -40))
+  write(dir, 'state.json.corrupt-1700000000002', regular)
+  const copies = () => fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-')).sort()
   const t = await launch({ userData: dir })
   try {
     const s = await firstWindow(t)
     assert.ok(s.items.some((i) => i.id === 'open-tab'), 'restored from the backup')
-    const copies = fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-'))
-    assert.equal(copies.length, 1)
-    const kept = fs.readFileSync(path.join(dir, copies[0]), 'utf8')
-    assert.ok(!/secret|incognito-2/.test(kept), 'the kept copy holds private entries')
-    for (const x of ['/open-tab', '/pinned-tab', '/kept-archive', '/bookmark']) assert.ok(kept.includes(x), 'the kept copy lost ' + x)
+    assert.deepEqual(copies(), ['state.json.corrupt-1700000000001', 'state.json.corrupt-1700000000002'], 'the damaged file with private entries was kept')
     assert.ok(!/secret|incognito-2/.test(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8')), 'the backup it was restored from still holds them')
+    // any range removes the older copy with private entries whole, and says so; the other one stays as it was
+    const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, cookies: false, cache: false, downloads: false })
+    assert.equal(r.copies, 2, 'the one not kept at the start and the older one: ' + JSON.stringify(r))
+    assert.deepEqual(copies(), ['state.json.corrupt-1700000000002'])
+    assert.equal(fs.readFileSync(path.join(dir, 'state.json.corrupt-1700000000002'), 'utf8'), regular)
+    assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of swyr's saved data removed$/)
   } finally {
     await t.close()
   }
-  // the rule itself: also with the start of the file gone, and with the cut inside a private entry
-  const inside = whole.slice(0, whole.indexOf('/secret-archive') + 15)
-  for (const [name, text] of Object.entries({ 'cut at the end': cut, 'cut in a private entry': inside, 'start gone': whole.slice(20), 'a stray quote': whole.replace('"schemaVersion"', '"schemaVersion') })) {
-    const out = entries.redactPrivateText(text)
-    assert.ok(!/secret|incognito-2/.test(out), `${name}: private entries left: ${out.slice(Math.max(0, out.search(/secret|incognito-2/) - 200)).slice(0, 400)}`)
-    for (const x of ['/open-tab', '/pinned-tab', '/favorite', 'space-other']) assert.ok(out.includes(x), `${name}: lost ${x}`)
-    if (name !== 'cut in a private entry') for (const x of ['/kept-archive', '/bookmark']) assert.ok(out.includes(x), `${name}: lost ${x}`)
-  }
-  // damage anywhere (a few characters lost, doubled or changed, or the end cut off): every regular entry still whole in
-  // the damaged text is whole in the kept one
-  st.items.push(item('after-secret'), item('secret-late', { profileId: 'priv', spaceId: 'space-priv' }), item('last-tab'))
-  const full = JSON.stringify(st)
-  const regulars = [...st.profiles, ...st.spaces, ...st.items, ...st.archive, ...st.bookmarks].filter((x) => !/secret|incognito/.test(JSON.stringify(x))).map((x) => JSON.stringify(x))
+  // the rule itself, with damage anywhere (a few characters lost, doubled or changed, or the end cut off): text that does
+  // not parse is never edited, only kept whole or not at all; text that parses still loses its private entries only
+  const marked = /"incognito":true|"partition":"incognito-\d+"|"(?:id|profileId)":"private_/
   let seed = Number(process.env.STATE49_SEED) || 49
   const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
-  const lost = []
+  const seen = { whole: 0, dropped: 0, asItIs: 0 }
   for (let n = 0; n < 6000; n++) {
-    let text = full
+    let text = n % 2 ? whole : JSON.stringify(baseState())
     for (let k = rnd(3); k >= 0; k--) {
-      const braces = [...text.matchAll(/[{}[\]"]/g)]
-      const at = rnd(2) ? braces[rnd(braces.length)].index : rnd(text.length)
+      const marks = [...text.matchAll(/[{}[\]"]/g)]
+      const at = rnd(2) ? marks[rnd(marks.length)].index : rnd(text.length)
       text = text.slice(0, at) + ['', '}', '{', '"', 'x'][rnd(5)] + text.slice(at + rnd(4))
     }
     if (rnd(4) === 0) text = text.slice(0, rnd(text.length))
-    const out = entries.redactPrivateText(text)
-    for (const x of regulars) if (text.includes(x) && !out.includes(x)) lost.push(`${n}: ${x.slice(0, 60)}`)
+    let parsed = true
+    try {
+      JSON.parse(text)
+    } catch {
+      parsed = false
+    }
+    const keep = entries.keepOfDamaged(text)
+    if (parsed) {
+      seen.whole++
+      if (typeof keep === 'object') assert.doesNotThrow(() => JSON.parse(keep.write))
+      else assert.equal(keep, 'as it is')
+    } else {
+      assert.equal(keep, marked.test(text) ? 'drop' : 'as it is', `damage ${n}`)
+      seen[keep === 'drop' ? 'dropped' : 'asItIs']++
+    }
   }
-  assert.deepEqual(lost.slice(0, 5), [], `${lost.length} regular entries lost`)
-  const regular = JSON.stringify(baseState()).slice(0, -5)
-  assert.equal(entries.redactPrivateText(regular), regular, 'a file with nothing private is kept as it is')
+  console.log('  random damage:', JSON.stringify(seen))
+  assert.ok(seen.whole > 20 && seen.dropped > 1000 && seen.asItIs > 1000, JSON.stringify(seen))
+  // the case a rule by neighbouring braces got wrong: the regular profile's end and a quote lost
+  const joined = '{"profiles":[{"id":"main","name":"main","id":private_ab","partition":"incognito-1","incognito":true}],"items":[{"id":"a","profileId":"main"}]}'
+  assert.equal(entries.keepOfDamaged(joined), 'drop')
 })
 
 // ===================================================================================== P4
@@ -665,6 +688,47 @@ await part('D3 typing and drawing in the pages without a pause is on disk within
     } finally {
       await t.close().catch(() => undefined)
     }
+  }
+})
+
+// ===================================================================================== D4
+await part('D4 a canvas save still waiting for its picture never replaces a newer one', async () => {
+  const t = await launch({})
+  try {
+    await firstWindow(t)
+    const id = await t.dispatch('canvas.new', {})
+    const url = (await t.state()).items.find((i) => i.id === id).url
+    const docId = url.split('/').pop()
+    await until(() => pageJs(t, url, `Boolean(document.querySelector('.excalidraw canvas'))`), (v) => v === true, 'the board', 20000)
+    await sleep(1800)
+    // pictures are held back until the test lets the first one go
+    await pageJs(t, url, `(() => { window.held = []; const own = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (cb, ...a) { own.call(this, (b) => window.held.push(() => cb(b)), ...a) } })(), true`)
+    const draw = (x) =>
+      ev(t, ({ webContents }, [p, x0]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+        for (const type of ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type, keyCode: type === 'char' ? 'r' : 'R' })
+        wc.sendInputEvent({ type: 'mouseDown', x: x0, y: 400, button: 'left', clickCount: 1 })
+        for (let k = 1; k <= 5; k++) wc.sendInputEvent({ type: 'mouseMove', x: x0 + k * 12, y: 400 + k * 12, button: 'left', modifiers: ['leftButtonDown'] })
+        wc.sendInputEvent({ type: 'mouseUp', x: x0 + 60, y: 460, button: 'left', clickCount: 1 })
+      }, [url, x])
+    const shapes = async () => (await t.dispatch('canvas.getElements', { docId })).filter((e) => e.type === 'rectangle').length
+    await ev(t, ({ webContents }, p) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+      wc.sendInputEvent({ type: 'mouseDown', x: 600, y: 600, button: 'left', clickCount: 1 })
+      wc.sendInputEvent({ type: 'mouseUp', x: 600, y: 600, button: 'left', clickCount: 1 })
+    }, url)
+    await draw(300)
+    await until(() => pageJs(t, url, 'window.held.length'), (n) => n >= 1, 'the first save waits for its picture')
+    await draw(500)
+    await sleep(150)
+    // the page is asked to save at once, as when its window closes
+    await pageJs(t, url, `window.dispatchEvent(new CustomEvent('doc-updated', { detail: { docId: ${JSON.stringify(docId)}, kind: 'canvas', flush: true } })), true`)
+    await until(shapes, (n) => n === 2, 'both shapes saved')
+    await pageJs(t, url, 'window.held.shift()(), true')
+    await sleep(700)
+    assert.equal(await shapes(), 2, 'the older save came last and took a shape away')
+  } finally {
+    await t.close()
   }
 })
 

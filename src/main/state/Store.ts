@@ -317,8 +317,8 @@ export class Store {
       this.keepBackup(main.purged ? main.state : undefined)
       return main.state
     }
-    // repaired or unusable: the file as it was is kept before anything overwrites it (without a private window's
-    // entries when it can be read as JSON)
+    // repaired or unusable: the file is kept as a copy before anything overwrites it, without a private window's entries
+    // when it can be read as JSON; one that cannot be and holds such entries is not kept (keepCorrupt)
     this.keepCorrupt(text)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
