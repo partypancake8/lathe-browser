@@ -1,6 +1,6 @@
 // Speed finder: Speedometer 3.1 (https://browserbench.org/Speedometer3.1/) in several browsers in turn, hidden, one at
 // a time, so each round compares them under the same load on this Mac.
-//   node qa/find/speed.mjs [--rounds 3] [--iterations 10] [--suites 'A;B'] [--page dom] [--configs chromium,electron,swyr] [--out file.json [--more]]
+//   node qa/find/speed.mjs [--rounds 3] [--iterations 10] [--suites 'A;B'] [--page dom|/folder] [--configs chromium,electron,swyr] [--out file.json [--more]]
 // Configurations:
 //   chromium          the newest stock Chromium of the Playwright cache, headless (nothing attached while it runs)
 //   chromium-same     the stock Chromium in that cache with Electron's own major version, when there is one
@@ -10,6 +10,7 @@
 // Each may carry experiments after ":", joined by "+": swyr:drag+cosmetics leaves those parts out (speed-app.cjs),
 // --switch=value adds a command line switch (electron:--js-flags=--no-maglev), bin=<path> runs another Electron binary, axtool has
 // another app ask the browser for its accessibility tree while it runs, as many Mac tools do (speed-axset.swift).
+// --page <folder>: a copy of the site (the release/3.1 branch of its source) served from this Mac, for an unsteady network.
 // No window is ever shown. Not part of npm test: it takes minutes and its scores move with the load of the Mac.
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -29,10 +30,18 @@ const iterations = Number(arg('iterations', 10))
 const suites = arg('suites', '')
 const configs = arg('configs', 'chromium,electron,swyr').split(',')
 let page = arg('page', 'https://browserbench.org/Speedometer3.1/')
-if (page === 'dom') {
-  // the finder's own page (speed-page.html), from a local server
-  const html = fs.readFileSync(path.join(repo, 'qa/find/speed-page.html'))
-  const server = http.createServer((_q, res) => res.setHeader('content-type', 'text/html; charset=utf-8').end(html))
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' }
+if (page === 'dom' || path.isAbsolute(page)) {
+  // from a local server: the finder's own page (speed-page.html), or a folder with a copy of the benchmark's site
+  const root = page === 'dom' ? null : fs.realpathSync(page)
+  const server = http.createServer((q, res) => {
+    let file = path.join(repo, 'qa/find/speed-page.html')
+    if (root) file = path.join(root, path.normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/\/$/, '/index.html'))
+    fs.readFile(file, (err, body) => {
+      if (err) return res.writeHead(404).end()
+      res.writeHead(200, { 'content-type': `${TYPES[path.extname(file)] ?? 'application/octet-stream'}; charset=utf-8` }).end(body)
+    })
+  })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   page = `http://127.0.0.1:${server.address().port}/`
 }
