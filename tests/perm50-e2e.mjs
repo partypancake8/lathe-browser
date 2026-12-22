@@ -6,6 +6,7 @@
 //   V1 view-source: of a page a web page may not go to is refused like the page itself
 //   H1 sftp, scp and the like, schemes carried over ssh and an editor's remote links are not handed to an app
 //   K1 after three app link questions were closed or blocked in a tab, the next asks only after a click or key press
+//   T1 what a page was allowed does not hold for a third site inside one of its frames
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -219,6 +220,36 @@ try {
     await clear()
     await t.dispatch('siteSettings.setAppLink', { origin: new URL(page).origin, scheme: 'x-swyr-test-other', value: null })
     await close(id)
+  })
+  await clear()
+
+  /** a frame with the camera handed to it, added in the page or in one of its frames; ready once it can ask */
+  const addFrame = `((u) => { const f = document.createElement('iframe'); f.allow = 'camera'; f.src = u; document.body.append(f) })`
+  const ready = (page, frame) => until(() => frameJs(page, frame, `${CAM}; typeof cam`), (x) => x === 'function', 'the frame ' + frame)
+  await check('T1 what the page was allowed holds in a frame of its own, not in a third site\'s inside that frame', async () => {
+    const page = sites.com + '/t1'
+    const hostOf = (o) => new URL(o).host
+    const id = await open(page)
+    await t.dispatch('siteSettings.setPermission', { origin: sites.com, permission: 'camera', value: 'allow' })
+    await pageJs(page, `${addFrame}(${JSON.stringify(sites.org + '/mid')}); 1`)
+    await ready(page, sites.org)
+    await frameJs(page, sites.org, 'cam(); 1')
+    assert.equal(await until(() => frameJs(page, sites.org, 'r'), (x) => x !== 'pending', 'the camera'), 'ok', 'the frame of the page')
+    await frameJs(page, sites.org, `${addFrame}(${JSON.stringify(sites.net + '/deep')}); 1`)
+    await ready(page, sites.net)
+    await frameJs(page, sites.net, 'cam(); 1')
+    const p = await getPrompt()
+    assert.deepEqual([p?.host, p?.embeddedIn], [hostOf(sites.net), hostOf(sites.com)], 'the third site asks: ' + (await frameJs(page, sites.net, 'r')))
+    await clear()
+    // the same site in a frame of the page itself
+    await close(id)
+    const again = await open(page)
+    await pageJs(page, `${addFrame}(${JSON.stringify(sites.net + '/direct')}); 1`)
+    await ready(page, sites.net)
+    await frameJs(page, sites.net, 'cam(); 1')
+    assert.equal(await until(() => frameJs(page, sites.net, 'r'), (x) => x !== 'pending', 'the camera'), 'ok', 'handed on by the page itself')
+    await t.dispatch('siteSettings.setPermission', { origin: sites.com, permission: 'camera', value: null })
+    await close(again)
   })
   await clear()
 } finally {

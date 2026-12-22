@@ -769,7 +769,26 @@ export function topOf(wc: WebContents | null | undefined): string {
 /** where a request comes from: a frame of another site, or the page itself (and frames of its own site) */
 function placeOf(wc: WebContents | null | undefined, origin: string, isMainFrame = false): Place {
   const top = isMainFrame ? origin : topOf(wc)
-  return { origin, top, framed: top !== origin }
+  return { origin, top, framed: top !== origin, ofPage: () => heldByPage(wc, origin, top) }
+}
+
+/**
+ * whether nothing but frames of the page's own origin or the asking one is between the page and each frame of this
+ * origin. The engine names the origin that asks, not the frame, so one that a third site holds is enough for a no; so
+ * is an origin found in no frame
+ */
+function heldByPage(wc: WebContents | null | undefined, origin: string, top: string): boolean {
+  try {
+    if (!wc || wc.isDestroyed()) return false
+    const main = wc.mainFrame
+    const asking = main.framesInSubtree.filter((f) => f !== main && (originOf(f.url) === origin || originOf(f.origin) === origin))
+    return asking.length > 0 && asking.every((f) => {
+      for (let up = f.parent; up && up !== main; up = up.parent) if (![origin, top].includes(originOf(up.origin))) return false
+      return true
+    })
+  } catch {
+    return false // a frame went away while it was read
+  }
 }
 
 /** what a prompt raised by a frame of another site shows, and what tells its question apart from the site's own */
@@ -947,7 +966,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
     const top = d.isMainFrame === true ? origin : wc ? topOf(wc) : originOf(d.embeddingOrigin)
     const known = Boolean(wc) || (permission === 'notifications' && top === origin)
-    const at: Place = known ? { origin, top, framed: top !== origin } : { origin, top: '', framed: true }
+    const at: Place = known ? { origin, top, framed: top !== origin, ofPage: () => heldByPage(wc, origin, top) } : { origin, top: '', framed: true }
     let ruledBy = origin
     if (isClipboardRead(permission)) {
       const rule = clipboardReadRule(ses, origin, top)
