@@ -1,4 +1,4 @@
-// Extension installs and extension questions (BUGS.md rows 880 to 885). Two hidden launches on one temporary
+// Extension installs and extension questions (BUGS.md rows 880 to 885, and 748). Two hidden launches on one temporary
 // profile; local servers on 127.0.0.1 only; the store is a local stand-in, nothing reaches the internet.
 //   E1  a store package waiting on its second question is never loaded at the next launch: quit during the question,
 //       relaunch, and the extension is not installed and its unpacked folder is gone
@@ -12,6 +12,7 @@
 //   E6  identity.launchWebAuthFlow: with a window of the profile the sign-in opens there; without one it is refused
 //       at once and nothing opens; without interaction nothing ever shows (not even a page's alert) and it settles
 //       with "User interaction required."
+//   E7  a store package placed slowly is still placed whole: its waiting folder goes only after it moved out
 // EXT17_ONLY=E2,E5 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -127,7 +128,9 @@ const STORE = {
   // E2: twenty sites shown, the package has a twenty-first
   e2: storeExt('two', { permissions: ['storage'], host_permissions: sites20 }, { host_permissions: [...sites20, 'https://s20.example.com/*'] }),
   // E4: the copy left on disk is what was shown; the package itself asks for more
-  e4: storeExt('four', { permissions: ['storage'], host_permissions: ['https://*.example.com/*'] }, { permissions: ['storage', 'cookies'] })
+  e4: storeExt('four', { permissions: ['storage'], host_permissions: ['https://*.example.com/*'] }, { permissions: ['storage', 'cookies'] }),
+  // E7: the package is what was shown, so one question approves it
+  e7: storeExt('seven', { permissions: ['storage'] }, {})
 }
 const crxById = new Map(Object.values(STORE).map((x) => [x.id, x.crx]))
 const crxAsked = []
@@ -428,6 +431,33 @@ try {
     assert.notEqual(path.resolve(p2), path.resolve(leftover), 'the leftover copy was loaded')
     assert.ok(loadedManifest?.permissions?.includes('cookies'), 'the loaded package is not the approved one')
     assert.ok(fs.existsSync(path.join(leftover, 'manifest.json')), 'the leftover copy was removed')
+  })
+
+  await part('E7', 'an approved package is moved out before its waiting folder is removed', async () => {
+    // the extensions folder answers slowly while the package is placed
+    await ev((_e, id) => {
+      const fsp = process.getBuiltinModule('node:fs').promises
+      const mkdir = fsp.mkdir
+      globalThis.__e17undo = () => (fsp.mkdir = mkdir)
+      fsp.mkdir = async (p, ...a) => {
+        const r = await mkdir.call(fsp, p, ...a)
+        if (String(p).endsWith(id) && !String(p).includes('extension-staging')) await new Promise((r) => setTimeout(r, 600))
+        return r
+      }
+    }, STORE.e7.id)
+    await answers(['add'])
+    const before = (await askLog()).length
+    const r = await press(ofExt(STORE.e7))
+    const inst = await installed(STORE.e7.id)
+    const log = (await askLog()).slice(before)
+    await ev(() => globalThis.__e17undo())
+    await answers([])
+    const waiting = path.join(userData, 'extension-staging', profile.id)
+    const left = fs.existsSync(waiting) ? fs.readdirSync(waiting).filter((x) => x !== 'pending.json') : []
+    console.log('ext17: E7 measured', JSON.stringify({ r, inst, log, left }))
+    assert.equal(inst, true, 'the approved package did not install: ' + JSON.stringify(log))
+    assert.equal(r, 'success')
+    assert.deepEqual(left, [], 'the waiting folder is still there')
   })
 
   // E1, first half: Add, then the second question is held open while swyr quits
