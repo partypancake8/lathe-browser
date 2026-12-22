@@ -1,8 +1,14 @@
-// What swyr itself adds to the work of a web page (BUGS rows 1400 to 1402), in one hidden launch with a temporary
-// profile, local pages and a test filter list only.
-//   S1  other apps cannot switch the accessibility tree of pages on: the engine's own switch is off and the tree is off
-//   S2  VoiceOver or another macOS feature that reads the screen turns it on at once, and off again after it
-//   S3  the setting "Let other apps read web pages" turns it on and off
+// What swyr itself adds to the work of a web page (BUGS rows 1400 to 1402), in hidden launches with a temporary
+// profile, local pages and a test filter list only. No assistive feature of the Mac is started or looked at.
+//   S1  another app asks for the accessibility tree the way such apps do: the tree stays off, and that app cannot read
+//       the text of a web page
+//   S2  VoiceOver or another macOS feature that reads the screen turns it on at once, another app can then read the
+//       text of the page through the accessibility API, and it goes off again after it
+//   S3  the setting "Let other apps read web pages" does the same, from Settings and from the swyr menu
+//   S8  every macOS feature that needs the tree is found while swyr runs, by stand-ins for the tools that are asked;
+//       a change during a check is not lost; an answer that is refused counts as on
+//   S9  at launch: a feature that is on, or settings that cannot be read, leave the engine's own switch as it was, so
+//       another app's request works; settings that say nothing do not
 //   S4  the blocker still hides by class, id and link: what is there at the start, what comes later, a class set later,
 //       an element taken out and put back, and an ad that is in the page for moments only, which is hidden the next time it comes
 //   S5  changes that bring nothing new ask main nothing, and many elements that come and go cost one question
@@ -12,13 +18,15 @@
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
-watchdog('speed40', 4)
+watchdog('speed40', 6)
 const only = (process.env.SPEED40_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
 const failed = []
 async function part(id, label, fn) {
@@ -47,6 +55,33 @@ fs.writeFileSync(
   process.env.SWYR_ADBLOCK_FILTERS,
   ['##.ad-first', '##.ad-late', '##.ad-toggled', '##.ad-back', '###ad-by-id', '##a[href^="https://ads.example/"]', '@@||localhost^$generichide', '##.ad-glimpse', '@@||127.0.0.1^*/quiet$generichide'].join('\n') + '\n'
 )
+
+/** another process that uses the accessibility API on a swyr this test started (tests/fixtures/ax-client.swift) */
+const client = path.join(dir, 'ax-client')
+execFileSync('swiftc', ['-O', '-o', client, fileURLToPath(new URL('./fixtures/ax-client.swift', import.meta.url))])
+const TEXT = 'the quartz zebra reads this sentence'
+const pidOf = (t) => t.app.evaluate(() => process.pid)
+async function ask(t) {
+  let code
+  // -25204: the app was too busy to answer
+  for (let i = 0; i < 10 && (code === undefined || code === '-25204'); i++) code = execFileSync(client, [String(await pidOf(t)), 'ask'], { encoding: 'utf8' }).trim()
+  assert.notEqual(code, '-25211', 'this terminal may not use accessibility (System Settings, Privacy & Security, Accessibility)')
+  // the engine acts on such a request two seconds later (S9 shows it has by then)
+  await sleep(5000)
+  return code
+}
+/** what that process can read of the web page */
+async function readsPage(t) {
+  await sleep(1000)
+  const [code, ...text] = execFileSync(client, [String(await pidOf(t)), 'read', 'readable'], { encoding: 'utf8' }).trim().split('\n')
+  assert.equal(code, '0', 'the app answers')
+  return text.join(' ')
+}
+/** the page is in a hidden window of its own inside swyr: the engine keeps no tree for a tab whose window was never on screen */
+const openReadable = (t) => t.app.evaluate(async ({ BrowserWindow }, text) => {
+  const w = new BrowserWindow({ show: false, width: 800, height: 600 })
+  await w.loadURL('data:text/html,' + encodeURIComponent(`<title>readable</title><h1>${text}</h1>`))
+}, TEXT)
 
 const t = await launch({})
 /** open a page in a new tab and run code in the active tab */
@@ -90,22 +125,44 @@ try {
   const features = () => t.app.evaluate(({ app }) => app.getAccessibilitySupportFeatures())
   const assistive = (s) => t.app.evaluate((_e, v) => globalThis.__swyrAssistive(v), s)
 
+  await openReadable(t)
   await part('S1', 'other apps cannot switch the accessibility tree on', async () => {
     assert.equal(await t.app.evaluate(({ app }) => app.commandLine.hasSwitch('disable-platform-accessibility-integration')), true)
     assert.deepEqual(await features(), [])
+    assert.equal(await ask(t), '0', 'the request was taken')
+    assert.deepEqual(await features(), [], 'after the request')
+    assert.equal(await readsPage(t), '', 'the page after the request')
   })
   await part('S2', 'VoiceOver and the other macOS features turn it on, and off again', async () => {
     const reader = await assistive({ reader: true, other: false })
     for (const f of ['nativeAPIs', 'webContents', 'inlineTextBoxes', 'extendedProperties', 'screenReader']) assert.ok(reader.includes(f), `${f} with a screen reader: ${reader}`)
+    assert.equal(await readsPage(t), TEXT, 'the page with a screen reader')
     const other = await assistive({ reader: false, other: true })
     assert.ok(other.includes('webContents') && other.includes('extendedProperties') && !other.includes('screenReader'), String(other))
+    assert.equal(await readsPage(t), TEXT, 'the page with another feature')
     assert.deepEqual(await assistive({ reader: false, other: false }), [])
+    assert.equal(await readsPage(t), '', 'the page after them')
   })
-  await part('S3', 'the setting turns it on and off', async () => {
+  await part('S3', 'the setting turns it on and off, from the menu too', async () => {
     await t.dispatch('settings.set', { appsReadPages: true })
     assert.ok((await features()).includes('webContents'))
+    assert.equal(await readsPage(t), TEXT)
     await t.dispatch('settings.set', { appsReadPages: false })
     assert.deepEqual(await features(), [])
+    const item = (click) => t.app.evaluate(({ Menu }, click) => {
+      const i = Menu.getApplicationMenu().items[0].submenu.items.find((x) => x.label === 'Let Other Apps Read Web Pages')
+      if (click) i.click()
+      return { type: i.type, checked: i.checked, enabled: i.enabled }
+    }, click)
+    assert.deepEqual(await item(false), { type: 'checkbox', checked: false, enabled: true })
+    await item(true)
+    await sleep(500)
+    assert.equal((await item(false)).checked, true)
+    assert.ok((await features()).includes('webContents'), 'on from the menu')
+    await item(true)
+    await sleep(500)
+    assert.equal((await item(false)).checked, false)
+    assert.deepEqual(await features(), [], 'off from the menu')
   })
 
   await open(`http://127.0.0.1:${port}/watched`, 'watched')
@@ -188,5 +245,142 @@ try {
   await t.close()
   server.close()
 }
+
+// stand-ins for the two tools swyr asks: each prints a file of this folder and notes when it ran
+const tools = path.join(dir, 'tools')
+fs.mkdirSync(tools)
+const UA = 'com.apple.universalaccess'
+const AX = 'com.apple.Accessibility'
+const set = (domain, keys) => fs.writeFileSync(path.join(tools, domain), `{\n    alwaysThere = 1;\n${Object.entries(keys).map(([k, v]) => `    ${k} = ${v};\n`).join('')}    nested =     {\n        voiceOverOnOffKey = 1;\n    };\n}\n`)
+const nothing = () => {
+  set(UA, { voiceOverOnOffKey: 0, hoverTextEnabled: 0 })
+  set(AX, { VoiceOverTouchEnabled: 0 })
+  fs.writeFileSync(path.join(tools, 'code'), '0')
+  fs.writeFileSync(path.join(tools, 'voiceover'), '1')
+  fs.writeFileSync(path.join(tools, 'slow'), '0')
+}
+fs.writeFileSync(path.join(tools, 'defaults'), `#!/bin/sh
+cd "${tools}"
+c=$(cat code); s=$(cat slow); text=$(cat "$2")
+echo "start $2" >> log
+[ "$s" = 0 ] || sleep "$s"
+echo "end $2" >> log
+[ "$c" = 0 ] && echo "$text"
+exit $c
+`, { mode: 0o755 })
+fs.writeFileSync(path.join(tools, 'pgrep'), `#!/bin/sh
+exit $(cat "${tools}/voiceover")
+`, { mode: 0o755 })
+async function withTools(fn) {
+  process.env.SWYR_TEST_ASSISTIVE_TOOLS = tools
+  const u = await launch({})
+  delete process.env.SWYR_TEST_ASSISTIVE_TOOLS
+  try {
+    await u.waitFor((s) => s.windows?.length, 'the window')
+    await fn(u, {
+      limited: () => u.app.evaluate(({ app }) => app.commandLine.hasSwitch('disable-platform-accessibility-integration')),
+      features: () => u.app.evaluate(({ app }) => app.getAccessibilitySupportFeatures()),
+      // as when swyr comes to the front
+      look: () => u.app.evaluate(({ app }) => void app.emit('did-become-active'))
+    })
+  } finally {
+    await u.close()
+  }
+}
+
+await part('S8', 'every macOS feature is found while swyr runs', async () => {
+  nothing()
+  await withTools(async (u, { features, look }) => {
+    const settles = async (on, label, ms = 4000) => {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if ((await features()).includes('webContents') === on) return
+      assert.fail(`${label}: ${on ? 'not turned on' : 'still on'}`)
+    }
+    await settles(false, 'nothing set')
+    const keys = {
+      [UA]: ['voiceOverOnOffKey', 'speakSelectionEnabled', 'speakItemUnderMouseEnabled', 'typingEchoEnabled', 'AccessibilityReaderEnabled', 'liveSpeechEnabled', 'hoverTextEnabled', 'hoverTypingEnabled', 'switchOnOffKey', 'keyboardAccessEnabled', 'virtualKeyboardOnOff', 'dwellEnabled', 'dwellOnOff', 'headMouseEnabled'],
+      [AX]: ['VoiceOverTouchEnabled', 'BrailleInputDeviceConnected', 'CommandAndControlEnabled', 'FullKeyboardAccessEnabled', 'SpeakThisEnabled', 'HoverTextEnabled', 'AssistiveTouchScannerEnabled']
+    }
+    for (const [domain, list] of Object.entries(keys)) {
+      for (const k of list) {
+        nothing()
+        set(domain, { [k]: 1 })
+        await look()
+        await settles(true, k)
+        assert.equal((await features()).includes('screenReader'), ['voiceOverOnOffKey', 'VoiceOverTouchEnabled', 'BrailleInputDeviceConnected'].includes(k), `${k} as a screen reader`)
+        nothing()
+        await look()
+        await settles(false, k)
+      }
+    }
+    fs.writeFileSync(path.join(tools, 'voiceover'), '0')
+    await look()
+    await settles(true, 'the VoiceOver process')
+    nothing()
+    await settles(false, 'without being asked to look', 8000)
+    // Voice Control and Switch Control turned on while swyr stays in front: nothing tells swyr
+    for (const [domain, k] of [[AX, 'CommandAndControlEnabled'], [UA, 'switchOnOffKey']]) {
+      set(domain, { [k]: 1 })
+      await settles(true, `${k} without being asked to look`, 8000)
+      nothing()
+      await look()
+      await settles(false, k)
+    }
+    // the tools answer slowly, and a feature is turned on while they do
+    fs.writeFileSync(path.join(tools, 'slow'), '1.2')
+    fs.writeFileSync(path.join(tools, 'log'), '')
+    await look()
+    for (let i = 0; i < 50 && !/start/.test(fs.readFileSync(path.join(tools, 'log'), 'utf8')); i++) await sleep(50)
+    await sleep(300)
+    set(UA, { speakItemUnderMouseEnabled: 1 })
+    await look()
+    await sleep(1600)
+    assert.ok((fs.readFileSync(path.join(tools, 'log'), 'utf8').match(/start/g) ?? []).length >= 4, 'looked again right after')
+    await settles(true, 'a change during a check')
+    nothing()
+    await look()
+    await settles(false, 'nothing set', 6000)
+    // refused, or empty
+    fs.writeFileSync(path.join(tools, 'code'), '1')
+    await look()
+    await settles(true, 'the settings are refused')
+    nothing()
+    await look()
+    await settles(false, 'nothing set')
+    fs.writeFileSync(path.join(tools, AX), '')
+    await look()
+    await settles(true, 'an empty answer')
+    nothing()
+    fs.writeFileSync(path.join(tools, 'voiceover'), '3')
+    await look()
+    await settles(true, 'pgrep cannot tell')
+  })
+})
+await part('S9', 'what the settings say at launch', async () => {
+  nothing()
+  await withTools(async (u, { limited, features }) => {
+    assert.equal(await limited(), true, 'nothing is set')
+    await ask(u)
+    assert.deepEqual(await features(), [])
+  })
+  set(UA, { speakItemUnderMouseEnabled: 1 })
+  await withTools(async (u, { limited, features }) => {
+    assert.equal(await limited(), false, 'a feature is on')
+    assert.ok((await features()).includes('webContents'))
+    await openReadable(u)
+    assert.equal(await readsPage(u), TEXT)
+  })
+  nothing()
+  fs.writeFileSync(path.join(tools, 'code'), '1')
+  await withTools(async (u, { limited, features }) => {
+    assert.equal(await limited(), false, 'the settings cannot be read')
+    assert.ok((await features()).includes('webContents'))
+    // the settings can be read again and say nothing: swyr's own part ends, the engine still answers other apps
+    nothing()
+    for (let i = 0; i < 80 && (await features()).length; i++) await sleep(100)
+    assert.deepEqual(await features(), [])
+    assert.equal(await ask(u), '0', 'the request was taken')
+    assert.ok((await features()).includes('webContents'), 'the request of another app works as in plain Electron')
+  })
+})
 console.log(failed.length ? `speed40: FAILED ${failed.join(', ')}` : 'speed40: all passed')
 process.exit(failed.length ? 1 : 0)

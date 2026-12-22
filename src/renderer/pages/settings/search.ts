@@ -25,7 +25,7 @@ const STATIC: SettingEntry[] = [
   { id: 'httpsFirst', pane: 'general', label: 'Use secure connections first', detail: 'Try http:// sites over HTTPS first.', keywords: 'https first https only upgrade secure connection http not secure warning tls ssl' },
   { id: 'clearBrowsingData', pane: 'general', label: 'Clear browsing data', detail: 'History, cookies and site data, cached files and the downloads list.', keywords: 'clear delete history cookies cache site data downloads privacy last hour all time' },
   { id: 'doNotTrack', pane: 'general', label: 'Send a Do Not Track request', detail: 'Global Privacy Control is always sent.', keywords: 'dnt do not track global privacy control gpc privacy sell share' },
-  { id: 'appsReadPages', pane: 'general', label: 'Let other apps read web pages', detail: 'Dictation, launcher and text tools.', keywords: 'accessibility dictation launcher text tools performance slow fast speed other apps read page content' },
+  { id: 'appsReadPages', pane: 'general', label: 'Let other apps read web pages', detail: 'Screen readers, dictation, launcher and text tools that did not come with macOS.', keywords: 'accessibility screen reader dictation launcher text tools performance slow fast speed other apps read page content' },
   { id: 'secureDns', pane: 'general', label: 'Secure DNS', detail: 'Encrypt DNS lookups with DNS over HTTPS.', keywords: 'dns over https doh encrypted lookups privacy network provider resolver cloudflare google quad9 custom' },
   { id: 'downloadDirectory', pane: 'general', label: 'Save downloads to', keywords: 'downloads folder location directory' },
   { id: 'askDownloadLocation', pane: 'general', label: 'Ask where to save each file', keywords: 'downloads save as location ask prompt dialog' },

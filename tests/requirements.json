@@ -2226,7 +2226,7 @@
   "requirement": "Web pages are readable with VoiceOver.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "swyr turns the page accessibility tree on while VoiceOver runs (util/Accessibility.ts; tests/speed40-e2e.mjs S2 with a stand-in for VoiceOver); not proven with VoiceOver itself"
+  "evidence": "swyr turns the page accessibility tree on while VoiceOver runs (util/Accessibility.ts; tests/speed40-e2e.mjs S2: with a stand-in for VoiceOver another process reads the text of a page through the accessibility API); not proven with VoiceOver itself"
  },
  {
   "id": "PERF-01",

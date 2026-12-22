@@ -369,7 +369,7 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         <Row
           setting="appsReadPages"
           label="Let other apps read web pages"
-          detail="Dictation, launcher and text tools can read what a page shows. Every page runs slower while this is on. VoiceOver and other macOS accessibility features work either way."
+          detail="Screen readers, dictation, launcher and text tools that did not come with macOS can read web pages, the sidebar and this page only while this is on. Every page runs slower then. The macOS features that read the screen, such as VoiceOver and Voice Control, need no setting. This is also in the swyr menu."
         >
           <Toggle label="Let other apps read web pages" on={s.appsReadPages === true} onChange={(v) => set({ appsReadPages: v })} />
         </Row>
