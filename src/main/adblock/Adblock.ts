@@ -329,8 +329,8 @@ export class Adblock {
    * the page a request without a tab counts as coming from, or undefined. Such a request can come from a service worker
    * or shared worker, whose own address then stands for the page, but only when its site is allowed, a tab shows that
    * site, and no page that is not allowed has a frame of it: the worker does not say which of them it works for. The
-   * tabs are looked through only when the site is on the allow list, and the answer is kept for WORKER_PAGE_MS or until
-   * the allow list changes, a page or frame anywhere starts loading or commits, or a page opens or closes.
+   * tabs are looked through only when the site is on the allow list, and the answer is kept for up to
+   * WORKER_PAGE_MS. A changed allow list, a page or frame that starts loading and a page that opens or closes end that sooner.
    */
   private workerPage(from: string, ses: Session): string | undefined {
     if (!this.pageAllowed(from)) return undefined
