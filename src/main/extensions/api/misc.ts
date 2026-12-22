@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, type RequestedDownload } from '../../downloads/Downloads'
+import { leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -593,7 +593,7 @@ export class MiscApis {
     }, P)
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
       const item = this.downloadItem(ses, id)
-      if (item.getState() !== 'completed') throw new Error('Download must be complete')
+      if (item.getState() !== 'completed' || wasRefused(item)) throw new Error('Download must be complete')
       // where the file is now (a download saved through a save panel was moved from its hidden name)
       const file = shownSavePath(item)
       if (file) await fs.promises.unlink(file).catch(() => undefined)
@@ -613,7 +613,7 @@ export class MiscApis {
     const test = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_EXT_DOWNLOAD_CAP) : NaN
     const cap = Number.isInteger(test) && test > 0 ? test : MAX_DOWNLOAD_RECORDS
     if (list.size <= cap) return
-    const finished = [...list.values()].filter((rec) => rec.item.getState() !== 'progressing').sort((a, b) => a.id - b.id)
+    const finished = [...list.values()].filter((rec) => this.isGone(rec) || rec.item.getState() !== 'progressing').sort((a, b) => a.id - b.id)
     for (const rec of finished) {
       if (list.size <= cap) break
       list.delete(rec.id)
@@ -626,9 +626,23 @@ export class MiscApis {
     return rec.item
   }
 
+  /** a download swyr refused as it started (a Retry answered with something else, too many save panels): its item is gone */
+  private isGone(rec: DownloadRecord): boolean {
+    try {
+      rec.item.getState()
+      return false
+    } catch {
+      return true
+    }
+  }
+
   private downloadDetails(rec: DownloadRecord): Record<string, unknown> {
+    // what was known of it, as a cancelled download without a file: one such record must not break every search
+    if (this.isGone(rec)) return { ...rec.last, state: 'interrupted', error: 'USER_CANCELED', filename: '', danger: 'safe', paused: false, canResume: false, fileSize: -1, exists: false }
     const it = rec.item
-    const st = it.getState()
+    // finished for the engine, but not the file and not kept: a failed download, with no path
+    const refused = wasRefused(it)
+    const st = refused ? 'interrupted' : it.getState()
     const state = st === 'completed' ? 'complete' : st === 'progressing' ? 'in_progress' : 'interrupted'
     // the path the file has or will have: '' while its save panel waits, never the hidden name it is written under
     const savePath = shownSavePath(it)
@@ -647,7 +661,7 @@ export class MiscApis {
       state,
       paused: it.isPaused(),
       canResume: it.canResume(),
-      ...(st === 'cancelled' ? { error: 'USER_CANCELED' } : st === 'interrupted' ? { error: 'NETWORK_FAILED' } : {}),
+      ...(st === 'cancelled' ? { error: 'USER_CANCELED' } : st === 'interrupted' ? { error: refused ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED' } : {}),
       bytesReceived: it.getReceivedBytes(),
       totalBytes: it.getTotalBytes() || -1,
       fileSize: st === 'completed' ? it.getTotalBytes() || it.getReceivedBytes() : -1,

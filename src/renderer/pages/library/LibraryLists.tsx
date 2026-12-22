@@ -128,6 +128,7 @@ export function DownloadsView(): ReactNode {
                 <div className="truncate text-[12px]">
                   {d.state === 'completed' ? bytes(d.receivedBytes || d.totalBytes) : d.state === 'progressing' ? `${bytes(d.receivedBytes)} so far` : d.state === 'cancelled' ? 'Cancelled' : 'Failed'}
                 </div>
+                {d.unmarked && d.state === 'completed' && <div className="truncate text-[12px] font-semibold text-[var(--danger)]">Not checked by macOS. Open only if you trust it.</div>}
               </div>
               {d.state === 'completed' && (
                 <>

@@ -26,6 +26,10 @@
 //   R9  a file the server goes on with (206) and no longer calls an attachment is the file: kept
 //   R10 a Retry that got no answer is forgotten in the end: a later download of that address is saved
 //   R11 Clear drops waiting Retries: no row comes back
+//   X1  a refused download removes only its own file: another browser's partial file beside it stays, and so does an
+//       older file the person chose to replace
+//   X2  to extensions a refused download is interrupted, never complete, and removeFile cannot reach a file at its
+//       path; a refused Retry does not stop them from listing their downloads
 //   S1  what counts as a web page by its first bytes
 //   R4  a Retry whose answer comes after its time saves nothing, asks nothing, and its row is back
 //   R6  a cut download the engine starts over by itself, and gets a sign-in page: not saved, the row says Failed
@@ -39,7 +43,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { quarantineFile } from '../src/main/downloads/quarantine.ts'
@@ -467,6 +471,18 @@ try {
       const bad = (await until(list, (l) => l[0]?.state === 'completed', 'the unmarked download'))[0]
       assert.equal(bad.unmarked, true, 'nothing says the mark is missing')
       await until(() => shellJs(`document.querySelector('[data-download="${bad.id}"]')?.textContent ?? ''`), (x) => /Not checked by macOS/.test(x), 'the warning on the row')
+      await t.dispatch('tab.new', { url: 'swyr://library/#downloads' })
+      await until(
+        () => ev(async ({ webContents }, i) => {
+          for (const w of webContents.getAllWebContents().filter((x) => x.getURL().startsWith('swyr://library'))) {
+            const text = await w.executeJavaScript(`document.querySelector('[data-library="downloads"] [data-download="${i}"]')?.textContent ?? ''`)
+            if (text) return text
+          }
+          return ''
+        }, bad.id),
+        (x) => /Not checked by macOS/.test(x),
+        'the warning in the Library'
+      )
       assert.equal(await t.dispatch('downloads.openFile', { id: bad.id }), 'asks first')
       await env('SWYR_TEST_QUARANTINE', 'unsupported')
       await pageDownload(A('/as/other.pdf'))
@@ -568,6 +584,78 @@ try {
     assert.ok(hits.some((h) => h.path === '/swap/rest.bin' && h.range), 'the server was not asked for the rest')
     assert.equal(d.state, 'completed')
     assert.equal(fs.statSync(path.join(dir, d.filename)).size, FULL)
+  })
+
+  await part('X1', 'a refused download removes its own file and nothing beside it', async () => {
+    const partial = path.join(dir, 'beside.bin.crdownload')
+    fs.writeFileSync(partial, 'another browser')
+    const d = await swapped('/swap/beside.bin?attached&sized', false)
+    assert.equal(d.state, 'interrupted')
+    assert.deepEqual(files(), ['beside.bin.crdownload'], 'its own file stays, or the other one is gone')
+    assert.equal(fs.readFileSync(partial, 'utf8'), 'another browser')
+    // through a save panel, over an older file the person chose to replace: the older file stays
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    const old = path.join(dir, 'older.bin')
+    fs.writeFileSync(old, 'older')
+    await pageDownload(A('/swap/replace.bin?attached&sized'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the panel')
+    await answer(old)
+    await until(list, (l) => l[0].state === 'interrupted', 'refused', 20000)
+    await sleep(300)
+    assert.deepEqual(files(), ['beside.bin.crdownload', 'older.bin'])
+    assert.equal(read('older.bin'), 'older')
+  })
+
+  await part('X2', 'to extensions a refused download is interrupted and has no file', async () => {
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/dl25') })
+    assert.match(ext?.id ?? '', /^[a-p]{32}$/, 'the test extension loaded')
+    await ev(
+      async ({ session, BrowserWindow }, [p, i]) => {
+        const w = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(p), sandbox: true, contextIsolation: true } })
+        await w.loadURL(`chrome-extension://${i}/driver.html`)
+        globalThis.__dl42Driver = w
+      },
+      [partition, ext.id]
+    )
+    const run = (step, args) => ev((_e, m) => globalThis.__dl42Driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), { type: 'run', step, args: args ?? {} })
+    const call = (fn, ...args) => run('call', { ns: 'downloads', fn, args })
+    await until(() => run('hello').catch(() => false), (v) => v === true, 'the extension worker')
+    try {
+      // a Retry refused as it starts leaves no item behind: the extension can still list its downloads
+      await ev(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`(() => { const f = document.forms[0]; f.action = '/export'; f.submit() })()`, true), await page(A('/page')))
+      const failedPost = (await until(list, (l) => l[0]?.filename === 'export.csv' && l[0].state === 'interrupted', 'the export failed', 30000))[0]
+      await sleep(500)
+      assert.equal(await t.dispatch('downloads.retry', { id: failedPost.id }), 'restarted')
+      await until(list, (l) => l[0]?.id === failedPost.id, 'the Retry refused')
+      await swapped('/swap/seen.bin?attached&sized', false)
+      const found = await call('search', {})
+      assert.ok(Array.isArray(found.ok), 'search: ' + JSON.stringify(found))
+      const rec = found.ok.find((x) => x.url.includes('/swap/seen.bin'))
+      const events = (await run('events')).filter((e) => e.id === rec.id)
+      console.log('X2', JSON.stringify({ rec, states: events.map((e) => e.state) }))
+      assert.equal(rec.state, 'interrupted')
+      assert.equal(rec.filename, '')
+      assert.equal(rec.exists, false)
+      assert.ok(rec.error)
+      assert.ok(!events.some((e) => e.state?.current === 'complete'), 'it was complete for a moment')
+      assert.ok(events.some((e) => e.state?.current === 'interrupted'))
+      // the person's own file at that path
+      fs.writeFileSync(path.join(dir, 'seen.bin'), 'mine')
+      const gone = await call('removeFile', rec.id)
+      assert.ok(gone.err, 'removeFile took a refused download')
+      assert.equal(read('seen.bin'), 'mine')
+      // a good one is still complete, and can be removed
+      await pageDownload(A('/as/good.bin'))
+      await until(list, (l) => l[0].filename === 'good.bin' && l[0].state === 'completed', 'the good one')
+      const good = (await call('search', {})).ok.find((x) => x.url.includes('/as/good.bin'))
+      assert.equal(good.state, 'complete')
+      assert.equal(good.filename, path.join(dir, 'good.bin'))
+      assert.equal((await call('removeFile', good.id)).err, undefined)
+      assert.equal(read('good.bin'), null)
+    } finally {
+      await ev(() => globalThis.__dl42Driver?.destroy())
+    }
   })
 
   const sessionDownload = (url) =>

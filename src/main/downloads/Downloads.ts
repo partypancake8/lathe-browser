@@ -238,13 +238,20 @@ interface SaveQuestion {
   log: (typeof saveAsTest.log)[number]
 }
 
+/** whether a finished download was refused (or could not be put in its place): the engine still calls it completed */
+const refusals = new WeakMap<DownloadItem, () => boolean>()
+/** the engine completed it, but swyr did not keep the file: to extensions it is an interrupted download without a file */
+export const wasRefused = (item: DownloadItem): boolean => item.getState() === 'completed' && refusals.get(item)?.() === true
+
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered; '' for a
+ * refused one (what is at its path, if anything, is not its file)
  */
 export function shownSavePath(item: DownloadItem): string {
+  if (wasRefused(item)) return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -279,6 +286,16 @@ function otherAnswer(was: Answer, now: Answer): boolean {
   const isPage = (a: Answer): boolean => /^(text\/html|application\/xhtml\+xml)\b/i.test(a.mime)
   const isFile = (a: Answer): boolean => /^\s*attachment\b/i.test(a.disposition)
   return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now))
+}
+
+/** which file is at a path and when it was last written ('' for none) */
+function fileStamp(p: string): string {
+  try {
+    const st = fs.lstatSync(p)
+    return `${st.ino} ${st.size} ${st.mtimeMs}`
+  } catch {
+    return ''
+  }
 }
 
 /** the hidden file a download waiting for its save panel is written to, and the partial name Chromium may give it */
@@ -457,6 +474,8 @@ export class Downloads {
     // until the panel is answered the file is written under a hidden name in the folder, then moved
     // (a fresh id: a name nothing else uses; uniquePath would drop its leading dot)
     const hidden = panel ? path.join(dir, `.swyr-saving-${newId('dl')}`) : savePath
+    // what was there before (an extension may overwrite a file): never taken for something this download wrote
+    const before = fileStamp(hidden)
     item.setSavePath(hidden)
     const entry: DownloadEntry = {
       id: newId('dl'),
@@ -503,6 +522,15 @@ export class Downloads {
     }
     // the file's first bytes, read while the first answer is certainly still the one being written
     let began: Buffer = Buffer.alloc(0)
+    // judged once, for whoever asks first (an extension's own listener may run before the one below)
+    let swapped: boolean | undefined
+    refusals.set(item, () => {
+      if (swapped === undefined) {
+        watch(item.getState())
+        swapped = this.isSwapped(item, answer, began, path.basename(savePath))
+      }
+      return swapped
+    })
     item.on('updated', (_e, state) => {
       watch(state)
       if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(item.getSavePath())
@@ -517,10 +545,16 @@ export class Downloads {
       this.changed()
     })
     item.once('done', (_e, ended) => {
-      watch(ended)
-      const swapped = ended === 'completed' && this.isSwapped(item, answer, began, path.basename(savePath))
-      const state = swapped ? 'interrupted' : ended
-      if (swapped && !q) removeHidden(item.getSavePath())
+      const refused = ended === 'completed' && wasRefused(item)
+      const state = refused ? 'interrupted' : ended
+      // its own file only: nothing beside it, and not what was there before when nothing was written
+      if (refused && !q && fileStamp(hidden) !== before) {
+        try {
+          fs.unlinkSync(hidden)
+        } catch {
+          /* gone already */
+        }
+      }
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes() || entry.receivedBytes
       entry.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
@@ -696,6 +730,7 @@ export class Downloads {
       // it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
       await fs.promises.unlink(q.hidden).catch(() => undefined)
+      refusals.set(q.item, () => true)
       q.entry.state = 'interrupted'
     }
     this.hiddenFiles.delete(q.entry.id)
