@@ -379,10 +379,12 @@ export function flushSessionCookies(ms = 1200): Promise<void> {
   return withTimeout(Promise.all([...trackers.values()].map((t) => t.save())).then(() => undefined), ms, undefined)
 }
 
-/** a profile was deleted: its copy goes with it */
+/** a profile was deleted: its copy goes with it, also when its session was not opened (and so not followed) in this run */
 export async function discardSessionCookies(ses: Session): Promise<void> {
   const t = trackers.get(ses)
   trackers.delete(ses)
-  if (t) await t.discard()
+  if (t) return t.discard()
+  const dir = ses.getStoragePath()
+  if (dir) await fs.promises.rm(path.join(dir, FILE_NAME), { force: true }).catch(() => undefined)
 }
 

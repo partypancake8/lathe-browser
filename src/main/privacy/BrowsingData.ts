@@ -3,8 +3,13 @@
 // window's profile. All time clears everything of those kinds except extensions' own storage. A shorter range clears
 // the sites seen in it: the pages and frames that loaded (from history and from this run), whose cookies, storage
 // and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
-// is emptied whole for any range. Also Site Settings' storage figures for one site (siteSettings.storage).
-import { app, type Session, type WebContents } from 'electron'
+// is emptied whole for any range. History takes with it every other record of the pages seen in the range: closed tabs
+// in the archive (and in the copies of the state swyr keeps), what played, the words typed for suggestions. What the
+// person saved stays: bookmarks, Favorites, pinned and open tabs, notes, canvases, Live Folders.
+// Also Site Settings' storage figures for one site (siteSettings.storage).
+import { app, session, type Session, type WebContents } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { Profile } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
@@ -13,6 +18,8 @@ import { historyService } from '../commands/pages'
 import { onProfileSession, profileSession, regularProfiles } from '../profiles/Profiles'
 import { originOf } from '../sitesettings/SiteSettings'
 import { clearDownloadsList } from '../commands/platform'
+import { clearRecentMedia } from '../media/Media'
+import { clearSuggestions } from '../search/Suggest'
 
 export const CLEAR_RANGES = { hour: 3600_000, day: 86400_000, week: 7 * 86400_000, month: 28 * 86400_000, all: null } as const
 export type ClearRange = keyof typeof CLEAR_RANGES
@@ -77,13 +84,14 @@ export interface ClearOptions {
 
 export interface ClearResult {
   history: number
+  /** closed tabs that left the archive */
+  archive: number
   sites: number
   cookies: number
   cache: boolean
   downloads: number
 }
 
-/** the regular profile a window's Clear Browsing Data acts on (a private window: the first regular profile) */
 /** the profile of the window the command came from: a private window clears its own session, nothing else */
 function profileFor(core: Core, w: SwyrWindow | undefined): Profile {
   const s = core.store.state
@@ -102,7 +110,8 @@ function extensionOrigins(ses: Session): string[] {
 
 const SITE_DATA_TYPES = ['cookies', 'localStorage', 'indexedDB', 'fileSystems', 'serviceWorkers', 'webSQL', 'backgroundFetch'] as const
 
-export async function clearSiteData(ses: Session, from: number | undefined, profileId: string): Promise<{ sites: number; cookies: number }> {
+/** visited: the pages the history has in the range, read before the history itself is cleared */
+export async function clearSiteData(ses: Session, from: number | undefined, visited: Iterable<string>): Promise<{ sites: number; cookies: number }> {
   if (from === undefined) {
     const before = (await ses.cookies.get({}).catch(() => [])).length
     const exclude = extensionOrigins(ses)
@@ -115,7 +124,7 @@ export async function clearSiteData(ses: Session, from: number | undefined, prof
   const s = seenOf(ses)
   const origins = new Set<string>()
   for (const [o, at] of s.origins) if (at >= from) origins.add(o)
-  for (const url of historyService()?.urlsInRange(profileId, { from }) ?? []) {
+  for (const url of visited) {
     const o = /^https?:/i.test(url) ? originOf(url) : ''
     if (o) origins.add(o)
   }
@@ -134,15 +143,47 @@ export async function clearSiteData(ses: Session, from: number | undefined, prof
   return { sites: origins.size, cookies }
 }
 
+/**
+ * a profile's history files that did not parse, kept as copies (history/History.ts): nobody can tell what time their
+ * visits are from, so they go when all of the profile's history does
+ */
+function clearDamagedHistory(profileId: string): void {
+  const dir = historyService()?.dir
+  if (!dir) return
+  const name = `${profileId.replace(/[^a-zA-Z0-9_-]/g, '_')}.json.corrupt-`
+  try {
+    for (const f of fs.readdirSync(dir)) if (f.startsWith(name) && /^\d+$/.test(f.slice(name.length))) fs.rmSync(path.join(dir, f), { force: true })
+  } catch {
+    /* no history yet */
+  }
+}
+
 export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, opts: ClearOptions): Promise<ClearResult> {
   const profile = profileFor(core, w)
   const ses = profileSession(profile)
-  const out: ClearResult = { history: 0, sites: 0, cookies: 0, cache: false, downloads: 0 }
-  // a private window keeps no history
-  if (opts.history && !profile.incognito) out.history = historyService()?.clear(profile.id, opts.from !== undefined ? { from: opts.from } : {}) ?? 0
-  if (opts.cookies) Object.assign(out, await clearSiteData(ses, opts.from, profile.id))
+  const out: ClearResult = { history: 0, archive: 0, sites: 0, cookies: 0, cache: false, downloads: 0 }
+  // read first: which sites to clear, and which closed tabs were in use, is told by the history about to go
+  const visited = new Set(opts.from === undefined || profile.incognito ? [] : (historyService()?.urlsInRange(profile.id, { from: opts.from }) ?? []))
+  if (opts.history) {
+    // a private window keeps no history, only the tabs it closed
+    if (!profile.incognito) {
+      out.history = historyService()?.clear(profile.id, opts.from !== undefined ? { from: opts.from } : {}) ?? 0
+      if (opts.from === undefined) clearDamagedHistory(profile.id)
+      clearRecentMedia(profile.id, opts.from)
+      clearSuggestions()
+    }
+    out.archive = core.store.clearClosedPages({ profileId: profile.id, from: opts.from, visited })
+  }
+  // the sidebar and command bar load the icons of web pages in swyr's own session: cookies those servers set there,
+  // and the icons in its cache, name the same sites (nothing of swyr's own is kept in either)
+  const ui = profile.incognito ? null : session.defaultSession
+  if (opts.cookies) {
+    Object.assign(out, await clearSiteData(ses, opts.from, visited))
+    await ui?.clearStorageData({ storages: ['cookies'] }).catch(() => undefined)
+  }
   if (opts.cache) {
     await ses.clearCache()
+    await ui?.clearCache().catch(() => undefined)
     await ses.clearCodeCaches({}).catch(() => undefined)
     out.cache = true
   }
@@ -231,7 +272,7 @@ export function registerBrowsingDataCommands(c: Commands): void {
       cache: bool(p.cache, true),
       downloads: bool(p.downloads, true)
     })
-    w?.toast('Browsing data cleared')
+    w?.toast(r.archive ? `Browsing data cleared, with ${r.archive} closed ${r.archive === 1 ? 'tab' : 'tabs'} from the Archive` : 'Browsing data cleared')
     return r
   })
   /** Site Settings: what the active site stores, and the quota Chromium holds it to */

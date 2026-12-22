@@ -8,7 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
-import { purgePrivateEntries } from './privateEntries'
+import { PRIVATE_PARTITION, purgePrivateEntries, redactPrivateText, withoutPrivateEntries } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -25,6 +25,10 @@ const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
+/** how many copies of damaged state files are kept (the newest) */
+const CORRUPT_KEEP = 5
+/** the storage partition a regular profile's session may have: on disk, in a folder of its own */
+const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0
@@ -35,8 +39,11 @@ const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : nu
 /** a saved profile, its missing fields filled in; null when it has no id */
 function cleanProfile(v: unknown, now: number): Profile | null {
   if (!isObj(v) || !isId(v.id)) return null
-  // an empty or missing partition is the profile's own default (as Profiles.ts partitionFor reads it)
-  const partition = typeof v.partition === 'string' && v.partition ? v.partition : `persist:profile-${v.id}`
+  // an empty or missing partition is the profile's own default (as Profiles.ts partitionFor reads it), and so is one no
+  // version of swyr ever wrote: the engine would keep such a profile's sign-ins in memory only, or under any name the
+  // file gives. A private window's form stays, so its entries are still known and taken out
+  const given = strOr(v.partition, '')
+  const partition = PARTITION.test(given) || PRIVATE_PARTITION.test(given) ? given : `persist:profile-${v.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}`
   return { ...(v as unknown as Profile), name: strOr(v.name, 'Personal'), partition, createdAt: numOr(v.createdAt, now) }
 }
 
@@ -193,6 +200,69 @@ function withSalvagedProfiles(state: PersistedState, text: string): PersistedSta
   return state
 }
 
+/** what of the archive a Clear takes: one profile's closed pages, from a time on (all of them without one) */
+export interface ClosedPages {
+  profileId: string
+  /** ms since 1970; undefined: all time */
+  from?: number
+  /** pages the history has visits of in that time: a tab showing one was in use then, whenever it was selected */
+  visited?: ReadonlySet<string>
+}
+
+/** a closed tab that names a page: anything but swyr's own pages (a note, a canvas, Settings) */
+const namesPage = (i: Record<string, unknown>): boolean => [i.url, i.pinnedUrl].some((u) => typeof u === 'string' && u !== '' && !/^(swyr:|about:blank$)/i.test(u))
+
+/** an archive entry without the pages it names: what is left of it (nothing, for a plain tab) */
+function withoutPages(entry: Record<string, unknown>): Record<string, unknown>[] {
+  const item = entry.item as Record<string, unknown>
+  const kids = (Array.isArray(entry.children) ? entry.children : []).filter(isObj)
+  if (![item, ...kids].some(namesPage)) return [entry]
+  // a Live Folder was set up by the person; the pages in it come from its feed and return with the next refresh
+  if (item.kind === 'liveFolder') return [{ ...entry, children: kids.filter((k) => !namesPage(k)) }]
+  if (item.kind !== 'folder' && item.kind !== 'split') return []
+  const byId = new Map(kids.map((k) => [k.id, k]))
+  const kept = kids.filter((k) => k.kind !== 'folder' && k.kind !== 'split' && !namesPage(k))
+  // a split losing a pane is no split any more: a note or canvas it held stands on its own
+  if (item.kind === 'split') return kept.map((k, i) => ({ ...entry, id: i ? `${String(entry.id)}-${i}` : entry.id, item: { ...k, parentId: null }, children: undefined }))
+  if (!kept.length) return []
+  const folders = new Set<unknown>()
+  const children = kept.map((k) => {
+    let parentId = k.parentId
+    let parent = byId.get(parentId)
+    for (let n = 0; parent && n < 64; n++, parent = byId.get(parent.parentId)) {
+      if (parent.kind !== 'split') folders.add(parent.id)
+      else if (parentId === parent.id) parentId = parent.parentId
+    }
+    return { ...k, parentId }
+  })
+  return [{ ...entry, children: [...kids.filter((k) => folders.has(k.id)), ...children] }]
+}
+
+/**
+ * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range. A tab
+ * counts as of when it was closed; one swyr archived by itself as of when it was last used. Notes, canvases and Live
+ * Folders stay: they are the person's own. Entries of a deleted profile (none of `profiles`) go with any profile's
+ * Clear: nothing else would ever reach them.
+ */
+export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages, profiles: ReadonlySet<unknown>): { kept: unknown[]; removed: number } {
+  let removed = 0
+  const kept = archive.flatMap((x) => {
+    if (!isObj(x) || !isObj(x.item)) return [x]
+    const owner = x.item.profileId
+    if (owner !== what.profileId && profiles.has(owner)) return [x]
+    if (what.from !== undefined) {
+      const all = [x.item, ...(Array.isArray(x.children) ? x.children.filter(isObj) : [])]
+      const at = x.reason === 'auto' ? Math.max(...all.map((i) => numOr(i.lastActiveAt, 0))) : numOr(x.archivedAt, Infinity)
+      if (at < what.from && !all.some((i) => typeof i.url === 'string' && what.visited?.has(i.url))) return [x]
+    }
+    const left = withoutPages(x)
+    if (left[0] === x) return [x]
+    removed++
+    return left
+  })
+  return { kept, removed }
+}
+
 export class Store {
   state: PersistedState
   readonly file: string
@@ -203,8 +273,10 @@ export class Store {
   private dirtySince = 0
   /** failed writes in a row (the next try waits longer) */
   private failures = 0
-  /** state.json could not be loaded and no copy of it could be kept: it is never overwritten */
+  /** state.json could not be loaded and no copy of it could be kept: it is not overwritten before one is (flush) */
   private writeBlocked = false
+  /** the text of that file */
+  private damaged = ''
   /**
    * what state.json gets instead of the live state (private windows' spaces, tabs and profiles left out). It returns
    * a copy and never changes the live state: nothing that reads the state while the file is written (another window,
@@ -269,7 +341,10 @@ export class Store {
       try {
         const got = parse(fs.readFileSync(file, 'utf8'))
         console.warn(`[swyr] state.json restored from ${path.basename(file)}`)
-        if (got.purged) this.rewrite(got.state)
+        if (got.purged) {
+          this.rewrite(got.state)
+          this.keepBackup(got.state)
+        }
         return got.state
       } catch {
         /* not usable either */
@@ -309,26 +384,34 @@ export class Store {
     }
   }
 
+  /** the damaged file is kept as a copy (the newest CORRUPT_KEEP stay); without one it is never overwritten */
   private keepCorrupt(text = ''): void {
+    this.writeBlocked = false
+    this.damaged = text
     const copy = this.file + '.corrupt-' + Date.now()
-    // a file that parses: the copy is written from it with a private window's entries taken out
+    // a private window's entries are taken out of the copy: from the file's lists when it parses, else from its text
     let clean: string | null = null
     try {
       const raw = JSON.parse(text) as unknown
       if (raw && typeof raw === 'object' && !Array.isArray(raw) && purgePrivateEntries(raw as Record<string, unknown>)) clean = JSON.stringify(raw, withoutSecrets)
     } catch {
-      clean = null
+      const redacted = redactPrivateText(text)
+      clean = redacted === text ? null : redacted
     }
     if (clean !== null) {
       try {
         fs.writeFileSync(copy, clean)
-        return
-      } catch {
-        /* the plain copy below */
+        this.pruneCorrupt()
+      } catch (err) {
+        // never kept with the private entries in it: the file stays as it is until the copy can be written
+        this.writeBlocked = true
+        console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
       }
+      return
     }
     try {
       fs.copyFileSync(this.file, copy)
+      this.pruneCorrupt()
       return
     } catch {
       /* try moving it instead */
@@ -340,6 +423,59 @@ export class Store {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
       console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
     }
+  }
+
+  /** the copies of damaged state files, oldest first */
+  private corruptCopies(): string[] {
+    const name = `${path.basename(this.file)}.corrupt-`
+    const time = (f: string): number => Number(f.slice(name.length))
+    const dir = path.dirname(this.file)
+    try {
+      const all = fs.readdirSync(dir).filter((f) => f.startsWith(name) && /^\d+$/.test(f.slice(name.length)))
+      return all.sort((a, b) => time(a) - time(b)).map((f) => path.join(dir, f))
+    } catch {
+      return []
+    }
+  }
+
+  /** only the newest few copies stay (called once a new one is on disk) */
+  private pruneCorrupt(): void {
+    for (const f of this.corruptCopies().slice(0, -CORRUPT_KEEP)) {
+      try {
+        fs.rmSync(f, { force: true })
+      } catch {
+        /* the next time */
+      }
+    }
+  }
+
+  /**
+   * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
+   * copies of the state swyr keeps (the backup, damaged files that still parse) lose the same ones. Returns how many
+   * entries went.
+   */
+  clearClosedPages(what: ClosedPages): number {
+    const profiles = new Set<unknown>(this.state.profiles.map((p) => p.id))
+    const live = withoutClosedPages(this.state.archive, what, profiles)
+    if (live.removed) {
+      this.state.archive = live.kept as ArchiveEntry[]
+      this.changed()
+      this.flush()
+    }
+    for (const file of [this.backupFile, ...this.corruptCopies()]) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
+        if (!isObj(raw) || !Array.isArray(raw.archive)) continue
+        const { kept, removed } = withoutClosedPages(raw.archive, what, profiles)
+        if (!removed) continue
+        const tmp = file + '.tmp'
+        fs.writeFileSync(tmp, JSON.stringify({ ...raw, archive: kept }))
+        fs.renameSync(tmp, file)
+      } catch {
+        /* no such copy, or one that cannot be read as a state */
+      }
+    }
+    return live.removed
   }
 
   /** the backup: a copy of state.json, or written from `from` (a state cleaned of a private window's entries) */
@@ -402,22 +538,31 @@ export class Store {
       clearTimeout(this.timer)
       this.timer = null
     }
-    if (this.writeBlocked) return
+    if (this.writeBlocked) {
+      // the damaged file has no copy yet (the folder was read-only when swyr started): tried again first
+      this.keepCorrupt(this.damaged)
+      if (this.writeBlocked) return this.retryLater('no copy of the damaged file yet')
+    }
     const tmp = this.file + '.tmp'
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       // compact JSON: indenting a long-used profile's state costs more time than the rest of the write and adds bytes
-      fs.writeFileSync(tmp, this.serialize(this.persisted ? this.persisted(this.state) : this.state))
+      const state = withoutPrivateEntries(this.state)
+      fs.writeFileSync(tmp, this.serialize(this.persisted ? this.persisted(state) : state))
       fs.renameSync(tmp, this.file)
       this.dirtySince = 0
       this.failures = 0
     } catch (err) {
-      // tried again by itself, waiting longer after each failure (a full disk, a folder that went read-only)
-      this.failures++
-      if (!this.dirtySince) this.dirtySince = Date.now()
-      const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (this.failures - 1))
-      console.error(`[swyr] state write failed (trying again in ${wait} ms)`, err instanceof Error ? err.message : err)
-      this.timer = setTimeout(() => this.flush(), wait)
+      this.retryLater(err instanceof Error ? err.message : err)
     }
+  }
+
+  /** tried again by itself, waiting longer after each failure (a full disk, a folder that went read-only) */
+  private retryLater(why: unknown): void {
+    this.failures++
+    if (!this.dirtySince) this.dirtySince = Date.now()
+    const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (this.failures - 1))
+    console.error(`[swyr] state write failed (trying again in ${wait} ms)`, why)
+    this.timer = setTimeout(() => this.flush(), wait)
   }
 }

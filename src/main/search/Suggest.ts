@@ -11,6 +11,11 @@ import type { Settings } from '@shared/types'
 const cache = new Map<string, string[]>()
 const CACHE_MAX = 500
 
+/** Clear Browsing Data: the words typed this session go (they carry no time or profile, so all of them) */
+export function clearSuggestions(): void {
+  cache.clear()
+}
+
 /**
  * the session suggestions are fetched in: Chromium's network stack, so the system proxy and the Secure DNS setting
  * apply; its own, in memory only, so no profile's cookies, sign-ins or cache are ever part of a request
