@@ -11,6 +11,8 @@
 //   N8  what was blocked on a tab is forgotten when the tab closes
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
+//   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
+//       the address again when the network is back
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -84,6 +86,7 @@ const SP = secure.address().port
 const PROBE = `http://127.0.0.1:${HP}/probe`
 const site = (host, p = '/') => `https://${host}:${SP}${p}`
 process.env.SWYR_TEST_HOST_RULES = NAMES.flatMap((n) => [n, `*.${n}`]).map((n) => `MAP ${n} 127.0.0.1`).join(',')
+process.env.SWYR_TEST_HTTPS_FIRST_PORTS = `${HP}:${SP}`
 process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('base64')
 process.env.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
 fs.writeFileSync(
@@ -362,6 +365,50 @@ net.fetch = async (url) => {
       later.close()
       later.closeAllConnections()
     }
+  })
+
+  await part('N11', 'no network is a network error, not a missing secure connection', async () => {
+    // a name that does not resolve: the app's own rules for test names map to this machine only
+    const names = path.join(dir, 'names.cjs')
+    fs.writeFileSync(names, `require('electron').app.commandLine.appendSwitch('host-resolver-rules', ${JSON.stringify('MAP missing.example.com ~NOTFOUND,' + process.env.SWYR_TEST_HOST_RULES)})\n`)
+    const rules = process.env.SWYR_TEST_HOST_RULES
+    delete process.env.SWYR_TEST_HOST_RULES
+    try {
+      await start({ require: [names] })
+    } finally {
+      process.env.SWYR_TEST_HOST_RULES = rules
+    }
+    const errorFor = async (httpUrl) => {
+      const url = await until(
+        () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().map((w) => w.getURL()).find((x) => x.startsWith('swyr://error') && new URL(x).searchParams.get('url') === u) ?? '', httpUrl),
+        Boolean,
+        'an error page for ' + httpUrl
+      )
+      const q = new URL(url).searchParams
+      return { code: Number(q.get('code')), notice: q.get('https') }
+    }
+    const missing = `http://missing.example.com:${HP}/n11`
+    await t.dispatch('tab.new', { url: missing })
+    assert.deepEqual(await errorFor(missing), { code: -105, notice: null })
+    const id = await open(site('www.example.org', '/n11-first'))
+    const tab = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).id, site('www.example.org', '/n11-first'))
+    const offline = (on) =>
+      t.app.evaluate(async ({ webContents }, [i, v]) => {
+        const d = webContents.fromId(i).debugger
+        if (!d.isAttached()) d.attach('1.3')
+        await d.sendCommand('Network.enable')
+        await d.sendCommand('Network.emulateNetworkConditions', { offline: v, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+        if (!v) d.detach()
+      }, [tab, on])
+    const there = `http://www.example.com:${HP}/n11`
+    await offline(true)
+    await t.dispatch('tab.navigate', { itemId: id, url: there })
+    assert.deepEqual(await errorFor(there), { code: -106, notice: null })
+    await offline(false)
+    assert.deepEqual(seen.filter((r) => r.startsWith('www.example.com')), [])
+    await t.dispatch('network.captiveCheck', { networkChanged: true })
+    await loaded(site('www.example.com', '/n11'))
+    assert.ok(!(await t.dispatch('httpsFirst.testLog')).some((e) => e.event === 'http'), 'an http page was loaded')
   })
 
   // (parts with a launch of their own go above)
