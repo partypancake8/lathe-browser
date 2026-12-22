@@ -120,7 +120,7 @@ export class ExtensionApis {
     this.sidePanels = new SidePanels(host, this.userActions)
     this.contexts = new ExtensionContexts(host, (id, ses) => this.sidePanels.contextsOf(id, ses))
     this.debugger = new DebuggerApi(host)
-    this.tabGroups = new TabGroups(host, tabsOf)
+    this.tabGroups = new TabGroups(host, tabsOf, (e, ctx, tabs, props) => this.tabsExtra.moveTogether(e, ctx, tabs, props))
     this.access = {
       mayRead: (ext, wc) => this.mayReadTab(ext, wc),
       view: (ses, ext, details) => this.tabFor(ses, ext, details)
@@ -323,11 +323,11 @@ export class ExtensionApis {
     this.installed.install(lib.ctx)
     this.contexts.install(lib.ctx)
     installSenderKinds(lib.ctx)
-    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e) })
+    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e), loadedWithoutFileAccess: (id) => this.extensionInfo.loadedWithoutFileAccess(lib.ctx.session, id) })
     this.guardTabs(lib.ctx)
     this.documents.install(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
-      this.activeTab.forgetExtension(ext.id)
+      this.activeTab.forgetExtension(lib.ctx.session, ext.id)
       this.userActions.forgetExtension(lib.ctx.session, ext.id)
     })
   }

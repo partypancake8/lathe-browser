@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { callerIs, hasPermission, type ApiEvent as CallerEvent } from './api/common'
+import { callerIs, hasPermission, swyrCallbacks, type ApiEvent as CallerEvent } from './api/common'
 import { onQuitCleanup } from '../util/QuitCleanup'
 
 export const NATIVE_ERROR_KEY = '__swyrNativeError'
@@ -34,6 +34,15 @@ const MAX_PENDING_TO_HOST = MAX_TO_HOST
 /** after its input closes, a host gets this long to exit before SIGTERM, then this long more before SIGKILL */
 const STOP_TERM_MS = 2000
 const STOP_KILL_MS = 3000
+/**
+ * a host that exited (or closed its input) can have written more than swyr has read yet: its output is read to the
+ * end, or until nothing came for DRAIN_QUIET_MS (a process it left behind can hold the output open), DRAIN_MAX_MS at
+ * the most
+ */
+const DRAIN_QUIET_MS = 2000
+const DRAIN_MAX_MS = 10_000
+/** past the time limit, a host part way through its answer goes on while more of it comes at least this often */
+const ANSWER_STEP_MS = 5000
 
 /**
  * the environment a host starts with: only these variables of swyr's own (Chrome documents no native messaging
@@ -198,6 +207,10 @@ export function encodeFrame(message: unknown): Buffer {
 /** splits a growing stdout buffer into messages; throws on an oversized or malformed frame */
 export class FrameReader {
   private buf: Buffer = Buffer.alloc(0)
+  /** a message has begun and is not complete yet */
+  get partial(): boolean {
+    return this.buf.length > 0
+  }
   push(chunk: Buffer): unknown[] {
     this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk
     const out: unknown[] = []
@@ -224,6 +237,11 @@ export class NativeHost {
   private proc: ChildProcess | null = null
   private readonly reader = new FrameReader()
   private done = false
+  /** set while the output of a host that exited or closed its input is read to its end */
+  private drain: NodeJS.Timeout | null = null
+  /** how often the host's output was read so far, and whether it came to its end */
+  private reads = 0
+  private outputEnded = false
 
   constructor(
     readonly manifest: HostManifest,
@@ -247,13 +265,19 @@ export class NativeHost {
     if (typeof proc.pid === 'number') liveGroups.add(proc.pid)
     liveHosts.add(this)
     proc.on('error', () => this.finish(NativeErrors.failedToStart))
-    proc.on('exit', () => this.finish(NativeErrors.exited))
-    proc.stdin?.on('error', () => this.finish(NativeErrors.exited))
+    // its exit, or a write it no longer reads, can be seen before its last output is
+    proc.on('exit', () => this.finishAfterOutput())
+    proc.stdin?.on('error', () => this.finishAfterOutput())
+    proc.stdout?.on('close', () => {
+      this.outputEnded = true
+      if (this.drain) this.finish(NativeErrors.exited)
+    })
     proc.stderr?.on('data', (d: Buffer) => {
       if (process.env.SWYR_NATIVE_DEBUG) console.warn(`[swyr] native host ${this.manifest.name}:`, d.toString().trimEnd())
     })
     if (process.env.SWYR_NATIVE_DEBUG) console.warn(`[swyr] native host ${this.manifest.name} started for ${this.origin}`)
     proc.stdout?.on('data', (chunk: Buffer) => {
+      this.reads++
       let msgs: unknown[]
       try {
         msgs = this.reader.push(chunk)
@@ -279,6 +303,29 @@ export class NativeHost {
     this.proc.stdin.write(frame)
   }
 
+  /** the host is part way through a message; reads tells whether more of it came since */
+  progress(): { partial: boolean; reads: number } {
+    return { partial: !this.done && this.reader.partial, reads: this.reads }
+  }
+
+  /** the host is done or no longer listens: what it wrote is still delivered, then the connection ends */
+  private finishAfterOutput(): void {
+    if (this.done || this.drain) return
+    if (this.outputEnded) return this.finish(NativeErrors.exited)
+    const until = Date.now() + DRAIN_MAX_MS
+    const wait = (seen: number): void => {
+      this.drain = setTimeout(() => {
+        // output that is there already is read before the timer's word counts (swyr may have been busy meanwhile)
+        setImmediate(() => {
+          if (this.done) return
+          if (this.reads !== seen && Date.now() < until) wait(this.reads)
+          else this.finish(NativeErrors.exited)
+        })
+      }, DRAIN_QUIET_MS)
+    }
+    wait(this.reads)
+  }
+
   /** the extension closed the connection: close stdin, then make sure the process goes away */
   close(): void {
     this.finish(undefined)
@@ -292,6 +339,7 @@ export class NativeHost {
     if (this.done) return
     if (process.env.SWYR_NATIVE_DEBUG) console.warn(`[swyr] native host ${this.manifest.name} closed: ${error ?? 'by the extension'}`)
     this.done = true
+    if (this.drain) clearTimeout(this.drain)
     liveHosts.delete(this)
     const proc = this.proc
     this.proc = null
@@ -403,10 +451,15 @@ function whenContextEnds(ses: Session | undefined, event: ApiEvent, end: () => v
 export function installNativeMessaging(router: Router): void {
   const ses = router.session
   endHostsAtQuit()
+  /** these are swyr's own and check their caller themselves (refusal): the gates let them replace the library's */
+  const handle: Router['handle'] = (name, cb, opts) => {
+    swyrCallbacks.add(cb)
+    router.handle(name, cb, opts)
+  }
   /** open ports: connection id -> the host and the context that opened it */
   const ports = new Map<string, { host: NativeHost; owner: string; extensionId: string }>()
 
-  router.handle(
+  handle(
     'runtime.sendNativeMessage',
     async (event, application, message) => {
       const refused = refusal(event)
@@ -416,11 +469,13 @@ export function installNativeMessaging(router: Router): void {
       if (!found.ok) return errorReply(found.error)
       return new Promise((resolve) => {
         let answered = false
+        let timer: NodeJS.Timeout | undefined
+        const watch: { stop?: () => void } = {}
         const answer = (v: unknown): void => {
           if (answered) return
           answered = true
           clearTimeout(timer)
-          unwatch()
+          watch.stop?.()
           resolve(v)
         }
         const host = new NativeHost(found.manifest, origin, {
@@ -431,11 +486,33 @@ export function installNativeMessaging(router: Router): void {
           closed: (error) => answer(errorReply(error ?? NativeErrors.exited))
         })
         // one message, one answer: the host ends after the answer, after the timeout, or with its caller
-        const timer = setTimeout(() => {
+        const limit = replyTimeoutMs()
+        const giveUp = (): void => {
           answer(errorReply(NativeErrors.noAnswer))
           host.close()
-        }, replyTimeoutMs())
-        const unwatch = whenContextEnds(ses, event, () => host.close())
+        }
+        // a host part way through its answer gets on with it for as long as more of it comes, once more the limit at most
+        const step = Math.min(limit, ANSWER_STEP_MS)
+        const extend = (until: number): void => {
+          const seen = host.progress().reads
+          timer = setTimeout(() => {
+            setImmediate(() => {
+              if (answered) return
+              if (host.progress().reads !== seen && Date.now() < until) extend(until)
+              else giveUp()
+            })
+          }, step)
+        }
+        timer = setTimeout(() => {
+          // an answer that is there already is read before the limit counts (swyr may have been busy meanwhile)
+          setImmediate(() => {
+            if (answered) return
+            if (host.progress().partial) extend(Date.now() + limit)
+            else giveUp()
+          })
+        }, limit)
+        // a caller that is gone already ends the host before it starts
+        watch.stop = whenContextEnds(ses, event, () => host.close())
         host.start()
         host.post(message)
       })
@@ -443,7 +520,7 @@ export function installNativeMessaging(router: Router): void {
     { permission: 'nativeMessaging' }
   )
 
-  router.handle(
+  handle(
     'runtime.connectNative',
     (event, connectionId, application) => {
       const refused = refusal(event)
@@ -507,7 +584,7 @@ export function installNativeMessaging(router: Router): void {
     { permission: 'nativeMessaging' }
   )
 
-  router.handle(
+  handle(
     'runtime.disconnectNative',
     (event, connectionId) => {
       if (refusal(event)) return

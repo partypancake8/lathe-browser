@@ -5,7 +5,7 @@
 // it. No gesture grants
 // anything on a page no extension may reach (swyr's own pages, other browser pages, another extension's pages).
 // Handlers that accept activeTab instead of a host permission (tabs.captureVisibleTab, tabs.insertCSS) check it here.
-import type { WebContents } from 'electron'
+import type { Session, WebContents } from 'electron'
 import { hasPermission } from './common'
 import { activeTabOrigin as originOf, extensionMayReachPage } from './patterns'
 
@@ -44,8 +44,8 @@ export class ActiveTabGrants {
     return o !== undefined && o === originOf(wc.getURL())
   }
 
-  /** the extension was turned off or removed */
-  forgetExtension(extensionId: string): void {
-    for (const m of this.grants.values()) m.delete(extensionId)
+  /** the extension was turned off or removed in a profile: its grants on that profile's tabs end */
+  forgetExtension(ses: Session, extensionId: string): void {
+    for (const [wc, m] of this.grants) if (wc.isDestroyed() || wc.session === ses) m.delete(extensionId)
   }
 }

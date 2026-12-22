@@ -27,6 +27,11 @@ export class ExtensionInfo {
     return this.fileAccess.get(ses)?.get(extensionId) === true
   }
 
+  /** the engine was told to give the extension no file access (false for one whose load has not finished yet) */
+  loadedWithoutFileAccess(ses: Session, extensionId: string): boolean {
+    return this.fileAccess.get(ses)?.get(extensionId) === false
+  }
+
   install(ctx: LibraryContext): void {
     const ses = ctx.session
     const known = new Map<string, boolean>()

@@ -100,11 +100,15 @@ function headersWithoutCredentials(h: unknown): unknown {
 
 function headerTextWithoutCredentials(text: unknown): unknown {
   if (typeof text !== 'string') return text
+  // a line that starts with a space or a tab goes on with the header above it, and goes with it
+  let dropped = false
   return text
     .split(/(?<=\n)/)
     .filter((line) => {
+      if (dropped && /^[ \t]/.test(line)) return false
       const m = /^([^:\r\n]+):/.exec(line)
-      return !m || !CREDENTIAL_HEADERS.has(m[1].trim().toLowerCase())
+      dropped = !!m && CREDENTIAL_HEADERS.has(m[1].trim().toLowerCase())
+      return !dropped
     })
     .join('')
 }
