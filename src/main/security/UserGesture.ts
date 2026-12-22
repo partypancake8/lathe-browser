@@ -166,18 +166,57 @@ function readFocus(wc: WebContents, a: Activation): void {
 }
 
 /**
- * in one frame's document: the element at a point (CSS pixels of that frame's viewport); when it is a frame, its
- * index among the document's child frames (the engine's frame tree order, the same as WebFrameMain.frames) and the
- * point inside it
+ * in one frame's document: the element at a point (CSS pixels of that frame's viewport), looked for down through open
+ * shadow roots; when it is a frame, which one, and the point inside it. Which one: its index among the document's
+ * child frames (the engine's frame tree order, the same as WebFrameMain.frames). The page's own list of child frames
+ * leaves out the frames inside shadow trees, so where it is shorter than the engine's (total) an index says nothing:
+ * the frame is then named by the site it was given (src; '' for none) and how many frames of the page were given that
+ * site (n), which shadowChild holds against the frames the engine has.
  */
-const HIT_CHECK = `((x, y) => {
-  const el = document.elementFromPoint(x, y)
+const HIT_CHECK = `((x, y, total) => {
+  let el = document.elementFromPoint(x, y)
+  for (let d = 0; el && el.shadowRoot && d < 32; d++) {
+    const inner = el.shadowRoot.elementFromPoint(x, y)
+    if (!inner || inner === el) break
+    el = inner
+  }
   if (!el || !('contentWindow' in el) || !el.contentWindow) return null
-  const i = Array.prototype.indexOf.call(window, el.contentWindow)
-  if (i < 0) return null
   const r = el.getBoundingClientRect()
-  return { i, x: x - r.left - el.clientLeft, y: y - r.top - el.clientTop }
+  const at = { x: x - r.left - el.clientLeft, y: y - r.top - el.clientTop }
+  if (window.length === total) {
+    const i = Array.prototype.indexOf.call(window, el.contentWindow)
+    return i < 0 ? null : { i, ...at }
+  }
+  const siteOf = (e) => {
+    try {
+      const o = e.hasAttribute('srcdoc') ? 'null' : new URL(e.src || e.data).origin
+      return o === 'null' ? '' : o
+    } catch {
+      return ''
+    }
+  }
+  const site = siteOf(el)
+  let n = 0
+  const walk = (root) => {
+    for (const e of root.querySelectorAll('*')) {
+      if ('contentWindow' in e && e.contentWindow && siteOf(e) === site) n++
+      if (e.shadowRoot) walk(e.shadowRoot)
+    }
+  }
+  walk(document)
+  return { site, n, src: String(el.src || el.data || ''), ...at }
 })`
+
+/**
+ * the child frame a page with frames inside shadow trees named by site: only when the engine has exactly as many
+ * child frames on that site as the page gave it to (none has moved to another site, and none is hidden in a closed
+ * shadow tree), so whichever of them it is, the click is that site's. sure: it is the very frame, not one of several.
+ */
+function shadowChild(frame: WebFrameMain, site: string, n: number, src: string): { child: WebFrameMain; sure: boolean } | null {
+  const same = frame.frames.filter((f) => (originOfUrl(f.url) ?? '') === site)
+  if (!same.length || same.length !== n) return null
+  return { child: same.find((f) => f.url === src) ?? same[0], sure: same.length === 1 }
+}
 
 /** a mouse event's point as reported: in the widget it went to, and on the screen when known */
 interface MousePoint {
@@ -240,7 +279,7 @@ async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoin
   let y = point.y / zoom
   let frame: WebFrameMain = wc.mainFrame
   for (let depth = 0; depth < HIT_DEPTH; depth++) {
-    const code = `${HIT_CHECK}(${JSON.stringify(x)}, ${JSON.stringify(y)})`
+    const code = `${HIT_CHECK}(${JSON.stringify(x)}, ${JSON.stringify(y)}, ${frame.frames.length})`
     let hit: unknown
     try {
       hit = depth === 0 ? await wc.executeJavaScriptInIsolatedWorld(HIT_WORLD, [{ code }], false) : await frame.executeJavaScript(code)
@@ -248,12 +287,20 @@ async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoin
       return
     }
     if (!hit || typeof hit !== 'object' || wc.isDestroyed() || last.get(wc) !== a) return
-    const h = hit as { i?: unknown; x?: unknown; y?: unknown }
-    if (typeof h.i !== 'number' || typeof h.x !== 'number' || typeof h.y !== 'number') return
-    const child = frame.frames[h.i]
+    const h = hit as { i?: unknown; site?: unknown; n?: unknown; src?: unknown; x?: unknown; y?: unknown }
+    if (typeof h.x !== 'number' || typeof h.y !== 'number') return
+    let child: WebFrameMain | undefined
+    let sure = true
+    if (typeof h.i === 'number') child = frame.frames[h.i]
+    else if (typeof h.site === 'string' && typeof h.n === 'number') {
+      const found = shadowChild(frame, h.site, h.n, String(h.src))
+      child = found?.child
+      sure = found?.sure === true
+    }
     if (!child) return
     frame = child
     a.pointer.frame = child
+    if (!sure) return
     x = h.x
     y = h.y
   }
@@ -299,7 +346,8 @@ export function watchGestures(wc: WebContents): void {
       void findClickedFrame(wc, a, point)
     }
   }
-  const onKey = (input: KeyLike, at = snapshot()): void => {
+  // most input is no action at all (moves, wheel and scroll events, many a second): the documents are read only for one that is
+  const onKey = (input: KeyLike, at?: { mainOrigin: string | null; docSeq: number }): void => {
     const now = Date.now()
     const kind = startsAction(input, now - (lastKeyDown.get(wc) ?? 0))
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
