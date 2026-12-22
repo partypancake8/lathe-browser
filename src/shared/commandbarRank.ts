@@ -72,7 +72,7 @@ export function suggestEndpoint(searchTemplate: string): string | null {
   // the engine's own search hosts only (with or without www.), so a look-alike host never gets them
   const host = hostOf(searchTemplate.replace('%s', 'x')).replace(/^www\./, '')
   // the engine's main site and its country sites (.de, .co.uk, .com.au)
-  if (/^google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host)) return 'https://suggestqueries.google.com/complete/search?client=chrome&q={query}'
+  if (/^google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host)) return 'https://suggestqueries.google.com/complete/search?client=chrome&ie=utf-8&oe=utf-8&q={query}'
   if (host === 'duckduckgo.com') return 'https://ac.duckduckgo.com/ac/?type=list&q={query}'
   if (host === 'bing.com') return 'https://api.bing.com/osjson.aspx?query={query}'
   // the suggestions address Kagi's own OpenSearch description names

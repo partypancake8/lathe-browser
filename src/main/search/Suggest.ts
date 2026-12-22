@@ -30,6 +30,16 @@ export function endpointFor(settings: Pick<Settings, 'searchEngine' | 'searchSug
   return cleanSuggestTemplate(settings.searchSuggest)
 }
 
+/** the answer's text in the encoding its content type names (some services answer in ISO-8859-1), else UTF-8 */
+function decodeBody(body: ArrayBuffer, contentType: string | null): string {
+  const charset = /charset\s*=\s*"?([^\s";]+)/i.exec(contentType ?? '')?.[1]
+  try {
+    return new TextDecoder(charset || 'utf-8').decode(body)
+  } catch {
+    return new TextDecoder().decode(body) // an encoding nobody knows
+  }
+}
+
 export async function fetchSuggestions(endpoint: string, query: string, signal?: AbortSignal): Promise<string[]> {
   const url = endpoint.replace('{query}', encodeURIComponent(query))
   const key = url
@@ -44,7 +54,7 @@ export async function fetchSuggestions(endpoint: string, query: string, signal?:
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
   })
   if (!res.ok) return []
-  const text = await res.text()
+  const text = decodeBody(await res.arrayBuffer(), res.headers.get('content-type'))
   if (text.length > 100_000) return []
   const list = parseSuggestions(JSON.parse(text))
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string)
