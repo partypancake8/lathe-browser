@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { serveExampleSites } from './example-sites.mjs'
 import { launch, repo, sleep, tmpDir } from './harness.mjs'
 
 const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-3c-')
@@ -13,6 +14,8 @@ const activeUrl = (s, win = s.windows[0]) => s.items.find((i) => i.id === win.ac
 const evalTab = (t, js) => t.app.evaluate((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
 const dispatchIn = (t, id, command, payload) => t.app.evaluate((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
 
+// example.com, .org and .net come from this process, so no step waits on the live sites
+const site = await serveExampleSites()
 let t = await launch({ onboarding: true, log: process.env.SWYR_TEST_LOG === '1' })
 const userData = t.userData
 try {
@@ -89,11 +92,11 @@ try {
   assert.ok(about.iconPath && fs.existsSync(about.iconPath), 'icon ' + about.iconPath)
 
   step('pages, copy as markdown, a raw shortcut key')
-  await t.dispatch('tab.new', { url: 'https://example.com' })
+  await t.dispatch('tab.new', { url: site.com })
   s = await t.waitFor((s) => /Example Domain/.test(s.items.find((i) => i.id === s.windows[0].activeItemId)?.title || ''), 'example loaded')
-  assert.equal(await t.dispatch('page.copyUrlMarkdown'), '[Example Domain](https://example.com/)')
+  assert.equal(await t.dispatch('page.copyUrlMarkdown'), `[Example Domain](${site.com}/)`)
   await t.dispatch('tab.favorite')
-  await t.dispatch('tab.navigate', { url: 'https://example.org' })
+  await t.dispatch('tab.navigate', { url: site.org })
   await t.waitFor((s) => /example\.org/.test(activeUrl(s)), 'example.org')
   await t.waitIdle()
   // Cmd+Shift+[ (a before-input-event binding) goes back
@@ -130,7 +133,7 @@ try {
   assert.ok(!barOpen(await t.state()), 'old Cmd+L no longer opens the bar')
   await t.dispatch('shortcuts.reset', { id: 'commandbar.current' })
   const favId = (await t.state()).windows[0].activeItemId
-  await t.dispatch('tab.new', { url: 'https://example.net' })
+  await t.dispatch('tab.new', { url: site.net })
   await t.waitFor((s) => /example\.net/.test(activeUrl(s)), 'example.net')
   await t.waitIdle()
   assert.ok(await press('Opt+1', 'example\\.net'))
@@ -151,7 +154,7 @@ try {
   await t.capture(frame('error-light'))
 
   step('new tab page with favorites and archive')
-  for (const url of ['https://example.net', 'https://example.org/?a=1']) {
+  for (const url of [site.net, site.org + '/?a=1']) {
     await t.dispatch('tab.new', { url })
     await t.waitIdle()
     await t.dispatch('tab.close')
@@ -174,7 +177,7 @@ try {
   s = await t.waitFor((s) => s.windows.some((w) => w.incognito === true), 'private window')
   const inc = s.windows.find((w) => w.incognito)
   assert.equal(s.windows.find((w) => !w.incognito && w.kind === 'main').incognito, false)
-  await dispatchIn(t, inc.id, 'tab.new', { url: 'https://example.com' })
+  await dispatchIn(t, inc.id, 'tab.new', { url: site.com })
   await t.waitFor((s) => /example\.com/.test(activeUrl(s, s.windows.find((w) => w.id === inc.id))), 'private tab')
   const part = await t.app.evaluate((_e, id) => globalThis.__swyr.partitionOf(id), inc.id)
   assert.match(part, /^incognito-\d+$/)
@@ -204,4 +207,5 @@ try {
   console.log('round 3c e2e passed; frames in', out)
 } finally {
   await t.close()
+  site.close()
 }

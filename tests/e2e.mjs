@@ -2,12 +2,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { serveExampleSites } from './example-sites.mjs'
 import { launch, sleep, tmpDir } from './harness.mjs'
 
 const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-e2e-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 
+// example.com, .org and .net come from this process, so no step waits on the live sites
+const site = await serveExampleSites()
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const step = (name) => console.log('step', name)
 try {
@@ -27,15 +30,15 @@ try {
   await t.capture(frame('01-newtab-light'))
 
   step('navigate the new tab in place')
-  await t.dispatch('tab.navigate', { input: 'example.com' })
+  await t.dispatch('tab.navigate', { input: `example.com:${site.port}` })
   s = await t.waitFor((s) => s.items.length === 1 && /Example Domain/.test(s.items[0].title), 'navigated in place')
   const first = s.items[0]
 
   step('favorite + pinned + today')
   await t.dispatch('tab.favorite', { id: first.id })
-  await t.dispatch('tab.new', { url: 'https://example.org' })
+  await t.dispatch('tab.new', { url: site.org })
   await t.dispatch('tab.pin')
-  await t.dispatch('tab.new', { url: 'https://example.net' })
+  await t.dispatch('tab.new', { url: site.net })
   s = await t.waitFor((s) => s.items.filter((i) => /Example Domain/.test(i.title)).length === 3, 'three loaded')
   assert.deepEqual(s.items.map((i) => i.section).sort(), ['favorites', 'pinned', 'today'])
   await t.dispatch('tab.rename', { id: s.items.find((i) => i.section === 'pinned').id, title: 'Docs' })
@@ -149,7 +152,7 @@ try {
   step('spaces by index, next, prev, dark space')
   await t.dispatch('space.new', { name: 'Work', icon: 'briefcase' })
   await t.dispatch('space.edit', { theme: { appearance: 'dark' } })
-  await t.dispatch('tab.new', { url: 'https://example.com' })
+  await t.dispatch('tab.new', { url: site.com })
   await t.waitFor((s) => s.items.filter((i) => i.spaceId === s.windows[0].activeSpaceId).length === 1, 'work tab')
   await t.waitIdle()
   await sleep(500)
@@ -233,4 +236,5 @@ try {
   console.log(`e2e: passed, frames in ${out}`)
 } finally {
   await t.close()
+  site.close()
 }

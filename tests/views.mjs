@@ -2,12 +2,15 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { serveExampleSites } from './example-sites.mjs'
 import { launch, sleep, tmpDir } from './harness.mjs'
 
 const out = process.env.SWYR_TEST_OUT || tmpDir('swyr-views-')
 fs.mkdirSync(out, { recursive: true })
 const frame = (name) => path.join(out, name + '.png')
 
+// example.com, .org and .net come from this process, so no step waits on the live sites
+const site = await serveExampleSites()
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const step = (name) => console.log('step', name)
 const split = (s) => s.items.find((i) => i.kind === 'split')
@@ -28,7 +31,7 @@ try {
   await t.dispatch('space.edit', { theme: { appearance: 'light' } })
 
   step('split.add without an item adds a new tab pane')
-  await t.dispatch('tab.new', { url: 'https://example.com' })
+  await t.dispatch('tab.new', { url: site.com })
   s = await t.waitFor((s) => s.items.some((i) => /Example/.test(i.title)), 'tab 1')
   const first = s.items[0]
   await t.dispatch('split.add')
@@ -42,7 +45,7 @@ try {
   assert.equal(r1.x - (r0.x + r0.width), 6, '6 px gap')
 
   step('navigate the focused pane, focus by shortcut, swap, ratios')
-  await t.dispatch('tab.navigate', { input: 'example.org' })
+  await t.dispatch('tab.navigate', { input: `example.org:${site.port}` })
   s = await t.waitFor((s) => s.items.some((i) => /example\.org/.test(i.url) && i.parentId === split(s).id), 'pane navigated')
   await key('swyr://shell', '1', ['control', 'shift'])
   s = await t.waitFor((s) => s.windows[0].focusedPane === 0, 'ctrl+shift+1')
@@ -109,28 +112,28 @@ try {
   s = await t.waitFor((s) => sp.panes.itemIds.every((id) => !s.windows[0].loaded.includes(id)), 'pane views released')
 
   step('a cross-site link in a pinned tab navigates the pinned tab itself; its window.open opens a tab')
-  await t.dispatch('tab.new', { url: 'https://example.com/pinned' })
-  s = await t.waitFor((s) => s.items.some((i) => /example\.com\/pinned/.test(i.url) && /Example/.test(i.title)), 'pinned page')
-  const pin = s.items.find((i) => /example\.com\/pinned/.test(i.url))
+  await t.dispatch('tab.new', { url: site.com + '/pinned' })
+  s = await t.waitFor((s) => s.items.some((i) => /example\.com:\d+\/pinned/.test(i.url) && /Example/.test(i.title)), 'pinned page')
+  const pin = s.items.find((i) => /example\.com:\d+\/pinned/.test(i.url))
   await t.dispatch('tab.pin', { id: pin.id })
-  await tabJs('https://example.com/pinned', `location.href = 'https://example.org/from-pinned'; 1`)
-  s = await t.waitFor((s) => /example\.org\/from-pinned/.test(s.items.find((i) => i.id === pin.id)?.url ?? ''), 'the pinned tab followed the link')
+  await tabJs(site.com + '/pinned', `location.href = '${site.org}/from-pinned'; 1`)
+  s = await t.waitFor((s) => /example\.org:\d+\/from-pinned/.test(s.items.find((i) => i.id === pin.id)?.url ?? ''), 'the pinned tab followed the link')
   assert.equal(s.windows[0].overlay, null, 'no overlay')
   assert.equal(s.windows.length, 1, 'no other window')
   // a click in the page first: swyr's popup blocker lets a page open a window only right after a person acts in it
   await t.app.evaluate(({ webContents }, u) => {
     const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(u))
     for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 5, y: 5, button: 'left', clickCount: 1 })
-  }, 'https://example.org/from-pinned')
-  await tabJs('https://example.org/from-pinned', `window.open('https://example.net/popup'); 1`)
-  s = await t.waitFor((s) => s.items.some((i) => /example\.net\/popup/.test(i.url) && i.section === 'today'), 'a tab from window.open')
+  }, site.org + '/from-pinned')
+  await tabJs(site.org + '/from-pinned', `window.open('${site.net}/popup'); 1`)
+  s = await t.waitFor((s) => s.items.some((i) => /example\.net:\d+\/popup/.test(i.url) && i.section === 'today'), 'a tab from window.open')
   assert.equal(s.windows[0].overlay, null, 'no overlay')
 
   step('media: playing tab shows in the sidebar from another tab; toggle pauses it')
-  await t.dispatch('tab.new', { url: 'https://example.com/media' })
-  await t.waitFor((s) => s.items.some((i) => /example\.com\/media/.test(i.url) && /Example/.test(i.title)), 'media page')
+  await t.dispatch('tab.new', { url: site.com + '/media' })
+  await t.waitFor((s) => s.items.some((i) => /example\.com:\d+\/media/.test(i.url) && /Example/.test(i.title)), 'media page')
   const played = await tabJs(
-    'https://example.com/media',
+    site.com + '/media',
     `(() => {
       const rate = 8000, n = rate * 3, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf)
       const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)))
@@ -149,7 +152,7 @@ try {
   s = await t.waitFor((s) => s.windows[0].media?.playing, 'media runtime')
   const mediaId = s.windows[0].media.itemId
   await t.dispatch('settings.set', { pipAuto: true })
-  await t.dispatch('tab.activate', { id: s.items.find((i) => /example\.net\/popup/.test(i.url)).id })
+  await t.dispatch('tab.activate', { id: s.items.find((i) => /example\.net:\d+\/popup/.test(i.url)).id })
   s = await t.state()
   assert.notEqual(s.windows[0].activeItemId, mediaId)
   assert.ok(s.windows[0].loaded.includes(mediaId), 'playing tab stays loaded')
@@ -163,4 +166,5 @@ try {
   console.log(`views: passed, frames in ${out}`)
 } finally {
   await t.close()
+  site.close()
 }
