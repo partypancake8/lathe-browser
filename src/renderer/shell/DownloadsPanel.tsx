@@ -48,7 +48,7 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
         <button className="icon-btn !h-6 !w-6" title="Show in Finder" aria-label="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
           <FolderOpen size={14} strokeWidth={2} />
         </button>
-      ) : (
+      ) : d.noRetry ? null : (
         // failed or cancelled: Retry goes on where it stopped when the server allows it, else starts again
         <button data-download-retry="" className="icon-btn !h-6 !w-6" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
           <RotateCw size={14} strokeWidth={2} />

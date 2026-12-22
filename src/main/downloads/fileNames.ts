@@ -1,0 +1,68 @@
+// File names for downloads: the paths held by downloads under way, a free name in a folder, and a length macOS takes.
+import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { trimHiddenTail } from '../security/urlPolicy'
+
+/**
+ * paths given to downloads still under way: the file appears only when a download ends, so a second download of the
+ * same name that starts meanwhile must not be given the same path (it would replace the first one's file)
+ */
+const reserved = new Set<string>()
+/** one key for every spelling the disk takes for the same file (macOS ignores case and how an accent is written) */
+const pathKey = (p: string): string => path.resolve(p).normalize('NFD').toUpperCase().toLowerCase().normalize('NFC')
+export const isReserved = (p: string): boolean => reserved.has(pathKey(p))
+const takenOrReserved = (p: string): boolean => isReserved(p) || fs.existsSync(p)
+
+/** hold a path for a download under way; returns the function that lets it go (once) */
+export function reservePath(p: string): () => void {
+  const key = pathKey(p)
+  reserved.add(key)
+  let held = true
+  return () => {
+    if (held) reserved.delete(key)
+    held = false
+  }
+}
+
+/** the longest name given, in bytes: macOS takes 255, less room for " (999)" (or a random ending) and a partial file's ending */
+const MAX_NAME_BYTES = 230
+/** a longer "extension" is no file type: it is shortened with the rest of the name */
+const MAX_EXT_BYTES = 32
+
+/** the start of a text that fits in so many bytes, never cut inside a character */
+function firstBytes(text: string, max: number): string {
+  let out = ''
+  let used = 0
+  for (const c of text) {
+    used += Buffer.byteLength(c)
+    if (used > max) break
+    out += c
+  }
+  return out
+}
+
+/** a file name macOS can take: a longer one loses the end of its base name and keeps its type */
+export function fitName(name: string): string {
+  if (Buffer.byteLength(name) <= MAX_NAME_BYTES) return name
+  const ext = path.extname(name)
+  const kept = Buffer.byteLength(ext) <= MAX_EXT_BYTES ? ext : ''
+  // what the cut leaves at the end counts as the end of any name does (no spaces, dots or invisible characters)
+  const base = trimHiddenTail(firstBytes(name.slice(0, name.length - kept.length), MAX_NAME_BYTES - Buffer.byteLength(kept)))
+  return (base || 'download') + kept
+}
+
+/**
+ * a free file name in dir: "name.ext", then "name (1).ext", ... (a path held by a download under way is not free),
+ * and a random ending once those are all taken. Invisible characters, spaces and dots at the end are dropped, so the
+ * type the file is saved as is the one the dangerous-file check saw.
+ */
+export function uniquePath(dir: string, filename: string, exists: (p: string) => boolean = takenOrReserved): string {
+  const clean = fitName(trimHiddenTail(filename.replace(/[/\\:]/g, '_').replace(/^\.+/, '')) || 'download')
+  const ext = path.extname(clean)
+  const base = clean.slice(0, clean.length - ext.length)
+  let candidate = path.join(dir, clean)
+  for (let i = 1; exists(candidate) && i < 1000; i++) candidate = path.join(dir, `${base} (${i})${ext}`)
+  if (exists(candidate)) candidate = path.join(dir, `${base} (${randomBytes(6).toString('hex')})${ext}`)
+  return candidate
+}

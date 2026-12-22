@@ -1,0 +1,367 @@
+// Downloads (BUGS.md rows 1163 to 1172): two that ask for the same name at once, the quarantine mark, what Clear and Retry
+// do with a failed one, and file names macOS cannot take. Hidden launches with a temporary profile and folder and a local
+// server only; a save panel is never shown (its answer comes through the test hook).
+//   P1  two downloads of one name that ask where to save: the second panel suggests another name, both files stay
+//   P2  a download that does not ask, started while a panel suggests its name, takes another name
+//   P3  a panel answered with the path another download is being saved to gets a free name beside it
+//   Q1  every finished download carries the macOS quarantine mark: a plain one, one answered through a save panel, an
+//       extension's own (C1: the part of a failed one, which has its final name already, too)
+//   C1  Clear on a failed download that could still go on removes its partial file and frees its name
+//   C2  closing a private window does the same for its failed downloads
+//   R1  Retry of a download the person was asked about asks again
+//   R2  Retry never saves another answer (a sign-in or form page) in place of the file; the row stays Failed
+//   R3  a failed download that cannot start again (a data: address) shows no Retry button, one from the web does
+//   N1  Report.pdf and report.pdf at the same time: two files
+//   N2  a server name longer than macOS allows is shortened, its type kept, and downloads
+//   N3  name.ext to name (999).ext all there: none of them is replaced
+//   D1  .vncloc and .afploc (they open a remote connection) are marked as dangerous
+// DL42_ONLY=P1,Q1 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
+
+watchdog('dl42', 8)
+const only = (process.env.DL42_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const failed = []
+let dir = ''
+async function part(id, label, fn) {
+  if (only.length && !only.includes(id)) return
+  console.log('--', id, label)
+  try {
+    if (t) {
+      dir = tmpDir('swyr-dl42-dl-')
+      await t.dispatch('settings.set', { downloadDirectory: dir, askDownloadLocation: false })
+    }
+    await fn()
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
+  } finally {
+    letGo()
+    if (t) {
+      // nothing of one part reaches the next: held panels are cancelled, downloads stopped, the list emptied
+      for (let i = 0; i < 6 && (await panels(false)).open.length; i++) {
+        await answer(null)
+        await sleep(100)
+      }
+      for (const d of (await t.state()).downloads) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
+      await t.dispatch('downloads.clear')
+    }
+  }
+}
+
+// ----- the local server: /as/NAME sends "NAME #n" (n counts the hits), /slow/NAME sends half and the rest when
+// letGo() is called, /cut/NAME always cuts after 64 KB but can be continued, /export is a form post's file (cut),
+// and a page with the form for a GET
+const hits = []
+let count = 0
+const slow = []
+const letGo = () => slow.splice(0).forEach((f) => f())
+const FULL = 300 * 1024
+const HALF = 'x'.repeat(4096)
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x')
+  const [, kind, raw = ''] = u.pathname.split('/')
+  const name = decodeURIComponent(raw)
+  hits.push({ method: req.method, path: u.pathname, range: req.headers.range ?? '' })
+  const head = (extra = {}) =>
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store', ...extra })
+  if (kind === 'as') {
+    head()
+    return void res.end(`${name.slice(0, 40)} #${++count}`)
+  }
+  if (kind === 'slow') {
+    head()
+    // past the engine's type check of the first bytes, so the download starts now
+    res.write(HALF)
+    slow.push(() => res.end(HALF))
+    return
+  }
+  if (kind === 'cut') {
+    const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0)
+    res.writeHead(from ? 206 : 200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': `attachment; filename="${name}"`,
+      'accept-ranges': 'bytes',
+      etag: '"dl42"',
+      'content-length': FULL - from,
+      ...(from ? { 'content-range': `bytes ${from}-${FULL - 1}/${FULL}` } : {})
+    })
+    res.write(Buffer.alloc(from ? 16 : 64 * 1024, 7))
+    return void setTimeout(() => req.socket.destroy(), 50)
+  }
+  if (kind === 'export' || kind === 'export-tag') {
+    if (req.method !== 'POST') return void (res.writeHead(200, { 'content-type': 'text/html' }), res.end('<!doctype html><title>Sign in</title><p>sign in first</p>'))
+    res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="export.csv"', 'content-length': FULL, ...(kind === 'export-tag' ? { 'accept-ranges': 'bytes', etag: '"tag"' } : { 'cache-control': 'no-store' }) })
+    res.write(Buffer.alloc(64 * 1024, 55))
+    return void setTimeout(() => req.socket.destroy(), 50)
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+  res.end(`<!doctype html><title>dl42</title><form method="post" action="/export"><button>go</button></form>`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
+async function until(fn, pred, label, ms = 15000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await fn()
+    if (pred(last)) return last
+    await sleep(100)
+  }
+  throw new Error('timeout waiting for ' + label + ': ' + JSON.stringify(last)?.slice(0, 600))
+}
+const read = (name) => (fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), 'utf8') : null)
+const files = () => fs.readdirSync(dir).sort()
+const mark = (file) => {
+  try {
+    return execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return null
+  }
+}
+
+let t = null
+const ev = (fn, arg) => t.app.evaluate(fn, arg)
+const panels = (hold) => ev((_e, x) => globalThis.__swyr.savePanels(x), hold)
+const answer = (a) => ev((_e, x) => globalThis.__swyr.answerSavePanel(x), a)
+const list = async () => (await t.state()).downloads
+const page = (url) => ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.id ?? null, url)
+/** a page's own download of an address (what a link starts) */
+const pageDownload = async (url, from = A('/page')) => ev(({ webContents }, [id, u]) => void webContents.fromId(id).downloadURL(u), [await page(from), url])
+const shellJs = (js) => ev(({ webContents }, code) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://shell/'))?.executeJavaScript(code, true) ?? null, js)
+
+await part('D1', 'remote connection files are marked as dangerous', async () => {
+  for (const f of ['server.vncloc', 'server.afploc', 'SERVER.VNCLOC', 'server.afploc. ']) assert.equal(isDangerousDownload(f), true, f)
+  for (const f of ['server.vnclocx', 'afploc.txt']) assert.equal(isDangerousDownload(f), false, f)
+})
+
+try {
+  t = await launch({ log: process.env.DL42_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length === 1, 'window')
+  const tab = await t.dispatch('tab.new', { url: A('/page') })
+  await t.waitFor((s) => s.items.find((i) => i.id === tab)?.title === 'dl42' && !s.windows[0].tabs[tab]?.loading, 'the page')
+  const partition = await ev(() => {
+    const p = globalThis.__swyr.getState().profiles.find((x) => !x.incognito)
+    return p.partition || `persist:profile-${p.id}`
+  })
+
+  await part('P1', 'two downloads of one name that both ask: two names suggested, two files kept', async () => {
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    const n = (await panels(true)).log.length
+    await pageDownload(A('/as/report.pdf'))
+    await pageDownload(A('/as/report.pdf'))
+    const p = await until(() => panels(), (p) => p.log.length === n + 2, 'both panels asked for')
+    assert.deepEqual(p.log.slice(n).map((x) => path.basename(x.suggested)), ['report.pdf', 'report (1).pdf'], 'the names suggested')
+    await answer('save')
+    await until(() => panels(), (p) => p.open.length === 1, 'the second panel')
+    await answer('save')
+    await until(files, (f) => f.length === 2 && f.every((x) => !x.startsWith('.')), 'two files')
+    assert.deepEqual(files(), ['report (1).pdf', 'report.pdf'])
+    assert.notEqual(read('report.pdf'), read('report (1).pdf'))
+  })
+
+  await part('P2', 'a download that does not ask never takes the name a panel suggests; a cancelled panel frees it', async () => {
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    await pageDownload(A('/as/plain.pdf'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the panel')
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    await pageDownload(A('/as/plain.pdf'))
+    await until(list, (l) => l[0].state === 'completed', 'the download that does not ask')
+    assert.equal((await list())[0].filename, 'plain (1).pdf')
+    await answer(null)
+    await until(list, (l) => l.some((d) => d.state === 'cancelled'), 'cancelled')
+    await pageDownload(A('/as/plain.pdf'))
+    await until(files, (f) => f.includes('plain.pdf'), 'the freed name taken')
+    assert.deepEqual(files(), ['plain (1).pdf', 'plain.pdf'])
+  })
+
+  await part('P3', 'a panel answered with a path another download is being saved to: a free name beside it', async () => {
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    await pageDownload(A('/slow/one.txt'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the first panel')
+    await answer('save')
+    await pageDownload(A('/as/two.txt'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the second panel')
+    await answer(path.join(dir, 'ONE.txt'))
+    await until(list, (l) => l[0].state === 'completed', 'the second download')
+    letGo()
+    await until(list, (l) => l.every((d) => d.state === 'completed'), 'both downloads')
+    assert.equal(files().length, 2, 'one replaced the other: ' + files())
+    assert.equal(read('one.txt'), HALF + HALF)
+  })
+
+  await part('Q1', 'finished downloads carry the quarantine mark', async () => {
+    await pageDownload(A('/as/tool.dmg'))
+    await until(list, (l) => l[0]?.filename === 'tool.dmg' && l[0].state === 'completed', 'the plain download')
+    const plain = mark(path.join(dir, 'tool.dmg'))
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    await pageDownload(A('/as/asked.dmg'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the panel')
+    await answer('save')
+    await until(list, (l) => l[0].filename === 'asked.dmg' && l[0].state === 'completed', 'the asked download')
+    const asked = mark(path.join(dir, 'asked.dmg'))
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    await ev(
+      ({ session }, [p, url]) => {
+        globalThis.__swyr.requestDownload({ url, filename: 'sub/ext.dmg', partition: p })
+        session.fromPartition(p).downloadURL(url)
+      },
+      [partition, A('/as/ext.dmg')]
+    )
+    await until(list, (l) => l[0].filename === 'ext.dmg' && l[0].state === 'completed', 'the extension download')
+    const ext = mark(path.join(dir, 'sub/ext.dmg'))
+    console.log('Q1 marks', JSON.stringify({ plain, asked, ext }))
+    for (const [k, m] of Object.entries({ plain, asked, ext })) assert.match(m ?? 'no mark', /^[0-9a-f]{4};[0-9a-f]{8};swyr;/, k)
+    // the first field's lowest bit: a file that came from the internet, not yet approved by the person (0x40)
+    for (const m of [plain, asked, ext]) assert.equal(parseInt(m, 16) & 0x41, 1, m)
+    assert.match(read('tool.dmg'), /^tool\.dmg #/, 'the file itself')
+  })
+
+  await part('C1', 'Clear on a failed download removes its partial file and frees its name', async () => {
+    await pageDownload(A('/cut/part.bin'))
+    await until(list, (l) => l[0]?.state === 'interrupted', 'the download failed', 30000)
+    await sleep(500)
+    assert.ok(files().length === 1, 'no partial file to begin with: ' + files())
+    assert.match(mark(path.join(dir, 'part.bin')) ?? 'no mark', /;swyr;/, 'the part is not marked as downloaded')
+    await t.dispatch('downloads.clear')
+    assert.equal((await list()).length, 0)
+    await until(files, (f) => f.length === 0, 'the partial file gone', 4000)
+    await pageDownload(A('/as/part.bin'))
+    await until(list, (l) => l[0]?.state === 'completed', 'the next download')
+    assert.deepEqual(files(), ['part.bin'], 'the name was not freed')
+  })
+
+  await part('C2', 'closing a private window removes the partial files of its failed downloads', async () => {
+    const priv = await t.dispatch('window.newIncognito', {})
+    const w = await until(async () => (await t.state()).windows.find((x) => x.incognito || x.id === priv?.id || x.id === priv), Boolean, 'the private window')
+    await ev((_e, [id, url]) => void globalThis.__swyr.dispatchIn(id, 'tab.new', { url }), [w.id, A('/private')])
+    await until(() => page(A('/private')), Boolean, 'the private page')
+    await sleep(500)
+    await pageDownload(A('/cut/secret.bin'), A('/private'))
+    await until(list, (l) => l[0]?.state === 'interrupted' && l[0].incognito === true, 'the private download failed', 30000)
+    await sleep(500)
+    assert.ok(files().length === 1, 'no partial file to begin with: ' + files())
+    await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.close(), w.id)
+    await until(list, (l) => !l.some((d) => d.incognito), 'the private downloads forgotten')
+    await until(files, (f) => f.length === 0, 'the partial file gone', 4000)
+  })
+
+  await part('R1', 'Retry of a download the person was asked about asks again', async () => {
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    const other = tmpDir('swyr-dl42-other-')
+    await pageDownload(A('/slow/chosen.txt'))
+    await until(() => panels(), (p) => p.open.length === 1, 'the panel')
+    await answer(path.join(other, 'mine.txt'))
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    const d = (await list())[0]
+    await t.dispatch('downloads.cancel', { id: d.id })
+    await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
+    assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'restarted')
+    await until(async () => ({ open: (await panels()).open, hits: hits.filter((h) => h.path === '/slow/chosen.txt').length }), (x) => x.hits === 2, 'asked the server again')
+    await sleep(300)
+    letGo()
+    await until(async () => ({ open: (await panels()).open.length, files: files().filter((f) => !f.startsWith('.')) }), (x) => x.open === 1, 'the panel again (the file went into the downloads folder)', 5000)
+    await answer(path.join(other, 'mine.txt'))
+    await until(() => fs.readdirSync(other), (f) => f.length === 1, 'the file in the chosen folder')
+    assert.deepEqual(files(), [])
+  })
+
+  await part('R2', 'Retry never saves another answer in place of the file (a form post retried as a plain request)', async () => {
+    for (const action of ['/export', '/export-tag']) {
+      hits.length = 0
+      await ev(({ webContents }, [id, a]) => webContents.fromId(id).executeJavaScript(`(() => { const f = document.forms[0]; f.action = ${JSON.stringify(a)}; f.submit() })()`, true), [await page(A('/page')), action])
+      await until(list, (l) => l[0]?.filename === 'export.csv' && l[0].state === 'interrupted', 'the export failed', 30000)
+      await sleep(500)
+      const d = (await list())[0]
+      const how = await t.dispatch('downloads.retry', { id: d.id })
+      await sleep(1500)
+      const l = await list()
+      console.log('R2', JSON.stringify({ action, how, hits, l: l.map((x) => ({ f: x.filename, s: x.state, noRetry: x.noRetry })), files: files() }))
+      for (const f of files()) assert.doesNotMatch(read(f), /Sign in/, 'the sign-in page was saved as ' + f)
+      assert.equal(l.length, 1, 'one row')
+      assert.equal(l[0].state, 'interrupted', 'the row is not shown as failed')
+      assert.equal(l[0].filename, 'export.csv')
+      await t.dispatch('downloads.clear')
+      await until(files, (f) => f.length === 0, 'no partial file left', 4000)
+    }
+  })
+
+  await part('R3', 'no Retry button on a failed download that cannot start again', async () => {
+    const locked = tmpDir('swyr-dl42-locked-')
+    fs.chmodSync(locked, 0o555)
+    try {
+      await t.dispatch('settings.set', { downloadDirectory: locked })
+      await t.dispatch('downloads.open', { show: true })
+      await pageDownload('data:application/octet-stream;base64,ZGw0Mg==')
+      await until(list, (l) => l[0]?.state === 'interrupted', 'the data: download failed')
+      const data = (await list())[0]
+      await pageDownload(A('/as/web.txt'))
+      await until(list, (l) => l.length === 2 && l[0].state === 'interrupted', 'the web download failed')
+      const web = (await list())[0]
+      const button = (id) => shellJs(`(() => { const r = document.querySelector('[data-download="${id}"]'); return r ? Boolean(r.querySelector('[data-download-retry]')) : null })()`)
+      await until(() => button(web.id), (b) => b === true, 'Retry on the web download')
+      assert.equal(await button(data.id), false, 'a Retry button that does nothing')
+      assert.equal(await t.dispatch('downloads.retry', { id: data.id }), false)
+    } finally {
+      fs.chmodSync(locked, 0o755)
+      await t.dispatch('downloads.open', { show: false })
+    }
+  })
+
+  await part('N1', 'names that differ only in case, or in how an accent is written, at the same time: a file each', async () => {
+    const names = ['Report.pdf', 'report.pdf', 'Caf\u00e9.pdf', 'Cafe\u0301.pdf']
+    for (const n of names) await pageDownload(A('/slow/' + encodeURIComponent(n)))
+    await until(list, (l) => l.length === names.length && slow.length === names.length, 'the downloads run')
+    letGo()
+    await until(list, (l) => l.every((d) => d.state === 'completed'), 'all finished')
+    assert.equal(files().length, names.length, 'one replaced another: ' + JSON.stringify(files()))
+  })
+
+  await part('N2', 'a name longer than macOS allows is shortened, its type kept', async () => {
+    const names = ['a'.repeat(300) + '.pdf', '\u6587'.repeat(120) + '.pdf', '\u{1f600}'.repeat(80) + '.dmg', 'b.' + 'c'.repeat(300)]
+    for (const n of names) {
+      await pageDownload(A('/as/' + encodeURIComponent(n)))
+      const l = await until(list, (l) => l.length === names.indexOf(n) + 1 && l[0].state !== 'progressing', 'the long name')
+      assert.equal(l[0].state, 'completed', n.slice(0, 10) + ' failed: ' + JSON.stringify(l[0].filename.length))
+      assert.ok(Buffer.byteLength(l[0].filename) <= 255)
+      assert.ok(!l[0].filename.includes('\ufffd'), 'cut inside a character')
+      if (names.indexOf(n) < 3) assert.equal(path.extname(l[0].filename), path.extname(n))
+      assert.equal(l[0].dangerous, n.endsWith('.dmg'))
+    }
+    // the same long name again: still a file of its own
+    await pageDownload(A('/as/' + encodeURIComponent(names[0])))
+    await until(list, (l) => l.length === 5 && l[0].state === 'completed', 'the long name again')
+    assert.equal(files().length, 5)
+  })
+
+  await part('N3', 'name.ext to name (999).ext all there: none is replaced', async () => {
+    fs.writeFileSync(path.join(dir, 'full.txt'), 'old')
+    for (let i = 1; i < 1000; i++) fs.writeFileSync(path.join(dir, `full (${i}).txt`), 'old')
+    await pageDownload(A('/as/full.txt'))
+    await until(list, (l) => l[0]?.state === 'completed', 'the download')
+    assert.equal(read('full (999).txt'), 'old', 'an existing file was replaced')
+    assert.equal(files().length, 1001)
+    assert.match((await list())[0].filename, /^full \(.+\)\.txt$/)
+  })
+} finally {
+  letGo()
+  if (t) await t.close()
+  server.close()
+}
+if (failed.length) {
+  console.log(`\ndl42 failed parts: ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('dl42-e2e: all passed')

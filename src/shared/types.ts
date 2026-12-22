@@ -441,6 +441,8 @@ export interface DownloadEntry {
   profileId?: string
   /** started from Save Link As: the person was asked where to save it */
   saveAs?: boolean
+  /** failed or cancelled, and its source cannot be asked again (a data: or blob: address): no Retry */
+  noRetry?: boolean
 }
 
 export interface AdblockStats {
