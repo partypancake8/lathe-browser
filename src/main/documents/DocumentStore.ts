@@ -3,8 +3,11 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { CanvasDocument, NoteDocument, SwyrDocument } from '@shared/types'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 const WRITE_DELAY_MS = 300
+/** changes that keep coming are written at the latest this long after the first one not yet on disk */
+const MAX_WRITE_DELAY_MS = 2000
 /** a failed write is tried again after this long, doubling up to RETRY_MAX_MS */
 const RETRY_FIRST_MS = 500
 const RETRY_MAX_MS = 30000
@@ -51,6 +54,8 @@ export class DocumentStore {
   private readonly cache = new Map<string, SwyrDocument>()
   private readonly dirty = new Set<string>()
   private timer: NodeJS.Timeout | null = null
+  /** when the oldest change not yet on disk was made (0: everything is written) */
+  private dirtySince = 0
   private scanned = false
   /** private window documents (id to the private profile that owns them): kept in memory, never written */
   private readonly ephemeral = new Map<string, string>()
@@ -195,7 +200,9 @@ export class DocumentStore {
     // a retry after a failed write keeps its own (longer) wait
     if (this.failures && this.timer) return doc
     if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.flush(), WRITE_DELAY_MS)
+    const now = Date.now()
+    if (!this.dirtySince) this.dirtySince = now
+    this.timer = setTimeout(() => this.flush(), Math.max(0, Math.min(WRITE_DELAY_MS, this.dirtySince + MAX_WRITE_DELAY_MS - now)))
     return doc
   }
 
@@ -249,6 +256,7 @@ export class DocumentStore {
     }
     if (!failed) {
       this.failures = 0
+      this.dirtySince = 0
       return
     }
     this.failures++
@@ -258,13 +266,16 @@ export class DocumentStore {
 
 let shared: DocumentStore | null = null
 
-/** the app's document store, created on first use; flushed when the app quits, before and after the windows close */
+/**
+ * the app's document store, created on first use; flushed when the app quits, before and after the windows close,
+ * and when the quit watchdog ends a quit that did not finish
+ */
 export function documents(): DocumentStore {
   if (!shared) {
     shared = new DocumentStore()
     const store = shared
     app.on('before-quit', () => store.flush())
-    app.on('will-quit', () => store.flush())
+    onQuitCleanup('documents', () => store.flush())
     app.on('quit', () => store.flush())
   }
   return shared
