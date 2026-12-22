@@ -246,9 +246,24 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     const most = Math.ceil((Date.now() - t0) / 1000) + 1
     console.log('N5 looks for 40 requests', looks, 'in', Date.now() - t0, 'ms')
     assert.ok(looks >= 1 && looks <= most, `${looks} looks through the tabs, at most ${most} expected`)
-    // but a page that frames the site counts at once
-    await open(outer)
-    got['framed again'] = await inFrame('framed-again')
+    // a page load ends the kept answer: with the clock of the app stopped, its age cannot
+    const looksNow = () => t.app.evaluate(() => globalThis.__looks)
+    await t.app.evaluate(() => {
+      const at = Date.now()
+      globalThis.__clock = Date.now
+      Date.now = () => at
+    })
+    try {
+      await inPage(own, viaWorker('kept'))
+      const before = await looksNow()
+      await inPage(own, viaWorker('kept-2'))
+      assert.equal(await looksNow(), before, 'the answer was not kept')
+      await open(outer)
+      got['framed again'] = await inFrame('framed-again')
+      assert.ok((await looksNow()) > before, 'no new look after a page load')
+    } finally {
+      await t.app.evaluate(() => void (Date.now = globalThis.__clock))
+    }
     await t.dispatch('settings.set', { adblockAllow: [] })
     console.log('N5 measured', JSON.stringify(got))
     assert.deepEqual(got, {
