@@ -26,19 +26,25 @@ export function schemeOf(url: string): string {
   return m ? m[1].toLowerCase() : ''
 }
 
+/**
+ * how many view-source: in a row are looked behind. An address with more counts as code (isCodeUrl), as a script
+ * (isScriptUrl), and as one a page may not go to (webContentMayNavigate)
+ */
+const VIEW_SOURCE_DEPTH = 4
+
 /** javascript: and vbscript: URLs (also behind view-source:): refused everywhere, whoever asks */
-export function isCodeUrl(url: string): boolean {
+export function isCodeUrl(url: string, depth = 0): boolean {
   const scheme = schemeOf(url)
   if (scheme === 'javascript' || scheme === 'vbscript') return true
-  return scheme === 'view-source' && isCodeUrl(cleanUrl(url).slice('view-source:'.length))
+  return scheme === 'view-source' && (depth >= VIEW_SOURCE_DEPTH || isCodeUrl(cleanUrl(url).slice('view-source:'.length), depth + 1))
 }
 
 /** URLs that run code in whatever page loads them: javascript:, vbscript: and data: other than plain images */
-export function isScriptUrl(url: string): boolean {
+export function isScriptUrl(url: string, depth = 0): boolean {
   const scheme = schemeOf(url)
   if (scheme === 'javascript' || scheme === 'vbscript') return true
   if (scheme === 'data') return !SAFE_DATA.test(cleanUrl(url).toLowerCase())
-  if (scheme === 'view-source') return isScriptUrl(cleanUrl(url).slice('view-source:'.length))
+  if (scheme === 'view-source') return depth >= VIEW_SOURCE_DEPTH || isScriptUrl(cleanUrl(url).slice('view-source:'.length), depth + 1)
   return false
 }
 
@@ -83,9 +89,6 @@ export function webImageKind(src: string, page: string): 'web' | 'blob' | 'data'
   if (scheme === 'swyr') return isInternal(page) ? 'web' : null
   return null
 }
-
-/** how many view-source: in a row webContentMayNavigate looks behind; an address with more is refused */
-const VIEW_SOURCE_DEPTH = 4
 
 /** a page at `current` starts a navigation (link click, location change, redirect, form) to `target` */
 export function webContentMayNavigate(target: string, current: string, depth = 0): boolean {

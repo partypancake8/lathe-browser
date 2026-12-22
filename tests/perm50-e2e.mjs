@@ -14,7 +14,7 @@ import path from 'node:path'
 import { launch, repo, sleep } from './harness.mjs'
 import { serveExampleSites } from './example-sites.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
-import { appForLink, neverAppScheme, webContentMayNavigate } from '../src/main/security/urlPolicy.ts'
+import { appForLink, isCodeUrl, isScriptUrl, neverAppScheme, webContentMayNavigate } from '../src/main/security/urlPolicy.ts'
 
 watchdog('perm50-e2e', 6)
 process.env.SWYR_WARM_TABS ??= '6'
@@ -170,6 +170,11 @@ try {
     assert.equal(webContentMayNavigate('view-source:file:///tmp/b.html', 'view-source:file:///tmp/a.html'), true, 'a local file from one')
     assert.equal(webContentMayNavigate('view-source:'.repeat(4) + web, web), true, 'four in a row')
     for (const n of [5, 20000]) assert.equal(webContentMayNavigate('view-source:'.repeat(n) + web, web), false, `${n} in a row`)
+    for (const is of [isCodeUrl, isScriptUrl]) {
+      assert.equal(is('view-source:'.repeat(4) + web), false, `${is.name}: four in a row`)
+      assert.equal(is('view-source:'.repeat(4) + 'javascript:alert(1)'), true, `${is.name}: a script behind four`)
+      for (const n of [5, 20000]) assert.equal(is('view-source:'.repeat(n) + web), true, `${is.name}: ${n} in a row`)
+    }
   })
 
   await check('H1 sftp, scp and the like, schemes carried over ssh and an editor\'s remote links are not handed to an app', async () => {
