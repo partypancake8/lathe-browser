@@ -3,7 +3,7 @@
 import { app, type WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { makePageView } from './SparePage'
-import { shownUrl } from './spareMark'
+import { hasShownPage, shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
@@ -220,6 +220,7 @@ export class TabViews {
   historyOf(id: string): SavedHistory | undefined {
     const wc = this.views.get(id)?.webContents
     if (!wc || wc.isDestroyed() || wc.isCrashed()) return this.saved.get(id)
+    if (!hasShownPage(wc)) return undefined
     try {
       const entries = wc.navigationHistory.getAllEntries()
       const index = wc.navigationHistory.getActiveIndex()
@@ -237,7 +238,7 @@ export class TabViews {
 
   private saveHistory(id: string): void {
     const wc = this.views.get(id)?.webContents
-    if (!wc || wc.isDestroyed() || wc.isCrashed()) return
+    if (!wc || wc.isDestroyed() || wc.isCrashed() || !hasShownPage(wc)) return
     try {
       const entries = wc.navigationHistory.getAllEntries()
       const index = wc.navigationHistory.getActiveIndex()
@@ -532,6 +533,8 @@ export class TabViews {
     const setUrl = (url: string): void => {
       // round 3c: the error page keeps the URL that failed as the tab's URL
       if (isErrorPageUrl(url)) return syncNav()
+      // the blank document of a page made ahead is never the tab's address
+      if (!hasShownPage(wc)) return syncNav()
       const it = item()
       if (it && it.url !== url) {
         it.url = url
@@ -582,7 +585,7 @@ export class TabViews {
     })
     wc.on('page-title-updated', (_e, title) => {
       const it = item()
-      if (it && title && it.title !== title) {
+      if (it && title && it.title !== title && hasShownPage(wc)) {
         it.title = title
         core.store.changed()
       }
@@ -681,7 +684,7 @@ export class TabViews {
       core.scheduleBroadcast()
       // closed from the "not responding" sheet: the tab says so (with Reload) instead of loading the page again
       if (wasClosedHung(wc)) {
-        const url = item()?.url || wc.getURL()
+        const url = item()?.url || shownUrl(wc)
         setTimeout(() => !wc.isDestroyed() && showErrorPage(wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url, true), 50)
         return
       }
@@ -704,7 +707,7 @@ export class TabViews {
     const now = Date.now()
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
-    const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || wc.getURL() || 'swyr://newtab'
+    const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || shownUrl(wc) || 'swyr://newtab'
     if (isInternalUrl(url)) {
       // swyr's own page has no error page to fall back on: it is never left blank, and never reloaded more than once
       // per INTERNAL_REVIVE_MS (a page that dies again soon after reloads when that time is up, if it is on screen

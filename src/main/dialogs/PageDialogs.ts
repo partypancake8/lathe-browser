@@ -27,6 +27,9 @@ import { gestureAt, inputAt } from '../security/UserGesture'
 import { isInternalUrl } from '../protocol/Protocol'
 import { appQuitting } from '../util/QuitGuard'
 import { addressParts } from '@shared/address'
+import { hasShownPage, noteSpareLoad } from '../views/spareMark'
+// a cycle (HttpsFirst.ts -> this file): safe, both sides are only called once swyr runs
+import { httpsFirstLoadUrl } from '../network/HttpsFirst'
 
 interface AuthPrompt {
   id: string
@@ -181,6 +184,15 @@ function ownerOf(wc: WebContents): Owner | null {
     }
   }
   return null
+}
+
+/** the address the tab showing these contents lists */
+function addressOf(wc: WebContents): string | undefined {
+  for (const w of coreRef?.windows ?? []) {
+    const id = w.tabs.idOf(wc)
+    if (id) return coreRef?.store.state.items.find((i) => i.id === id)?.url || undefined
+  }
+  return undefined
 }
 
 const showing = (w: SwyrWindow, p: AuthPrompt): boolean => w.overlayState?.kind === 'dialog' && w.overlayState.promptId === p.id
@@ -343,6 +355,7 @@ export interface AddressLoad {
 /** startNavigation for a plain address load (GET), which is started again when the engine loses it */
 export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'button' = true, options?: Electron.LoadURLOptions): void {
   if (wc.isDestroyed()) return
+  noteSpareLoad(wc, url)
   noteFirstLoad(wc, url, options)
   startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson, { url, options })
 }
@@ -371,6 +384,9 @@ function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.
  * and is never sent again or loaded by address instead). It is dropped when that load ends without a page (a download,
  * a stop, a failure), when anything else begins in the page (another address, swyr's error page), when the page
  * closes, or after FIRST_RELOAD_WAIT_MS; reloads asked for meanwhile make one (a hard one if any was).
+ * A first load that ended without a page (stopped, answered with no content, handed to another app) leaves nothing to
+ * reload: when it was a plain address load swyr made, that address is loaded again; any other is not (a form is never
+ * sent again).
  * One exception: when that first load is a plain address load swyr made (startLoad: GET, never a form) and it has had
  * no answer for HUNG_FIRST_LOAD_MS since it began, the waiting reload stops it and loads its address afresh (hard: the
  * request bypasses the cache), at once if the reload is asked that late: a page whose server never answers would
@@ -384,8 +400,19 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
   watchFirstCommit(wc)
   const s = firstCommits.get(wc)
   if (!s || s.committed) return reloadNow(wc, hard, byPerson)
-  // no first load on its way: safe as it is (a pop-up's blank page), or nothing to reload at all (no address yet)
-  if (!wc.isLoading()) return void (wc.getURL() && reloadNow(wc, hard, byPerson))
+  // no first load on its way: safe as it is (a pop-up's blank page), or the first load ended without a page
+  if (!wc.isLoading()) {
+    if (hasShownPage(wc)) return reloadNow(wc, hard, byPerson)
+    const load = s.load
+    if (!load) return
+    // the tab's own address, as swyr first loaded it (an http one gets its https try, and the way back, again)
+    const own = addressOf(wc)
+    const url = own ? httpsFirstLoadUrl(wc, own) : load.url
+    noteSpareLoad(wc, url)
+    s.load = { url, options: load.options, starts: s.starts }
+    const options = hard ? bypassingCache(load.options) : load.options
+    return startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson ?? false, { url, options })
+  }
   if (s.wait) {
     s.wait.hard ||= hard
     if (personRank(byPerson) > personRank(s.wait.byPerson)) s.wait.byPerson = byPerson
@@ -513,6 +540,8 @@ export function watchFirstCommit(wc: WebContents): void {
     if (s.wait && s.starts > s.wait.starts) clearWait(s)
   }
   const onCommit = (): void => {
+    // (the blank document of a page made ahead, loaded again, is no page)
+    if (!hasShownPage(wc)) return
     s.committed = true
     s.load = undefined
     if (!s.wait) end()

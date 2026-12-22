@@ -20,6 +20,7 @@ import { schemeOf } from '../security/urlPolicy'
 import { askScreen, screenGate } from './PermissionPrompts'
 import { decisions, originOf, setDecision } from './SiteSettings'
 import { captureGrant, documentOf } from '../media/CaptureGrants'
+import { shownTitle, shownUrl } from '../views/spareMark'
 
 const THUMB_WIDTH = 240
 const THUMB_TIMEOUT_MS = 1500
@@ -60,7 +61,7 @@ async function tabSources(core: Core, asker: WebContents, ses: Session): Promise
   return Promise.all(
     tabs.map(async (wc) => {
       const thumbnail = await tabThumbnail(wc)
-      return { id: `tab:${wc.id}`, kind: 'tab' as const, name: wc.getTitle() || wc.getURL(), ...(thumbnail ? { thumbnail } : {}) }
+      return { id: `tab:${wc.id}`, kind: 'tab' as const, name: shownTitle(wc) || shownUrl(wc), ...(thumbnail ? { thumbnail } : {}) }
     })
   )
 }

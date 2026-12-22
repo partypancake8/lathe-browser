@@ -23,6 +23,7 @@ import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
 import { runAsGesture } from '../security/UserGesture'
+import { hasShownPage } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -521,7 +522,7 @@ export function registerBuiltins(c: Commands): void {
     if (!query) return 0
     // a tab with no page in it yet (its address became a download, or nothing has loaded) has nothing to replace;
     // the engine would hold the script until that tab finishes a load that never comes, so it is not asked at all
-    if (!wc.getURL() || wc.isCrashed()) return 0
+    if (!hasShownPage(wc) || wc.isCrashed()) return 0
     // a page that does not run the script in time (still loading, hung, held by a dialog) replaces nothing, and the
     // script, if it runs later or in another page, sees its deadline or the address and changes nothing either
     const deadline = Date.now() + REPLACE_LIMIT_MS

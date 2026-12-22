@@ -17,6 +17,7 @@ import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
 import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
+import { shownTitle, shownUrl } from '../../views/spareMark'
 
 const PROTOCOL_VERSION = '1.3'
 /** paused requests remembered per attachment (the oldest are forgotten first) */
@@ -336,8 +337,8 @@ export class DebuggerApi {
         type: 'page',
         id: this.targetId(wc),
         tabId: wc.id,
-        title: wc.getTitle(),
-        url: wc.getURL(),
+        title: shownTitle(wc),
+        url: shownUrl(wc),
         attached: this.attached.has(wc) || wc.debugger.isAttached()
       }))
   }

@@ -14,6 +14,11 @@
 //   S5  a tab from it whose address turns into a download shows the new tab page, never about:blank
 //   S6  a reload and a new address asked for before its first page came load the right page
 //   S7  a tab that was unloaded still comes back with its history
+//   S8  a tab whose first load ends without a page (stopped, answered 204, sent on to another app) keeps its address, and
+//       a reload loads that address, in a tab made from the spare page as in one made on the spot; the blank document
+//       reloaded behind swyr's back changes nothing
+//   S9  to swyr's commands such a tab shows nothing: no page to ask, its own address to copy, no history to keep
+//   S10 a page that goes back in its very first script never reaches the blank page
 // FEEL41_ONLY=P1,S1 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -64,8 +69,13 @@ const handler = (req, res) => {
   const send = () => {
     res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', connection: 'close' })
     const to = (url.searchParams.get('to') ?? '').replace(/[&"<]/g, '')
-    res.end(`<!doctype html><title>${host}${url.pathname}</title><link rel="icon" href="data:,"><style>a{position:fixed;inset:0}</style><a id="a" href="${to || '#'}">link</a><script>window.early = [history.length, typeof process, typeof require, document.referrer]</script>`)
+    res.end(`<!doctype html><title>${host}${url.pathname}</title><link rel="icon" href="data:,"><style>a{position:fixed;inset:0}</style><a id="a" href="${to || '#'}">link</a><script>window.early = [history.length, typeof process, typeof require, document.referrer]${url.pathname === '/goback' ? '; history.back(); history.go(-1)' : ''}</script>`)
   }
+  // no page the first time each address is asked for, one after that
+  const first = requests.filter((r) => r === host + url.pathname).length === 1
+  if (first && url.pathname.startsWith('/stop')) return
+  if (first && url.pathname.startsWith('/empty')) return res.writeHead(204, { connection: 'close' }).end()
+  if (first && url.pathname.startsWith('/app')) return res.writeHead(302, { location: 'x-swyr-test-feel://open', connection: 'close' }).end()
   if (url.pathname === '/slow') held.push(send)
   else send()
 }
@@ -345,6 +355,89 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       await t.dispatch('tab.activate', { id })
       const c = await until(() => contentsOf(t, at('three.test', '/b')), 'the tab again')
       assert.deepEqual([c.entries, c.back], [2, true])
+    })
+    /** a tab sent to url, made from the spare page or on the spot; its item and page ids */
+    const openAs = async (kind, url) => {
+      const s = await spare(t)
+      if (kind === 'spare') return { item: await t.dispatch('tab.new', { url }), wc: s.id }
+      // the spare page goes to another tab, and the next one is not ready yet
+      await t.dispatch('tab.new', { url: at('four.test', '/filler') })
+      const ids = () => t.app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.id))
+      const before = await ids()
+      const item = await t.dispatch('tab.new', { url })
+      const made = (await ids()).filter((x) => !before.includes(x))
+      assert.equal(made.length, 1, 'one page made for the tab')
+      return { item, wc: made[0] }
+    }
+    const urlOf = async (item) => (await t.state()).items.find((i) => i.id === item)?.url
+    const count = (u) => requests.filter((r) => r === u).length
+    await part('S8', 'a first load without a page keeps the address, and a reload loads it', async () => {
+      for (const kind of ['spare', 'fresh']) {
+        for (const [how, reload] of [['stop', 'tab.reload'], ['stophard', 'tab.hardReload'], ['empty', 'tab.reload'], ['app', 'tab.reload']]) {
+          const label = `${kind} ${how}`
+          const path_ = `/${how}-${kind}`
+          const url = at('three.test', path_)
+          const { item, wc } = await openAs(kind, url)
+          await until(() => count('three.test' + path_) === 1, label + ': the first request')
+          if (how.startsWith('stop')) await t.dispatch('tab.stop', {})
+          const page = () => t.app.evaluate(({ webContents }, i) => ({ loading: webContents.fromId(i).isLoading(), url: webContents.fromId(i).getURL() }), wc)
+          await until(async () => !(await page()).loading, label + ': the load ended')
+          await sleep(300)
+          assert.equal((await page()).url, kind === 'spare' ? 'about:blank' : '', label)
+          assert.equal(await urlOf(item), url, label + ': the address after the load ended')
+          // what an extension's debugger may do: the engine's own reload, not swyr's
+          await t.app.evaluate(({ webContents }, i) => webContents.fromId(i).reload(), wc)
+          await sleep(300)
+          assert.equal(await urlOf(item), url, label + ': the address after the blank page reloaded')
+          const n = count('three.test' + path_)
+          await t.dispatch(reload, {})
+          await titled(t, 'three.test' + path_)
+          assert.equal(count('three.test' + path_), n + 1, label + ': one request for the reload')
+          assert.equal(await urlOf(item), url, label + ': the address after the reload')
+          const c = await contentsOf(t, url)
+          assert.deepEqual([c.id, c.entries, c.back], [wc, 1, false], label)
+          assert.ok(!(await t.state()).items.some((i) => i.url === 'about:blank'), label)
+        }
+      }
+    })
+    await part('S9', 'a tab that has shown nothing answers as an empty one', async () => {
+      // the copied address is read from the command's answer: the Mac's own clipboard is left alone
+      await t.app.evaluate(({ clipboard }) => void (clipboard.writeText = () => undefined))
+      const said = {}
+      for (const kind of ['spare', 'fresh']) {
+        const url = at('three.test', '/stop-ask-' + kind)
+        const { item } = await openAs(kind, url)
+        await until(() => count('three.test/stop-ask-' + kind) === 1, 'the request')
+        await t.dispatch('tab.stop', {})
+        await sleep(300)
+        said[kind] = {
+          source: await t.dispatch('page.viewSource', {}),
+          replaced: await t.dispatch('find.replace', { query: 'a', replacement: 'b' }),
+          jumped: await t.dispatch('page.jumpToSelection', {}),
+          markdown: (await t.dispatch('page.copyUrlMarkdown', {})).endsWith(`](${url})`)
+        }
+        // unloaded and selected again it loads its address: no history of a blank page was kept for it
+        for (let i = 0; i < 6; i++) await visit(t, at('four.test', `/${kind}${i}`), `four.test/${kind}${i}`)
+        await t.waitFor((s) => !s.windows[0].loaded.includes(item), 'the tab unloaded')
+        assert.equal(await urlOf(item), url)
+        await t.dispatch('tab.activate', { id: item })
+        const c = await until(() => contentsOf(t, url), 'the tab again')
+        assert.deepEqual([c.entries, c.back], [1, false])
+      }
+      assert.deepEqual(said.spare, said.fresh)
+      assert.deepEqual(said.spare, { source: false, replaced: 0, jumped: false, markdown: true })
+    })
+    await part('S10', 'going back at once never reaches the blank page', async () => {
+      for (const kind of ['spare', 'fresh']) {
+        const url = at(kind === 'spare' ? 'one.test' : 'two.test', '/goback')
+        const { item, wc } = await openAs(kind, url)
+        await titled(t, `${kind === 'spare' ? 'one' : 'two'}.test/goback`)
+        await sleep(500)
+        const c = await contentsOf(t, url)
+        assert.deepEqual([c.id, c.entries, c.back], [wc, 1, false], kind)
+        assert.equal(await js(t, url, 'history.length'), 1, kind)
+        assert.equal(await urlOf(item), url)
+      }
     })
   } finally {
     await t.close()

@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { app, webContents, type Session, type WebContents } from 'electron'
 import { onSync } from '../security/IpcGuard'
+import { hasShownPage } from '../views/spareMark'
 
 export const REQUESTS_CHANNEL = 'swyr:requests'
 export const REQUESTS_PAGE = 'swyr-requests.html'
@@ -322,7 +323,7 @@ export class RequestExtension {
       app.off('web-contents-created', track)
       if (!loaded) return started.clear()
       for (const [wc, url] of started) {
-        if (!wc.isDestroyed() && wc.getURL() === '' && !wc.isLoading()) void wc.loadURL(url).catch(() => undefined)
+        if (!wc.isDestroyed() && !hasShownPage(wc) && !wc.isLoading()) void wc.loadURL(url).catch(() => undefined)
       }
       started.clear()
     })

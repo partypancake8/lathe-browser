@@ -9,6 +9,7 @@ import type { Bookmark, Item, PersistedState } from '@shared/types'
 import { itemTitle, sortedSpaces } from '@shared/ops'
 import type { Commands } from './Commands'
 import { newId } from '../util/id'
+import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 /** a folder name: trimmed, one line, at most 80 characters; '' is no folder */
@@ -98,7 +99,7 @@ export function registerBookmarkCommands(c: Commands): void {
     const s = core.store.state
     const item = w ? (str(p.itemId) ? s.items.find((i) => i.id === str(p.itemId)) : w.activeItem()) : undefined
     const contents = w?.activeContents()
-    const url = str(p.url) ?? (item?.kind === 'tab' ? item.url : undefined) ?? (contents && !contents.isDestroyed() ? contents.getURL() : undefined)
+    const url = str(p.url) ?? (item?.kind === 'tab' ? item.url : undefined) ?? (contents && !contents.isDestroyed() ? shownUrl(contents) : undefined)
     if (!url || !WEB.test(url)) return false
     const title = (str(p.title) ?? (item?.kind === 'tab' && (item.url === url || item.pinnedUrl === url) ? itemTitle(item) : url)).slice(0, 500)
     const space = w?.space()
