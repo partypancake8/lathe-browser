@@ -3,11 +3,13 @@
 // window's profile. All time clears everything of those kinds except extensions' own storage. A shorter range clears
 // the sites seen in it: the pages and frames that loaded (from history and from this run), whose cookies, storage
 // and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
-// is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range (and the same ones in
-// the copies of the state swyr keeps), the list of what played in it, and the suggestions held in memory for typed words
-// (all of them, for any range). All time also takes the damaged copies of the profile's history file and the damaged
-// copies of the state that cannot be read, whole (one that holds a private window's entries goes for any range). Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live
-// Folders stay, with the addresses in them. The cookies and cache of swyr's own session (site icons) stay too.
+// is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range
+// (and the same ones in the copies of the state swyr keeps), the list of what played in it, and the suggestions held in
+// memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
+// file, and whole the damaged copies of the state that cannot be read; a time range takes only those of them that do not
+// parse and mark a private window's entry. A private window clears its own session and closed tabs, and no file.
+// Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live Folders stay, with the addresses in them. The
+// cookies and cache of swyr's own session (site icons) stay too.
 // Also Site Settings' storage figures for one site (siteSettings.storage).
 import { app, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
@@ -88,7 +90,7 @@ export interface ClearResult {
   history: number
   /** entries that left the archive, or lost pages */
   archive: number
-  /** damaged copies of the state removed whole, and damaged state files not kept at the start */
+  /** copies of the state removed whole */
   copies: number
   /** files that could not be cleaned: copies of the state, state.json itself, damaged history files */
   failed: number

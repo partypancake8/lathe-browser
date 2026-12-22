@@ -48,9 +48,13 @@ export function purgePrivateEntries(s: Rec, select: (p: unknown) => boolean = is
     s[k] = (s[k] as unknown[]).filter((x) => !gone(x))
     n += before - (s[k] as unknown[]).length
   }
+  const goneProfile = (p: unknown): boolean => isRec(p) && ((typeof p.id === 'string' && priv.has(p.id)) || (typeof p.id !== 'string' && select(p) && isPrivateProfile(p)))
+  // a damaged one without an id goes by its own mark
+  const goneSpace = (x: unknown): boolean =>
+    isRec(x) && ((typeof x.id === 'string' && privSpaces.has(x.id)) || x.incognito === true || (typeof x.profileId === 'string' && priv.has(x.profileId)))
+  keep('profiles', goneProfile)
+  keep('spaces', goneSpace)
   if (priv.size || privSpaces.size) {
-    keep('profiles', (p) => isRec(p) && typeof p.id === 'string' && priv.has(p.id))
-    keep('spaces', (x) => isRec(x) && typeof x.id === 'string' && privSpaces.has(x.id))
     keep('items', goneItem)
     keep('archive', (a) => isRec(a) && goneItem(a.item))
   }
@@ -76,18 +80,18 @@ export function withoutPrivateEntries<T extends object>(s: T): T {
 /** what marks an entry private in the text of a state file */
 const PRIVATE_TEXT = /"incognito"\s*:\s*true|"partition"\s*:\s*"incognito-\d+"|"(?:id|profileId)"\s*:\s*"private_[A-Za-z0-9]+"/
 
-/**
- * what may be kept of a damaged state file. Text that parses: without its private entries (`write`), or as it is when
- * it has none. Text that does not parse is never edited, as its entries cannot be told apart for certain: it is kept
- * as it is when nothing in it marks a private window's entry, and not at all when something does ('drop'), with the
- * regular entries in it.
- */
-export function keepOfDamaged(text: string, replacer?: (key: string, value: unknown) => unknown): 'as it is' | 'drop' | { write: string } {
+/** whether the text of a state file marks a private window's entry anywhere (also when it does not parse) */
+export function marksPrivate(text: string): boolean {
+  return PRIVATE_TEXT.test(text)
+}
+
+/** the text of a state file without its private entries; null when it has none, or does not parse */
+export function withoutPrivateText(text: string, replacer?: (key: string, value: unknown) => unknown): string | null {
   let raw: unknown
   try {
     raw = JSON.parse(text)
   } catch {
-    return PRIVATE_TEXT.test(text) ? 'drop' : 'as it is'
+    return null
   }
-  return isRec(raw) && purgePrivateEntries(raw) ? { write: JSON.stringify(raw, replacer) } : 'as it is'
+  return isRec(raw) && purgePrivateEntries(raw) ? JSON.stringify(raw, replacer) : null
 }

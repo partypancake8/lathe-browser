@@ -8,7 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
-import { PRIVATE_PARTITION, keepOfDamaged, purgePrivateEntries, withoutPrivateEntries } from './privateEntries'
+import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -266,8 +266,6 @@ export class Store {
   private writeBlocked = false
   /** the text of that file */
   private damaged = ''
-  /** damaged files no copy was kept of, not reported yet (clearClosedPages) */
-  private dropped = 0
   /**
    * what state.json gets instead of the live state (private windows' spaces, tabs and profiles left out). It returns
    * a copy and never changes the live state: nothing that reads the state while the file is written (another window,
@@ -291,8 +289,8 @@ export class Store {
   }
 
   /**
-   * state.json, checked entry by entry. A file that loads only after bad entries were dropped, or not at all, is kept
-   * as state.json.corrupt-<time> first. A file that cannot be used at all is replaced by the temp file a write left
+   * state.json, checked entry by entry. A file that loads only after bad entries were dropped, or not at all, is
+   * copied to state.json.corrupt-<time> first (keepCorrupt). A file that cannot be used at all is replaced by the temp file a write left
    * behind, or else the backup of the last good file; only with neither is the state a new one.
    */
   private load(): PersistedState {
@@ -317,8 +315,7 @@ export class Store {
       this.keepBackup(main.purged ? main.state : undefined)
       return main.state
     }
-    // repaired or unusable: the file is kept as a copy before anything overwrites it, without a private window's entries
-    // when it can be read as JSON; one that cannot be and holds such entries is not kept (keepCorrupt)
+    // repaired or unusable: a copy is kept before anything overwrites the file
     this.keepCorrupt(text)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
@@ -376,22 +373,18 @@ export class Store {
   }
 
   /**
-   * the damaged file is kept as a copy (only Clear Browsing Data ever removes one, clearClosedPages), and never
-   * overwritten before it is. One that does not parse and holds a private window's entries is not kept at all
+   * the damaged file is kept as a copy, and never overwritten before it is. A file that parses is copied without a
+   * private window's entries; one that does not parse is copied byte for byte, whatever it holds. Only Clear Browsing
+   * Data ever removes a copy (clearClosedPages)
    */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
     this.damaged = text
     const copy = this.file + '.corrupt-' + Date.now()
-    const keep = keepOfDamaged(text, withoutSecrets)
-    if (keep === 'drop') {
-      this.dropped++
-      console.warn('[swyr] the damaged state.json held a private window\'s entries: no copy of it is kept')
-      return
-    }
-    if (keep !== 'as it is') {
+    const clean = withoutPrivateText(text, withoutSecrets)
+    if (clean !== null) {
       try {
-        fs.writeFileSync(copy, keep.write)
+        fs.writeFileSync(copy, clean)
       } catch (err) {
         // never kept with the private entries in it: the file stays as it is until the copy can be written
         this.writeBlocked = true
@@ -430,10 +423,10 @@ export class Store {
   /**
    * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones. A copy that cannot be read as a
-   * state is removed whole for all time, and for any range when it holds a private window's entries; else it is left as
-   * it is. `removed`: how many entries went or lost pages; `copies`: how many copies were removed whole, and damaged
-   * files not kept at the start; `failed`: how many files could not be cleaned (state.json itself included). A private window's entries were never
-   * written, so its Clear leaves the files alone (`filesToo` false).
+   * state is removed whole for all time. For a time range it is removed only when it does not parse and marks a private
+   * window's entry, and else left as it is. `removed`: how many entries went or lost pages; `copies`: how many copies
+   * were removed whole; `failed`: how many files could not be cleaned (state.json itself included). A private window's
+   * Clear leaves the files alone (`filesToo` false).
    */
   clearClosedPages(what: ClosedPages, filesToo = true): { removed: number; copies: number; failed: number } {
     const live = withoutClosedPages(this.state.archive, what)
@@ -446,8 +439,7 @@ export class Store {
     // state.json was not written: the copies are the only other ones there are, so they stay as well
     if (this.writeBlocked || this.failures) return { removed: live.removed, copies: 0, failed: 1 }
     let failed = 0
-    let copies = this.dropped
-    this.dropped = 0
+    let copies = 0
     for (const file of [this.backupFile, ...this.corruptCopies()]) {
       const done = this.cleanCopy(file, what)
       if (done === 'failed') failed++
@@ -465,15 +457,16 @@ export class Store {
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'done' : 'failed'
     }
     let raw: unknown
+    let parses = true
     try {
       raw = JSON.parse(text)
     } catch {
-      raw = null
+      parses = false
     }
     const tmp = file + '.tmp'
     try {
       if (!isObj(raw) || (raw.archive !== undefined && !Array.isArray(raw.archive))) {
-        if (what.from !== undefined && keepOfDamaged(text) !== 'drop') return 'done'
+        if (what.from !== undefined && (parses || !marksPrivate(text))) return 'done'
         fs.rmSync(file)
         return 'removed'
       }
