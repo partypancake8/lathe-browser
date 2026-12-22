@@ -17,9 +17,8 @@ import type { ScreenSource } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import { classify } from '../security/IpcGuard'
 import { schemeOf } from '../security/urlPolicy'
-import { askScreen, screenGate } from './PermissionPrompts'
+import { askScreen, screenGate, topOf } from './PermissionPrompts'
 import { decisions, originOf, setDecision } from './SiteSettings'
-import { topOf } from './FileEdits'
 import { captureGrant, documentOf } from '../media/CaptureGrants'
 
 const THUMB_WIDTH = 240

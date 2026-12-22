@@ -36,8 +36,9 @@ export const AUTO_ALLOW = new Set([
   'sensors',
   'speaker-selection',
   'storage-access',
-  'top-level-storage-access'
-  // not 'fileSystem': reading a picked file is silent, changing it asks (FileEdits.ts)
+  'top-level-storage-access',
+  // the File System Access API asks through the file picker itself
+  'fileSystem'
 ])
 
 /**

@@ -6,7 +6,7 @@
 // and key presses (one meant for the page cannot answer it), while Escape, Block and Cancel work at once; Enter never
 // answers it.
 import { useState, type ReactNode } from 'react'
-import { AppWindow, FilePen, FolderPen, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
+import { AppWindow, Monitor, PanelTop, ShieldCheck } from 'lucide-react'
 import type { PermissionOverlay, ScreenSource, ViewState } from '@shared/types'
 import { capExtensionName, extensionAskLines } from '@shared/extensionAsks'
 import { invoke } from '../common/store'
@@ -16,14 +16,12 @@ import { useArmGuard } from '../common/armGuard'
 
 function askText(p: PermissionOverlay): string {
   if (p.app) return `open ${p.app}`
-  if (p.edit) return p.edit.folder ? 'change and delete files in this folder:' : 'edit this file:'
-  const parts = p.permissions.map((x) => (x === 'fileEdit' ? 'edit a file' : (PERMISSION_LABELS[x]?.ask ?? x)))
+  const parts = p.permissions.map((x) => PERMISSION_LABELS[x]?.ask ?? x)
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? '')
 }
 
 /** how long the answer holds */
 function noteText(p: PermissionOverlay): string {
-  if (p.edit) return `Allow lasts until you leave or reload this page. If the page could not save, try again there after you allow it.`
   if (p.lasts === 'once') return 'Your answer is for this link only.'
   if (p.app && p.embeddedIn) {
     const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'swyr quits'}, only for this site in a frame on ${p.embeddedIn}.`
@@ -113,7 +111,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
   useArmGuard(`${prompt.promptId} ${prompt.seq}`)
   if (prompt.sources) return <ScreenPicker vs={vs} prompt={prompt} sources={prompt.sources} />
   const answer = (allow: boolean): void => void invoke('permission.respond', { allow, promptId: prompt.promptId })
-  const Icon = prompt.permission === 'fileEdit' ? (prompt.edit?.folder ? FolderPen : FilePen) : (PERMISSION_LABELS[prompt.permission]?.icon ?? ShieldCheck)
+  const Icon = PERMISSION_LABELS[prompt.permission]?.icon ?? ShieldCheck
   const ext = prompt.extension
   const asks = ext?.asks ? extensionAskLines(ext.asks) : null
   return (
@@ -128,12 +126,6 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
           </div>
           <EmbeddedIn prompt={prompt} />
           {asks ? <div className="mt-0.5 text-[13.5px] font-medium">wants to:</div> : <div className="mt-0.5 text-[13.5px] font-medium">wants to {askText(prompt)}</div>}
-          {prompt.edit && (
-            <div className="mt-1.5" data-testid="permission-edit">
-              <div className="break-all text-[13.5px] font-bold">{prompt.edit.name}</div>
-              <div className="break-all text-[12.5px] font-medium">in {prompt.edit.where}</div>
-            </div>
-          )}
         </div>
       </div>
       {asks && (

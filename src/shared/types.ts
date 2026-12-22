@@ -198,9 +198,6 @@ export type OverlayState =
   // 'swipe' events so a swipe does not resend the whole state
   | { kind: 'swipe'; seq: number; pane: number; dir: 'back' | 'forward'; progress: number; armed: boolean }
 
-/** what a permission prompt can ask for: a site permission, or changing a file or folder (never kept per site) */
-export type PromptPermission = SitePermission | 'fileEdit'
-
 /** the permission prompt: which site asks for what */
 export interface PermissionOverlay {
   kind: 'permission'
@@ -208,8 +205,8 @@ export interface PermissionOverlay {
   origin: string
   host: string
   /** the first permission asked for (a camera and microphone request lists both in permissions) */
-  permission: PromptPermission
-  permissions: PromptPermission[]
+  permission: SitePermission
+  permissions: SitePermission[]
   /** the request comes from a private window: the answer is not remembered after the window closes */
   incognito: boolean
   /** a screen sharing request: what the page may share (the prompt is a picker) */
@@ -227,8 +224,6 @@ export interface PermissionOverlay {
   embeddedIn?: string
   /** embeddedIn: the answer is kept until swyr quits, for this visit of the page only (a page with no site), or not at all */
   lasts?: 'session' | 'page' | 'once'
-  /** permission 'fileEdit': the file or folder the site wants to change, and the folder it is in */
-  edit?: { name: string; where: string; folder: boolean }
   /** a local file asks (host is its name): the answer holds for this visit of this file only */
   file?: string
   seq: number
