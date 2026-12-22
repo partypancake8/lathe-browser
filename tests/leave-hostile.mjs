@@ -236,37 +236,6 @@ try {
     assert.equal(await pageJs('typeof window.swyr'), 'undefined', 'a web page has no swyr API')
   })
 
-  await check('typed URL over a pop-up its opener wrote: Stay gives the tab its own address back', async () => {
-    const id = await t.dispatch('tab.new', { url: A('/opener') })
-    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'Opener' && !win(s).tabs[id]?.loading, 'the opener', 10000)
-    currentUrl = A('/opener')
-    activeWcId = await findActiveWc()
-    await sleep(300)
-    await click(await rect('#go'))
-    const s = await t.waitFor((x) => active(x) && active(x).id !== id, 'the pop-up in front', 10000)
-    const popup = active(s).id
-    await sleep(500)
-    const own = active(await t.state()).url
-    const seen = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.opener).map((w) => ({ id: w.id, getURL: w.getURL(), frame: w.mainFrame.url })))
-    const before = await seen()
-    console.log('pop-up: tab address ' + JSON.stringify(own) + ', page ' + JSON.stringify(before))
-    assert.equal(before.length, 1, 'one pop-up')
-    activeWcId = before[0].id
-    await click(await rect('#b'))
-    const n0 = (await log()).length
-    await answers(['stay'])
-    await t.dispatch('tab.navigate', { url: A('/p/OverPopup') })
-    const got = await objections(n0, 'the typed URL')
-    assert.equal(asked(got).length, 1, 'asked once: ' + JSON.stringify(got))
-    await sleep(700)
-    const item = (await t.state()).items.find((i) => i.id === popup)
-    console.log('pop-up after Stay: tab address ' + JSON.stringify(item?.url) + ', page ' + JSON.stringify(await seen()))
-    assert.equal(await pageJs('document.getElementById("b").textContent'), 'written', 'the written page stayed')
-    assert.equal(item.url, own, 'the tab shows its own address again')
-    await answers(['leave'])
-    await t.dispatch('tab.close', { id: popup, force: true })
-  })
-
   await check('typed URL: with no answer the page stays', async () => {
     const id = (await t.state()).windows[0].activeItemId
     const n0 = (await log()).length
@@ -549,6 +518,35 @@ try {
     const got = (await log()).slice(n0)
     assert.equal(asked(got).length, 2, 'one question per close: ' + JSON.stringify(got))
     await answers([])
+  })
+
+  await check('typed URL over a pop-up its opener wrote: Stay gives the tab its own address back', async () => {
+    const id = await t.dispatch('tab.new', { url: A('/opener') })
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'Opener' && !win(s).tabs[id]?.loading, 'the opener', 10000)
+    currentUrl = A('/opener')
+    activeWcId = await findActiveWc()
+    await sleep(300)
+    await click(await rect('#go'))
+    const s = await t.waitFor((x) => active(x) && active(x).id !== id, 'the pop-up in front', 10000)
+    const popup = active(s).id
+    await sleep(500)
+    const own = active(await t.state()).url
+    const seen = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.opener).map((w) => ({ id: w.id, getURL: w.getURL(), frame: w.mainFrame.url })))
+    const before = await seen()
+    assert.equal(before.length, 1, 'one pop-up')
+    activeWcId = before[0].id
+    await click(await rect('#b'))
+    const n0 = (await log()).length
+    await answers(['stay'])
+    await t.dispatch('tab.navigate', { url: A('/p/OverPopup') })
+    const got = await objections(n0, 'the typed URL')
+    assert.equal(asked(got).length, 1, 'asked once: ' + JSON.stringify(got))
+    await sleep(700)
+    const item = (await t.state()).items.find((i) => i.id === popup)
+    assert.equal(await pageJs('document.getElementById("b").textContent'), 'written', 'the written page stayed')
+    assert.equal(item.url, own, 'the tab shows its own address again')
+    await answers([])
+    await t.dispatch('tab.close', { id: popup, force: true })
   })
 } finally {
   if (process.env.SWYR_LEAVE_LOG_OUT) {
