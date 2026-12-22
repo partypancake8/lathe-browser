@@ -19,6 +19,14 @@ interface Props {
   initialQuery: string
 }
 
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
 const close = (): Promise<unknown> => invoke('commandbar.close')
 
 const HEADINGS: Record<RowKind, string> = {
@@ -355,6 +363,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const [selected, setSelected] = useState(first)
   useEffect(() => setSelected(first), [first, q])
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
+
+  // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
+  // (network/Preconnect.ts: a site already visited, https, never in a private window)
+  const next = q && !win.incognito && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
+  useEffect(() => {
+    if (!next) return
+    const t = window.setTimeout(() => void invoke('address.preconnect', { url: next + '/' }).catch(() => undefined), 50)
+    return () => window.clearTimeout(t)
+  }, [next])
 
   return (
     <Command

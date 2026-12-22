@@ -13,6 +13,7 @@ import { dropWaitingReload, startLoad } from '../dialogs/PageDialogs'
 import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
 // a cycle (ipc.ts -> documents.ts -> builtins.ts -> this file): safe, runAsSender is only called when an entry is clicked
 import { runAsSender } from '../ipc'
+import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -25,7 +26,7 @@ function loadAfterFirstCommit(wc: Electron.WebContents, url: string): void {
   // the new address wins over a reload still waiting for the first load (it would load the old one afresh meanwhile)
   dropWaitingReload(wc)
   const load = (): void => startLoad(wc, httpsFirstLoadUrl(wc, url))
-  if (wc.getURL() !== '' || !wc.isLoading()) return load()
+  if (shownUrl(wc) !== '' || !wc.isLoading()) return load()
   let done = false
   const go = (): void => {
     if (done) return

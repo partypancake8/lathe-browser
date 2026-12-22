@@ -738,7 +738,8 @@ async function recordContents(t) {
   })
   return {
     made: () => t.app.evaluate(() => globalThis.__misc5Made),
-    alive: () => t.app.evaluate(({ webContents }) => globalThis.__misc5Made.filter((e) => e.gone === null && webContents.fromId(e.id) && !webContents.fromId(e.id).isDestroyed()).map((e) => ({ ...e, url: webContents.fromId(e.id).getURL() || e.url }))),
+    // (the blank page swyr keeps ready for its own next new tab is no window of a page's)
+    alive: () => t.app.evaluate(({ webContents }) => globalThis.__misc5Made.filter((e) => e.gone === null && e.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id && webContents.fromId(e.id) && !webContents.fromId(e.id).isDestroyed()).map((e) => ({ ...e, url: webContents.fromId(e.id).getURL() || e.url }))),
     windows: () => t.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)
   }
 }
@@ -884,7 +885,7 @@ await part('R3 with no debugging client, a refused about:blank window is destroy
     // record every web contents made and destroyed, and how many are alive every 20 ms
     await p.ev(`(() => {
       const r = (globalThis.__r3 = { made: [], most: 0 })
-      electron.app.on('web-contents-created', (_e, wc) => { const e = { at: Date.now(), gone: null }; r.made.push(e); wc.once('destroyed', () => (e.gone = Date.now())) })
+      electron.app.on('web-contents-created', (_e, wc) => { const e = { id: wc.id, at: Date.now(), gone: null }; r.made.push(e); wc.once('destroyed', () => (e.gone = Date.now())) })
       r.timer = setInterval(() => { r.most = Math.max(r.most, r.made.filter((e) => e.gone === null).length) }, 20)
       return true
     })()`)
@@ -893,7 +894,7 @@ await part('R3 with no debugging client, a refused about:blank window is destroy
     // (without a pause: a page swyr was started with alone may be throttled as hidden)
     await p.ev(`${frameB}.executeJavaScript('burst(4500); 1')`)
     await sleep(300)
-    const r = await p.ev(`(() => { clearInterval(globalThis.__r3.timer); return { made: globalThis.__r3.made, most: globalThis.__r3.most } })()`)
+    const r = await p.ev(`(() => { clearInterval(globalThis.__r3.timer); const spare = globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id; return { made: globalThis.__r3.made.filter((e) => e.id !== spare), most: globalThis.__r3.most } })()`)
     const b = await p.ev(`${frameB}.executeJavaScript('JSON.stringify({ tries: window.tries, got: window.got.length, open: window.got.filter((w) => !w.closed).length })')`).then(JSON.parse)
     console.log(`misc5: R3 B asked ${b.tries} times, ${r.made.length} windows made, at most ${r.most} alive at once`)
     assert.ok(b.tries >= 100, 'B asked only ' + b.tries + ' times')

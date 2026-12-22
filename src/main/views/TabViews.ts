@@ -1,14 +1,14 @@
 // One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
 // unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
-import { app, WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
+import { app, type WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
-import { preloadPath } from './ShellView'
+import { makePageView } from './SparePage'
+import { shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { PAGE_UNRESPONSIVE, isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
-import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
@@ -17,6 +17,7 @@ import { noteRefused, refusedForNow, watchEngineActivation } from '../security/P
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
+import { preconnectLink } from '../network/Preconnect'
 import { certificateExceptionFor } from '../security/CertErrors'
 
 export const WARM_CACHE = 8
@@ -156,13 +157,10 @@ export class TabViews {
     }
     const core = this.w.core
     const profile = core.store.state.profiles.find((p) => p.id === item.profileId) ?? core.store.state.profiles[0]
-    const view = new WebContentsView({
-      webPreferences: securePrefs({
-        session: profileSession(profile),
-        preload: preloadPath('page'),
-        scrollBounce: true
-      })
-    })
+    const ses = profileSession(profile)
+    // a page made ahead saves the start of a renderer process; a tab coming back with its history needs a page that
+    // never loaded anything (the engine restores a history into no other)
+    const view = (this.saved.has(item.id) || this.seeded ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
     this.views.set(item.id, view)
@@ -551,7 +549,7 @@ export class TabViews {
       if (!it || appQuitting()) return
       const chain = dl.getURLChain()
       if (!chain.some((u) => u === it.url || u.replace(/^https:/, 'http:') === it.url)) return
-      const shown = wc.getURL()
+      const shown = shownUrl(wc)
       if (shown === it.url || isErrorPageUrl(shown)) return
       if (shown) {
         it.url = shown
@@ -561,7 +559,7 @@ export class TabViews {
       it.url = 'swyr://newtab'
       core.store.changed()
       setImmediate(() => {
-        if (wc.isDestroyed() || wc.getURL() || item()?.url !== 'swyr://newtab') return
+        if (wc.isDestroyed() || shownUrl(wc) || item()?.url !== 'swyr://newtab') return
         startLoad(wc, 'swyr://newtab', false)
       })
     })
@@ -569,6 +567,7 @@ export class TabViews {
     wc.on('did-stop-loading', () => {
       syncNav()
       core.emitIdle()
+      core.wantSpare()
       setTimeout(() => this.settle(id), 0)
     })
     // pinch to zoom magnifies the page (Electron turns visual zoom off unless the limits are set); pinching back undoes it
@@ -689,6 +688,14 @@ export class TabViews {
       }
       // a tab on screen reloads at once; a hidden one reloads when it is shown again (see show)
       if (details.reason !== 'clean-exit' && this.attached.includes(id)) setTimeout(() => this.reviveIfCrashed(id), 50)
+    })
+    // the site of a link the person presses is connected to at the press (network/Preconnect.ts has the rules)
+    let under = ''
+    wc.on('update-target-url', (_e, url) => (under = url))
+    wc.on('did-navigate', () => (under = ''))
+    wc.on('before-mouse-event', (_e, mouse) => {
+      // (a press of the left button, or the middle one that opens a new tab)
+      if (mouse.type === 'mouseDown' && (mouse.button === 'left' || mouse.button === 'middle')) preconnectLink(core, this.w, wc, under)
     })
     // round 3c: a failed main-frame load shows swyr://error in the tab
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {

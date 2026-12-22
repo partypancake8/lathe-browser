@@ -89,11 +89,15 @@ async function waitPage(pred, label, ms = 15000) {
   throw new Error(`timeout waiting for ${label}: ${JSON.stringify((await urls()).map((u) => u.url))}`)
 }
 
-/** pages and helper processes, the engine's services (GPU, network, audio...) left out; and the helpers nothing holds */
+/**
+ * pages and helper processes, the engine's services (GPU, network, audio...) left out; and the helpers nothing holds.
+ * The one blank page kept ready for the next new tab, and its process, are left out too; a second one would count.
+ */
 function count(inv) {
-  const live = inv.contents.filter((c) => !c.destroyed)
+  const spare = inv.contents.find((c) => !c.destroyed && c.owner === 'spare page' && c.kind === 'blank')
+  const live = inv.contents.filter((c) => !c.destroyed && c !== spare)
   const held = new Set(live.filter((c) => c.pid > 0 && (c.kind === 'extension' || (c.window !== null && !c.owner.includes(' closed') && !c.owner.endsWith('no-item')))).map((c) => c.pid))
-  const helpers = inv.processes.filter((p) => p.type !== 'Browser' && p.type !== 'GPU' && p.type !== 'Utility')
+  const helpers = inv.processes.filter((p) => p.type !== 'Browser' && p.type !== 'GPU' && p.type !== 'Utility' && (!spare || p.pid !== spare.pid || live.some((c) => c.pid === p.pid)))
   return {
     pages: live.length,
     helpers: helpers.length,
