@@ -318,7 +318,7 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       await js(t, url, `document.title = 'nothing'; 1`)
       await until(async () => (await top()) === 'search', 'the web search on top')
       await sleep(500)
-      // (every ask is listed, the refused ones too)
+      // (asks a rule on the address refused are listed too; those refused by the 2 s limit are not)
       assert.deepEqual(await asks(), [], 'the page changed the top row')
       // the same row on top because of a key asks
       await put('wombats')
