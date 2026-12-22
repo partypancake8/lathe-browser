@@ -6,6 +6,8 @@
 //   P4  neither a web page nor one of swyr's own pages in a tab can ask for a connection
 //   P5  nothing is opened to this Mac, a name of the local network, an IP address or a port other than 443, even one
 //       visited before
+//   P6  only typing connects: the top row and the row the arrow keys reach, never a row the mouse is over nor the address
+//       the bar opens with; each site once per opening, 4 sites at most
 //   L1  no page can bring about a connection: a link to a visited site opens none when it is pointed at, focused by
 //       script, pressed by script or really pressed (left or middle button), nor does a press on blank space while the
 //       page has an unseen link focused
@@ -48,7 +50,7 @@ async function part(id, label, fn) {
 }
 
 // ----- the server: every TLS connection by the name it asked for, every request by name and path
-const names = ['one.example.com', 'two.example.com', 'three.example.com', 'four.example.com', 'fave.example.com', 'gone.example.com', 'new.example.com', 'ads.example.com', 'plain.example.com']
+const names = ['one.example.com', 'two.example.com', 'three.example.com', 'four.example.com', 'fave.example.com', 'gone.example.com', 'new.example.com', 'ads.example.com', 'plain.example.com', 'r1.example.com', 'r2.example.com', 'r3.example.com', 'r4.example.com', 'r5.example.com', 'r6.example.com']
 const dir = tmpDir('swyr-feel41-')
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c'), '-days', '2', '-subj', '/CN=one.example.com', '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`], { stdio: 'ignore' })
 const cert = fs.readFileSync(path.join(dir, 'c'), 'utf8')
@@ -223,6 +225,70 @@ if (!only.length || only.some((x) => /^[PL]/.test(x))) {
       assert.deepEqual(log.map((x) => x.refused), urls.map(() => 'address'))
       await sleep(500)
       assert.deepEqual(lines.slice(n), [])
+    })
+    await part('P6', 'only the row chosen by typing, each site once, 4 at most', async () => {
+      const sites = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((x) => `${x}.example.com`)
+      // (an open tab's address is listed as the tab, not as a visit)
+      for (const x of sites) await t.dispatch('tab.close', { id: await visit(t, at(x, '/zebra'), x + '/zebra'), force: true })
+      await sleep(2200)
+      const over = (code) => hook(t, 'overlayEvalIn', main, code)
+      const bar = async (payload) => {
+        await hook(t, 'dispatchIn', main, 'commandbar.open', payload)
+        await until(() => over(`document.activeElement?.tagName === 'INPUT'`), 'the bar')
+        return (await hook(t, 'preconnects')).length
+      }
+      const put = (text) => over(`document.querySelector('input').select(); document.execCommand('insertText', false, ${JSON.stringify(text)})`)
+      const key = (k) => over(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true })), 1`)
+      const since = async (n) => {
+        await sleep(400)
+        return (await hook(t, 'preconnects')).slice(n).filter((x) => !x.refused).map((x) => x.origin)
+      }
+      const rows = `[...document.querySelectorAll('[data-cmd-row][data-kind="history"]')]`
+      const chosen = () => over(`document.querySelector('[data-cmd-row][data-selected="true"]')?.innerText ?? ''`)
+      const shut = async () => {
+        await hook(t, 'dispatchIn', main, 'commandbar.close', {})
+        await sleep(2200)
+      }
+      // the mouse passes over every row: each is selected, none is connected to; an arrow key from there is typing again
+      let n = await bar({ mode: 'new' })
+      await put('zebra')
+      await until(() => over(`${rows}.length === 5`), 'the history rows')
+      await since(n)
+      n = (await hook(t, 'preconnects')).length
+      const count = await over(`${rows}.length`)
+      for (let i = 0; i < count; i++) {
+        const text = await over(`(() => { const r = ${rows}[${i}]; r.dispatchEvent(new PointerEvent('pointermove', { bubbles: true })); return r.innerText })()`)
+        await until(async () => (await chosen()) === text, 'the row under the mouse chosen')
+        await sleep(120)
+      }
+      assert.deepEqual(await since(n), [], 'the mouse')
+      await key('ArrowUp')
+      const byKey = await since(n)
+      assert.equal(byKey.length, 1, 'an arrow key')
+      assert.ok((await chosen()).includes(new URL(byKey[0]).host))
+      await key('ArrowDown')
+      await key('ArrowUp')
+      await sleep(2200)
+      await key('ArrowDown')
+      await key('ArrowUp')
+      const all = await since(n)
+      assert.equal(all.length, new Set(all).size, 'a site twice in one opening')
+      await shut()
+      // 4 sites per opening
+      n = await bar({ mode: 'new' })
+      const asked = []
+      for (const x of sites) {
+        await put(at(x, '/zebra'))
+        asked.push((await since(n)).length)
+      }
+      assert.deepEqual(asked, [1, 2, 3, 4, 4, 4])
+      await shut()
+      // the next opening starts over; the address the bar opens with is not typed
+      n = await bar({ mode: 'new', query: at(sites[0], '/zebra') })
+      assert.deepEqual(await since(n), [], 'the address the bar opened with')
+      await put(at(sites[5], '/zebra'))
+      assert.deepEqual(await since(n), ['https://' + sites[5]])
+      await shut()
     })
     await part('L1', 'pressing a link connects to nothing ahead of the click', async () => {
       // the link's site is one the person has been to: the only kind a connection could ever be made to

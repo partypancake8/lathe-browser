@@ -19,6 +19,9 @@ interface Props {
   initialQuery: string
 }
 
+/** the sites one opening of the bar may connect to ahead of Enter */
+const WARM_PER_OPENING = 4
+
 const originOf = (url: string): string => {
   try {
     return new URL(url).origin
@@ -361,15 +364,28 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
 
   // the selected row: the first row whenever the query or the top row changes, then wherever the arrows move it
   const [selected, setSelected] = useState(first)
-  useEffect(() => setSelected(first), [first, q])
+  // the row chosen by typing: the top row, or the one the arrow keys moved to; none while the mouse has chosen the row
+  const [typedRow, setTypedRow] = useState<string | null>(first)
+  const byMouse = useRef(false)
+  useEffect(() => {
+    setSelected(first)
+    setTypedRow(first)
+  }, [first, q])
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
 
   // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
-  // (network/Preconnect.ts: a site already visited, https, never in a private window)
-  const next = q && !win.incognito && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
+  // (network/Preconnect.ts: a site already visited, https, never in a private window). Only for a row chosen by typing,
+  // never one the mouse passes over, nor for the address the bar opened with; each site once per opening of the bar
+  // (it is mounted afresh each time), and WARM_PER_OPENING sites at most
+  const warmed = useRef(new Set<string>())
+  const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
   useEffect(() => {
     if (!next) return
-    const t = window.setTimeout(() => void invoke('address.preconnect', { url: next + '/' }).catch(() => undefined), 50)
+    const t = window.setTimeout(() => {
+      if (warmed.current.has(next) || warmed.current.size >= WARM_PER_OPENING) return
+      warmed.current.add(next)
+      void invoke('address.preconnect', { url: next + '/' }).catch(() => undefined)
+    }, 50)
     return () => window.clearTimeout(t)
   }, [next])
 
@@ -379,7 +395,12 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       loop
       label="Command bar"
       value={selectedRow?.value ?? ''}
-      onValueChange={setSelected}
+      onValueChange={(v) => {
+        setSelected(v)
+        setTypedRow(byMouse.current ? null : v)
+      }}
+      onPointerMoveCapture={() => (byMouse.current = true)}
+      onKeyDownCapture={() => (byMouse.current = false)}
       className="w-[600px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--card-border)] bg-[var(--card)]"
       style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22), 0 0 0 1px rgba(0,0,0,0.04)' }}
       onKeyDown={(e) => {
