@@ -385,8 +385,8 @@ function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.
  * a stop, a failure), when anything else begins in the page (another address, swyr's error page), when the page
  * closes, or after FIRST_RELOAD_WAIT_MS; reloads asked for meanwhile make one (a hard one if any was).
  * A first load that ended without a page (stopped, answered with no content, handed to another app) leaves nothing to
- * reload: when it was a plain address load swyr made, that address is loaded again; any other is not (a form is never
- * sent again).
+ * reload: when it was a plain address load swyr made, that address is loaded again; after any other (a pop-up's own, a
+ * form sent into a new tab) Reload does nothing, so a form is never sent again.
  * One exception: when that first load is a plain address load swyr made (startLoad: GET, never a form) and it has had
  * no answer for HUNG_FIRST_LOAD_MS since it began, the waiting reload stops it and loads its address afresh (hard: the
  * request bypasses the cache), at once if the reload is asked that late: a page whose server never answers would
