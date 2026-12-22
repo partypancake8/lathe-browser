@@ -625,15 +625,26 @@ await part('D3 typing and drawing in the pages without a pause is on disk within
         await sleep(500)
         await send(t, url, [{ type: 'mouseDown', x: 400, y: 400, button: 'left', clickCount: 1 }, ...[1, 2, 3, 4, 5].map((k) => ({ type: 'mouseMove', x: 400 + k * 20, y: 400 + k * 15, button: 'left', modifiers: ['leftButtonDown'] })), { type: 'mouseUp', x: 500, y: 475, button: 'left', clickCount: 1 }])
       } else await pageJs(t, url, `document.querySelector('.ProseMirror').focus(), true`)
-      // one key every 150 ms: never the pause either page saves after
-      const sent = []
-      const t0 = Date.now()
-      while (Date.now() - t0 < 7000) {
-        await send(t, url, kind === 'note' ? [{ type: 'char', keyCode: 'a' }] : [{ type: 'keyDown', keyCode: 'Right' }, { type: 'keyUp', keyCode: 'Right' }])
-        sent.push(Date.now())
-        await sleep(150)
-      }
-      const gap = Math.max(...sent.slice(1).map((x, i) => x - sent[i]))
+      // one key every 150 ms, sent from the app itself: never the pause either page saves after. A busy computer can
+      // hold the app up longer than that, which would be a pause: then it types on until 7 s went by without one
+      const keys = kind === 'note' ? [{ type: 'char', keyCode: 'a' }] : [{ type: 'keyDown', keyCode: 'Right' }, { type: 'keyUp', keyCode: 'Right' }]
+      const sent = await ev(t, ({ webContents }, [p, l]) => new Promise((resolve) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
+        const all = []
+        const begun = Date.now()
+        let from = begun
+        const timer = setInterval(() => {
+          const at = Date.now()
+          if (all.length && at - all.at(-1) >= 350) from = at
+          for (const e of l) wc.sendInputEvent(e)
+          all.push(at)
+          if (at - from < 7000 && at - begun < 40000) return
+          clearInterval(timer)
+          resolve(all)
+        }, 150)
+      }), [url, keys])
+      const steady = sent.filter((x) => x >= sent.at(-1) - 6900)
+      const gap = Math.max(...steady.slice(1).map((x, i) => x - steady[i]))
       t.expectExit('killed')
       const end = Date.now()
       t.app.process().kill('SIGKILL')
@@ -641,7 +652,7 @@ await part('D3 typing and drawing in the pages without a pause is on disk within
       const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
       const due = sent.filter((x) => x <= end - 3000).length
       console.log(`  ${kind}: ${sent.length} keys, widest gap ${gap} ms, ${due} due`)
-      assert.ok(gap < 400, 'the test itself paused')
+      assert.ok(gap < 350, 'this computer was too busy for 7 s of steady typing')
       if (kind === 'note') assert.ok(doc.markdown.trim().length >= due, `${doc.markdown.trim().length} of ${due} letters are on disk`)
       else {
         const shape = (doc.elements ?? []).find((e) => e.type === 'rectangle' && !e.isDeleted)
@@ -649,6 +660,8 @@ await part('D3 typing and drawing in the pages without a pause is on disk within
         assert.ok(shape, 'the shape is not on disk')
         assert.ok(shape.version > due, `version ${shape.version} after ${due} moves`)
       }
+    } catch (err) {
+      missed.push(err) // the other page is still tried
     } finally {
       await t.close().catch(() => undefined)
     }
