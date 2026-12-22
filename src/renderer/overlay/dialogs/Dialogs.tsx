@@ -86,7 +86,7 @@ function ConfirmDeleteSpace({ vs, spaceId }: { vs: ViewState; spaceId: string })
       <p className="mb-4 text-[13px] leading-5">
         {last
           ? 'This is your only space, so it cannot be deleted.'
-          : `Its ${c.pinned} pinned ${c.pinned === 1 ? 'tab' : 'tabs'} and ${c.folders} ${c.folders === 1 ? 'folder' : 'folders'} move to the Archive, and its ${c.today} Today ${c.today === 1 ? 'tab is' : 'tabs are'} closed into the Archive. You can restore any of them later.`}
+          : `Its ${c.pinned} pinned ${c.pinned === 1 ? 'tab' : 'tabs'} and ${c.folders} ${c.folders === 1 ? 'folder' : 'folders'} move to the Archive, and its ${c.today} Today ${c.today === 1 ? 'tab is' : 'tabs are'} closed into the Archive. You can restore any of them later, unless you clear browsing data.`}
       </p>
       <div className="flex justify-end gap-2">
         <button className={btn} onClick={close}>
