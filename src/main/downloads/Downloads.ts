@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
+import { onQuitCleanup } from '../util/QuitCleanup'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
 
@@ -310,7 +311,8 @@ export class Downloads {
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
 
   constructor(private readonly host: DownloadsHost) {
-    app.once('will-quit', () => this.dropWaitingFiles())
+    // at the quit, also one the quit watchdog ends
+    onQuitCleanup('downloads', () => this.dropWaitingFiles())
   }
 
   directory(): string {

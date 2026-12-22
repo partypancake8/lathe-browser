@@ -20,6 +20,7 @@
 import { app, WebContentsView, type Session, type WebContents } from 'electron'
 import { CHROME_MAJOR, chromeBrandList, chromeClientHintHeaders, chromeLikeUserAgent, greaseFor } from '../profiles/ChromeIdentity'
 import { onProfileSession } from '../profiles/Profiles'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 /** Chrome's user agent metadata for this build (Emulation.UserAgentMetadata) */
 export function chromeUserAgentMetadata(): Record<string, unknown> {
@@ -175,7 +176,8 @@ export function installExtensionWorkerIdentity(ses: Session): void {
   if (workerViewsBySession.has(ses)) return
   if (!quitHooked) {
     quitHooked = true
-    app.on('will-quit', closeWorkerViews)
+    // a normal quit only: a quit the watchdog ends leaves them to the process exit (closing views there is unsafe)
+    onQuitCleanup('extension worker views', closeWorkerViews, { forced: false })
   }
   const views = new Map<string, WebContentsView>()
   workerViewsBySession.set(ses, views)

@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { callerIs, hasPermission, type ApiEvent as CallerEvent } from './api/common'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 export const NATIVE_ERROR_KEY = '__swyrNativeError'
 export const NATIVE_DISCONNECT_KEY = '__swyrNativeDisconnect'
@@ -61,16 +62,45 @@ const liveGroups = new Set<number>()
 const liveHosts = new Set<NativeHost>()
 let quitWired = false
 
+/** how long a quit the watchdog ends waits after SIGTERM for the hosts' groups to end, before the exit's SIGKILL */
+export const HOST_TERM_WAIT_MS = 200
+
+/** whether any process of the group is still there (a host that exited but is not reaped yet counts) */
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** a synchronous wait of ms (the forced exit gives nothing back to the event loop) */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
 /**
- * every host ends with swyr: at will-quit each is closed and its group asked to stop (SIGTERM), and as the process
- * exits every group still listed is stopped (SIGKILL)
+ * every host ends with swyr: at will-quit (or as the quit watchdog ends the process) each is closed and its group
+ * asked to stop (SIGTERM), and as the process exits every group still listed is stopped (SIGKILL). The watchdog's exit
+ * comes right after its SIGTERM, so there the hosts get up to HOST_TERM_WAIT_MS to end on their own first.
  */
 function endHostsAtQuit(): void {
   if (quitWired) return
   quitWired = true
-  app.on('will-quit', () => {
-    for (const h of [...liveHosts]) h.close()
+  // at the quit, also one the quit watchdog ends
+  onQuitCleanup('native hosts', (forced) => {
+    for (const h of [...liveHosts]) {
+      try {
+        h.close()
+      } catch {
+        /* its group is still signalled below */
+      }
+    }
     for (const pid of liveGroups) signalGroup(pid, 'SIGTERM')
+    if (!forced) return
+    const until = Date.now() + HOST_TERM_WAIT_MS
+    while (Date.now() < until && [...liveGroups].some(groupAlive)) pause(10)
   })
   process.once('exit', () => {
     for (const pid of liveGroups) signalGroup(pid, 'SIGKILL')

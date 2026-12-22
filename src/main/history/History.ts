@@ -8,6 +8,7 @@ import type { HistoryEntry } from '@shared/types'
 import { queryVisits, type Visit } from './query'
 import { inPageStep, newInPageRun, type InPageRun } from './inPage'
 import { profileOf } from '../profiles/Profiles'
+import { onQuitCleanup } from '../util/QuitCleanup'
 
 export const HISTORY_LIMIT = 50000
 const WRITE_DELAY_MS = 800
@@ -45,9 +46,10 @@ export class History {
     } catch {
       /* no history yet */
     }
-    // written when the quit starts and again once the windows have closed (a title that arrived meanwhile)
+    // written when the quit starts and again once the windows have closed (a title that arrived meanwhile), also when
+    // the quit watchdog ends the process
     app.on('before-quit', () => this.flush())
-    app.on('will-quit', () => this.flush())
+    onQuitCleanup('history', () => this.flush())
   }
 
   private file(profileId: string): string {
