@@ -139,6 +139,9 @@ function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>
 /** a server answered for a file of the lists, but not with that file */
 class BadAnswer extends Error {}
 
+/** the server answered each try for a file with status 404 or 410 */
+class Gone extends BadAnswer {}
+
 /**
  * why a body answered with status 200 is plainly not a file of the lists, or undefined. A list is refused when it is
  * blank or starts as a page does, with a tag; one rule or a few comments are enough. The resources file has to be read
@@ -291,17 +294,19 @@ export class Adblock {
   /** one file of the lists from its server, tried up to four times within FILE_LIMIT_MS; fails when none of them brought it */
   private async download(url: string): Promise<string> {
     const limit = timeLimit(FILE_LIMIT_MS)
+    let gone = 0
     try {
       for (let tries = 1; ; tries++) {
         try {
           const res = await limit.within(net.fetch(url, { signal: limit.signal }))
+          if (res.status === 404 || res.status === 410) gone += 1
           if (!res.ok) throw new BadAnswer(`status ${res.status} for ${url}`)
           const body = await limit.within(res.text())
           const wrong = notAFile(body, url.endsWith('.json'))
           if (wrong) throw new BadAnswer(`${wrong} for ${url}`)
           return body
         } catch (err) {
-          if (tries === 4 || limit.signal.aborted) throw err
+          if (tries === 4 || limit.signal.aborted) throw gone === tries ? new Gone((err as Error).message) : err
           await new Promise((r) => setTimeout(r, 500))
         }
       }
@@ -313,10 +318,10 @@ export class Adblock {
   /**
    * the cached engine, or one made from the lists and written to the cache. A copy of each file that comes is kept beside
    * the cache, and stands in when a later fetch does not bring that file; the cache is then marked as due for a refresh.
-   * For a file that did not come and has no copy, a refresh takes the bundled list, or the scriptlets in hand; it fails
-   * when nothing came, or when a list has no copy and no list came. On the first fetch (`first`) there is no readable
-   * cache to keep: the bundled list stands in for a list that got a bad answer, as long as there is another, and any
-   * other file without a copy makes the fetch fail.
+   * For a file that is gone from its server and has no copy, a refresh takes the bundled list, or the scriptlets in hand.
+   * After another failure of a file without a copy the refresh fails and the lists in hand stay; it can also fail when no
+   * list came. On the first fetch (`first`) there is no readable cache to keep: the bundled list stands in for a list
+   * that got a bad answer, as long as there is another, and any other file without a copy makes the fetch fail.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
     /** files that came, lists among them, files something stands in for, and lists the bundled one stands in for */
@@ -345,7 +350,7 @@ export class Adblock {
         await keep(all)
       } catch (err) {
         const kept = await fs.promises.readFile(copy, 'utf8').catch(() => undefined)
-        if (kept === undefined && first && (resources || !(err instanceof BadAnswer))) throw err
+        if (kept === undefined && (first ? resources || !(err instanceof BadAnswer) : !(err instanceof Gone))) throw err
         console.warn('[swyr] ad blocker: a file of the lists did not come; what is in hand is used', (err as Error).message)
         missing += 1
         all = kept ?? (resources ? this.resourcesInHand() : BUNDLED_FILTERS)
