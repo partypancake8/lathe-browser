@@ -164,7 +164,7 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
 
 /**
  * whether every page of these tabs may go, for a close that takes all of them or none (a space or a profile deleted, a
- * space moved to another profile, a tab loaded in several windows closed): the pages are asked as in archiveAsking, and the first Stay ends it
+ * space moved to another profile, a tab loaded in another window closed): the pages are asked as in archiveAsking, and the first Stay ends it
  */
 export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
   const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
