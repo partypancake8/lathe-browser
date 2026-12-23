@@ -14,7 +14,7 @@
 // A frame of another site is never answered for by what its site was allowed as a page of its own (SiteSettings.ts,
 // decisionsAt): it asks, and its prompt names both its own site and the page it is embedded in.
 import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
-import type { PermissionOverlay, ScreenSource, SiteInfo, SitePermission } from '@shared/types'
+import type { DialogOverlay, PermissionOverlay, ScreenSource, SiteInfo, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -197,7 +197,7 @@ export function describePermissions(perms: SitePermission[]): string {
 type Ending = 'answered' | 'closed' | 'timeout' | 'dropped' | 'refused'
 type Answer = (allow: boolean, choice: string | undefined, ending: Ending) => void
 
-interface Prompt {
+interface Prompt extends Handover {
   id: string
   wc: WebContents
   ses: Session
@@ -302,6 +302,81 @@ function reachable(w: SwyrWindow, wc: WebContents): boolean {
   return w.blank ? item.blankWindow === w.id : item.blankWindow === undefined && w.mayShowItem(item)
 }
 
+/** the person is in this window: it has the keyboard, or a window that hangs on it (an extension's popup) has */
+function personIn(w: SwyrWindow): boolean {
+  return !w.gone() && (w.win.isFocused() || w.win.getChildWindows().some((c) => c.isFocused()))
+}
+
+/** a question (a permission prompt, or one of dialogs/PageDialogs.ts) that can come up in a window the person is not in */
+export interface Handover {
+  /** it came up without the focus and its window has not got it since */
+  waits?: boolean
+  /** when its window got the focus, for a question that came up without it */
+  handedAt?: number
+}
+
+/** windows whose question came up while the person was elsewhere, each with its listener that hands over the keyboard */
+const awaitsPerson = new WeakMap<SwyrWindow, () => void>()
+
+/**
+ * put a question on screen. Focusing a window's contents can also bring the window to the front, so in a window the
+ * person is not in the question leaves the focus alone. When that window gets the focus, the question takes the
+ * keyboard if it is still on screen
+ */
+export function openQuestion(w: SwyrWindow, q: Handover, overlay: () => Omit<PermissionOverlay, 'seq'> | Omit<DialogOverlay, 'seq'>): void {
+  stopWaiting(w)
+  const here = personIn(w)
+  q.waits = !here
+  const shown = overlay()
+  w.openOverlay(shown, here)
+  if (here || w.gone()) return
+  const onScreen = (): boolean => {
+    const o = w.overlayState
+    return (o?.kind === 'permission' || o?.kind === 'dialog') && o.promptId === shown.promptId
+  }
+  const listen = (): void => {
+    awaitsPerson.set(w, onFocus)
+    w.win.once('focus', onFocus)
+  }
+  const onFocus = (): void => {
+    awaitsPerson.delete(w)
+    setImmediate(() => {
+      // gone meanwhile, or put up again (which waits for the focus itself)
+      if (w.gone() || !onScreen() || awaitsPerson.has(w)) return
+      // the focus has moved on already: the next time counts
+      if (!personIn(w)) return listen()
+      // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
+      q.waits = false
+      q.handedAt = Date.now()
+      w.openOverlay(overlay(), true)
+    })
+  }
+  listen()
+}
+
+/** the question left the screen: there is nothing to hand the keyboard to */
+export function stopWaiting(w: SwyrWindow): void {
+  const onFocus = awaitsPerson.get(w)
+  awaitsPerson.delete(w)
+  if (onFocus && !w.gone()) w.win.off('focus', onFocus)
+}
+
+/**
+ * its window has not had the focus since the question came up without it: a yes is refused. A window that is not
+ * visible (a hidden test run) is left out
+ */
+export const waitsForPerson = (w: SwyrWindow, q: Handover): boolean => q.waits === true && w.win.isVisible()
+
+/** a yes is refused: the window has not had the focus yet, or got it a moment ago (the click may be the one that brought the person here) */
+export function tooEarlyForYes(w: SwyrWindow, q: Handover): boolean {
+  return waitsForPerson(w, q) || Boolean(q.handedAt && Date.now() - q.handedAt < PICKER_ARM_MS)
+}
+
+/** take a question off screen; the page gets the keyboard back if the person is in the window */
+export function closeQuestion(w: SwyrWindow): void {
+  w.closeOverlay(personIn(w))
+}
+
 /** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
 function show(w: SwyrWindow): void {
   const head = queues.get(w)?.find((p) => inFront(w, p.wc))
@@ -312,7 +387,7 @@ function show(w: SwyrWindow): void {
     head.timer = setTimeout(() => timedOut(w, head), promptTimeoutMs())
     head.timer.unref?.()
   }
-  w.openOverlay(overlayFor(head))
+  openQuestion(w, head, () => overlayFor(head))
 }
 
 /** a prompt taken off screen because its tab went to the background: it waits, unanswered */
@@ -368,9 +443,9 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   if (q.length) {
     if (showing || !w.overlayState) show(w)
     // the questions left wait for tabs in the background: this one still leaves the screen
-    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) w.closeOverlay()
+    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) closeQuestion(w)
   } else if (showing) {
-    w.closeOverlay()
+    closeQuestion(w)
   }
 }
 
@@ -382,6 +457,7 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
   const onScreen = w.overlayState?.kind === 'permission' ? w.overlayState.promptId : undefined
   const prompt = q?.find((p) => p.id === (promptId ?? onScreen))
   if (!prompt) return false
+  if (allow && tooEarlyForYes(w, prompt)) return false
   if (allow && prompt.sources) {
     if (!prompt.sources.some((src) => src.id === choice)) return false
     // Share answers only the picker it names, while that picker is the one on screen and has been for a moment
@@ -394,6 +470,7 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
 
 /** the window's overlay closed: a dismissed prompt denies once; a prompt hidden behind another overlay comes back */
 export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?: string } | null): void {
+  if (closed?.kind === 'permission') stopWaiting(w)
   const q = queues.get(w)
   if (!q?.length) return
   if (closed?.kind === 'permission' && closed.promptId !== parking) {

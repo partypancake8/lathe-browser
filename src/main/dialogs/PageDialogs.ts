@@ -30,8 +30,10 @@ import { addressParts } from '@shared/address'
 import { hasShownPage, noteSpareLoad } from '../views/spareMark'
 // a cycle (HttpsFirst.ts -> this file): safe, both sides are only called once swyr runs
 import { httpsFirstLoadUrl } from '../network/HttpsFirst'
+// a cycle too (PermissionPrompts.ts -> this file), called once swyr runs
+import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, waitsForPerson, type Handover } from '../sitesettings/PermissionPrompts'
 
-interface AuthPrompt {
+interface AuthPrompt extends Handover {
   id: string
   wc: WebContents
   host: string
@@ -208,7 +210,7 @@ function show(w: SwyrWindow): void {
   if (!q || w.closed || q.some((p) => showing(w, p))) return
   // a sign-in never moves the person to another tab: it waits for its tab to be selected
   const head = q.find((p) => selected(w, p))
-  if (head) w.openOverlay(overlayFor(head))
+  if (head) openQuestion(w, head, () => overlayFor(head))
 }
 
 function enqueue(w: SwyrWindow, p: AuthPrompt): void {
@@ -221,7 +223,7 @@ function enqueue(w: SwyrWindow, p: AuthPrompt): void {
   // a page's own alert, confirm or prompt never covers or replaces swyr's UI (the command bar, a permission prompt,
   // a sheet swyr opened): it waits behind it and is asked when it closes (onDialogOverlayClosed)
   else if (p.js) return
-  else if (!q.some((x) => x !== p && selected(w, x))) w.openOverlay(overlayFor(p))
+  else if (!q.some((x) => x !== p && selected(w, x))) openQuestion(w, p, () => overlayFor(p))
 }
 
 /** the window's selected tab changed: a sign-in waiting for the tab now selected is asked, one for a tab left behind waits */
@@ -248,7 +250,7 @@ function settle(w: SwyrWindow, p: AuthPrompt, answer: { username?: string; passw
   q.splice(i, 1)
   if (!q.length) queues.delete(w)
   const wasShowing = !w.closed && showing(w, p)
-  if (wasShowing) w.closeOverlay()
+  if (wasShowing) closeQuestion(w)
   if (p.hung) {
     try {
       p.hung.reply(answer.ok === true)
@@ -1391,6 +1393,7 @@ function onWillPreventUnload(e: Electron.Event, wc: WebContents): void {
 
 /** the overlay closed: a dismissed sign-in answers Cancel; one hidden behind another overlay comes back */
 export function onDialogOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?: string } | null): void {
+  if (closed?.kind === 'dialog') stopWaiting(w)
   const q = queues.get(w)
   if (!q?.length) return
   const p = closed?.kind === 'dialog' ? q.find((x) => x.id === closed.promptId) : undefined
@@ -1411,6 +1414,7 @@ export function forgetDialogs(w: SwyrWindow): void {
 export function respondAuth(w: SwyrWindow | undefined, promptId: string | undefined, creds: { username: string; password: string } | null): boolean {
   const p = w && queues.get(w)?.find((x) => !x.js && !x.hung && (!promptId || x.id === promptId))
   if (!w || !p) return false
+  if (creds && tooEarlyForYes(w, p)) return false
   settle(w, p, creds ? { username: creds.username, password: creds.password } : { cancelled: true })
   return true
 }
@@ -1419,6 +1423,7 @@ export function respondAuth(w: SwyrWindow | undefined, promptId: string | undefi
 export function respondJs(w: SwyrWindow | undefined, promptId: string | undefined, ok: boolean, text?: string, suppress = false): boolean {
   const p = w && queues.get(w)?.find((x) => x.js && (!promptId || x.id === promptId))
   if (!w || !p) return false
+  if (ok && tooEarlyForYes(w, p)) return false
   settle(w, p, { ok, text, suppress })
   return true
 }
@@ -1427,6 +1432,7 @@ export function respondJs(w: SwyrWindow | undefined, promptId: string | undefine
 export function respondHung(w: SwyrWindow | undefined, promptId: string | undefined, close: boolean): boolean {
   const p = w && queues.get(w)?.find((x) => x.hung && (!promptId || x.id === promptId))
   if (!w || !p) return false
+  if (close && waitsForPerson(w, p)) return false
   settle(w, p, { ok: close })
   return true
 }
