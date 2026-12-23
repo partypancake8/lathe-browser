@@ -9,6 +9,7 @@
 //   M1  while a Retry waits, another download of its address on the session gets its own answer, name and row
 //   M2  while a Retry waits, Save Link As of its address asks where to save, and the Retry does not
 //   M3  a Retry's row, and other listeners, see the address the download had, its #part included, also after a redirect
+//   L1  an answer that comes long after the Retry gave up, or after Clear, is not saved
 // RETRY90_ONLY=T1,T2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -285,6 +286,30 @@ try {
     assert.equal(l[0].url, d.url)
     assert.deepEqual(seen, [seen[0], seen[0]])
     assert.deepEqual(seen[0], [A('/there.bin#part=1'), A('/moved.bin#part=1'), A('/there.bin#part=1')])
+  })
+
+  await part('L1', 'an answer that comes long after a Retry gave up, or after Clear, is not saved', async () => {
+    const wait = (ms) => ev((_e, v) => void (v ? (process.env.SWYR_TEST_RETRY_WAIT_MS = v) : delete process.env.SWYR_TEST_RETRY_WAIT_MS), ms)
+    await wait('300')
+    try {
+      for (const clear of [false, true]) {
+        const p = clear ? '/cleared.bin' : '/late.bin'
+        const waiting = []
+        script.set(p, [starts(OCTET, attached('late.bin')), holds(waiting, sends(OCTET, attached('late.bin'), 'late'))])
+        const d = await retried(p)
+        await until(() => waiting.length, (n) => n === 1, 'the Retry waits')
+        if (clear) await t.dispatch('downloads.clear')
+        // several times as long as a Retry waits
+        await sleep(2000)
+        waiting[0]()
+        await sleep(1000)
+        assert.deepEqual((await list()).map((x) => [x.id, x.state]), clear ? [] : [[d.id, 'cancelled']], 'the late answer was listed')
+        assert.deepEqual(files(), [], 'the late answer was saved')
+        await t.dispatch('downloads.clear')
+      }
+    } finally {
+      await wait('')
+    }
   })
 } finally {
   if (t) await t.close().catch(() => undefined)

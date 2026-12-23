@@ -61,8 +61,8 @@ const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
 const REQUEST_MS = 20_000
 /**
- * how long a Retry waits for its server's answer before its row comes back as failed; an answer that comes in the same
- * time again after that is refused, and then the Retry is forgotten. A test run may shorten it.
+ * how long a Retry waits for its server's answer before its row comes back as failed; an answer that comes after that
+ * is refused. A test run may shorten it.
  */
 const retryWaitMs = (): number => (process.env.SWYR_TEST === '1' && Number(process.env.SWYR_TEST_RETRY_WAIT_MS)) || 5 * 60_000
 
@@ -415,8 +415,6 @@ interface Restart {
   id: string
   source: Source
   entry: DownloadEntry
-  /** its time ran out and its row is back in the list (or gone with its private window): a late answer is refused */
-  late: boolean
   timer: NodeJS.Timeout
 }
 
@@ -501,18 +499,7 @@ export class Downloads {
 
   /** waiting Retries whose rows are cleared: the rows do not come back, and their answers are refused */
   private dropRestarts(which: (d: DownloadEntry) => boolean): void {
-    for (const r of this.restarting) if (!r.late && which(r.entry)) this.refuseLater(r)
-  }
-
-  /** a Retry's time is over: an answer is refused for as long again, then a download of that address is a new one */
-  private refuseLater(r: Restart): void {
-    clearTimeout(r.timer)
-    r.late = true
-    r.timer = setTimeout(() => {
-      const i = this.restarting.indexOf(r)
-      if (i >= 0) this.restarting.splice(i, 1)
-    }, retryWaitMs())
-    r.timer.unref()
+    for (const r of [...this.restarting]) if (which(r.entry)) this.takeRestart(r.id)
   }
 
   /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
@@ -543,9 +530,8 @@ export class Downloads {
     }
     // swyr's own Retry (a download on the session itself, like an extension's), known by its mark: never an extension's request
     const retryId = page ? '' : retryIdOf(item)
-    const restart = retryId ? this.takeRestart(retryId) : undefined
-    const again = restart?.late ? undefined : restart
-    if (retryId) hideRetryMark(item, splitPart(restart?.source.url ?? '')[1])
+    const again = retryId ? this.takeRestart(retryId) : undefined
+    if (retryId) hideRetryMark(item, splitPart(again?.source.url ?? '')[1])
     const first = item.getURLChain()[0] ?? item.getURL()
     const answer = answerOf(item)
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
@@ -556,8 +542,8 @@ export class Downloads {
       this.putBack(again)
       return
     }
-    // the answer to a Retry that came after its time: its row is back already, nothing is saved
-    if (restart?.late) {
+    // the answer to a Retry that is not waited for any more, however late it comes: nothing is saved
+    if (retryId && !again) {
       event.preventDefault()
       return
     }
@@ -750,7 +736,7 @@ export class Downloads {
     return startsAsPage(head) && !startsAsPage(began) && !isPageName(name) && !/html/i.test(first.mime)
   }
 
-  /** the Retry an answer belongs to, taken off the waiting ones */
+  /** a Retry is taken off the waiting ones: its answer is there, or is not waited for any more */
   private takeRestart(id: string): Restart | undefined {
     const i = this.restarting.findIndex((r) => r.id === id)
     if (i < 0) return undefined
@@ -1099,9 +1085,8 @@ export class Downloads {
       id: newId('r'),
       source,
       entry: d,
-      late: false,
       timer: setTimeout(() => {
-        this.refuseLater(waiting)
+        this.takeRestart(waiting.id)
         this.putBack(waiting)
       }, retryWaitMs())
     }
