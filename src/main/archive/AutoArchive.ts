@@ -23,8 +23,9 @@ export function archiveAfterMs(v: ArchiveAfter): number | null {
 }
 
 /**
- * the last time a tab's pages were probed for unsaved work and held some (unsavedWorkOf dispatches a beforeunload
- * into the page, which runs the page's own handlers): such a tab counts as in use, without a new probe, for an hour
+ * the last time a tab's pages were probed and one held unsaved work or would object (unsavedWorkOf and
+ * mayObjectQuietly both run the page's own beforeunload handlers): such a tab counts as in use, without a new probe,
+ * for an hour
  */
 const unsavedAt = new Map<string, number>()
 const PROBE_AGAIN_MS = HOUR

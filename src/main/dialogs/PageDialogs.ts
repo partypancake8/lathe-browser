@@ -1097,7 +1097,10 @@ export function closeAgain(w: SwyrWindow): boolean {
   return true
 }
 
-/** an archive by hand is asking its pages (askPagesBeforeArchive): a second one meanwhile is refused */
+/**
+ * askPagesBeforeArchive is asking pages (an archive by hand, a space, profile or Live Folder being deleted, a space
+ * moving to another profile): a second one meanwhile is refused
+ */
 let archiveAskBusy = false
 
 /** the archive asking its pages now: an urgent quit, or a quit that goes ahead, ends it (no answer) */

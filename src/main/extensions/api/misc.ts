@@ -554,7 +554,7 @@ export class MiscApis {
     const P = 'downloads'
     ses.on('will-download', (_e, item, page) => {
       // an extension's own download starts on the session with no page (as Downloads.ts matches it): a page's download
-      // of the same address never takes the extension's place
+      // of the same address never takes the extension's place (swyr's own Retry of it, which has no page either, can)
       const waiting = page ? undefined : this.waitingDownloads.get(ses)
       const i = waiting?.findIndex((w) => w.url === item.getURL() || w.url === item.getURLChain()[0]) ?? -1
       const asked = waiting && i >= 0 ? waiting.splice(i, 1)[0] : undefined

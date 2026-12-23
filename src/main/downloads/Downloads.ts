@@ -351,9 +351,11 @@ function isErrorInPlace(was: Answer, now: Answer): boolean {
  * a download started again got something else than the file: a page, an answer not sent as a file any more, or an error
  * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
  * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
- * tells neither the method nor the form of a page's download, so the answers are compared. unseen: none of the first
- * answer's bytes are known, and a disposition that is gone then says nothing while the type is the same, unless a page
- * or an error is commonly sent as that type: a real file can be refused so, which is better than an error saved as it.
+ * tells neither the method nor the form of a page's download, so the answers are compared. unseen: no first
+ * bytes were read (for a download that overwrites a file they are the older file's, so it can be false there though
+ * none of the first answer's are known), and a disposition that is gone then says nothing while the type is the same,
+ * unless a page or an error is commonly sent as that type: a real file can be refused so, which is better than an
+ * error saved as it.
  */
 function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   // no answer at all (the first or the second time, a lost connection) says nothing
@@ -784,7 +786,7 @@ export class Downloads {
    * that still begins with the bytes it began with is the file: a server that goes on with one may leave its
    * disposition out. Otherwise the last answer is judged as a Retry's is (the engine reports its type and disposition
    * once a download was started over), and a page sent under a file's type is told by its own first bytes, unless
-   * the file began like a page too.
+   * the file began like a page too. For a download that overwrites a file, the bytes it began with are the older file's.
    */
   private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string, overwrites: boolean): boolean {
     const now = answerOf(item)

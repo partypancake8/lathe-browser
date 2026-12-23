@@ -378,7 +378,10 @@ export interface Profile {
 export interface Space {
   /** the space of a private window, removed when that window closes */
   incognito?: boolean
-  /** the space's own id in the sidebar file it was imported from: another import of the file finds it by this */
+  /**
+   * the space's own id in the sidebar file it was imported from, or the key swyr made for a space without one
+   * (import/ArcImport.ts parseSidebar): another import of the file finds it by this
+   */
   importId?: string
 }
 
