@@ -8,6 +8,7 @@
 //   L6  a refresh in which a filter list or the scriptlet file is answered with an error status keeps what is in hand; with
 //       no lists in hand but the built-in one, the lists that came are used and are due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
+//   L8  a list whose server never answers, or stops part way, fails the fetch after a while; the next look fetches again
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
@@ -325,16 +326,19 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
 
   // (more parts in the first launch go above)
   /** a launch without the test filter file, whose list downloads are answered by a stand-in for net.fetch */
-  async function startLists(mode, { check, userData }) {
+  async function startLists(mode, { check, userData, limit = 60000 }) {
     const stand = path.join(dir, 'lists.cjs')
     fs.writeFileSync(
       stand,
       `const { net } = require('electron')
 const RESOURCES = JSON.stringify({ redirects: [], scriptlets: [{ name: 'l-mark.js', aliases: [], dependencies: [], body: 'function lMark() { window.marked = true }' }] })
 const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
-net.fetch = async (url) => {
+const ask = net.fetch.bind(net)
+net.fetch = async (url, init) => {
   const name = String(url).split('/').pop()
   if (name === 'easylist.txt') g.rounds++
+  // these two go over the network, to a server of this test: no answer at all, or one that stops part way
+  if ((g.mode === 'stuck' || g.mode === 'cut') && name === 'easylist.txt') return ask('http://127.0.0.1:' + process.env.NET51_PORT + '/l8-' + g.mode, init)
   if (g.mode === 'offline') throw new Error('offline')
   if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
   if (g.mode === 'all-404' && !name.endsWith('.json')) return new Response('404: Not Found', { status: 404 })
@@ -348,13 +352,13 @@ net.fetch = async (url) => {
     const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
     delete process.env.SWYR_ADBLOCK_FILTERS
     delete process.env.SWYR_ADBLOCK_RESOURCES
-    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check) })
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP) })
     if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
     try {
       await start({ userData, require: [stand] })
     } finally {
       Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
-      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS']) delete process.env[k]
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT']) delete process.env[k]
     }
   }
   const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
@@ -458,6 +462,40 @@ net.fetch = async (url) => {
     await until(rounds, (v) => v >= 4, 'the tries at launch')
     await setLists('ok')
     await until(() => has('easylist'), (v) => v === true, 'the lists from the regular look')
+  })
+
+  await part('L8', 'a list that never comes whole does not hold up the next fetch', async () => {
+    const userData = tmpDir('swyr-net51-lists-')
+    const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+    const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
+    const gone = { stuck: 0, cut: 0 }
+    routes.set('/l8-stuck', (_req, res) => void res.on('close', () => gone.stuck++))
+    routes.set('/l8-cut', (_req, res) => {
+      res.on('close', () => gone.cut++)
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.write('/n-list-part.js\n')
+    })
+    // nothing in hand: the first fetch ends too, and a later look gets the lists
+    await startLists('stuck', { check: 100, userData, limit: 1500 })
+    await open(LISTED)
+    await until(() => gone.stuck, (v) => v >= 1, 'the end of the first request')
+    assert.equal(fs.existsSync(cache), false)
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the lists after a first fetch without an answer')
+    // lists in hand: they stay, are not marked fresh, and are fetched again
+    for (const mode of ['stuck', 'cut']) {
+      await setLists(mode)
+      const [n, ended] = [await rounds(), gone[mode]]
+      fs.utimesSync(cache, new Date(), new Date(Date.now() - 40 * DAY))
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await until(() => gone[mode], (v) => v > ended, 'the end of the request: ' + mode)
+      await sleep(2500)
+      assert.equal(await has('easylist'), true, 'the list was lost: ' + mode)
+      assert.equal(await has('part'), false, 'part of a list was used')
+      assert.ok(age() > 39, mode + ' counted as a refresh')
+      await setLists('ok')
+      await until(age, (v) => v < 1, 'a refresh after ' + mode)
+    }
   })
 
   if (wanted('W9', 'W10', 'W22')) await start()

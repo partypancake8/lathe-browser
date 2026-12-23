@@ -30,6 +30,8 @@ const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWY
 const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_CHECK_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_CHECK_MS) : 3600 * 1000
 /** a refresh is started again at the earliest this long after the last one: a day */
 const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
+/** a file of the lists that has not come whole after this long, all tries for it together, counts as failed */
+const FILE_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_FILE_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_FILE_MS) : 60_000
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -112,6 +114,24 @@ function hostOfUrl(url: string | undefined): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * ms from now `signal` aborts, and what `within` waits for then fails, whether or not it listens to the signal; not
+ * after `lift`
+ */
+function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>) => Promise<T>; lift: () => void } {
+  const stop = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('no whole answer in time'))
+      stop.abort()
+    }, ms)
+    timer.unref()
+  })
+  late.catch(() => undefined)
+  return { signal: stop.signal, within: (p) => Promise.race([p, late]), lift: () => clearTimeout(timer) }
 }
 
 /** the fields of a request the blocker reads, in Electron's session.webRequest shape */
@@ -251,12 +271,20 @@ export class Adblock {
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
     let came = 0
     let missing = 0
+    const limits = new Map<string, ReturnType<typeof timeLimit>>()
     const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
-      const res = await net.fetch(url)
+      const limit = limits.get(url) ?? timeLimit(FILE_LIMIT_MS)
+      limits.set(url, limit)
+      const res = await limit.within(net.fetch(url, { signal: limit.signal }))
       const resources = url.endsWith('.json')
       if (res.ok) {
         if (!resources) came += 1
-        return res
+        const text = async (): Promise<string> => {
+          const all = await limit.within(res.text())
+          limit.lift()
+          return all
+        }
+        return { text }
       }
       // never without the scriptlets and redirect bodies: an engine made without them has none
       if (resources || !first) throw new Error(`status ${res.status} for ${url}`)
