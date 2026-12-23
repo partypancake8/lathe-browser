@@ -672,7 +672,7 @@ export class MiscApis {
     const refused = wasRefused(it)
     const st = refused ? 'interrupted' : it.getState()
     const state = st === 'completed' ? 'complete' : st === 'progressing' ? 'in_progress' : 'interrupted'
-    // the path the file has or will have: '' while its save panel waits, never the hidden name it is written under
+    // the path to report, '' while its save panel waits (see shownSavePath)
     const savePath = shownSavePath(it)
     return {
       id: rec.id,
