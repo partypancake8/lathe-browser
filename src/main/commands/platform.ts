@@ -550,8 +550,8 @@ function plainAddress(url: string): string {
 
 /**
  * Puts a sidebar file's spaces, folders and tabs into the state and returns what it added. A tab with an importId (its
- * id in the file) that is in the archive is not added again to a space that is still there. What has no importId (from
- * older imports, or made by the person) is looked for by name and address.
+ * id in the file) that is in the archive is not added again to a space that is still there. What has no importId is
+ * looked for by name and address.
  */
 function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): { spaceIds: string[]; added: ImportSummary } {
   const s = core.store.state
