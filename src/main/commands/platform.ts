@@ -705,9 +705,8 @@ function importToast(added: ImportSummary, skipped = 0): string {
 }
 
 /**
- * the items whose pages Import swyr Data closes: open private windows and blank windows keep their tabs as they are, and
- * the other tabs are replaced by the file's. A blank window's tab of a profile the file does not have is among them: it
- * moves to the file's first profile and loads again in it.
+ * the items whose pages Import swyr Data closes: all but those of private windows and blank windows. A blank window's tab
+ * of a profile the file does not have is among them: it moves to the file's first profile and loads again in it.
  */
 function replacedItems(s: PersistedState, next: ImportedData): Item[] {
   const priv = privateIds(s)
