@@ -409,7 +409,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
 
 // ----- staging: a package downloaded for an install question waits outside the extensions folder (the launch loads
 // every store package in that folder), in a folder of its own that swyr made and recorded; it moves in only once the
-// person approved it. clearStaging takes away at launch what an install that a quit or a crash interrupted left there.
+// person approved it. clearStaging runs at launch for what an interrupted install left there.
 
 /** where a profile's packages wait for approval: <user data>/extension-staging/<profile id> (beside extensions/<id>) */
 export function stagingRoot(extensionsDir: string): string {
@@ -494,7 +494,8 @@ async function dropStaged(dir: string): Promise<void> {
 /**
  * at launch, before the profile's extensions load: removes from the profile's staging folder what the record names,
  * the folders there with a name of the form STAGING_NAME (the record can be cut off), and the record itself
- * (pending.json). Returns the paths of the folders it tried to remove.
+ * (pending.json); nothing when the staging folder or the one that holds it is a link. Returns the paths of the folders
+ * it tried to remove.
  */
 export function clearStaging(extensionsDir: string): string[] {
   // a link in place of the staging folder or the one that holds it: nothing is removed
@@ -1044,8 +1045,7 @@ export class Extensions {
 
   private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
-    // a store install interrupted during its question (swyr quit or crashed) can leave its package in staging: it is
-    // cleared before the extensions load
+    // before the extensions load: what an interrupted store install left in staging
     clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
