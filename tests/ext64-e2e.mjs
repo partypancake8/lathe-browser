@@ -11,10 +11,11 @@
 //   P5  a popup the extension opened itself can stay open when the person changes tabs (open, BUGS.md row 2145)
 //   W1  windows.update changes the state of no window when swyr has recorded no user action on the extension
 //   W2  after one it changes the window the person is in, once, and no other window
-//   D1  a click an extension sends to its own page through the debugger is no user action; the person's click there is
-//   D2  nor is a key it sends that way, the one of its keyboard command here; the person's press of it is
+//   D1  a click in a page an extension is debugging is no user action, from the extension or the person; later one is
+//   D2  nor is a key there, the one of the extension's keyboard command sent by it included; the person's press of that is
 //   D3  Page.bringToFront is answered and not sent to the page
 //   D4  a tap an extension started through the debugger before it detached is no user action either
+//   D5  nor a tap it sends as a mouse event, which can arrive after the command was answered
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
@@ -410,6 +411,19 @@ try {
   const dbgDir = path.join(work, 'debugging')
   fs.mkdirSync(dbgDir)
   for (const f of ['driver.html', 'sw.js']) fs.copyFileSync(path.join(GATES, f), path.join(dbgDir, f))
+  fs.appendFileSync(
+    path.join(dbgDir, 'sw.js'),
+    `
+chrome.runtime.onMessage.addListener((m, _s, answer) => {
+  if (!m.tapLater) return
+  answer(true)
+  setTimeout(async () => {
+    for (const type of ['mousePressed', 'mouseReleased']) await chrome.debugger.sendCommand({ tabId: m.tapLater }, 'Input.emulateTouchFromMouseEvent', { type, x: 300, y: 300, button: 'left', clickCount: 1 })
+    chrome.runtime.sendMessage({ tapAnswered: Date.now() })
+  }, 500)
+})
+`
+  )
   fs.writeFileSync(
     path.join(dbgDir, 'manifest.json'),
     JSON.stringify({
@@ -480,21 +494,28 @@ try {
       { type: 'mouseUp', x: 300, y: 300, button: 'left', clickCount: 1 }
     ]), A)
 
-  await part('D1', 'a click an extension sends through the debugger is no user action', () =>
-    debugging(async () => {
+  await part('D1', 'a click in a page an extension is debugging is no user action', async () => {
+    await debugging(async () => {
       const before = await heard('mousedown')
       for (const type of ['mousePressed', 'mouseReleased']) assert.equal((await send('Input.dispatchMouseEvent', { type, x: 300, y: 300, button: 'left', clickCount: 1 })).err, undefined)
       await until(() => heard('mousedown'), (n) => n > before, 'precondition: the click reached the page')
       assert.deepEqual(await change(), REFUSED, 'after the click it sent')
-      // still attached: the person's own click counts
+      // still attached, whoever clicks
       await sleep(1000)
       await personClicks()
       await sleep(200)
-      assert.deepEqual(await change(), CHANGED, "after the person's click")
+      assert.deepEqual(await change(), REFUSED, "after the person's click")
     })
-  )
+    await personClicks()
+    await sleep(200)
+    assert.deepEqual(await change(), REFUSED, 'after a click just after the session ended')
+    await sleep(2500)
+    await personClicks()
+    await sleep(200)
+    assert.deepEqual(await change(), CHANGED, 'after a click later')
+  })
 
-  await part('D2', 'nor is a key it sends that way', () =>
+  await part('D2', 'nor is a key there', () =>
     debugging(async () => {
       const key = { type: 'rawKeyDown', key: 'Y', code: 'KeyY', windowsVirtualKeyCode: 89, nativeVirtualKeyCode: 16, modifiers: 2 | 8 }
       const before = await heard('keydown')
@@ -507,7 +528,10 @@ try {
       await sleep(1000)
       await ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'keyDown', keyCode: 'Y', modifiers: ['control', 'shift'] }]), A)
       await sleep(200)
-      assert.deepEqual(await change(), CHANGED, "after the person's key press")
+      assert.deepEqual(await change(), CHANGED, "after the person's press of the command's key")
+      await ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'keyDown', keyCode: 'A' }]), A)
+      await sleep(200)
+      assert.deepEqual(await change(), REFUSED, "after the person's press of another key")
     })
   )
 
@@ -530,6 +554,30 @@ try {
       } finally {
         await ev(() => globalThis.__sendBack())
       }
+    })
+  )
+
+  await part('D5', 'nor is a tap it sends as a mouse event', () =>
+    debugging(async () => {
+      // sent by the worker while the page is busy: the engine answers at once and hands the input over once it is free
+      const before = await heard('mousedown')
+      await ev(
+        ({ webContents }, i) =>
+          webContents.fromId(i).executeJavaScript(`chrome.runtime.sendMessage({ tapLater: ${i} }).then(() => {
+            window.answered = -1
+            chrome.runtime.onMessage.addListener((m) => void (m.tapAnswered && (window.answered = m.tapAnswered)))
+            setTimeout(() => { const t = Date.now(); while (Date.now() - t < 2500); window.free = Date.now() }, 100)
+          })`),
+        own.tabId
+      )
+      await until(() => heard('mousedown'), (n) => n > before, 'precondition: the input reached the page')
+      const [answered, free] = await until(
+        () => ev(({ webContents }, i) => webContents.fromId(i).executeJavaScript('[window.answered, window.free]'), own.tabId),
+        ([at]) => at > 0,
+        'the commands were answered'
+      )
+      assert.ok(answered < free - 1000, 'precondition: they were answered while the page was busy')
+      assert.deepEqual(await change(), REFUSED)
     })
   )
 

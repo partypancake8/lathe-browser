@@ -12,13 +12,13 @@
 // or to a child session handed over this way (flat sessions only: Target.setAutoAttach needs flatten: true). Network
 // and Fetch events and results reach the extension without cookies or Authorization headers. A paused request or
 // response for a site the extension holds no permission for may only go on unchanged or fail (see credentialPolicy).
-// Input sent with the Input commands is not recorded as the person's (sendInput).
+// While a session is attached, no input to the tab is recorded as a user action (UserGesture.ts).
 // An attach answered after the extension was turned off, removed or updated is refused.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
 import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
-import { holdForExtensionInput } from '../../security/UserGesture'
+import { ignoreInputWhileDebugged } from '../../security/UserGesture'
 import { shownTitle, shownUrl } from '../../views/spareMark'
 
 const PROTOCOL_VERSION = '1.3'
@@ -37,6 +37,10 @@ interface Attachment {
   sessions: Map<string, string>
   /** paused requests (Fetch.requestPaused) by session and request id: their URL and the credential headers held back */
   paused: Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>
+  /** lets the tab's user actions be recorded again (UserGesture.ts) */
+  recordAgain: () => void
+  /** gestures the engine makes up over time (Input.synthesize...), sent and not known to be over */
+  gestures: number
   dispose(): void
 }
 
@@ -107,6 +111,7 @@ export class DebuggerApi {
     if (wc.isDestroyed() || !mayDebugUrl(wc.getURL(), e.extension.id)) throw new Error(`No tab with given id ${tabId}.`)
     if (this.attached.has(wc) || wc.debugger.isAttached()) throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`)
     wc.debugger.attach(PROTOCOL_VERSION)
+    const recordAgain = ignoreInputWhileDebugged(wc)
     const extensionId = e.extension.id
     const sessions = new Map<string, string>()
     const paused = new Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>()
@@ -178,6 +183,8 @@ export class DebuggerApi {
       wc,
       sessions,
       paused,
+      recordAgain,
+      gestures: 0,
       dispose: () => {
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
@@ -199,6 +206,9 @@ export class DebuggerApi {
     if (this.attached.get(a.wc) !== a) return
     this.attached.delete(a.wc)
     a.dispose()
+    // a gesture the engine is still making up goes on after the session, and nothing tells swyr when it is over: input
+    // to the tab then goes unrecorded for as long as the tab's contents exist
+    const goesOn = a.gestures > 0
     if (detach && !a.wc.isDestroyed()) {
       try {
         if (a.wc.debugger.isAttached()) a.wc.debugger.detach()
@@ -206,6 +216,7 @@ export class DebuggerApi {
         /* already detached */
       }
     }
+    if (!goesOn) a.recordAgain()
     if (reason) a.ctx.router.sendEvent(a.extensionId, 'debugger.onDetach', { tabId: a.wc.id }, reason)
     this.showIndicator(a.wc)
   }
@@ -247,29 +258,19 @@ export class DebuggerApi {
     // with a native key code the browser handles the key before the page does, like one from the keyboard: a swyr
     // shortcut or an extension's keyboard command could run
     if (method === 'Input.dispatchKeyEvent') delete sent.nativeVirtualKeyCode
-    const send = (): Promise<unknown> => a.wc.debugger.sendCommand(method as string, sent, sessionId)
-    const result = await ((method as string).startsWith('Input.') ? this.sendInput(a, method as string, send) : send())
-    return debuggerPayloadWithoutCredentials(method as string, result ?? {})
-  }
-
-  /**
-   * send an Input command with the page's record of user actions held (UserGesture.ts). A gesture the engine makes up
-   * over time (Input.synthesize...) goes on when the session ends before it does, and nothing tells swyr when it is
-   * over: the record of that page then stays held for as long as the page's contents exist.
-   */
-  private async sendInput(a: Attachment, method: string, send: () => Promise<unknown>): Promise<unknown> {
-    const release = holdForExtensionInput(a.wc)
+    const gesture = (method as string).startsWith('Input.synthesize')
+    if (gesture) a.gestures++
+    const over = (): void => void (gesture && a.gestures--)
+    let result: unknown
     try {
-      const r = await send()
-      release()
-      return r
+      result = await a.wc.debugger.sendCommand(method as string, sent, sessionId)
+      over()
     } catch (err) {
-      // the command failed, or the session ended under it: told apart once the end of the session is known here
-      setImmediate(() => {
-        if (this.attached.get(a.wc) === a || !method.startsWith('Input.synthesize')) release()
-      })
+      // a child session that went away can fail its command while the gesture goes on
+      if (!sessionId) setImmediate(over)
       throw err
     }
+    return debuggerPayloadWithoutCredentials(method as string, result ?? {})
   }
 
   /**
