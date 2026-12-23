@@ -8,7 +8,7 @@
 //   P2  one whose window the person has left before it is ready is not shown, and is closed
 //   P3  one the extension opens itself is shown without the keyboard, and a press in the page closes it
 //   P4  one the extension opens in a window the person is not in is not shown, and is closed
-//   P5  a popup the extension opened itself stays open when the person changes tabs (open, BUGS.md row 2145)
+//   P5  a popup the extension opened itself can stay open when the person changes tabs (open, BUGS.md row 2145)
 //   W1  windows.update changes the state of no window when swyr has recorded no user action on the extension
 //   W2  after one it changes the window the person is in, once, and no other window
 //   D1  a click an extension sends to its own page through the debugger is no user action; the person's click there is
@@ -352,7 +352,7 @@ try {
     assert.deepEqual(await popup(), { shown: [], there: false })
   })
 
-  await part('P5', 'a popup the extension opened itself stays open when the person changes tabs', async () => {
+  await part('P5', 'a popup the extension opened itself can stay open when the person changes tabs', async () => {
     await reset()
     await setFront(A)
     const front = () => t.state().then((s) => s.windows.find((w) => w.id === A).activeItemId)
