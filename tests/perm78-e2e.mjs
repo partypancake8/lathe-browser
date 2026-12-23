@@ -8,6 +8,7 @@
 //      handed on to it
 //   F5 a srcdoc and a blank frame read "denied" after load and after Allow then Reset, and asking for the location puts
 //      no question up
+//   F6 a page gone back to, and its frame, read "prompt" after a Reset made while the tab showed another site
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -53,7 +54,10 @@ const pages = {
   '/boxed': () => '',
   '/other': () => frame(A('/inner')),
   '/inner': () => '',
-  '/handed': () => ''
+  '/handed': () => '',
+  '/back': () => frame('/backframe'),
+  '/backframe': () => '',
+  '/away': () => ''
 }
 const server = http.createServer((req, res) => {
   const body = pages[new URL(req.url, 'http://x').pathname]
@@ -65,12 +69,12 @@ port = server.address().port
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 /** run in the page (no path) or in its frame at this path */
-const js = (path, code) =>
+const js = (path, code, page = A('/top')) =>
   t.app.evaluate(({ webContents }, [top, p, c]) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === top)
     const f = p ? wc?.mainFrame.framesInSubtree.find((x) => x.url.endsWith(p)) : wc?.mainFrame
     return f ? f.executeJavaScript(c, true) : '__gone__'
-  }, [A('/top'), path, code])
+  }, [page, path, code])
 async function until(get, ok, label, ms = 8000) {
   const t0 = Date.now()
   let v
@@ -141,6 +145,30 @@ try {
       const asked = 'new Promise((r) => navigator.geolocation.getCurrentPosition(() => r("ok"), (e) => r(e.code)))'
       assert.equal(await until(() => js(p, asked), () => true, 'an answer'), 1, p)
       assert.equal(promptOf(await t.state()), null, 'no question')
+    }
+  })
+
+  await check('F6 a page gone back to and its frame read a Reset made while the tab showed another site', async () => {
+    await setCamera('allow')
+    await t.dispatch('tab.new', { url: A('/back') })
+    const both = ['', '/backframe']
+    const at = (p, code) => js(p, code, A('/back'))
+    for (const p of both) await until(() => at(p, 'kept.state'), (x) => x === 'granted', 'allowed ' + p)
+    const move = (from, to) =>
+      t.app.evaluate(({ webContents }, [f, u]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === f)
+        if (u) void wc.loadURL(u).catch(() => undefined)
+        else wc.navigationHistory.goBack()
+      }, [from, to])
+    await move(A('/back'), B('/away'))
+    await until(() => js('', 'document.readyState', B('/away')), (x) => x === 'complete', 'away')
+    await setCamera(null)
+    // Electron 45.8.2 has no back/forward cache (Page.backForwardCacheNotUsed: BackForwardCacheDisabledForDelegate), so
+    // Back loads the page and its frame again
+    await move(B('/away'), null)
+    for (const p of both) {
+      await until(() => at(p, 'kept.state'), (x) => x === 'prompt', 'the kept status ' + p)
+      assert.equal(await at(p, 'one("camera")'), 'prompt', 'a new look ' + p)
     }
   })
 } finally {
