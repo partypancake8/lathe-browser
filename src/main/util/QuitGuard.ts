@@ -5,7 +5,8 @@
 // No Electron import here, so the logic is unit-tested with a stand-in app (tests/unit.mjs).
 
 // A quit the system makes (log out, restart, shut down) or an update restart is urgent: the pages are not asked, and a
-// question already on screen when it comes holds the quit at most URGENT_ASK_MS longer, whatever its answer. A quit
+// quit's question already on screen when it comes holds it at most URGENT_ASK_MS longer, whatever its answer. An update
+// restart on macOS closes the windows before before-quit: their close handler reads the mark (urgentQuitMarked). A quit
 // asked for again within STAY_REQUIT_MS of a Stay goes ahead without asking a second time.
 
 export const QUIT_WATCHDOG_MS = 4000
@@ -16,8 +17,8 @@ export const STAY_REQUIT_MS = 10000
 /** how long a mark that the next quit is urgent holds (the system quits right after it) */
 export const URGENT_MARK_MS = 60000
 /**
- * how long the mark for an update restart holds: the updater quits within moments, so a mark with no quit after it
- * means the install did not go ahead, and a later quit by the person must ask the pages again
+ * how long the mark for an update restart holds: short, so that a later quit by the person asks the pages again when
+ * the install did not go ahead (the updater marks again right before it closes the windows)
  */
 export const URGENT_UPDATE_MARK_MS = 10000
 /** how long windows get to close normally (pages flush their last edits in beforeunload) before they are destroyed */
@@ -108,14 +109,22 @@ export function destroyEach(items: Iterable<{ isDestroyed(): boolean; destroy():
 let urgentUntil = 0
 let urgentWhy = ''
 let urgentHook: (() => void) | null = null
+let markHook: (() => void) | null = null
+
+/** fn runs each time an urgent quit is marked, before quitUrgently returns (one listener: a later call replaces it) */
+export function onUrgentMark(fn: () => void): void {
+  markHook = fn
+}
 
 /**
  * the quit that follows is urgent (why: 'shutdown' for a system log out, restart or shut down, 'update' for an update
- * restart): it is not held up by the pages' questions. A round of questions under way is cut short.
+ * restart): it is not held up by the pages' questions, nor are the windows closing while the mark holds. A quit's round
+ * of questions under way is cut short.
  */
 export function quitUrgently(why: string, now = Date.now()): void {
   urgentUntil = now + (why === 'update' ? URGENT_UPDATE_MARK_MS : URGENT_MARK_MS)
   urgentWhy = why
+  markHook?.()
   urgentHook?.()
 }
 
@@ -124,6 +133,9 @@ export function clearUrgentQuit(): void {
   urgentUntil = 0
   urgentWhy = ''
 }
+
+/** an urgent quit is marked: a window closing now closes as part of it, and its pages are not asked */
+export const urgentQuitMarked = (now = Date.now()): boolean => now < urgentUntil
 
 let quittingNow = false
 /** true once the app has started quitting: crashed views are not revived then (a reload would hold up the quit) */
@@ -140,7 +152,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   const grace = opts.graceMs ?? QUIT_GRACE_MS
   const now = opts.now ?? Date.now
   const state = { quitting: false, tornDown: false, asking: false, cleared: false, stayedAt: -Infinity, round: 0 }
-  const urgent = (): boolean => now() < urgentUntil
+  const urgent = (): boolean => urgentQuitMarked(now())
   /** the asking round ends: go on with the quit, or call it off (Stay) */
   const endRound = (round: number, goOn: boolean): void => {
     if (!state.asking || state.round !== round) return

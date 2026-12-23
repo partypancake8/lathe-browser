@@ -3,8 +3,8 @@
 // installs it on quit (or on "Restart to update"). It also checks again whenever swyr comes to the foreground and
 // the last check started more than 30 minutes ago (under SWYR_TEST, on every focus). Under SWYR_TEST only SWYR_UPDATE_FEED (a generic feed) is
 // checked, and only when a test runs update.check; SWYR_UPDATE_NO_DOWNLOAD=1 stops after "available", and
-// SWYR_UPDATE_CONFIG names the update config file a download reads.
-import { app, dialog } from 'electron'
+// SWYR_UPDATE_CONFIG names the update config file a download reads. SWYR_UPDATE_INSTALL=1 lets update.install run there.
+import { app, autoUpdater as systemUpdater, dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import electronUpdater, { type AppUpdater } from 'electron-updater'
@@ -127,6 +127,9 @@ function setup(): AppUpdater | null {
     if (state.version && (state.status === 'downloading' || state.status === 'available' || state.status === 'ready')) set({ status: 'available', error: message(err), checkedAt: Date.now() })
     else set({ status: 'error', error: message(err), checkedAt: Date.now() })
   })
+  // quitAndInstall can wait for the system's updater to take the update over, longer than the mark set by
+  // update.install holds: marked again right before the windows are closed
+  systemUpdater.on('before-quit-for-update', () => quitUrgently('update'))
   updater = u
   return u
 }
@@ -209,9 +212,9 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
   })
   c.register('update.install', () => {
     if (state.status !== 'ready' || !updater) return false
-    if (TEST) return 'skipped in test mode'
-    // quitAndInstall closes every window first; give the menu click time to return. The restart is not held up by
-    // pages asking to stay
+    if (TEST && process.env.SWYR_UPDATE_INSTALL !== '1') return 'skipped in test mode'
+    // quitAndInstall closes every window first; give the menu click time to return. The person chose to restart: the
+    // mark lets those windows close without asking their pages
     setImmediate(() => {
       quitUrgently('update')
       try {
