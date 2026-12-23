@@ -1,5 +1,5 @@
 // What a frame at an address of the page's own origin reads when it looks at a permission before it asks. One hidden launch, pages on
-// 127.0.0.1 and localhost (two sites), fake camera.
+// 127.0.0.1 and localhost (two sites), and on a made-up name for this machine (not a secure context), fake camera.
 //   F1 it reads what the page reads, and asking then puts the question up
 //   F2 a frame the page keeps the camera and the location from reads "denied" for both, and asking for the location puts
 //      no question up; one sandboxed without allow-same-origin reads "denied"
@@ -9,6 +9,8 @@
 //   F5 a srcdoc and a blank frame read "denied" after load and after Allow then Reset, and asking for the location puts
 //      no question up
 //   F6 a page gone back to, and its frame, read "prompt" after a Reset made while the tab showed another site
+//   F7 on a plain http page that is not this machine by name, a frame reads "prompt" for notifications, which put a
+//      question up there, and "denied" for the rest, also after Allow then Reset
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -18,6 +20,7 @@ import { watchdog } from '../qa/watchdog.mjs'
 watchdog('perm78-e2e', 4)
 process.env.SWYR_WARM_TABS ??= '4'
 process.env.SWYR_FAKE_MEDIA = '1'
+process.env.SWYR_TEST_HOST_RULES = 'MAP plain.swyr.test 127.0.0.1'
 
 const failures = []
 async function check(label, fn) {
@@ -35,6 +38,7 @@ let port = 0
 const NAMES = ['notifications', 'camera', 'microphone', 'geolocation', 'clipboard-read', 'midi', 'idle-detection', 'window-management', 'local-fonts', 'local-network-access', 'local-network', 'loopback-network']
 const A = (p) => `http://127.0.0.1:${port}${p}`
 const B = (p) => `http://localhost:${port}${p}`
+const C = (p) => `http://plain.swyr.test:${port}${p}`
 const LOOK = `<script>
 window.look = async () => {
   const out = { Notification: Notification.permission }
@@ -170,6 +174,31 @@ try {
       await until(() => at(p, 'kept.state'), (x) => x === 'prompt', 'the kept status ' + p)
       assert.equal(await at(p, 'one("camera")'), 'prompt', 'a new look ' + p)
     }
+  })
+
+  await check('F7 on a page that is not a secure context a frame reads "prompt" for what can put a question up there', async () => {
+    await t.dispatch('tab.new', { url: C('/back') })
+    const at = (p, code) => js(p, code, C('/back'))
+    await until(() => at('/backframe', 'Notification.permission'), (x) => x === 'default', 'told the states')
+    assert.deepEqual([await at('', 'isSecureContext'), await at('/backframe', 'isSecureContext')], [false, false])
+    const page = await at('', 'look()')
+    assert.deepEqual([page.camera, page.notifications], ['prompt', 'prompt'], 'the page itself')
+    const expected = { Notification: 'default', ...Object.fromEntries(NAMES.map((n) => [n, n === 'notifications' ? 'prompt' : 'denied'])) }
+    assert.deepEqual(await at('/backframe', 'look()'), expected)
+
+    await at('/backframe', `r = 'pending'; navigator.geolocation.getCurrentPosition(() => { r = 'ok' }, (e) => { r = e.code }); 1`)
+    assert.equal(await until(() => at('/backframe', 'r'), (x) => x !== 'pending', 'an answer'), 1)
+    assert.equal(promptOf(await t.state()), null, 'no question for the location')
+    await at('/backframe', 'Notification.requestPermission(); 1')
+    assert.equal(promptOf(await t.waitFor(promptOf, 'a question', 5000)).permission, 'notifications')
+    await t.dispatch('overlay.close', {})
+
+    const set = (value) => t.dispatch('siteSettings.setPermission', { origin: C(''), permission: 'camera', value })
+    await set('allow')
+    await until(() => at('/backframe', 'one("camera")'), (x) => x === 'granted', 'allowed', 3000)
+    await set(null)
+    await until(() => at('/backframe', 'one("camera")'), (x) => x !== 'granted', 'reset', 3000)
+    assert.deepEqual(await at('/backframe', 'look()'), expected, 'after Allow and Reset')
   })
 } finally {
   await t.close()

@@ -3,8 +3,9 @@
 // (src/preload/page.ts), which does not run in frames, so such a frame is told the page's states by a script from here
 // once a document loaded in it. That is no secret from it: it can read them in the page itself. The script goes no
 // further in a document that cannot reach the page, and leaves out what the page's permissions policy (the frame's
-// allow attribute) keeps from the frame. Frames of other sites are told nothing: BUGS.md row 736. Only a report, as for
-// the page: nothing is granted from it.
+// allow attribute) keeps from the frame. In a page that is not a secure context a "prompt" is passed on for
+// notifications, which can put up a question there, and told as "denied" for the rest. Frames of other sites are told
+// nothing: BUGS.md row 736. Only a report, as for the page: nothing is granted from it.
 import type { WebFrameMain } from 'electron'
 
 /** what PermissionStatus.name says in this engine where it is not the name the page asked with */
@@ -38,7 +39,9 @@ const REPORT = `((states, engineNames) => {
   const allowed = (key) => key === 'notifications' || features.includes(key) ||
     (key === 'local-network-access' && features.includes('local-network') && features.includes('loopback-network'))
   const own = Object.create(null)
-  for (const key of Object.keys(states)) if (allowed(key)) own[key] = own[engineNames[key] || key] = states[key]
+  // "denied" is said, not left out: an answer put in front before this one could still say "granted"
+  const told = (key) => (states[key] === 'prompt' && key !== 'notifications' && !globalThis.isSecureContext ? 'denied' : states[key])
+  for (const key of Object.keys(states)) if (allowed(key)) own[key] = own[engineNames[key] || key] = told(key)
   const proto = globalThis.PermissionStatus && PermissionStatus.prototype
   const name = proto && Object.getOwnPropertyDescriptor(proto, 'name')
   if (name && name.get) front(proto, 'state', (native, self) => own[apply(name.get, self, [])] || native)
