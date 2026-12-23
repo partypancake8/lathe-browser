@@ -35,6 +35,17 @@ function watchDownloads(wc: WebContents): void {
   })
 }
 
+/** an address as the engine puts it in a request: parsed, without its #part */
+function requestedForm(url: string): string {
+  try {
+    const u = new URL(url)
+    u.hash = ''
+    return u.href
+  } catch {
+    return url
+  }
+}
+
 /** swyr's own page whose renderer died is reloaded by itself at most once in this long */
 export const INTERNAL_REVIVE_MS = 10000
 
@@ -552,7 +563,10 @@ export class TabViews {
       const it = item()
       if (!it || appQuitting()) return
       const chain = dl.getURLChain()
-      if (!chain.some((u) => u === it.url || u.replace(/^https:/, 'http:') === it.url)) return
+      // the tab may hold the address as it was typed (no slash after the host, capitals, a #part): compared in the
+      // form the engine requests it in
+      const wanted = requestedForm(it.url)
+      if (!chain.some((u) => u === wanted || u.replace(/^https:/, 'http:') === wanted)) return
       const shown = shownUrl(wc)
       if (shown === it.url || isErrorPageUrl(shown)) return
       if (shown) {
