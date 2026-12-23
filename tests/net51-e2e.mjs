@@ -8,7 +8,8 @@
 //   L6  a refresh in which a filter list or the scriptlet file is answered with an error status keeps what is in hand; with
 //       no lists in hand but the built-in one, the lists that came are used and are due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
-//   L8  a list whose server never answers, or stops part way, fails the fetch after a while; the next look fetches again
+//   L8  a fetch ends when the server of a list does not answer: with no lists in hand they come later; lists in hand stay
+//       and are not marked as fresh, also when the answer stops part way, and a later refresh works
 //   L9  lists that came in part are fetched again also when their cache could not be written or its date not be set
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
@@ -542,7 +543,7 @@ net.fetch = async (url, init) => {
     for (const fail of ['utimes', 'rename']) {
       const userData = tmpDir('swyr-net51-lists-')
       const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
-      // the next refresh starts 5 s after the one before at the earliest
+      // the next refresh starts 24 looks (4.8 s here) after the one before at the earliest
       await startLists('404', { check: 200, userData, fail })
       await open(LISTED)
       await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
