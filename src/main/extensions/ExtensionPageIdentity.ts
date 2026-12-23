@@ -241,7 +241,7 @@ export function installExtensionWorkerIdentity(ses: Session): void {
     d.on('detach', () => {
       if (views.get(ext.id) === view) views.delete(ext.id)
       // on a later turn: the engine can send this from inside its own work on the page (a precaution, bug 2540). Until
-      // then the view is still in liveWorkerViews, so a quit in between closes it
+      // then the view is still in liveWorkerViews, so a normal quit in between closes it
       setImmediate(() => {
         if (!wc.isDestroyed()) wc.close()
       })
