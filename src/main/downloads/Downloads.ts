@@ -236,7 +236,7 @@ interface SaveQuestion {
   releaseSuggested: () => void
   /** the finished hidden file is being marked as downloaded */
   marking?: Promise<MarkResult>
-  /** answered and finished, but its file is not being moved to its place yet: a cancel can still stop it */
+  /** answered and finished, but its file is not being moved to its place yet: cancelWaiting can still stop it */
   stoppable?: boolean
   /** where the file is copied to on another disk, until it has its name there */
   copy?: string
@@ -253,8 +253,8 @@ const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
  * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
  * for the panel's answer or is being marked or moved: it is under way until the file is in its place and
- * marking it was tried, and cancelled after a cancel swyr took. A download without a panel is written to its own place,
- * so its file is there once the engine is done.
+ * marking it was tried, and cancelled after a cancel swyr took. A download without a panel
+ * stays completed after Cancel in the list removed its file (BUGS.md row 2351).
  */
 export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
   const state = item.getState()
@@ -293,7 +293,7 @@ export const onSettled = new WeakMap<DownloadItem, () => void>()
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after cancelWaiting); '' for a
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after cancelWaiting or cancelMarking); '' for a
  * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
  * until it has
  */
