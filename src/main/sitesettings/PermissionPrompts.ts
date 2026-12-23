@@ -593,8 +593,8 @@ const REFUSALS_PER_ACTION = 3
  * that takes it down (one that never replaces the page, or a reload) and do it again without end. So in one document
  * the next question waits QUIET_AFTER_DROP_MS or for a new click or key press, and there is none after
  * DROPS_PER_DOCUMENT; in one tab there is none after DROPS_PER_TAB within DROP_WINDOW_MS, whatever sites and
- * documents it shows and whatever is clicked. Some navigations by the person, such as a load from the address field or
- * a Reload, start all of this over; a trackpad swipe and the mouse's Back and Forward buttons do not.
+ * documents it shows and whatever is clicked. Some navigations by the person that bring a new document, such as a load
+ * from the address field, a Reload or a trackpad swipe Back or Forward, start all of this over.
  */
 const droppedAppLinks = new WeakMap<WebContents, { document: number; inDocument: number; times: number[] }>()
 const QUIET_AFTER_DROP_MS = 10_000
