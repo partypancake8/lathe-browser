@@ -61,12 +61,13 @@ if (TEST) app.commandLine.appendSwitch('renderer-process-limit', process.env.SWY
 if (TEST && process.env.SWYR_FAKE_MEDIA === '1') app.commandLine.appendSwitch('use-fake-device-for-media-stream')
 // test runs of HTTPS-first point public-looking names at local servers (SWYR_TEST_HOST_RULES, MAP rules to 127.0.0.1
 // only) and trust the one test certificate those servers use (SWYR_TEST_TRUST_CERT, its sha256 fingerprint); outside
-// test runs neither exists
-if (TEST && process.env.SWYR_TEST_HOST_RULES) {
+// test runs, and in a packaged app whatever its environment says, neither does anything
+const TEST_NETWORK = TEST && !app.isPackaged
+if (TEST_NETWORK && process.env.SWYR_TEST_HOST_RULES) {
   const rules = process.env.SWYR_TEST_HOST_RULES
   if (rules.split(',').every((r) => /^\s*MAP [a-z0-9.*-]+ 127\.0\.0\.1\s*$/i.test(r))) app.commandLine.appendSwitch('host-resolver-rules', rules)
 }
-if (TEST && process.env.SWYR_TEST_TRUST_CERT) {
+if (TEST_NETWORK && process.env.SWYR_TEST_TRUST_CERT) {
   const trusted = process.env.SWYR_TEST_TRUST_CERT
   app.on('certificate-error', (event, _wc, _url, error, certificate, callback) => {
     if (certificate.fingerprint !== trusted || error !== 'net::ERR_CERT_AUTHORITY_INVALID') return

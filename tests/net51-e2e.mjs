@@ -16,6 +16,7 @@
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 //   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
 //   W23 a tab restored at launch is watched for failures a network sign-in page causes
+//   T1  a packaged app takes neither the test names nor the test certificate from its environment
 //   E1  a scriptlet that failed before the page's scripts ran gets its later run, and one that worked does not run twice
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -59,7 +60,7 @@ const dir = tmpDir('swyr-net51-')
 const NAMES = ['example.com', 'example.org', 'example.net', 'shop.co.uk', 'other.co.uk']
 const key = path.join(dir, 'site.key')
 const crt = path.join(dir, 'site.crt')
-execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')}`], { stdio: 'ignore' })
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')},DNS:localhost`], { stdio: 'ignore' })
 const cert = fs.readFileSync(crt, 'utf8')
 /** every request the servers got: "host path" */
 const seen = []
@@ -576,6 +577,29 @@ net.fetch = async (url) => {
     }
     await until(() => failedLoads, (v) => v > 0, 'the restored tab to load', 20000)
     await until(() => probes - n, (v) => v >= 2, 'a check after the failed load')
+  })
+
+  await part('T1', 'the test names and the test certificate do nothing in a packaged app', async () => {
+    // localhost is this machine without any rule for names, so only the certificate decides here
+    const url = site('localhost', '/t1')
+    const rules = () => t.app.evaluate(({ app }) => app.commandLine.getSwitchValue('host-resolver-rules'))
+    await start()
+    await open(url)
+    assert.equal(await rules(), process.env.SWYR_TEST_HOST_RULES)
+    const packaged = path.join(dir, 'packaged.cjs')
+    fs.writeFileSync(packaged, "Object.defineProperty(require('electron').app, 'isPackaged', { value: true })\n")
+    await start({ require: [packaged] })
+    assert.equal(await t.app.evaluate(({ app }) => app.isPackaged), true)
+    assert.equal(await rules(), '')
+    const n = seen.length
+    await t.dispatch('tab.new', { url })
+    const code = await until(
+      () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().map((w) => w.getURL()).filter((x) => x.startsWith('swyr://error')).map((x) => new URL(x).searchParams).find((q) => q.get('url') === u)?.get('code') ?? '', url),
+      Boolean,
+      'the certificate error page'
+    )
+    assert.equal(code, '-202')
+    assert.deepEqual(seen.slice(n).filter((r) => r.includes('/t1')), [], 'the page was asked for')
   })
 
   // (parts with a launch of their own go above)
