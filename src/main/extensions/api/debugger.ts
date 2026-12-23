@@ -207,8 +207,8 @@ export class DebuggerApi {
     if (this.attached.get(a.wc) !== a) return
     this.attached.delete(a.wc)
     a.dispose()
-    // a gesture the engine is still making up goes on after the session, and nothing tells swyr when it is over: input
-    // to the tab then goes unrecorded for as long as the tab's contents exist
+    // a gesture the engine is still making up goes on after the session, and nothing tells swyr when it is over: no
+    // click or key press in the page is then its user action for as long as the tab's contents exist
     const goesOn = a.gestures > 0
     if (detach && !a.wc.isDestroyed()) {
       try {

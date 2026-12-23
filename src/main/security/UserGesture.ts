@@ -99,7 +99,7 @@ const last = new WeakMap<WebContents, Activation>()
 /** when a person last clicked or pressed a key in the page, kept even once used up (see inputAt) */
 const lastInput = new WeakMap<WebContents, number>()
 const lastKeyDown = new WeakMap<WebContents, number>()
-/** pages an extension's debugger session is or was attached to: how many are attached now, and the end of the tail */
+/** pages an extension's debugger session is or was attached to: how many holds are not yet released, and the end of the tail */
 const debugged = new WeakMap<WebContents, { holds: number; until: number }>()
 /** how long after an extension's debugger session ends the page's input is still taken for it */
 const DEBUGGED_TAIL_MS = 2000
