@@ -337,6 +337,8 @@ export class TabViews {
 
   private noteLateUnload(wc: WebContents): void {
     this.lateUnloads.set(wc, Date.now())
+    // a page that objects after all has ended that unload: a close that comes later (window.close()) is its own
+    wc.once('will-prevent-unload', () => this.lateUnloads.delete(wc))
   }
 
   private unloadedLate(wc: WebContents): boolean {
