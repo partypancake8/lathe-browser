@@ -1,16 +1,18 @@
-// Extension fixes (BUGS.md rows 1900 and on). Two hidden launches on one temporary profile folder;
-// the store extensions are folders this run writes itself.
+// Extension fixes (BUGS.md rows 1900 and on). Two hidden launches on one temporary profile folder; pages come from a
+// local server on 127.0.0.1, and the store extensions are folders this run writes itself.
 //   L1  a copy left in the extensions folder with the version of the installed one is not loaded in its place
 //   L2  a newer copy that asks for more waits for approval, as an update does, and loads once approved
 //   L3  a newer copy that asks for nothing more is loaded, as before
 //   L4  an extension whose own copy is gone still loads from the copy that is there, as before
 //   S1  a package folder in staging goes at launch when the record of it is cut off; other folders there stay
-// EXT54_ONLY=L1,L2 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
+//   Q1  a worker's permissions.request asks in another window of the profile when the one in front has no tab
+// EXT54_ONLY=L1,Q1 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('ext54', 6)
@@ -58,6 +60,13 @@ function writeCopy(x, folder, manifest) {
   return dir
 }
 
+const server = http.createServer((_req, res) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  res.end('<!doctype html><title>page</title><p>page')
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
 async function start() {
   const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
@@ -65,7 +74,7 @@ async function start() {
   const profile = s0.profiles.find((p) => !p.incognito)
   const partition = profile.partition || `persist:profile-${profile.id}`
   const pathOf = (id) => ev(({ session }, [p, id]) => session.fromPartition(p).extensions.getExtension(id)?.path ?? null, [partition, id])
-  return { t, ev, profile, partition, pathOf }
+  return { t, ev, s0, profile, partition, pathOf }
 }
 
 // ======================================================================= the first launch: four extensions installed
@@ -105,7 +114,7 @@ fs.writeFileSync(path.join(staging, 'pending.json'), `["${path.basename(staged).
 // ======================================================================= the second launch
 const B = await start()
 try {
-  const { t, profile, pathOf } = B
+  const { t, ev, s0, profile, partition, pathOf } = B
   const shown = async (x) => (await t.state()).extensions.find((e) => e.id === x.id)
   await until(() => pathOf(exts.less.id), Boolean, 'the extensions are loaded', 15000)
   await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id)), 'the extensions are listed')
@@ -137,11 +146,62 @@ try {
     assert.equal(fs.existsSync(staged), false, 'the staged package is still there')
     assert.equal(fs.existsSync(path.join(other, 'file.txt')), true, 'a folder that is no staged package was removed')
   })
+
+  await part('Q1', "a worker's permissions.request asks in a window that has a tab", async () => {
+    const GATES = path.join(repo, 'tests/fixtures/ext-gates2/opt')
+    const dir = path.join(work, 'ask')
+    fs.mkdirSync(dir)
+    for (const f of ['driver.html', 'sw.js']) fs.copyFileSync(path.join(GATES, f), path.join(dir, f))
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({ manifest_version: 3, name: 'ext54 ask', version: '1.0', optional_permissions: ['contextMenus'], action: {}, background: { service_worker: 'sw.js' } })
+    )
+    const { id } = await t.dispatch('extensions.loadUnpacked', { path: dir })
+    await ev(
+      async ({ session, BrowserWindow }, [p, id]) => {
+        const w = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(p), sandbox: true, contextIsolation: true } })
+        await w.loadURL(`chrome-extension://${id}/driver.html`)
+        globalThis.__e54 = w
+      },
+      [partition, id]
+    )
+    const run = (step, args, ms = 15000) =>
+      Promise.race([
+        ev((_e, m) => globalThis.__e54.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`, true), JSON.stringify({ type: 'run', step, args: args ?? {} })),
+        sleep(ms).then(() => ({ pending: true }))
+      ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
+    const dispatchIn = (w, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.w, a.command, a.payload), { w, command, payload })
+    const W1 = s0.windows.find((w) => !w.incognito).id
+    const url = at('/one')
+    const itemId = await dispatchIn(W1, 'tab.new', { url })
+    await t.waitFor((s) => s.items.find((i) => i.id === itemId)?.title === 'page', 'the page')
+    // a second window, the one the person is in, on a space of the same profile with no tab in front
+    const W2 = await t.dispatch('window.new', {})
+    await sleep(800)
+    await dispatchIn(W2, 'space.new', { name: 'empty', profileId: profile.id })
+    await sleep(500)
+    const front = () => ev(({ BaseWindow }, i) => BaseWindow.fromId(i)?.emit('focus'), W2)
+    const activeIn = async (w) => (await t.state()).windows.find((x) => x.id === w)?.activeItemId ?? null
+    assert.deepEqual([await activeIn(W2), await activeIn(W1)], [null, itemId], 'precondition: a tab in the first window alone')
+    // the user action: the extension's button in the first window
+    assert.equal(await dispatchIn(W1, 'extensions.openPopup', { id }), true)
+    await front()
+    await sleep(150)
+    const asked = run('call', { ns: 'permissions', fn: 'request', args: [{ permissions: ['contextMenus'] }] })
+    const prompts = async () => (await t.state()).windows.filter((w) => w.overlay?.kind === 'permission' && w.overlay.extension?.id === id)
+    const up = await Promise.race([until(prompts, (p) => p.length > 0, 'a question', 6000).catch(() => []), asked.then(() => [])])
+    for (const w of up) await dispatchIn(w.id, 'permission.respond', { allow: true, promptId: w.overlay.promptId })
+    const r = await asked
+    assert.deepEqual([up.map((w) => w.id), r], [[W1], { ok: true }])
+    await ev(() => globalThis.__e54.destroy())
+  })
 } finally {
   await B.t.close().catch((e) => {
     console.log('ext54:', String(e?.message ?? e))
     failures.push('close')
   })
+  server.close()
 }
 
 if (failures.length) {
