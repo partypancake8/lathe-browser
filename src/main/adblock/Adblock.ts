@@ -267,8 +267,9 @@ export class Adblock {
 
   /**
    * the cached engine, or one made from the lists and written to the cache. A file answered with an error status is not
-   * read as a list, and there is no new engine then. The first fetch (`first`) is different: there is no readable cache
-   * to keep, so the bundled list stands in for a missing one and the cache is marked as due for a refresh.
+   * read as a list or as the scriptlet file, and there is no new engine then. The first fetch (`first`) is different for
+   * the lists: there is no readable cache to keep, so the bundled list stands in for one answered with an error status, as
+   * long as another came, and the cache is marked as due for a refresh. Nothing stands in for the scriptlet file.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
     let came = 0
