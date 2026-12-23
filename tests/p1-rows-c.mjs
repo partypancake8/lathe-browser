@@ -738,7 +738,7 @@ try {
     await becomeActive()
     await until(() => shellRect('[data-default-browser-lost] button'), (r) => r, 'the sidebar offers it back')
     await open('swyr://settings')
-    await until(() => inContents('swyr://settings', `document.querySelector('[data-setting="defaultBrowser"]')?.innerText || ''`), (v) => /not your default browser/.test(v) && /Make swyr the default browser/.test(v), 'Settings offers the button')
+    await until(() => inContents('swyr://settings', `document.querySelector('[data-setting="defaultBrowser"]')?.innerText || ''`), (v) => /not your default browser/.test(v) && /Make lathe the default browser/.test(v), 'Settings offers the button')
     // one click: macOS is asked (a hidden run records the hand-over) and the reminder goes
     const btn = await shellRect('[data-default-browser-lost] button')
     assert.equal(await shellClick(btn), true)

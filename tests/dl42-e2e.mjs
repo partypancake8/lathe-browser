@@ -220,7 +220,7 @@ await part('K4', 'the file name never decides whether the disk has marks', async
       const f = path.join(d, n)
       fs.writeFileSync(f, 'x')
       assert.equal(await quarantineFile(f), 'marked', JSON.stringify(n))
-      assert.match(execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', '--', f], { encoding: 'utf8' }), /;swyr;/)
+      assert.match(execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', '--', f], { encoding: 'utf8' }), /;lathe;/)
       // a real refusal: a locked file
       execFileSync('/usr/bin/chflags', ['uchg', f])
       try {
@@ -336,7 +336,7 @@ try {
     await until(list, (l) => l[0].filename === 'ext.dmg' && l[0].state === 'completed', 'the extension download')
     const ext = mark(path.join(dir, 'sub/ext.dmg'))
     console.log('Q1 marks', JSON.stringify({ plain, asked, ext }))
-    for (const [k, m] of Object.entries({ plain, asked, ext })) assert.match(m ?? 'no mark', /^[0-9a-f]{4};[0-9a-f]{8};swyr;/, k)
+    for (const [k, m] of Object.entries({ plain, asked, ext })) assert.match(m ?? 'no mark', /^[0-9a-f]{4};[0-9a-f]{8};lathe;/, k)
     // the first field's lowest bit: a file that came from the internet, not yet approved by the person (0x40)
     for (const m of [plain, asked, ext]) assert.equal(parseInt(m, 16) & 0x41, 1, m)
     assert.match(read('tool.dmg'), /^tool\.dmg #/, 'the file itself')
@@ -347,7 +347,7 @@ try {
     await until(list, (l) => l[0]?.state === 'interrupted', 'the download failed', 30000)
     await sleep(500)
     assert.ok(files().length === 1, 'no partial file to begin with: ' + files())
-    assert.match(mark(path.join(dir, 'part.bin')) ?? 'no mark', /;swyr;/, 'the part is not marked as downloaded')
+    assert.match(mark(path.join(dir, 'part.bin')) ?? 'no mark', /;lathe;/, 'the part is not marked as downloaded')
     await t.dispatch('downloads.clear')
     assert.equal((await list()).length, 0)
     await until(files, (f) => f.length === 0, 'the partial file gone', 4000)
@@ -456,7 +456,7 @@ try {
       await until(list, (l) => l.length === 2 && l[0].state === 'completed', 'the second saved')
       assert.deepEqual(fs.readdirSync(other).sort(), ['image.dmg', 'two.dmg'])
       assert.deepEqual(files(), [], 'a hidden file was left')
-      for (const f of ['image.dmg', 'two.dmg']) assert.match(mark(path.join(other, f)) ?? 'no mark', /;swyr;/, f)
+      for (const f of ['image.dmg', 'two.dmg']) assert.match(mark(path.join(other, f)) ?? 'no mark', /;lathe;/, f)
       assert.match(fs.readFileSync(path.join(other, 'image.dmg'), 'utf8'), /^image\.dmg #/)
     } finally {
       await env('SWYR_TEST_OTHER_DISK', null)
@@ -498,7 +498,7 @@ try {
       await t.state()
       assert.ok(Date.now() - t0 < 1000, 'the app was held up')
       await until(list, (l) => l[0].state === 'completed', 'finished')
-      assert.match(mark(path.join(dir, 'slowly.pdf')) ?? 'no mark', /;swyr;/)
+      assert.match(mark(path.join(dir, 'slowly.pdf')) ?? 'no mark', /;lathe;/)
     } finally {
       await env('SWYR_TEST_QUARANTINE', null)
       await t.dispatch('downloads.open', { show: false })
@@ -846,7 +846,7 @@ try {
     await t.close()
     t = null
     assert.deepEqual(files(), ['last.dmg'])
-    assert.match(mark(path.join(dir, 'last.dmg')) ?? 'no mark', /;swyr;/)
+    assert.match(mark(path.join(dir, 'last.dmg')) ?? 'no mark', /;lathe;/)
   })
 } finally {
   letGo()

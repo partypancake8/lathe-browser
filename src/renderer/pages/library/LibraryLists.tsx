@@ -114,9 +114,9 @@ export function DownloadsView(): ReactNode {
           </button>
         )}
       </div>
-      <p className="mb-6 text-[14px]">Files you downloaded in swyr, newest first.</p>
+      <p className="mb-6 text-[14px]">Files you downloaded in lathe, newest first.</p>
       {list && list.length === 0 && (
-        <EmptyCard id="downloads" title="No downloads yet" body="Files you download in swyr show up here, newest first, with buttons to open them or show them in Finder." />
+        <EmptyCard id="downloads" title="No downloads yet" body="Files you download in lathe show up here, newest first, with buttons to open them or show them in Finder." />
       )}
       {list && list.length > 0 && (
         <div className="overflow-hidden rounded-xl border border-[var(--card-border)]">

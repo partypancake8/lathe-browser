@@ -264,7 +264,7 @@ async function confirmStoreInstall(
     const after = storePage(details.frame)
     return !storeGuard.available ? 'store unavailable' : 'why' in after ? after.why : ''
   }
-  const added = await ask(`Add "${name}" to swyr?`, `${reads(sites, manifestSitePatterns(details.manifest).length)} You can remove it any time in Extensions.`)
+  const added = await ask(`Add "${name}" to lathe?`, `${reads(sites, manifestSitePatterns(details.manifest).length)} You can remove it any time in Extensions.`)
   // Add counts only if the asker is still the store's own page in a tab, by the same test as before
   if (added) {
     const changed = changedSince()
@@ -1610,8 +1610,8 @@ function relabelStore(wc: WebContents): void {
     const fix = () => {
       for (const el of document.querySelectorAll('button span, button')) {
         for (const n of el.childNodes) {
-          if (n.nodeType === 3 && /Add to Chrome/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace('Add to Chrome', 'Add to swyr')
-          if (n.nodeType === 3 && /Remove from Chrome/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace('Remove from Chrome', 'Remove from swyr')
+          if (n.nodeType === 3 && /Add to Chrome/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace('Add to Chrome', 'Add to lathe')
+          if (n.nodeType === 3 && /Remove from Chrome/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace('Remove from Chrome', 'Remove from lathe')
         }
       }
     }

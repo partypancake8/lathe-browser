@@ -297,7 +297,7 @@ export function registerBrowsingDataCommands(c: Commands): void {
     const n = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
     const also = [
       ...(r.archive ? [`${n(r.archive, 'Archive entry', 'Archive entries')} removed or trimmed`] : []),
-      ...(r.copies ? [`${n(r.copies, 'damaged copy', 'damaged copies')} of swyr's saved data removed`] : [])
+      ...(r.copies ? [`${n(r.copies, 'damaged copy', 'damaged copies')} of lathe's saved data removed`] : [])
     ]
     const first = r.failed ? 'Not everything was cleared: some saved copies could not be cleaned and may still name closed tabs or visited pages' : 'Browsing data cleared'
     w?.toast([first, ...also].join('; '))

@@ -15,7 +15,7 @@ export function appIconPath(): string | null {
 export function aboutPanelOptions(): AboutPanelOptionsOptions {
   const icon = appIconPath()
   return {
-    applicationName: 'swyr',
+    applicationName: 'lathe',
     applicationVersion: app.getVersion(),
     version: `Electron ${process.versions.electron}`,
     copyright: `Copyright © ${new Date().getFullYear()} Sawyer Smith`,

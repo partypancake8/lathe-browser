@@ -19,7 +19,7 @@ const LIMIT_MS = 10_000
 export type MarkResult = 'marked' | 'unsupported' | 'failed'
 
 /** the address a file came from is not recorded; the file comes after "--", whatever it is called */
-const args = (file: string): string[] => ['-w', 'com.apple.quarantine', `${FLAGS};${Math.floor(Date.now() / 1000).toString(16).padStart(8, '0')};swyr;`, '--', file]
+const args = (file: string): string[] => ['-w', 'com.apple.quarantine', `${FLAGS};${Math.floor(Date.now() / 1000).toString(16).padStart(8, '0')};lathe;`, '--', file]
 
 /** test runs: 'fail' (this file only), 'unsupported' (the whole disk), 'stuck' (no answer), 'slow' (1.5 s first) */
 const testMode = (): string => (process.env.SWYR_TEST === '1' ? (process.env.SWYR_TEST_QUARANTINE ?? '') : '')

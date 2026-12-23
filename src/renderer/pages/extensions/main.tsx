@@ -69,7 +69,7 @@ function ExtensionsPage(): ReactNode {
         <Card>
           <div className="px-4 py-10 text-center">
             <div className="text-[15px] font-semibold">No extensions yet</div>
-            <div className="mt-1 text-[13px]">Open the Chrome Web Store and click Add to swyr, or load an unpacked folder.</div>
+            <div className="mt-1 text-[13px]">Open the Chrome Web Store and click Add to lathe, or load an unpacked folder.</div>
           </div>
         </Card>
       ) : (

@@ -135,7 +135,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
   if (!info.web) {
     return (
       <Popover vs={vs} label="Site Settings">
-        <SiteHeader info={info} sub="swyr page" />
+        <SiteHeader info={info} sub="lathe page" />
         <div className="px-4 py-4 text-[13px]">Site settings are available on web pages.</div>
       </Popover>
     )
@@ -153,7 +153,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
       <div className="min-h-0 overflow-y-auto">
         {info.certificateException && (
           <Group title="Security">
-            <Line icon={<ShieldAlert size={16} strokeWidth={1.9} />} label="Certificate warnings are off for this site" detail="You chose to proceed despite an invalid certificate. Until swyr quits.">
+            <Line icon={<ShieldAlert size={16} strokeWidth={1.9} />} label="Certificate warnings are off for this site" detail="You chose to proceed despite an invalid certificate. Until lathe quits.">
               <Button onClick={() => run('cert.revoke', { url: info.url })} data-testid="site-cert-revoke">
                 Turn back on
               </Button>
@@ -242,7 +242,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
           }
         >
           {answers === 0 ? (
-            <div className="py-1.5 text-[13px] font-medium">This site has not asked for any permissions. swyr asks you the first time it does.</div>
+            <div className="py-1.5 text-[13px] font-medium">This site has not asked for any permissions. lathe asks you the first time it does.</div>
           ) : (
             perms.map((p) => {
               const meta = PERMISSION_LABELS[p]

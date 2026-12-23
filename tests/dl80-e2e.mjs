@@ -189,11 +189,11 @@ try {
   await part('M1', 'the new partial file of a download started over is marked', async () => {
     await get('/over/again.bin')
     const file = path.join(dir, 'again.bin')
-    await until(() => mark(file), (m) => m.includes(';swyr;'), 'the first partial file marked')
+    await until(() => mark(file), (m) => m.includes(';lathe;'), 'the first partial file marked')
     const first = fs.statSync(file).ino
     await until(() => slow.length, (n) => n === 1, 'the second answer', 30000)
     await until(() => fs.existsSync(file) && fs.statSync(file).ino !== first && fs.statSync(file).size, (n) => n === HALF.length, 'the new partial file')
-    await until(() => mark(file), (m) => m.includes(';swyr;'), 'its mark', 4000)
+    await until(() => mark(file), (m) => m.includes(';lathe;'), 'its mark', 4000)
     assert.equal((await list())[0].state, 'progressing', 'the test came too late')
     letGo()
     await done('/over/again.bin')

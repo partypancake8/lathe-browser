@@ -105,7 +105,7 @@ export function StylePanel({ vs }: { vs: ViewState }): ReactNode {
   if (info && !info.web) {
     return (
       <Popover vs={vs} label="Styles" width={360}>
-        <SiteHeader info={info} sub="swyr page" />
+        <SiteHeader info={info} sub="lathe page" />
         <div className="px-4 py-4 text-[13px]">Styles work on web pages.</div>
       </Popover>
     )

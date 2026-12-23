@@ -26,7 +26,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'archive', label: 'Archive', icon: Archive },
   { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark },
   { id: 'spaces', label: 'Spaces', icon: LayoutGrid },
-  { id: 'downloads', label: 'Downloads', icon: Download, empty: { title: 'No downloads yet', body: 'Files you download in swyr show up here, newest first, with buttons to open them or show them in Finder.' } },
+  { id: 'downloads', label: 'Downloads', icon: Download, empty: { title: 'No downloads yet', body: 'Files you download in lathe show up here, newest first, with buttons to open them or show them in Finder.' } },
   { id: 'notes', label: 'Notes', icon: StickyNote, empty: { title: 'No notes yet', body: 'Notes are quick pages for text and links that you can pin in the sidebar like a tab.' } },
   { id: 'canvases', label: 'Canvases', icon: Shapes, empty: { title: 'No canvases yet', body: 'Canvases are freeform boards for links, images, text and drawings.' } },
   { id: 'styles', label: 'Styles', icon: Paintbrush, empty: { title: 'No styles yet', body: 'Styles change how a site looks: colours, fonts, custom CSS and hidden elements. Each site you style is listed here.' } },

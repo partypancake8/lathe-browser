@@ -14,10 +14,10 @@ export function DefaultBar(): ReactNode {
       <Globe size={16} strokeWidth={1.9} className="shrink-0" />
       <button
         className="min-w-0 flex-1 text-left text-[13px] font-medium leading-snug"
-        title="Another app became your default browser. Click to make swyr the default again."
+        title="Another app became your default browser. Click to make lathe the default again."
         onClick={() => invoke('browser.makeDefault')}
       >
-        Make swyr the default browser again
+        Make lathe the default browser again
       </button>
       <button className="icon-btn" title="Not now" aria-label="Not now" onClick={() => invoke('browser.dismissDefault')}>
         <X size={15} strokeWidth={2} />

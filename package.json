@@ -84,12 +84,12 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": false
         },
-        "NSCameraUsageDescription": "A website you are visiting in swyr wants to use your camera.",
-        "NSMicrophoneUsageDescription": "A website you are visiting in swyr wants to use your microphone."
+        "NSCameraUsageDescription": "A website you are visiting in lathe wants to use your camera.",
+        "NSMicrophoneUsageDescription": "A website you are visiting in lathe wants to use your microphone."
       }
     },
     "dmg": {
-      "title": "swyr ${version}",
+      "title": "lathe ${version}",
       "icon": "resources/icon.icns"
     },
     "afterPack": "scripts/after-pack.mjs",

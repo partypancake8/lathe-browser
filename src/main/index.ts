@@ -28,6 +28,7 @@ import { openLocalFiles } from './commands/files'
 import { flushDocumentPages } from './commands/documents'
 import { sweepSaveStages } from './commands/savePage'
 import { documents } from './documents/DocumentStore'
+import { pinDataFolder } from './util/dataFolder'
 import { installErrorLog } from './util/errorLog'
 import { limitAccessibility, startAccessibility } from './util/Accessibility'
 
@@ -35,7 +36,10 @@ const TEST = process.env.SWYR_TEST === '1'
 // test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
 if (TEST) installNoFocus()
 
+// the internal name, not the one the person sees (that is lathe, in the menus, About.ts and the bundle's InfoPlist.strings):
+// macOS keeps the key that encrypts cookies and secrets in the login keychain under this name
 app.setName('swyr')
+pinDataFolder()
 // a dozen modules each watch new web contents once, and each tab's navigations: more than Node's default of 10 for
 // one event, a fixed number that never grows (bug 232)
 app.setMaxListeners(40)

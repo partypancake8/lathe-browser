@@ -34,7 +34,7 @@ export async function probe(): Promise<SourceApp | null> {
 }
 
 /** the frontmost app right now, or null when it is swyr itself or cannot be read */
-export async function frontmostApp(selfName = 'swyr'): Promise<SourceApp | null> {
+export async function frontmostApp(selfNames = ['lathe', 'swyr']): Promise<SourceApp | null> {
   if (override !== undefined) return override
   // headless test runs never depend on whatever app happens to be in front of the test machine
   if (process.env.SWYR_TEST === '1') return null
@@ -42,7 +42,7 @@ export async function frontmostApp(selfName = 'swyr'): Promise<SourceApp | null>
   if (!cache || now - cache.at > CACHE_MS) cache = { at: now, value: await probe().catch(() => null) }
   const v = cache.value
   if (!v) return null
-  if (v.name.toLowerCase() === selfName.toLowerCase() || /^com\.swyr\./i.test(v.bundleId) || /^(Electron|com\.github\.Electron)$/i.test(v.name || v.bundleId)) return null
+  if (selfNames.includes(v.name.toLowerCase()) || /^com\.swyr\./i.test(v.bundleId) || /^(Electron|com\.github\.Electron)$/i.test(v.name || v.bundleId)) return null
   return v
 }
 

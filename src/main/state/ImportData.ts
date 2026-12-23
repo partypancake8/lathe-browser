@@ -35,7 +35,7 @@ const PROFILE_ID = /^profile_[0-9a-f]{12}$/
 const SPACE_ID = /^space_[0-9a-f]{12}$/
 const ITEM_ID = /^[a-z]{2,16}_[0-9a-f]{12}$/
 
-const NOT_AN_EXPORT = 'That file is not a swyr data export.'
+const NOT_AN_EXPORT = 'That file is not a lathe data export.'
 
 export class ImportRejected extends Error {}
 
@@ -88,7 +88,7 @@ export function readImportFile(file: string): Record<string, unknown> {
     if (err instanceof ImportRejected) throw err
     throw new ImportRejected((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'No file was found at that path.' : NOT_AN_EXPORT)
   }
-  if (size > IMPORT_MAX_BYTES) throw new ImportRejected('That file is too large to be a swyr data export.')
+  if (size > IMPORT_MAX_BYTES) throw new ImportRejected('That file is too large to be a lathe data export.')
   let raw: unknown
   try {
     raw = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -100,7 +100,7 @@ export function readImportFile(file: string): Record<string, unknown> {
 }
 
 function sanitizeProfile(v: unknown, current: Profile[]): Profile {
-  if (!isObj(v) || typeof v.id !== 'string' || !PROFILE_ID.test(v.id)) throw new ImportRejected('That file has a profile swyr did not make.')
+  if (!isObj(v) || typeof v.id !== 'string' || !PROFILE_ID.test(v.id)) throw new ImportRejected('That file has a profile lathe did not make.')
   const here = current.find((p) => p.id === v.id && !p.incognito)
   // the partition is always swyr's own: the one this Mac already uses for the profile, or the shape swyr gives a new one
   return { id: v.id, name: text(v.name, MAX_NAME) || 'Profile', partition: here?.partition ?? `persist:profile-${v.id}`, createdAt: finite(v.createdAt, Date.now()) }
@@ -110,7 +110,7 @@ const COLOR = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,\s%]+\)|hsla?\([0-9.,\s%deg]+\))
 const APPEARANCES = ['light', 'dark', 'auto'] as const
 
 function sanitizeSpace(v: unknown, profileIds: Set<string>): Space | null {
-  if (!isObj(v) || typeof v.id !== 'string' || !SPACE_ID.test(v.id)) throw new ImportRejected('That file has a space swyr did not make.')
+  if (!isObj(v) || typeof v.id !== 'string' || !SPACE_ID.test(v.id)) throw new ImportRejected('That file has a space lathe did not make.')
   if (v.incognito || typeof v.profileId !== 'string' || !profileIds.has(v.profileId)) return null
   const theme = isObj(v.theme) ? v.theme : {}
   const colors = Array.isArray(theme.colors) ? theme.colors.filter((c): c is string => typeof c === 'string' && COLOR.test(c)).slice(0, 8) : []
@@ -213,7 +213,7 @@ const WEB_LINK = /^https?:\/\/[^\s]+$/i
  * (any other link keeps its text and loses the link)
  */
 export function importableMarkdown(md: string): string {
-  if (md.length > MAX_MARKDOWN) throw new ImportRejected('That file has a note larger than swyr can import.')
+  if (md.length > MAX_MARKDOWN) throw new ImportRejected('That file has a note larger than lathe can import.')
   // each pass can uncover new syntax (a link label holding an image); run until nothing changes
   let out = md.replace(/\r\n?/g, '\n')
   for (let i = 0; i < 8; i++) {
@@ -321,11 +321,11 @@ export function importableCanvas(d: Record<string, unknown>): { elements: Record
     }
   }
   const raw = Array.isArray(d.elements) ? d.elements : []
-  if (raw.length > MAX_ELEMENTS) throw new ImportRejected('That file has a canvas larger than swyr can import.')
+  if (raw.length > MAX_ELEMENTS) throw new ImportRejected('That file has a canvas larger than lathe can import.')
   const elements: Record<string, unknown>[] = []
   for (const e of raw) {
     if (!isObj(e) || typeof e.type !== 'string' || !CANVAS_TYPES.has(e.type)) continue
-    if (JSON.stringify(e).length > MAX_ELEMENT_JSON) throw new ImportRejected('That file has a canvas larger than swyr can import.')
+    if (JSON.stringify(e).length > MAX_ELEMENT_JSON) throw new ImportRejected('That file has a canvas larger than lathe can import.')
     // the file must be one of this canvas's own (a name such as constructor or toString is no file of it)
     if (e.type === 'image' && (typeof e.fileId !== 'string' || !Object.hasOwn(files, e.fileId))) continue
     const el: Record<string, unknown> = { ...e }
@@ -423,7 +423,7 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
     throw new ImportRejected(NOT_AN_EXPORT)
   }
   if (raw.archive !== undefined && !Array.isArray(raw.archive)) throw new ImportRejected(NOT_AN_EXPORT)
-  if (raw.profiles.length > MAX_PROFILES || raw.spaces.length > MAX_SPACES || raw.items.length > MAX_ITEMS) throw new ImportRejected('That file holds more than swyr can import.')
+  if (raw.profiles.length > MAX_PROFILES || raw.spaces.length > MAX_SPACES || raw.items.length > MAX_ITEMS) throw new ImportRejected('That file holds more than lathe can import.')
   const profiles = raw.profiles.filter((p) => !(isObj(p) && p.incognito)).map((p) => sanitizeProfile(p, cur.profiles))
   if (!profiles.length) throw new ImportRejected('That file has no profiles.')
   if (new Set(profiles.map((p) => p.id)).size !== profiles.length) throw new ImportRejected(NOT_AN_EXPORT)
@@ -476,7 +476,7 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
   const shortcuts = isObj(sc) ? Object.entries(sc).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length <= 64 && e[0].length <= 100).slice(0, 500) : undefined
   const docsRaw = isObj(raw.documents) ? raw.documents.documents : undefined
   const docsIn = Array.isArray(docsRaw) ? docsRaw : []
-  if (docsIn.length > MAX_DOCS) throw new ImportRejected('That file holds more than swyr can import.')
+  if (docsIn.length > MAX_DOCS) throw new ImportRejected('That file holds more than lathe can import.')
   const documents = docsIn.map(importableDocument).filter((d): d is SwyrDocument => d !== null)
   return { profiles, spaces, items, archive, settings, documents, ...(bookmarks ? { bookmarks } : {}), ...(shortcuts ? { shortcuts } : {}), dropped: { items: droppedItems, settings: skipped } }
 }
@@ -484,7 +484,7 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
 /** the question before anything is replaced: what goes, what comes, and what is never taken from a file */
 export function importQuestion(d: ImportedData): { message: string; detail: string } {
   return {
-    message: 'Replace your swyr data with this export?',
+    message: 'Replace your lathe data with this export?',
     detail:
       `Your spaces, tabs, favorites, archive and settings${d.bookmarks ? ' and bookmarks' : ''} are replaced by the ${d.spaces.length} spaces and ${d.items.length} items in the file, and its ${d.documents.length} notes and canvases are restored. ` +
       'The file can change your search engine and its suggestions address, keyboard shortcuts and link rules. Page styles are not imported: the styles on this Mac stay as they are. ' +

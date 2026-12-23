@@ -74,7 +74,7 @@ try {
   }
   assert.ok(row, 'sidebar update row rendered')
   assert.equal(row.status, 'available')
-  assert.match(row.text, /swyr 9\.9\.9 is available/)
+  assert.match(row.text, /lathe 9\.9\.9 is available/)
   console.log('sidebar row:', JSON.stringify(row))
 
   await sleep(400)
@@ -106,8 +106,8 @@ try {
     if (!/Last checked/.test(updText ?? '')) await sleep(250)
   }
   const current = s.update.current
-  assert.ok(updText && updText.includes(`swyr ${current}`), `UPD-01 Settings names the running version ${current}: ${updText}`)
-  assert.match(updText, /swyr 9\.9\.9 is available\./, 'UPD-01 Settings reports the result of the check')
+  assert.ok(updText && updText.includes(`lathe ${current}`), `UPD-01 Settings names the running version ${current}: ${updText}`)
+  assert.match(updText, /lathe 9\.9\.9 is available\./, 'UPD-01 Settings reports the result of the check')
   assert.match(updText, /Last checked /, 'UPD-01 Settings says when swyr last checked')
   const checked1 = (await t.state()).update.checkedAt
   await sleep(20)

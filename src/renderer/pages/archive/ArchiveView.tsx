@@ -81,7 +81,7 @@ export function ArchiveView({ vs, heading = true }: { vs: ViewState | null; head
       {heading && (
         <>
           <h1 className="mb-1 text-[26px] font-bold">Archive</h1>
-          <p className="mb-6 text-[14px]">Tabs you closed and Today tabs swyr archived for you. Restore any of them to Today.</p>
+          <p className="mb-6 text-[14px]">Tabs you closed and Today tabs lathe archived for you. Restore any of them to Today.</p>
         </>
       )}
       <div className="mb-6 flex items-center gap-2">

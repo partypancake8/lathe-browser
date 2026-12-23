@@ -74,26 +74,26 @@ export class AppMenu {
     const sep: MenuItemConstructorOptions = { type: 'separator' }
     return [
       {
-        label: 'swyr',
+        label: 'lathe',
         submenu: [
-          this.cmd('About swyr', 'app.about'),
+          this.cmd('About lathe', 'app.about'),
           this.cmd('Check for Updates…', 'update.checkInteractive'),
           this.cmd('Welcome Guide', 'onboarding.open'),
           sep,
           this.cmd('Settings…', 'settings.open'),
           this.cmd('Extensions', 'extensions.open'),
           this.cmd('Clear Browsing Data…', 'browsingData.open'),
-          this.cmd('Make swyr the Default Browser', 'browser.makeDefault'),
+          this.cmd('Make lathe the Default Browser', 'browser.makeDefault'),
           // also here, not only in Settings: a person whose reader needs it cannot read Settings before it is on
           { ...this.cmd('Let Other Apps Read Web Pages', 'settings.set', { appsReadPages: s.settings.appsReadPages !== true }), type: 'checkbox', checked: s.settings.appsReadPages === true },
           sep,
           { role: 'services' },
           sep,
-          this.cmd('Hide swyr', 'app.hide'),
+          this.cmd('Hide lathe', 'app.hide'),
           this.cmd('Hide Others', 'app.hideOthers'),
           { role: 'unhide' },
           sep,
-          this.cmd('Quit swyr', 'app.quit')
+          this.cmd('Quit lathe', 'app.quit')
         ]
       },
       {
@@ -139,8 +139,8 @@ export class AppMenu {
               this.cmd('From Safari', 'import.history', { browser: 'safari' })
             ]
           },
-          this.cmd('Export swyr Data…', 'data.export'),
-          this.cmd('Import swyr Data…', 'data.import')
+          this.cmd('Export lathe Data…', 'data.export'),
+          this.cmd('Import lathe Data…', 'data.import')
         ]
       },
       {
@@ -282,9 +282,9 @@ export class AppMenu {
         submenu: [
           this.cmd('Keyboard Shortcuts', 'shortcuts.open'),
           this.cmd('Report an Issue', 'help.reportIssue'),
-          { label: 'swyr on GitHub', click: () => this.run('tab.new', { url: REPO_URL }) },
+          { label: 'lathe on GitHub', click: () => this.run('tab.new', { url: REPO_URL }) },
           sep,
-          this.cmd('About swyr', 'app.about')
+          this.cmd('About lathe', 'app.about')
         ]
       }
     ]

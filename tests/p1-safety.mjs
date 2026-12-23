@@ -752,7 +752,7 @@ try {
     const junk = path.join(work, 'junk.json')
     fs.writeFileSync(junk, JSON.stringify({ hello: 'world' }))
     const before = await t.state()
-    assert.deepEqual(await t.dispatch('data.import', { path: junk }), { error: 'That file is not a swyr data export.' })
+    assert.deepEqual(await t.dispatch('data.import', { path: junk }), { error: 'That file is not a lathe data export.' })
     assert.deepEqual((await t.state()).spaces.map((x) => x.id), before.spaces.map((x) => x.id))
     // the export comes back
     const r = await t.dispatch('data.import', { path: file })

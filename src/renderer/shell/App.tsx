@@ -71,7 +71,7 @@ export function App(): ReactNode {
           <div className="flex h-full flex-col items-center justify-center gap-3">
             <div className="flex items-center gap-1.5 text-[15px] font-semibold">
               {space && <SpaceIcon name={space.icon} size={16} />}
-              {space ? space.name : 'swyr'}
+              {space ? space.name : 'lathe'}
             </div>
             <button
               className="flex items-center gap-2 rounded-lg bg-[var(--select)] px-3 py-1.5 text-[13px] font-medium hover:brightness-95"

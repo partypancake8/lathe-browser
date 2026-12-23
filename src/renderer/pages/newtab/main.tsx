@@ -75,7 +75,7 @@ function NewTab(): ReactNode {
     <SpaceBackground space={space} dark={dark} className="flex h-full flex-col items-center overflow-y-auto px-4">
       <div className="relative flex w-full max-w-[640px] flex-1 flex-col justify-center py-12">
         <div className="mb-7 text-center">
-          <div className="text-[40px] font-bold leading-none tracking-tight">swyr</div>
+          <div className="text-[40px] font-bold leading-none tracking-tight">lathe</div>
           {space && (
             <div className="mt-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold">
               <SpaceIcon name={space.icon} size={15} />

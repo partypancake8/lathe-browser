@@ -147,7 +147,7 @@ async function serve(request: Request): Promise<Response> {
     }
   }
   return new Response(
-    `<!doctype html><meta charset="utf-8"><title>Not found</title><body style="font:15px system-ui;padding:40px;color:#111">swyr could not find <b>${host}${url.pathname.replace(/[<>&]/g, '')}</b></body>`,
+    `<!doctype html><meta charset="utf-8"><title>Not found</title><body style="font:15px system-ui;padding:40px;color:#111">lathe could not find <b>${host}${url.pathname.replace(/[<>&]/g, '')}</b></body>`,
     { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': STATIC_CSP } }
   )
 }

@@ -81,9 +81,9 @@ function Welcome(): ReactNode {
   return (
     <>
       <div className="mb-1 text-[14px] font-bold uppercase tracking-wide">Welcome</div>
-      <h1 className="mb-3 text-[34px] font-bold leading-tight tracking-tight">This is swyr.</h1>
+      <h1 className="mb-3 text-[34px] font-bold leading-tight tracking-tight">This is lathe.</h1>
       <p className="mb-6 max-w-[560px] text-[16px] leading-relaxed">
-        A calm browser for people who keep a lot open. swyr is free and open source under the MIT license: no account, nothing to sign in to, and your data stays on this Mac.
+        A calm browser for people who keep a lot open. lathe is free and open source under the MIT license: no account, nothing to sign in to, and your data stays on this Mac.
       </p>
       <div className="grid grid-cols-2 gap-3">
         {points.map((p) => (
@@ -120,7 +120,7 @@ function ImportStep(): ReactNode {
     <>
       <div className="mb-1 text-[14px] font-bold uppercase tracking-wide">Import</div>
       <h1 className="mb-3 text-[30px] font-bold leading-tight tracking-tight">Bring your tabs with you</h1>
-      <p className="mb-6 text-[15px] leading-relaxed">swyr reads these files on this Mac only and never uploads them. You can also import later from Settings.</p>
+      <p className="mb-6 text-[15px] leading-relaxed">lathe reads these files on this Mac only and never uploads them. You can also import later from Settings.</p>
       <div className="flex flex-col gap-3">
         <div className="rounded-xl bg-[var(--select)] p-4">
           <div className="flex items-center justify-between gap-4">
@@ -285,10 +285,10 @@ function DefaultsStep(props: {
         <div className="flex items-center justify-between gap-4 rounded-xl bg-[var(--select)] p-4">
           <div>
             <div className="text-[15px] font-bold">Default browser</div>
-            <div className="text-[13px]">Links from other apps open in swyr.</div>
+            <div className="text-[13px]">Links from other apps open in lathe.</div>
           </div>
           <Plain onClick={() => void invoke('browser.makeDefault').then((r) => setIsDefault(r === true))}>
-            {isDefault ? <Check size={16} /> : <Sparkles size={16} />} {isDefault ? 'swyr is your default' : 'Set as default browser'}
+            {isDefault ? <Check size={16} /> : <Sparkles size={16} />} {isDefault ? 'lathe is your default' : 'Set as default browser'}
           </Plain>
         </div>
         <div className="flex items-center justify-between gap-4 rounded-xl bg-[var(--select)] p-4">

@@ -36,7 +36,7 @@ export function AdvancedPane(): ReactNode {
           label={IMPORT_FROM_LABEL}
           detail={
             <>
-              Brings in your spaces, pinned tabs, folders and open tabs. swyr reads the file on this Mac only and never uploads it. The usual location is{' '}
+              Brings in your spaces, pinned tabs, folders and open tabs. lathe reads the file on this Mac only and never uploads it. The usual location is{' '}
               <code className="font-semibold">{IMPORT_DEFAULT_PATH_HINT}</code>.
             </>
           }
@@ -57,7 +57,7 @@ export function AdvancedPane(): ReactNode {
       </Section>
 
       <Section title="Your data">
-        <Row setting="export" label="Export swyr data" detail="Saves your spaces, tabs, archive and settings as one JSON file.">
+        <Row setting="export" label="Export lathe data" detail="Saves your spaces, tabs, archive and settings as one JSON file.">
           <Button
             onClick={() =>
               void invoke('data.export').then((r) => {
@@ -71,7 +71,7 @@ export function AdvancedPane(): ReactNode {
           </Button>
         </Row>
         {exported && <Row label="Exported" detail={exported} />}
-        <Row setting="importData" label="Import swyr data" detail="Restores everything from a file Export swyr data saved. Your current spaces, tabs and settings are replaced.">
+        <Row setting="importData" label="Import lathe data" detail="Restores everything from a file Export lathe data saved. Your current spaces, tabs and settings are replaced.">
           <Button
             onClick={() =>
               void invoke('data.import').then((r) => {

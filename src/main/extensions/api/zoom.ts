@@ -37,8 +37,8 @@ export class ZoomApi {
       const settings = isRecord(b) ? b : a
       this.tab(e, ctx, isRecord(a) ? undefined : a)
       if (!isRecord(settings)) throw new Error('Invalid zoom settings.')
-      if (settings.mode !== undefined && settings.mode !== 'automatic') throw new Error(`Zoom mode "${String(settings.mode)}" is not supported in swyr.`)
-      if (settings.scope !== undefined && settings.scope !== 'per-origin') throw new Error(`Zoom scope "${String(settings.scope)}" is not supported in swyr.`)
+      if (settings.mode !== undefined && settings.mode !== 'automatic') throw new Error(`Zoom mode "${String(settings.mode)}" is not supported in lathe.`)
+      if (settings.scope !== undefined && settings.scope !== 'per-origin') throw new Error(`Zoom scope "${String(settings.scope)}" is not supported in lathe.`)
       return undefined
     })
   }

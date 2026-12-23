@@ -1063,7 +1063,7 @@ export function registerPlatformCommands(c: Commands): void {
     if (!file) {
       if (core.test) return false
       const stamp = new Date().toISOString().slice(0, 10)
-      const res = await dialog.showSaveDialog({ title: 'Export swyr Data', defaultPath: path.join(app.getPath('downloads'), `swyr-data-${stamp}.json`), filters: [{ name: 'JSON', extensions: ['json'] }] })
+      const res = await dialog.showSaveDialog({ title: 'Export lathe Data', defaultPath: path.join(app.getPath('downloads'), `lathe-data-${stamp}.json`), filters: [{ name: 'JSON', extensions: ['json'] }] })
       if (res.canceled || !res.filePath) return false
       file = res.filePath
     }
@@ -1084,7 +1084,7 @@ export function registerPlatformCommands(c: Commands): void {
       file = str(p.path)
       if (!file) return { error: 'a path is required in test mode' }
     } else {
-      const res = await dialog.showOpenDialog({ title: 'Import swyr Data', buttonLabel: 'Import', properties: ['openFile'], filters: [{ name: 'swyr data', extensions: ['json'] }] })
+      const res = await dialog.showOpenDialog({ title: 'Import lathe Data', buttonLabel: 'Import', properties: ['openFile'], filters: [{ name: 'lathe data', extensions: ['json'] }] })
       if (res.canceled || !res.filePaths[0]) return null
       file = res.filePaths[0]
     }
@@ -1158,7 +1158,7 @@ export function registerPlatformCommands(c: Commands): void {
       win.layout()
     }
     core.store.flush()
-    if (!core.test) w?.toast('swyr data imported')
+    if (!core.test) w?.toast('lathe data imported')
     return { spaces: next.spaces.length, items: next.items.length, documents: docList.length, dropped: { ...next.dropped, shortcuts: shortcutsSkipped }, question }
   })
 
