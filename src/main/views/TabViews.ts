@@ -35,6 +35,17 @@ function watchDownloads(wc: WebContents): void {
   })
 }
 
+/** an address as the engine puts it in a request: parsed, without its #part */
+function requestedForm(url: string): string {
+  try {
+    const u = new URL(url)
+    u.hash = ''
+    return u.href
+  } catch {
+    return url
+  }
+}
+
 /** swyr's own page whose renderer died is reloaded by itself at most once in this long */
 export const INTERNAL_REVIVE_MS = 10000
 
@@ -337,6 +348,8 @@ export class TabViews {
 
   private noteLateUnload(wc: WebContents): void {
     this.lateUnloads.set(wc, Date.now())
+    // a page that objects after all has ended that unload: a close that comes later (window.close()) is its own
+    wc.once('will-prevent-unload', () => this.lateUnloads.delete(wc))
   }
 
   private unloadedLate(wc: WebContents): boolean {
@@ -549,8 +562,11 @@ export class TabViews {
     onDownload.set(wc, (dl) => {
       const it = item()
       if (!it || appQuitting()) return
-      const chain = dl.getURLChain()
-      if (!chain.some((u) => u === it.url || u.replace(/^https:/, 'http:') === it.url)) return
+      const chain = dl.getURLChain().map(requestedForm)
+      // the tab may hold the address as it was typed (no slash after the host, capitals, a #part): compared in the
+      // form the engine requests it in, without the #part on either side
+      const wanted = requestedForm(it.url)
+      if (!chain.some((u) => u === wanted || u.replace(/^https:/, 'http:') === wanted)) return
       const shown = shownUrl(wc)
       if (shown === it.url || isErrorPageUrl(shown)) return
       if (shown) {

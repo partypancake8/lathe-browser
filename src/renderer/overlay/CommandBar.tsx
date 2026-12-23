@@ -22,6 +22,8 @@ interface Props {
 /** the sites one opening of the bar may connect to ahead of Enter (kept by the bar itself, not by main) */
 const WARM_PER_OPENING = 4
 
+const LINE_BREAK_RE = /[\n\v\f\r\u0085\u2028\u2029]/
+
 const originOf = (url: string): string => {
   try {
     return new URL(url).origin
@@ -64,6 +66,9 @@ function offeredHere(state: ViewState['state'], win: ViewState['window'], i: Ite
 export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const [query, setQuery] = useState(initialQuery)
   const input = useRef<HTMLInputElement>(null)
+  // text with a line break was put into the field (pasted, dropped): the field turns the break into a space, so the
+  // text no longer shows it was several lines. No suggestions are asked for from then until the bar closes.
+  const hadLines = useRef(false)
   const { state, window: win } = vs
   const labels = useMemo(() => shortcutLabels(state.settings.shortcuts), [state.settings.shortcuts])
   const q = query.trim()
@@ -73,6 +78,15 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
     if (!el) return
     el.focus()
     el.select()
+    const onText = (e: Event): void => {
+      const texts = e instanceof InputEvent ? [e.data, e.dataTransfer?.getData('text/plain')] : e instanceof ClipboardEvent ? [e.clipboardData?.getData('text/plain')] : e instanceof DragEvent ? [e.dataTransfer?.getData('text/plain')] : []
+      if (texts.some((t) => t && LINE_BREAK_RE.test(t))) hadLines.current = true
+    }
+    const kinds = ['beforeinput', 'paste', 'drop'] as const
+    for (const k of kinds) el.addEventListener(k, onText, true)
+    return () => {
+      for (const k of kinds) el.removeEventListener(k, onText, true)
+    }
   }, [])
 
   const spacesById = useMemo(() => new Map(state.spaces.map((s) => [s.id, s])), [state.spaces])
@@ -110,10 +124,12 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
     if (!q || resolved?.kind !== 'search') return
     let live = true
     const t = window.setTimeout(
-      () =>
+      () => {
+        if (hadLines.current) return
         void invoke('search.suggest', { query: q }).then((r) => {
           if (live) setSuggestRaw({ q, list: Array.isArray(r) ? r.filter((s): s is string => typeof s === 'string') : [] })
-        }),
+        })
+      },
       120
     )
     return () => {

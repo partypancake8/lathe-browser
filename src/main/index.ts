@@ -205,7 +205,9 @@ installQuitGuard(app, {
   // next launch opens on the tab the person left, not that one
   ask: () => {
     if (!core) return Promise.resolve(true)
+    // (set before the pages are asked: an urgent quit goes ahead while a question is still up)
     const shown = core.shownNow()
+    quitShown = shown
     return askPagesBeforeQuit(core).then((goes) => {
       quitShown = goes ? shown : null
       return goes
