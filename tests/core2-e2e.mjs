@@ -9,6 +9,7 @@
 //   C15  an inline favicon over 200 KB is not kept in the state
 //   C17  a pop-up whose window closed before its tab was made is closed, not left running
 //   C19  a tab whose unload timed out and that is selected before the page finishes closing loads again
+//   C19B the same when the wait for the unload ends a few ms short of its time by the clock
 //   C20  a live folder feed that never ends is cut off after a few MB
 //   C22  a page whose renderer keeps crashing ends on the error page instead of a dead pane
 //   C23  an update check that never finishes leaves "checking" and the next check runs again
@@ -381,7 +382,8 @@ await part('C17 a pop-up whose window closed before its tab was made is closed',
 })
 
 // ===================================================================================== C19: late unload
-await part('C19 a tab selected while its timed-out unload finishes loads again', async () => {
+/** early: the app's 3 s timers end 10 ms short, as a real one now and then ends 1 ms short by the clock */
+const lateUnload = async (early) => {
   const saved = process.env.SWYR_TAB_UNLOAD_MS
   process.env.SWYR_TAB_UNLOAD_MS = '1500'
   const t = await launch({})
@@ -390,6 +392,13 @@ await part('C19 a tab selected while its timed-out unload finishes loads again',
   const h = bind(t)
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
+    if (early)
+      await h.ev(() => {
+        const real = globalThis.setTimeout
+        globalThis.__short = 0
+        globalThis.setTimeout = Object.assign((fn, ms, ...a) => real(fn, ms === 3000 ? (globalThis.__short++, 2990) : ms, ...a), real)
+      })
+    began.length = 0
     const slow = await h.open(A('/slow'), 'Slow')
     const first = await h.waitContents(A('/slow'))
     await h.open(A('/front19'), 'front19')
@@ -404,10 +413,13 @@ await part('C19 a tab selected while its timed-out unload finishes loads again',
     const s = await t.state()
     assert.equal(s.windows[0].activeItemId, slow)
     assert.ok(again !== null && s.windows[0].loaded.includes(slow), 'the selected tab was left with no page')
+    if (early) assert.ok((await h.ev(() => globalThis.__short)) > 0, 'no wait was made short')
   } finally {
     await t.close()
   }
-})
+}
+await part('C19 a tab selected while its timed-out unload finishes loads again', () => lateUnload(false))
+await part('C19B a tab selected while its timed-out unload finishes loads again when the wait ended a little early', () => lateUnload(true))
 
 // ===================================================================================== C20: endless feed
 await part('C20 a live folder feed that never ends is cut off after a few MB', async () => {
