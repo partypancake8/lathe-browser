@@ -4,6 +4,7 @@
 //   L2  a newer copy that asks for more waits for approval, as an update does, and loads once approved
 //   L3  a newer copy that asks for nothing more is loaded, as before
 //   L4  an extension whose own copy is gone still loads from the copy that is there, as before
+//   S1  a package folder in staging goes at launch when the record of it is cut off; other folders there stay
 // EXT54_ONLY=L1,L2 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -91,6 +92,15 @@ const left = {
   gone: writeCopy(exts.gone, '2.0.0_0', { version: '2.0.0' })
 }
 fs.renameSync(own.gone, path.join(work, 'gone'))
+const staging = path.join(userData, 'extension-staging', path.basename(extensionsDir))
+const staged = path.join(staging, crypto.randomUUID())
+const other = path.join(staging, 'not-a-package')
+for (const dir of [staged, other]) {
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'file.txt'), 'x')
+}
+// a record whose writing was cut off
+fs.writeFileSync(path.join(staging, 'pending.json'), `["${path.basename(staged).slice(0, 9)}`)
 
 // ======================================================================= the second launch
 const B = await start()
@@ -121,6 +131,11 @@ try {
 
   await part('L4', 'an extension whose own copy is gone loads from the copy that is there', async () => {
     assert.equal(await pathOf(exts.gone.id), left.gone)
+  })
+
+  await part('S1', 'a staged package goes at launch when its record is cut off', async () => {
+    assert.equal(fs.existsSync(staged), false, 'the staged package is still there')
+    assert.equal(fs.existsSync(path.join(other, 'file.txt')), true, 'a folder that is no staged package was removed')
   })
 } finally {
   await B.t.close().catch((e) => {

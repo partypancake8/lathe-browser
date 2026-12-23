@@ -409,7 +409,8 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
 
 // ----- staging: a package downloaded for an install question waits outside the extensions folder (the launch loads
 // every store package in that folder), in a folder of its own that swyr made and recorded; it moves in only once the
-// person approved it. A launch removes every recorded staging folder: an install a quit or a crash interrupted is gone.
+// person approved it. A launch removes every staging folder of the profile, recorded or named as swyr names them: an
+// install a quit or a crash interrupted is gone, also when the record could not be read.
 
 /** where a profile's packages wait for approval: <user data>/extension-staging/<profile id> (beside extensions/<id>) */
 export function stagingRoot(extensionsDir: string): string {
@@ -418,7 +419,7 @@ export function stagingRoot(extensionsDir: string): string {
 }
 
 const STAGING_RECORD = 'pending.json'
-/** a staging folder's name: a UUID swyr made (the record never names anything else) */
+/** a staging folder's name: a UUID swyr made (nothing else is taken from the record or removed at launch) */
 const STAGING_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function readStagingRecord(root: string): string[] {
@@ -458,12 +459,18 @@ async function dropStaged(dir: string): Promise<void> {
 }
 
 /**
- * at launch, before the profile's extensions load: every staging folder still recorded belonged to an install that never
- * finished (swyr quit or crashed during its question); each goes, by its recorded name, and the record with them
+ * at launch, before the profile's extensions load: a staging folder still there belonged to an install that never
+ * finished (swyr quit or crashed during its question); each goes, by its recorded name or, when the record was cut off
+ * or names it no more, by a name of that kind directly in the staging root, and the record with them
  */
 export function clearStaging(extensionsDir: string): string[] {
   const root = stagingRoot(extensionsDir)
   const names = readStagingRecord(root)
+  try {
+    for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && STAGING_NAME.test(e.name) && !names.includes(e.name)) names.push(e.name)
+  } catch {
+    /* no staging folder */
+  }
   for (const name of names) {
     try {
       fs.rmSync(path.join(root, name), { recursive: true, force: true })
