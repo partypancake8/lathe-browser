@@ -313,6 +313,7 @@ export class Store {
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
     this.state = this.load()
+    this.cleanCorruptCopies()
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
     this.heldSecrets = adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
     this.scheduleWrite()
@@ -324,8 +325,8 @@ export class Store {
   }
 
   /**
-   * state.json, checked entry by entry. A file that loads only after bad entries were dropped, or not at all, is
-   * copied to state.json.corrupt-<time> first (keepCorrupt). A file that cannot be used at all is replaced by the temp file a write left
+   * state.json, checked entry by entry. Of a file that loads only after bad entries were dropped, or not at all,
+   * a copy is kept as state.json.corrupt-<time> first, by the rule of keepCorrupt. A file that cannot be used at all is replaced by the temp file a write left
    * behind, or else the backup of the last good file; only with neither is the state a new one.
    */
   private load(): PersistedState {
@@ -350,7 +351,7 @@ export class Store {
       this.keepBackup(main.purged ? main.state : undefined)
       return main.state
     }
-    // repaired or unusable: a copy is kept before anything overwrites the file
+    // repaired or unusable: a copy is kept, by keepCorrupt's rule, before anything overwrites the file
     this.keepCorrupt(text)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
@@ -408,15 +409,18 @@ export class Store {
   }
 
   /**
-   * the damaged file is kept as a copy, and never overwritten before it is. A file that parses is copied without a
-   * private window's entries; one that does not parse is copied byte for byte, whatever it holds. Only Clear Browsing
-   * Data ever removes a copy (clearClosedPages)
+   * the damaged file is kept as a copy for recovery, and not overwritten before it is. The copy is made without a
+   * private window's entries; when they cannot be taken out (the file does not parse, say) no copy is kept
    */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
     this.damaged = text
-    const copy = this.file + '.corrupt-' + Date.now()
     const clean = withoutPrivateText(text, withoutSecrets)
+    if (marksPrivate(clean ?? text)) {
+      console.warn('[swyr] no copy of the damaged state.json is kept: it holds private entries that cannot be taken out')
+      return
+    }
+    const copy = this.file + '.corrupt-' + Date.now()
     if (clean !== null) {
       try {
         fs.writeFileSync(copy, clean)
@@ -439,6 +443,35 @@ export class Store {
       // no copy could be kept: the only copy of the file is never overwritten
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
       console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
+    }
+  }
+
+  /**
+   * the copies of damaged state files already on disk (an earlier version kept them whole) lose a private window's
+   * entries by the rule of keepCorrupt: a copy they cannot be taken out of is removed. One that cannot be read or
+   * written now is tried again at the next start
+   */
+  private cleanCorruptCopies(): void {
+    for (const file of this.corruptCopies()) {
+      const tmp = file + '.tmp'
+      try {
+        const text = fs.readFileSync(file, 'utf8')
+        if (!marksPrivate(text)) continue
+        const clean = withoutPrivateText(text, withoutSecrets)
+        if (clean === null || marksPrivate(clean)) {
+          fs.rmSync(file)
+          continue
+        }
+        fs.writeFileSync(tmp, clean)
+        fs.renameSync(tmp, file)
+      } catch (err) {
+        console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
+        try {
+          fs.rmSync(tmp, { force: true })
+        } catch {
+          /* the folder takes no changes */
+        }
+      }
     }
   }
 

@@ -8,8 +8,8 @@
 //   C5  a copy that cannot be cleaned is said so; nothing else is removed when state.json itself cannot be written
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
-//   P3  a state file that does not parse is copied byte for byte at the start; a regular window's Clear removes such a
-//       copy that marks private entries, a private window's Clear removes none
+//   P3  a damaged state file that does not parse and marks private entries is not kept as a copy, and the older copies
+//       lose such entries or go at the start; a regular window's Clear removes a copy that marks them, a private window's none
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
 //   P5  a private profile or space with a damaged id goes by its own mark; one that only looks like it stays
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
@@ -502,7 +502,7 @@ await part('P2 a link rule or bookmark of a private profile never reaches state.
 })
 
 // ===================================================================================== P3
-await part('P3 a state file that does not parse is kept at the start whatever it holds; a regular window\'s Clear removes one that marks private entries', async () => {
+await part('P3 no copy of a damaged state file holds private entries after the start; a regular window\'s Clear removes one that marks them', async () => {
   const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
   const clean = JSON.parse(JSON.stringify({ ...st, archive: st.archive.slice(0, 1) }))
   st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
@@ -523,13 +523,19 @@ await part('P3 a state file that does not parse is kept at the start whatever it
     write(dir, a, cut)
     write(dir, b, regular)
     write(dir, c, { ...st, archive: 'damaged' }) // it parses, and is no state
+    const [d, e] = [4, 5].map((n) => 'state.json.corrupt-170000000000' + n)
+    write(dir, d, { ...st, profiles: { priv: st.profiles.at(-1) } }) // it parses, and its profiles are no list
     const t = await launch({ userData: dir })
     try {
       const s = await firstWindow(t)
       assert.equal(s.items.some((i) => i.id === 'open-tab'), backup, 'the backup is used when there is one')
-      const kept = names(dir).filter((f) => ![a, b, c].includes(f))
-      assert.equal(kept.length, 1, 'the damaged file was not kept at the start')
-      assert.equal(bytes(dir, kept[0]), cut, 'it was not kept byte for byte')
+      assert.deepEqual(names(dir), [b, c], 'the copies left at the start')
+      assert.equal(bytes(dir, b), regular, 'a copy without private entries was changed')
+      assert.deepEqual(JSON.parse(bytes(dir, c)), { ...clean, archive: 'damaged' }, 'the copy that parses did not lose just its private entries')
+      await until(() => bytes(dir, 'state.json'), (x) => !/secret|incognito-2/.test(x), 'state.json without the private entries')
+      // copies that mark private entries, there after the start
+      write(dir, a, cut)
+      write(dir, e, cut)
       if (backup) assert.ok(!/secret|incognito-2/.test(bytes(dir, 'state.json.backup')), 'the backup it was restored from still holds private entries')
       // a private window's Clear removes no copy
       const priv = await t.dispatch('window.newIncognito')
