@@ -148,8 +148,10 @@ function realPath(p: string): string {
 }
 
 /**
- * whether an extension has local file access: unpacked extensions do, store installs do not (Extensions.ts), by
- * whatever path they were loaded, nor does one the engine loaded without it
+ * whether an extension may ask to open a file: address (checkNavigation, the only use of this): not when the engine is
+ * known to have loaded it without file access, nor when its folder lies in the extensions folder of swyr's data, where
+ * store installs are kept, by the path it was loaded with or with links followed; any other may. What it can read of
+ * local files itself is not decided here but by how the engine loaded it (Extensions.ts)
  */
 function hasFileAccess(ext: Electron.Extension, deps: GateDeps): boolean {
   if (deps.loadedWithoutFileAccess(ext.id)) return false
