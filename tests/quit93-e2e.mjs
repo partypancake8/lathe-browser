@@ -5,6 +5,8 @@
 //   R3  the same when the update is handed over long after the restart was asked for
 //   R4  after an install that failed, closing the window asks the page again
 //   R5  a note's last edit is saved by the restart
+//   R6  the windows open at the restart are back at the next launch, a private one is not (row 2440)
+//   R7  a window closed right after a restart that then failed does not come back after an ordinary quit
 // QUIT93_ONLY=R1[,R2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -172,6 +174,67 @@ await appPart(
     assert.equal(doc.markdown, 'last words')
   },
   notes
+)
+
+/** what the next launch on this folder opens: each window's tab, sorted */
+async function relaunched(userData, n) {
+  const t = await launch({ userData })
+  try {
+    await t.waitFor((s) => s.windows?.length >= n, `${n} windows after the relaunch`, 10000)
+    await sleep(500)
+    const s = await t.state()
+    assert.ok(s.windows.every((w) => !w.incognito), 'a private window came back')
+    return s.windows.map((w) => s.items.find((i) => i.id === w.activeItemId)?.url).sort()
+  } finally {
+    await t.close()
+  }
+}
+/** two windows, each on a page of its own; returns the second one's id */
+async function twoWindows(h) {
+  const open = async (windowId, name) => {
+    const id = await h.ev((_e, [w, url]) => globalThis.__swyr.dispatchIn(w, 'tab.new', { url }), [windowId, `${base}/${name}`])
+    await h.t.waitFor((s) => s.windows.find((w) => w.id === windowId)?.activeItemId === id, `the page ${name}`)
+  }
+  await h.t.dispatch('window.new', {})
+  const s = await h.t.waitFor((x) => x.windows.length === 2, 'a second window')
+  const second = s.windows.find((w) => w.id !== h.window).id
+  await open(h.window, 'one')
+  await open(second, 'two')
+  return second
+}
+
+const kept = tmpDir('swyr-quit93-')
+await appPart(
+  'R6',
+  'the windows open at the restart come back',
+  async (h) => {
+    await twoWindows(h)
+    await h.t.dispatch('window.newIncognito', {})
+    await h.t.waitFor((s) => s.windows.length === 3, 'a private window')
+    await h.ready(true)
+    await h.install()
+    await h.ended('swyr to end for the update')
+    assert.deepEqual(await relaunched(kept, 2), [`${base}/one`, `${base}/two`])
+  },
+  kept
+)
+
+const failedInstall = tmpDir('swyr-quit93-')
+await appPart(
+  'R7',
+  'a window closed after a restart that failed stays closed',
+  async (h) => {
+    const second = await twoWindows(h)
+    await h.ready(false)
+    await h.install()
+    await sleep(300)
+    await h.ev(({ BaseWindow }, id) => void setTimeout(() => BaseWindow.fromId(id).close(), 0), second)
+    await h.t.waitFor((s) => s.windows.length === 1, 'the second window closed')
+    await h.ev(({ autoUpdater }) => void autoUpdater.emit('error', new Error('refused by the test')))
+    await h.t.close()
+    assert.deepEqual(await relaunched(failedInstall, 1), [`${base}/one`])
+  },
+  failedInstall
 )
 
 server.close()

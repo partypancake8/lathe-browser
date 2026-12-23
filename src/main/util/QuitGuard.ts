@@ -109,6 +109,12 @@ export function destroyEach(items: Iterable<{ isDestroyed(): boolean; destroy():
 let urgentUntil = 0
 let urgentWhy = ''
 let urgentHook: (() => void) | null = null
+let markHook: (() => void) | null = null
+
+/** fn runs each time an urgent quit is marked, before quitUrgently returns (one listener: a later call replaces it) */
+export function onUrgentMark(fn: () => void): void {
+  markHook = fn
+}
 
 /**
  * the quit that follows is urgent (why: 'shutdown' for a system log out, restart or shut down, 'update' for an update
@@ -118,6 +124,7 @@ let urgentHook: (() => void) | null = null
 export function quitUrgently(why: string, now = Date.now()): void {
   urgentUntil = now + (why === 'update' ? URGENT_UPDATE_MARK_MS : URGENT_MARK_MS)
   urgentWhy = why
+  markHook?.()
   urgentHook?.()
 }
 

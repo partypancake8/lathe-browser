@@ -9,7 +9,7 @@ import { Shortcuts } from '../shortcuts/Shortcuts'
 import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
-import { appQuitting } from '../util/QuitGuard'
+import { appQuitting, onUrgentMark, urgentQuitMarked } from '../util/QuitGuard'
 import { SparePage } from '../views/SparePage'
 import { UNLOAD_RSS_MB } from '../views/TabViews'
 import { profileSession } from '../profiles/Profiles'
@@ -37,6 +37,8 @@ export class Core {
   private readonly made: SwyrWindow[] = []
   readonly test = process.env.SWYR_TEST === '1'
   private focused: SwyrWindow | null = null
+  /** the main windows open when an urgent quit was marked, the one in front first (see rememberWindows) */
+  private atMark: Map<SwyrWindow, SavedWindow> | null = null
   /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
   onPrivateClosed: ((profileId: string) => void) | null = null
   /** the page made ahead for the next new tab */
@@ -62,6 +64,11 @@ export class Core {
       this.scheduleBroadcast()
     })
     nativeTheme.on('updated', () => this.scheduleBroadcast())
+    onUrgentMark(() => {
+      const open = this.openMain()
+      // marked again with every window closed already: the ones noted before still count
+      if (open.length) this.atMark = new Map(open.map((w) => [w, this.savedEntry(w)]))
+    })
   }
 
   /**
@@ -83,6 +90,8 @@ export class Core {
       const saved = validBounds(this.store.state.settings.windowBounds)
       if (saved) opts = { ...opts, bounds: saved }
     }
+    // swyr goes on: windows closed under a mark that is over are forgotten
+    if (!urgentQuitMarked()) this.atMark = null
     const w = new SwyrWindow(this, opts)
     this.made.push(w)
     this.focused = w
@@ -123,25 +132,40 @@ export class Core {
   /**
    * keep the list of open main windows for the next launch (not while quitting: windows closing then still count).
    * shown: what each window showed before a quit asked its pages; a page asking to stay is shown on its own tab, in
-   * its own window, for the question, and that is not the tab or the window the person had in front
+   * its own window, for the question, and that is not the tab or the window the person had in front.
+   * An update restart closes the windows before the quit starts: a window noted at the mark (atMark) and closed since
+   * is kept in the list, as it was then. With the mark over and a main window still open there was no such quit, and the
+   * list is the open windows again.
    */
   rememberWindows(shown?: Map<SwyrWindow, ShownWindow>): void {
-    const { items, spaces } = this.store.state
-    const front = shown ? [...shown].find(([, x]) => x.front)?.[0] : this.focused
-    const list: SavedWindow[] = this.windows
-      .filter((w) => !w.closed && !w.incognito && !w.blank && !w.win.isDestroyed())
-      .sort((a, b) => (a === front ? -1 : b === front ? 1 : 0))
-      .map((w) => {
-        const b = w.win.getNormalBounds()
-        const before = shown?.get(w)
-        const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
-        const spaceId = keep ? before.spaceId : w.activeSpaceId
-        const activeItemId = keep ? before.activeItemId : w.activeItemId
-        return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
-      })
+    const open = this.openMain(shown)
+    if (open.length && !urgentQuitMarked()) this.atMark = null
+    const noted = this.atMark
+    const list: SavedWindow[] =
+      noted && [...noted.keys()].some((w) => !open.includes(w))
+        ? // some closed since the mark: its order holds, as closing windows change which one is in front
+          [...[...noted].map(([w, entry]) => (open.includes(w) ? this.savedEntry(w, shown) : entry)), ...open.filter((w) => !noted.has(w)).map((w) => this.savedEntry(w, shown))]
+        : open.map((w) => this.savedEntry(w, shown))
     const prev = this.store.state.settings.windows
     if (JSON.stringify(prev ?? []) === JSON.stringify(list)) return
     this.store.update((s) => (s.settings.windows = list))
+  }
+
+  /** the open main windows (no private and no blank one), the one in front first */
+  private openMain(shown?: Map<SwyrWindow, ShownWindow>): SwyrWindow[] {
+    const front = shown ? [...shown].find(([, x]) => x.front)?.[0] : this.focused
+    return this.windows.filter((w) => !w.incognito && !w.blank).sort((a, b) => (a === front ? -1 : b === front ? 1 : 0))
+  }
+
+  /** what is kept of an open window for the next launch */
+  private savedEntry(w: SwyrWindow, shown?: Map<SwyrWindow, ShownWindow>): SavedWindow {
+    const { items, spaces } = this.store.state
+    const b = w.win.getNormalBounds()
+    const before = shown?.get(w)
+    const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
+    const spaceId = keep ? before.spaceId : w.activeSpaceId
+    const activeItemId = keep ? before.activeItemId : w.activeItemId
+    return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
   }
 
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */
@@ -175,7 +199,9 @@ export class Core {
     if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
     if (!this.first()) this.spare.drop()
-    // a window the person closed does not come back; windows closing because swyr quits do
+    // a window the person closed does not come back; windows closing because swyr quits do (under an urgent quit's
+    // mark too: rememberWindows keeps them)
+    if (!urgentQuitMarked()) this.atMark = null
     if (!appQuitting()) this.rememberWindows()
     // a private space can be open in more than one window (New Window from a private window): it goes, with its
     // profile, when the last of them closes, never while another window still shows it
