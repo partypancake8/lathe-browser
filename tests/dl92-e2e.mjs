@@ -1,9 +1,12 @@
-// Finished downloads (BUGS.md rows 2351 and 2430). Hidden launch with a temporary profile and folder, the test
-// extension and a local server; a save panel is answered through the test hook.
+// Finished downloads (BUGS.md rows 2351, 2322 and 2430). Hidden launch with a temporary profile and folder, the test
+// extension and a local server; a save panel is answered through the test hook, and the question before a file that runs
+// code opens is stood in for.
 //   C1  Cancel in the list while a finished download without a save panel is being marked: search and onChanged say
 //       interrupted by the person, for a page's download and for the extension's own
 //   C2  the same Cancel for a file that has replaced an older one, by a save panel and by an extension's overwrite: the
 //       downloaded file is removed and the older one is not brought back
+//   W1  Open on a file that runs code, answered with Open after a later download has replaced the file: refused; the
+//       file opens when it was not replaced
 // DL92_ONLY=C1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -88,6 +91,7 @@ try {
   const call = (fn, ...args) => run('call', { ns: 'downloads', fn, args })
   const events = async (id) => (await run('events')).filter((e) => e.type === 'changed' && e.id === id)
   const record = async (p) => (await call('search', {})).ok.filter((d) => d.url.endsWith(p)).sort((a, b) => b.id - a.id)[0]
+  const finished = (p) => until(list, (l) => l[0]?.url === A(p) && l[0].state === 'completed', p + ' finished').then((l) => l[0])
 
   /** the newest download's file is in its place and is still being marked */
   const inPlace = async (name, file) => {
@@ -146,6 +150,41 @@ try {
       assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
       assert.equal(read(file), null)
       assert.equal((await list())[0].state, 'cancelled')
+    }
+  })
+
+  await part('W1', 'Open looks at the file again after its question', async () => {
+    // the stand-in goes in first: no question comes on screen
+    await ev(({ dialog }) => {
+      globalThis.__dl92Asked = []
+      dialog.showMessageBox = () => new Promise((resolve) => globalThis.__dl92Asked.push((response) => resolve({ response, checkboxChecked: false })))
+    })
+    await env('SWYR_TEST_OPEN_QUESTION', '1')
+    try {
+      const opened = async () => (await ev(() => globalThis.__swyr.shellLog())).filter((x) => x.action === 'open').length
+      /** Open on a row; what happens before the person answers with Open; gives what Open came to */
+      const open = async (id, meanwhile) => {
+        const answered = t.dispatch('downloads.openFile', { id })
+        await until(() => ev(() => globalThis.__dl92Asked.length), (n) => n === 1, 'the question')
+        await meanwhile()
+        await ev(() => globalThis.__dl92Asked.shift()(0))
+        return answered
+      }
+      await get('/as/tool.command')
+      const old = await finished('/as/tool.command')
+      assert.equal(old.dangerous, true)
+      const before = await opened()
+      assert.equal(await open(old.id, async () => undefined), true)
+      assert.equal(await opened(), before + 1)
+      const r = await open(old.id, async () => {
+        assert.equal((await call('download', { url: A('/as/next.command'), filename: 'tool.command', conflictAction: 'overwrite' })).err, undefined)
+        const now = await finished('/as/next.command')
+        assert.equal(now.path, old.path, 'not the same path')
+      })
+      assert.equal(r, false)
+      assert.equal(await opened(), before + 1, 'the later file was opened')
+    } finally {
+      await env('SWYR_TEST_OPEN_QUESTION', null)
     }
   })
 } finally {

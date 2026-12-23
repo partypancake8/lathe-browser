@@ -890,14 +890,10 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('downloads.openFile', async ({ core }, p) => {
     const d = P?.downloads.get(str(p.id) ?? '')
     if (!d || d.state !== 'completed') return false
-    // test runs record what would open instead of putting another app on screen; a file that runs code asks first
-    // in real use, so a test run never records it as opened
-    if (core.test) {
-      if (d.dangerous) return 'asks first'
-      testShellLog.push({ action: 'open', path: d.path })
-      return true
-    }
     if (d.dangerous) {
+      // a file that runs code asks first in real use: a test run shows no question and never records the file as opened,
+      // unless it stands in for the dialog (SWYR_TEST_OPEN_QUESTION=1)
+      if (core.test && process.env.SWYR_TEST_OPEN_QUESTION !== '1') return 'asks first'
       const r = await dialog.showMessageBox({
         type: 'warning',
         buttons: ['Open', 'Cancel'],
@@ -906,6 +902,13 @@ export function registerPlatformCommands(c: Commands): void {
         ...openWarning(d, isDangerousDownload(d.filename))
       })
       if (r.response !== 0) return false
+      // looked at again: a later download can have replaced the file while the question was up
+      if (P?.downloads.get(d.id)?.state !== 'completed') return false
+    }
+    // test runs record what would open instead of putting another app on screen
+    if (core.test) {
+      testShellLog.push({ action: 'open', path: d.path })
+      return true
     }
     return (await shell.openPath(d.path)) === ''
   })
