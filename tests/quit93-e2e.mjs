@@ -1,4 +1,4 @@
-// Urgent quits and pages that ask to stay (BUGS.md rows 2421 and 2530). Hidden launches with temporary profiles, a local
+// Urgent quits and pages that ask to stay (BUGS.md rows 2421, 2530 and 2531). Hidden launches with temporary profiles, a local
 // feed and local pages. No update is downloaded or installed: the test tells electron-updater that one is there.
 //   R1  the restart goes on with a page that would answer Stay
 //   R2  the same with that page's Leave question already on screen, just asked by a window close
@@ -8,6 +8,8 @@
 //   R6  the main windows open at the restart are back at the next launch, a private one is not (row 2440)
 //   R7  one of two windows, closed during a restart that then failed, does not come back after an ordinary quit
 //   R8  a window closed after a system shutdown was announced asks its page (row 2530)
+//   R9  a window closed while a restart waits for the system's updater asks its page, and the restart then goes on
+//       (row 2531)
 // QUIT93_ONLY=R1[,R2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -248,6 +250,22 @@ await appPart('R8', 'a window closed after a system shutdown was announced asks 
   await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
   await sleep(500)
   assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+})
+
+await appPart('R9', "a window closed while a restart waits for the system's updater asks its page", async (h) => {
+  await h.draft()
+  await h.answers('stay', 'stay')
+  await h.ready(false)
+  await h.install()
+  await sleep(300)
+  const n0 = await h.asked()
+  await h.closeWindow()
+  await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
+  await sleep(500)
+  assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+  // the update is handed over: a second Stay is there to be given, and the restart goes on
+  await h.ev(({ autoUpdater }) => void setTimeout(() => autoUpdater.emit('update-downloaded'), 0))
+  await h.ended('swyr to end for the update')
 })
 
 server.close()

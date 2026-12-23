@@ -18,7 +18,7 @@ export const STAY_REQUIT_MS = 10000
 export const URGENT_MARK_MS = 60000
 /**
  * how long the mark for an update restart holds: short, so that a later quit by the person asks the pages again when
- * the install did not go ahead (the updater marks again right before it closes the windows)
+ * the install did not go ahead (the updater marks right before it closes the windows)
  */
 export const URGENT_UPDATE_MARK_MS = 10000
 /** how long windows get to close normally (pages flush their last edits in beforeunload) before they are destroyed */
