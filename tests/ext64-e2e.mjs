@@ -360,7 +360,7 @@ try {
   }
   const minimizedIn = (id, on) => ev(({ BaseWindow }, [i, on]) => void (BaseWindow.fromId(i).isMinimized = () => on), [id, on])
 
-  await part('W1', 'windows.update changes no window without a user action', async () => {
+  await part('W1', 'windows.update changes no window with no recorded user action', async () => {
     await setFront(A)
     // five seconds after the last action on the extension it no longer counts
     await sleep(5200)
