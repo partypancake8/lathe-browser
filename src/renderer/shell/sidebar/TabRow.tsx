@@ -1,4 +1,4 @@
-// One tab row in the Pinned or Today list: favicon, title, back-to-pinned, close, loading bar, drop line.
+// One tab row in the Pinned or Today list: favicon, title, back-to-pinned, close, drop line.
 import {
   useCallback,
   useEffect,
@@ -14,6 +14,7 @@ import { awayFromPinned, itemTitle, rowLabel, windowSpaces } from "@shared/ops";
 import { isCommitEnter } from "@shared/keys";
 import { AddressText } from "../../common/AddressText";
 import { Favicon } from "../../common/Favicon";
+import { IconOrMark } from "../../common/brand/LatheMark";
 import { SEP, showMenu } from "../../common/menu";
 import { invoke } from "../../common/store";
 import {
@@ -339,7 +340,9 @@ export function TabRow({
           className="relative flex shrink-0"
           style={{ opacity: loaded || active ? 1 : 0.8 }}
         >
-          <Favicon item={item} size={16} />
+          <IconOrMark kind={loading ? "turn" : null}>
+            <Favicon item={item} size={16} />
+          </IconOrMark>
         </span>
       )}
       {!renaming && capturing && (
@@ -452,11 +455,6 @@ export function TabRow({
         >
           <X size={14} strokeWidth={2} />
         </button>
-      )}
-      {loading && (
-        <span className="pointer-events-none absolute inset-x-2 bottom-[2px] h-[2px] overflow-hidden rounded-full">
-          <span className="loading-bar block h-full w-2/5 rounded-full bg-[var(--accent)]" />
-        </span>
       )}
       <DropLine indicator={dnd.indicator} depth={depth} />
     </div>

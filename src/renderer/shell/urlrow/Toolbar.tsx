@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from 'react'
 import { AppWindow, ArrowLeft, ArrowRight, Bug, Paintbrush, PanelLeft, RotateCw, ShieldAlert, ShieldOff, SlidersHorizontal, X } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
 import { Favicon } from '../../common/Favicon'
+import { IconOrMark, usePageMark } from '../../common/brand/LatheMark'
 import { AddressText } from '../../common/AddressText'
 import { invoke } from '../../common/store'
 import { focusedItem } from '../SplitRow'
@@ -175,6 +176,7 @@ function BlockedPopups({ count }: { count: number }): ReactNode {
 
 function UrlField({ item, loading }: { item: Item | undefined; loading: boolean }): ReactNode {
   const empty = !item || item.url.startsWith('swyr://newtab')
+  const mark = usePageMark(item?.id, loading)
   return (
     <button
       data-testid="url-field"
@@ -185,18 +187,17 @@ function UrlField({ item, loading }: { item: Item | undefined; loading: boolean 
       {/* the icon and the address sit centred in the field as one group; a long address loses its path first, then the
           left of its host: the site (registrable domain) always stays in view */}
       <span data-testid="url-display" className="flex min-w-0 max-w-full items-center gap-2">
-        {!empty && item ? <Favicon item={item} size={14} /> : null}
+        {!empty && item ? (
+          <IconOrMark kind={mark.kind} onDone={mark.onDone}>
+            <Favicon item={item} size={14} />
+          </IconOrMark>
+        ) : null}
         {empty ? (
           <span className="min-w-0 truncate text-[13px] font-medium">Search or enter URL</span>
         ) : (
           <AddressText url={item?.url ?? ''} className="text-[13px] font-medium" />
         )}
       </span>
-      {loading && (
-        <span className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden">
-          <span className="loading-bar block h-full w-2/5 rounded-full bg-[var(--accent)]" />
-        </span>
-      )}
     </button>
   )
 }

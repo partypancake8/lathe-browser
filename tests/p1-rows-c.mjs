@@ -355,7 +355,7 @@ try {
   await part('A11Y-03 with Reduce Motion on, the sidebar and overlay animations stop', async () => {
     const probe = `(() => {
       const el = document.createElement('span')
-      el.className = 'loading-bar'
+      el.className = 'space-in-next'
       el.style.cssText = 'position:absolute;left:0;top:0;width:10px;height:2px;transition:opacity 300ms'
       document.body.appendChild(el)
       const c = getComputedStyle(el)
@@ -367,9 +367,9 @@ try {
     const shellUrl = await ev(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://shell') || /\/shell\/index\.html/.test(w.getURL()))?.getURL())
     assert.ok(shellUrl, 'the shell')
     const moving = (await emulate(shellUrl, 'no-preference'))[1].result.value
-    assert.equal(moving.name, 'swyr-loading', 'without Reduce Motion the loading bar moves: ' + JSON.stringify(moving))
+    assert.equal(moving.name, 'swyr-space-in-next', 'without Reduce Motion the space switch moves: ' + JSON.stringify(moving))
     const still = (await emulate(shellUrl, 'reduce'))[1].result.value
-    assert.equal(still.name, 'none', 'with Reduce Motion the loading bar is still: ' + JSON.stringify(still))
+    assert.equal(still.name, 'none', 'with Reduce Motion the space switch is still: ' + JSON.stringify(still))
     assert.equal(still.transition, '0s', 'and transitions are instant')
     // the overlay (command bar, sheets) and swyr's own pages follow the same rule
     await t.dispatch('commandbar.open', { mode: 'new' })

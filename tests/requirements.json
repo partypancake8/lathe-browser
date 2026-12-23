@@ -2208,7 +2208,7 @@
   "requirement": "With Reduce Motion on, swyr's animations stop.",
   "priority": "P1",
   "status": "done",
-  "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading bar stays as a still bar. The check emulates Reduce Motion through CDP and reads the computed styles before and after",
+  "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading mark turns slower (tests/brand107-e2e.mjs). The check emulates Reduce Motion through CDP and reads the computed styles before and after",
   "check": "tests/p1-rows-c.mjs: A11Y-03 with Reduce Motion on, the sidebar and overlay animations stop"
  },
  {

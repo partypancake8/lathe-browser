@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Check, Columns2, Command, Download, Layers, Minus, PanelLeft, Plus, Shield, Sparkles } from 'lucide-react'
 import '../../common/base.css'
 import './onboarding.css'
+import { LatheMark } from '../../common/brand/LatheMark'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../../common/theme'
 import { gradientCss, isDark } from '@shared/theme'
@@ -80,6 +81,7 @@ function Welcome(): ReactNode {
   ]
   return (
     <>
+      <LatheMark kind="mark" size={48} className="mb-4 block" />
       <div className="mb-1 text-[14px] font-bold uppercase tracking-wide">Welcome</div>
       <h1 className="mb-3 text-[34px] font-bold leading-tight tracking-tight">This is lathe.</h1>
       <p className="mb-6 max-w-[560px] text-[16px] leading-relaxed">

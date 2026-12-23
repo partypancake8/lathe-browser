@@ -6,6 +6,7 @@ import type { Item, MenuEntry, Space, ViewState } from '@shared/types'
 import { favoritesRows, FAV_GAP } from '@shared/favoritesLayout'
 import { awayFromPinned, favoritesFor, itemTitle } from '@shared/ops'
 import { Favicon } from '../../common/Favicon'
+import { IconOrMark } from '../../common/brand/LatheMark'
 import { SEP, showMenu } from '../../common/menu'
 import { invoke } from '../../common/store'
 import { FOCUS_RING, rowKeyDown } from './keys'
@@ -58,7 +59,9 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       data-section="favorites"
     >
       <span style={{ opacity: loaded || active ? 1 : 0.8 }}>
-        <Favicon item={item} size={16} />
+        <IconOrMark kind={loading ? 'turn' : null}>
+          <Favicon item={item} size={16} />
+        </IconOrMark>
       </span>
       {away && (
         <button
@@ -74,11 +77,6 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
         >
           <CornerUpLeft size={10} strokeWidth={2.4} />
         </button>
-      )}
-      {loading && (
-        <span className="pointer-events-none absolute inset-x-2 bottom-1 h-[2px] overflow-hidden rounded-full">
-          <span className="loading-bar block h-full w-2/5 rounded-full bg-[var(--accent)]" />
-        </span>
       )}
       {ind && ind.position !== 'inside' && (
         <span className="pointer-events-none absolute inset-y-1 w-[2px] rounded-full bg-[var(--accent)]" style={ind.position === 'before' ? { left: -4 } : { right: -4 }} />
