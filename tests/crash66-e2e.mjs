@@ -1,13 +1,15 @@
 // Crashes of a page's process that send no event, headless, with a fixture extension only (bug 2200).
 //   D1 a test run whose page crashes fails, though the run itself passed
 //   D2 a page the test crashes on purpose fails nothing
+//   D3 a dump moved or made while the harness reads the folder is judged like any other; a removed one is left out
 //   P1 extensions.openOptions opens the options page in a tab with no page crash
 //   P2 chrome.tabs.create does the same for an extension's page, in front and in the background
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, newDumps, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 // ----- a small test run of its own, for D1 and D2: it ends without an error of its own
@@ -55,6 +57,61 @@ await check('D2 a page crashed on purpose fails nothing', () => {
   const r = run('asked')
   assert.match(r.out, /run ended/, r.out.replace(/\s+/g, ' '))
   assert.equal(r.status, 0, r.out.replace(/\s+/g, ' '))
+})
+
+/** a minimal crash dump of a renderer, with the fields the harness reads */
+const dumpOf = (pid) => {
+  const name = Buffer.from('Electron Helper (Renderer)', 'utf16le')
+  const b = Buffer.alloc(300)
+  b.writeUInt32LE(3, 8)
+  b.writeUInt32LE(32, 12)
+  for (const [i, [type, at]] of [[4, 80], [6, 120], [15, 170]].entries()) {
+    b.writeUInt32LE(type, 32 + 12 * i)
+    b.writeUInt32LE(at, 32 + 12 * i + 8)
+  }
+  b.writeUInt32LE(1, 80) // one module, its name at 200
+  b.writeUInt32LE(200, 80 + 4 + 20)
+  b.writeUInt32LE(name.length, 200)
+  name.copy(b, 204)
+  b.writeUInt32LE(11, 120 + 8)
+  b.writeUInt32LE(pid, 170 + 8)
+  return b
+}
+/** a dump folder with these dumps in pending; `during` runs once, before the harness's first call of fs[name] on a path that ends so */
+const readWhile = (pids, name, end, during) => {
+  const dir = tmpDir('swyr-dumps-')
+  for (const sub of ['pending', 'completed']) fs.mkdirSync(path.join(dir, sub))
+  const file = (sub, pid) => path.join(dir, sub, `${pid}.dmp`)
+  for (const pid of pids) fs.writeFileSync(file('pending', pid), dumpOf(pid))
+  const real = fs[name]
+  let ran = false
+  fs[name] = (p, ...rest) => {
+    if (!ran && String(p).endsWith(end)) {
+      ran = true
+      during(file, dir)
+    }
+    return real(p, ...rest)
+  }
+  try {
+    const lines = newDumps({ dir, appPid: 1, seen: new Set() })
+    assert.ok(ran, 'nothing changed during the read')
+    return lines.map((l) => /process crashed \(pid (\d+)/.exec(l)?.[1] ?? l)
+  } finally {
+    fs[name] = real
+  }
+}
+await check('D3 a dump moved while the folder is read is reported once', () => {
+  assert.deepEqual(readWhile([71, 72], 'readFileSync', '71.dmp', (file) => fs.renameSync(file('pending', 71), file('completed', 71))).sort(), ['71', '72'])
+})
+await check('D3 a dump removed while the folder is read is left out, and one still there is reported', () => {
+  assert.deepEqual(readWhile([71, 72], 'readFileSync', '71.dmp', (file) => fs.unlinkSync(file('pending', 71))), ['72'])
+})
+await check('D3 a page crashed on purpose while the folder is read fails nothing', () => {
+  const during = (file, dir) => {
+    fs.writeFileSync(path.join(dir, 'asked.txt'), '73\n')
+    fs.writeFileSync(file('pending', 73), dumpOf(73))
+  }
+  assert.deepEqual(readWhile([72], 'readdirSync', 'pending', during), ['72'])
 })
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })

@@ -316,15 +316,9 @@ export class TabViews {
       this.unloading.add(id)
       this.saveHistory(id)
       // the page's real beforeunload handlers run too, and any of them asking to stay keeps the page
-      const asked = Date.now()
-      const closed = await closeUnlessVetoed(wc, UNLOAD_WAIT_MS)
-      if (!closed) {
-        // a page that did not answer in time may still close later: that close is the unload's, not the tab's
-        if (!wc.isDestroyed() && Date.now() - asked >= UNLOAD_WAIT_MS) this.noteLateUnload(wc)
-        else this.saved.delete(id)
-        return refuse()
-      }
-      return true
+      if (await this.closeForMemory(wc)) return true
+      if (!this.lateUnloads.has(wc)) this.saved.delete(id)
+      return refuse()
     } finally {
       this.unloading.delete(id)
     }
@@ -345,6 +339,24 @@ export class TabViews {
    * so a tab selected meanwhile loads again in place instead of being left with no page
    */
   private readonly lateUnloads = new WeakMap<WebContents, number>()
+
+  /**
+   * closeUnlessVetoed for an unload; a page that neither closed nor objected in time may still close later, and that
+   * close is the unload's, not the tab's. Told by the page's objection, not by the time that passed: a timer can end
+   * a millisecond short of its time by the clock.
+   */
+  private async closeForMemory(wc: WebContents): Promise<boolean> {
+    let objected = false
+    const onObjects = (): void => {
+      objected = true
+    }
+    wc.once('will-prevent-unload', onObjects)
+    const closed = await closeUnlessVetoed(wc, UNLOAD_WAIT_MS)
+    if (wc.isDestroyed()) return closed
+    wc.off('will-prevent-unload', onObjects)
+    if (!closed && !objected) this.noteLateUnload(wc)
+    return closed
+  }
 
   private noteLateUnload(wc: WebContents): void {
     this.lateUnloads.set(wc, Date.now())
@@ -482,9 +494,7 @@ export class TabViews {
     this.nameIfUnsettled(id)
     this.unloading.add(id)
     try {
-      const asked = Date.now()
-      const closed = await closeUnlessVetoed(v.webContents, UNLOAD_WAIT_MS)
-      if (!closed && !v.webContents.isDestroyed() && Date.now() - asked >= UNLOAD_WAIT_MS) this.noteLateUnload(v.webContents)
+      const closed = await this.closeForMemory(v.webContents)
       if (!closed && this.views.get(id) === v) {
         if (!this.lateUnloads.has(v.webContents)) this.saved.delete(id)
         this.refused.set(id, Date.now())
