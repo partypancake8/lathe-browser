@@ -54,7 +54,7 @@ export function tellFrame(frame: WebFrameMain, states: Record<string, string>): 
   void frame.executeJavaScript(`${REPORT}(${JSON.stringify(states)}, ${JSON.stringify(ENGINE_NAMES)})`, false).catch(() => undefined)
 }
 
-/** how long the frames have to answer policyRefuses, and how many of them are asked at most */
+/** how long the frames (a page's main frame is one too) have to answer policyRefuses, and how many of them are asked at most */
 const POLICY_ANSWER_MS = 1000
 const POLICY_FRAMES = 20
 

@@ -890,14 +890,14 @@ function placeOf(wc: WebContents | null | undefined, origin: string, isMainFrame
 }
 
 /**
- * the camera or the microphone asked for from a frame at this address: whether the permissions policy (the allow
- * attribute) keeps all that is asked for from the frames of the page at that address. The engine refuses such a frame
- * after a yes, so the question is not worth asking
+ * the camera or the microphone asked for from the page itself, or from a frame at this address: whether the
+ * permissions policy (the page's own header, a frame's allow attribute) keeps all that is asked for from the page, or
+ * from its frames at that address. The engine refuses such a document after a yes, so the question is not worth asking
  */
-async function keptFromFrame(wc: WebContents, url: string, perms: SitePermission[]): Promise<boolean> {
+async function keptByPolicy(wc: WebContents, byPage: boolean, url: string, perms: SitePermission[]): Promise<boolean> {
   try {
     const main = wc.mainFrame
-    return await policyRefuses(main.framesInSubtree.filter((f) => f !== main && f.url === url), perms)
+    return await policyRefuses(byPage ? [main] : main.framesInSubtree.filter((f) => f !== main && f.url === url), perms)
   } catch {
     return false // the tab or a frame went away while it was read
   }
@@ -1052,9 +1052,9 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
-    /** before a frame's question for the camera or the microphone: refused where keptFromFrame says so */
-    const checkFrame = (tab: WebContents): void => {
-      void keptFromFrame(tab, details.requestingUrl, perms).then((kept) => {
+    /** before a question for the camera or the microphone: refused where keptByPolicy says so */
+    const checkFirst = (tab: WebContents): void => {
+      void keptByPolicy(tab, details.isMainFrame === true, details.requestingUrl, perms).then((kept) => {
         // the page may have gone meanwhile, and an answer may have been given
         if (kept || tab.isDestroyed() || documentOf(tab) !== document) return callback(false)
         decide(false)
@@ -1068,7 +1068,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
         const kept = keepsFrameAnswers(at.top)
         const known = remembered(decisionsAt(core, at, permission, ses), perms) ?? (kept ? null : remembered(fileDecisions(wc, scopeOf(at)), perms))
         if (known !== null) return callback(known)
-        if (first) return checkFrame(wc)
+        if (first) return checkFirst(wc)
         return ask(wc, ses, origin, perms, callback, undefined, {
           ...framedAsk(wc, at),
           remember: (allow) => {
@@ -1086,7 +1086,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
         const known = remembered(fileDecisions(wc, file), perms)
         if (known !== null) return callback(known)
         const page = filePathOf(wc.mainFrame.url)
-        if (first) return checkFrame(wc)
+        if (first) return checkFirst(wc)
         return ask(wc, ses, origin, perms, callback, undefined, {
           file,
           ...(page !== file ? { embeddedIn: pageLabel(wc, origin) } : {}),
@@ -1096,10 +1096,10 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       const known = remembered(decisions(core, origin, ses), perms)
       if (known !== null) return callback(known)
       if (!wc || wc.isDestroyed()) return callback(false)
-      if (first) return checkFrame(wc)
+      if (first) return checkFirst(wc)
       ask(wc, ses, origin, perms, callback)
     }
-    decide(permission === 'media' && details.isMainFrame !== true)
+    decide(permission === 'media')
   })
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
