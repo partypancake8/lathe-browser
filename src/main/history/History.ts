@@ -154,7 +154,8 @@ export class History {
     if (last && last.url === url) {
       if (title) last.title = title
       last.visitedAt = now
-      run.last = last
+      // that entry is not one this run made (a full load, another tab): the run's next change does not replace it
+      run.last = null
     } else {
       const visit = { url, title, visitedAt: now }
       l.push(visit)
