@@ -237,6 +237,19 @@ writeSymbols(ID)
   fs.unlinkSync(old)
 }
 {
+  // a run into a folder of its own, told which run came before
+  const next = path.join(work, 'next')
+  const go = (args) => spawnSync(process.execPath, [path.join(here, 'errorlog.mjs'), '--out', next, '--crash-dirs', crashDir, '--no-unified-log', ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } })
+  const summary = () => JSON.parse(fs.readFileSync(path.join(next, 'errorlog-summary.json'), 'utf8'))
+  run()
+  const before = fs.readFileSync(state, 'utf8')
+  go(['--since', out])
+  check('--since counts from the run in the folder it names', summary().previousRun !== null && summary().crashReports.new === 0 && summary().logEntries.new === 0, JSON.stringify(summary().crashReports))
+  check('and leaves that folder as it was', fs.readFileSync(state, 'utf8') === before)
+  const r = go(['--since', path.join(work, 'missing')])
+  check('--since with no run there is an ERROR, and everything is new', /ERROR --since/.test(r.stderr) && summary().crashReports.new === summary().crashReports.total, r.stderr)
+}
+{
   const target = path.join(work, 'target.json')
   fs.unlinkSync(path.join(out, 'errorlog.tsv'))
   fs.symlinkSync(target, path.join(out, 'errorlog.tsv'))

@@ -4,8 +4,10 @@
 // state), macOS crash reports for swyr and for the Electron test builds, the engine update logs, and the unified
 // log's errors and faults for swyr processes (format strings only).
 //
-//   node qa/find/errorlog.mjs [--out DIR] [--days N] [--symbols DIR] [--crash-dirs DIR[:DIR...]] [--no-unified-log]
+//   node qa/find/errorlog.mjs [--out DIR] [--since DIR] [--days N] [--symbols DIR] [--crash-dirs DIR[:DIR...]] [--no-unified-log]
 //
+//   --since DIR     the --out folder of an earlier run: what is new is counted from that run instead of the last one into
+//                   this --out folder (read only; for runs that each get a folder of their own)
 //   --symbols DIR   engine symbol files (.sym, laid out as DIR[/<version>]/<module>/<id>/<module>.sym; default
 //                   $SWYR_SYMBOLS). Crash frames in the app bundle's own binaries are named from the symbol file whose id
 //                   matches the binary's uuid in the report; the names a crash report prints for them are the nearest
@@ -44,14 +46,17 @@ const SYMBOLS = opt('symbols', process.env.SWYR_SYMBOLS || '') ? path.resolve(op
 const CRASH_DIRS = opt('crash-dirs', null)?.split(':').filter(Boolean).map((d) => path.resolve(d)) ?? null
 const NO_ULOG = argv.includes('--no-unified-log')
 const STATE = path.join(OUT, 'errorlog-state.json')
+const SINCE = opt('since', null) === null ? null : path.join(path.resolve(opt('since', '')), 'errorlog-state.json')
 const tilde = (p) => (p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.length) : p)
 
 // ---------- freshness: what the last run saw (counts, times and positions only)
 let prev = null
+let prevError = 'it is a symlink'
 try {
-  if (!fs.lstatSync(STATE).isSymbolicLink()) prev = JSON.parse(fs.readFileSync(STATE, 'utf8'))
-} catch {
-  /* first run, or no state yet */
+  const from = SINCE ?? STATE
+  if (!fs.lstatSync(from).isSymbolicLink()) prev = JSON.parse(fs.readFileSync(from, 'utf8'))
+} catch (e) {
+  prevError = e.code ?? e.message // a first run has no state yet
 }
 const problems = []
 /** a source that could not be read: printed loudly, and kept in errorlog-summary.json */
@@ -59,6 +64,7 @@ const blind = (source, msg) => {
   problems.push({ source, error: msg })
   console.error(`errorlog: ERROR ${source}: ${msg}`)
 }
+if (SINCE && !prev) blind('--since', `cannot read the state of that run (${prevError}), so everything counts as new`)
 const fresh = {
   crashReports: { readable: true, total: 0, new: 0, newest: null, unreadableFiles: 0, oldFormatFiles: 0, skippedOtherApps: 0, folders: [] },
   logEntries: { readable: true, total: 0, new: 0, newest: null, appErrorLog: 'absent', files: 0 },
@@ -678,7 +684,7 @@ const fls = fresh.logEntries
 const fus = fresh.unifiedLog
 console.log(`errorlog: ${list.length} rows; log files ${logs.files} (${logs.lines} lines), crash reports ${crashes.files} (installed ${crashes.installed}, test builds ${crashes.testRuns}), unified log entries ${ulog.entries}; ${path.join(OUT, 'errorlog.tsv')}`)
 console.log(
-  `errorlog: since the last run${prev ? ' (' + when(prev.updated) + ')' : ' (none: first run, everything counts as new)'}: ` +
+  `errorlog: since ${SINCE ? 'the run given' : 'the last run'}${prev ? ' (' + when(prev.updated) + ')' : ' (none: everything counts as new)'}: ` +
     `crash reports ${fcs.readable ? `${fcs.new} new of ${fcs.total}, newest ${when(fcs.newest)}, ${crashes.symbolized} symbolized, ${crashes.unsymbolized} unsymbolized, ${fcs.skippedOtherApps} skipped as other apps${fcs.oldFormatFiles ? `, ${fcs.oldFormatFiles} in the old text format not read` : ''}` : 'UNREADABLE'}; ` +
     `log entries ${fls.readable ? `${fls.new} new of ${fls.total}, newest ${when(fls.newest)}, app error log ${fls.appErrorLog}` : 'UNREADABLE'}; ` +
     `unified log ${fus.skipped ? 'skipped' : fus.readable ? `${fus.new} new of ${fus.total}, newest ${when(fus.newest)}` : 'UNREADABLE'}` +
