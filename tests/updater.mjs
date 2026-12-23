@@ -45,6 +45,8 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const feed = `http://127.0.0.1:${server.address().port}/feed`
 process.env.SWYR_UPDATE_FEED = feed
 process.env.SWYR_UPDATE_NO_DOWNLOAD = '1'
+// the release page is on GitHub: its tab is checked by address, and its load goes to this machine, not to the live site
+process.env.SWYR_TEST_HOST_RULES = 'MAP github.com 127.0.0.1'
 
 const t = await launch({ log: process.env.SWYR_LOG === '1' })
 try {
