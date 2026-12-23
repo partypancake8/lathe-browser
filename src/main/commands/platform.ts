@@ -330,6 +330,17 @@ export function extensionWindow(core: Core, ses: Session, windowId?: number): Sw
   return core.createWindow({ spaceId: space.id })
 }
 
+/**
+ * a new tab in `w` for an address an extension asked for (libraryGates.ts checks the ones in its calls to tabs.create
+ * and windows.create). tab.new takes a chrome-extension:, blob: or filesystem: address for words to search for, so the
+ * tab opens on the address itself; a blank page first, replaced while its process was still starting, could crash that
+ * process under the test tool (bug 2200)
+ */
+async function openForExtension(core: Core, w: SwyrWindow, url: string | undefined, background: boolean): Promise<string> {
+  if (url && /^(chrome-extension|blob|filesystem):/i.test(url)) return openTabAt(core, w, url, { background })
+  return (await core.commands.run('tab.new', { url, background }, w)) as string
+}
+
 export function initPlatform(core: Core): void {
   if (P) return
   normalizeSettings(core)
@@ -348,12 +359,7 @@ export function initPlatform(core: Core): void {
     saveSettings: (list: ExtensionSetting[]) => core.store.update((s) => (s.settings.extensions = list)),
     createTab: async (url, active, ses, windowId) => {
       const w = extensionWindow(core, ses, windowId)
-      // an extension page is no address for the address field, and its tab starts on it: a blank page first, replaced
-      // while its process was still starting, crashed that process under the test tool (bug 2200)
-      const id =
-        url && /^chrome-extension:/i.test(url)
-          ? openTabAt(core, w, url, { background: !active })
-          : ((await core.commands.run('tab.new', { url, background: !active }, w)) as string)
+      const id = await openForExtension(core, w, url, !active)
       const item = core.store.state.items.find((i) => i.id === id)
       const view = w.tabs.get(id) ?? (item ? w.tabs.ensure(item) : undefined)
       if (!view) throw new Error('tab not created')
@@ -380,7 +386,7 @@ export function initPlatform(core: Core): void {
       const space = extensionSpace(core, ses)
       if (!space) throw new Error('No window for this extension.')
       const w = core.createWindow({ spaceId: space.id })
-      if (url) await core.commands.run('tab.new', { url }, w)
+      if (url) await openForExtension(core, w, url, false)
       return w.win
     },
     closeWindow: async (win) => core.windows.find((w) => w.win === win)?.closeForExtension() ?? true,
