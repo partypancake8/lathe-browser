@@ -5,11 +5,12 @@ import { nextOrder, sectionItems, favoritesFor, rehomeOrphans } from '@shared/op
 import { resolveWithSettings } from '@shared/url'
 import { MAX_PANES, normalizeRatios, ratiosForDrag, computeLayout } from '../layout/Layout'
 import { newId } from '../util/id'
-import { archiveItems, makeItem } from './builtins'
+import { allMayClose, archiveItems, makeItem } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
+import { personIn } from '../extensions/api/personIn'
 
 type SplitItem = Item & { panes: SplitPanes }
 type Edge = SplitEdge
@@ -87,35 +88,73 @@ function attachPane(core: Core, split: SplitItem, pane: Item, position: 'start' 
   split.panes.focused = ids.indexOf(pane.id)
 }
 
-/**
- * add `target` (or a new tab) to the window's active split, creating the split in place of the
- * active tab when the active item is a plain tab; returns the split id
- */
-export function addToSplit(
-  core: Core,
-  w: SwyrWindow,
-  opts: { itemId?: string; url?: string; position?: 'start' | 'end'; layout?: 'horizontal' | 'vertical' }
-): string | false {
+interface AddOptions {
+  itemId?: string
+  url?: string
+  position?: 'start' | 'end'
+  layout?: 'horizontal' | 'vertical'
+  /** false: the page is not focused */
+  focus?: boolean
+}
+
+/** what adding a tab (or a new one) to the window's active item starts from; null when it is refused */
+function joining(core: Core, w: SwyrWindow, itemId: string | undefined): { active: Item; target?: Item; current?: SplitItem; owner: number | undefined } | null {
   const s = core.store.state
   const active = itemById(s, w.activeItemId)
   // only web tabs are panes: a note, canvas or folder as the active item has no split to join (a note made a pane was
   // dropped from the split and left inside it after the split dissolved)
-  if (!active || (active.kind !== 'tab' && !isSplit(active))) return false
-  const target = opts.itemId ? itemById(s, opts.itemId) : undefined
-  if (opts.itemId && !target) return false
-  if (target && (target.kind !== 'tab' || target.id === active.id)) return false
+  if (!active || (active.kind !== 'tab' && !isSplit(active))) return null
+  const target = itemId ? itemById(s, itemId) : undefined
+  if (itemId && !target) return null
+  if (target && (target.kind !== 'tab' || target.id === active.id)) return null
   // a pane never crosses the private line (a regular tab into a private window's split, or the other way)
-  if (target && !w.mayShowItem(target)) return false
+  if (target && !w.mayShowItem(target)) return null
   const current = isSplit(active) ? active : undefined
-  if (current && target && current.panes.itemIds.includes(target.id)) return false
-  if (current && current.panes.itemIds.length >= MAX_PANES) return false
+  if (current && target && current.panes.itemIds.includes(target.id)) return null
+  if (current && current.panes.itemIds.length >= MAX_PANES) return null
+  // the split and its panes belong where the base tab does: a blank window's own list, or the space's (a split
+  // without that mark in a blank window showed in the regular sidebar and lost its blank pane at the next launch)
+  const owner = current ? current.blankWindow : active.section === 'favorites' ? (w.blank ? w.id : undefined) : active.blankWindow
+  return { active, target, current, owner }
+}
+
+/** favorites stay favorites, and a tab of another list (a blank window's, or the space's when this split is a blank
+ *  window's) stays in it: their page joins the split as a copy */
+const joinsAsCopy = (target: Item, owner: number | undefined): boolean => target.section === 'favorites' || target.blankWindow !== owner
+
+/**
+ * addToSplit for the person: a tab whose page the split would load again in another profile is asked first, and a Stay
+ * leaves it where it was (false)
+ */
+async function addAsking(core: Core, w: SwyrWindow, opts: AddOptions): Promise<string | false> {
+  const join = joining(core, w, opts.itemId)
+  if (!join) return false
+  const { active, target, owner } = join
+  const space = w.space()
+  const profileId = !join.current && active.section === 'favorites' ? space.profileId : active.profileId
+  if (!target || joinsAsCopy(target, owner) || target.profileId === profileId) return addToSplit(core, w, opts)
+  if (!(await allMayClose(core, [target]))) return false
+  // the question can have brought the tab to the front: back to the item it joins, if that is still there
+  const s = core.store.state
+  if (w.gone() || !s.spaces.includes(space) || !itemById(s, active.id)) return false
+  w.activeSpaceId = space.id
+  w.activate(active.id, { focus: false })
+  // the person may have gone to another window meanwhile: focusing the page would bring this one forward
+  return addToSplit(core, w, { ...opts, focus: personIn(w.win, core.test) })
+}
+
+/**
+ * add `target` (or a new tab) to the window's active split, creating the split in place of the
+ * active tab when the active item is a plain tab; returns the split id
+ */
+function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false {
+  const join = joining(core, w, opts.itemId)
+  if (!join) return false
+  const { active, target, current, owner } = join
   const space = w.space()
 
   let splitId = ''
   core.store.update((st) => {
-    // the split and its panes belong where the base tab does: a blank window's own list, or the space's (a split
-    // without that mark in a blank window showed in the regular sidebar and lost its blank pane at the next launch)
-    const owner = current ? current.blankWindow : active.section === 'favorites' ? (w.blank ? w.id : undefined) : active.blankWindow
     const fresh = (url: string, from?: Item): Item => {
       const it = makeItem(st, {
         url,
@@ -129,14 +168,12 @@ export function addToSplit(
       st.items.push(it)
       return it
     }
-    // favorites stay favorites, and a tab of another list (a blank window's, or the space's when this split is a
-    // blank window's) stays in it: their page joins the split as a copy
     let pane = target
     if (!pane) {
       const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url : 'swyr://newtab'
       pane = fresh(isCodeUrl(url) ? 'swyr://newtab' : url)
     }
-    else if (pane.section === 'favorites' || pane.blankWindow !== owner) pane = fresh(pane.url, pane)
+    else if (joinsAsCopy(pane, owner)) pane = fresh(pane.url, pane)
 
     let split = current
     if (!split) {
@@ -165,7 +202,7 @@ export function addToSplit(
     attachPane(core, split, pane, opts.position ?? 'end')
     splitId = split.id
   })
-  w.activate(splitId)
+  w.activate(splitId, { focus: opts.focus })
   return splitId
 }
 
@@ -344,7 +381,7 @@ function paneIndex(split: SplitItem, v: unknown): number {
 export function registerSplitCommands(c: Commands): void {
   c.register('split.add', ({ core, w }, p) => {
     if (!w) return false
-    return addToSplit(core, w, { itemId: str(p.itemId) ?? str(p.id), url: str(p.url) })
+    return addAsking(core, w, { itemId: str(p.itemId) ?? str(p.id), url: str(p.url) })
   })
 
   c.register('split.remove', ({ core, w }, p) => {
@@ -353,7 +390,10 @@ export function registerSplitCommands(c: Commands): void {
     const split = activeSplit(w)
     const pane = explicit ? itemById(s, explicit) : split ? itemById(s, focusedPaneId(s, split)) : undefined
     if (!pane) return false
-    return removePane(core, pane, p.keep === true)
+    if (p.keep === true) return removePane(core, pane, true)
+    if (!parentSplit(s, pane)) return false
+    // closed as tab.close closes it: the pane's page can ask to stay first
+    return core.commands.run('tab.close', { id: pane.id }, w)
   })
 
   c.register('split.focus', ({ core, w }, p) => {
@@ -465,7 +505,7 @@ export function registerSplitCommands(c: Commands): void {
     const edge = (str(p.edge) as Edge | undefined) ?? (x !== undefined && y !== undefined ? (edgeAt(w.contentRect(), x, y) ?? undefined) : undefined)
     if (!itemId || !edge || !['left', 'right', 'top', 'bottom'].includes(edge)) return false
     if (baseId && baseId !== itemId && itemById(core.store.state, baseId) && w.activeItemId === itemId) w.activate(baseId, { focus: false })
-    return addToSplit(core, w, {
+    return addAsking(core, w, {
       itemId,
       position: edge === 'left' || edge === 'top' ? 'start' : 'end',
       layout: edge === 'left' || edge === 'right' ? 'horizontal' : 'vertical'
