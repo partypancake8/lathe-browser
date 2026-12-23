@@ -243,7 +243,10 @@ export class DebuggerApi {
     if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
     // answered and not sent on: the window a page is in is the person's to bring to the front
     if (method === 'Page.bringToFront') return {}
-    const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? params : {}, sessionId)
+    const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? { ...params } : {}, sessionId)
+    // with a native key code the browser handles the key before the page does, like one from the keyboard: a swyr
+    // shortcut or an extension's keyboard command could run
+    if (method === 'Input.dispatchKeyEvent') delete sent.nativeVirtualKeyCode
     const send = (): Promise<unknown> => a.wc.debugger.sendCommand(method as string, sent, sessionId)
     const result = await ((method as string).startsWith('Input.') ? this.sendInput(a, method as string, send) : send())
     return debuggerPayloadWithoutCredentials(method as string, result ?? {})

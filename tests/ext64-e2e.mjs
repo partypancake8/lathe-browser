@@ -496,7 +496,7 @@ try {
 
   await part('D2', 'nor is a key it sends that way', () =>
     debugging(async () => {
-      const key = { type: 'rawKeyDown', key: 'Y', code: 'KeyY', windowsVirtualKeyCode: 89, modifiers: 2 | 8 }
+      const key = { type: 'rawKeyDown', key: 'Y', code: 'KeyY', windowsVirtualKeyCode: 89, nativeVirtualKeyCode: 16, modifiers: 2 | 8 }
       const before = await heard('keydown')
       const r = await send('Input.dispatchKeyEvent', key)
       assert.equal(r.err, undefined, JSON.stringify(r))
