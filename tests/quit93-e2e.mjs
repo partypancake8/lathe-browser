@@ -114,6 +114,8 @@ await appPart('R1', 'an update restart goes on with a page that would answer Sta
 })
 
 await appPart('R2', 'an update restart goes on with a Leave question just asked by a window close', async (h) => {
+  // a note tab too: its window waits for the note to be saved before it closes
+  await h.t.dispatch('note.new', {})
   await h.draft()
   await h.ready(true)
   await h.answers('none')
