@@ -321,7 +321,8 @@ export class Adblock {
    * For a file that is gone from its server and has no copy, a refresh takes the bundled list, or the scriptlets in hand.
    * After another failure of a file without a copy the refresh fails and the lists in hand stay; it can also fail when no
    * list came. On the first fetch (`first`) there is no readable cache to keep: the bundled list stands in for a list
-   * that got a bad answer, as long as there is another, and any other file without a copy makes the fetch fail.
+   * that got a bad answer, as long as there is another, and any other file without a copy makes the fetch fail. The
+   * bundled list is then written as that list's copy, so a refresh can go on while the list still fails.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
     /** files that came, lists among them, files something stands in for, and lists the bundled one stands in for */
@@ -354,6 +355,8 @@ export class Adblock {
         console.warn('[swyr] ad blocker: a file of the lists did not come; what is in hand is used', (err as Error).message)
         missing += 1
         all = kept ?? (resources ? this.resourcesInHand() : BUNDLED_FILTERS)
+        // a list here: the resources file without a copy has failed the first fetch above
+        if (first && kept === undefined) await keep(all)
       }
       if (!resources && all === BUNDLED_FILTERS) bundled += 1
       else if (!resources) lists += 1

@@ -3,7 +3,8 @@
 // app's requests for the live list servers are sent there instead.
 //   R1  a list, or the resources file, that gets an error status or no answer keeps its previous copy in a refresh,
 //       the files that came are used, and the set stays due, so the failed one is asked for again
-//   R2  a first fetch without one list: a later refresh takes new versions of the others while that list is still gone
+//   R2  a first fetch without one list (404, 500): a later refresh takes new versions of the others while that list
+//       still fails the same way
 //   R3  an empty body or an HTML page in place of a list, and a resources file that is {} or a page, count as failed;
 //       a list of one rule and one of comments are taken
 //   R4  a first fetch in which every list is an HTML page leaves no set of lists; they come at a later look
@@ -164,17 +165,20 @@ try {
     for (const how of [404, 'cut']) await refreshWithout('resources.json', how)
   })
 
-  await part('R2', 'a list that was gone from the first fetch on does not keep the others from being refreshed', async () => {
-    const run = await start()
-    bad.set('easylist.txt', 404)
-    await run()
-    await until(() => has('easyprivacy', 1), (v) => v === true, 'the lists that came')
-    version = 2
-    await until(() => has('easyprivacy', 2), (v) => v === true, 'their new version')
-    assert.equal(due(), true)
-    bad.clear()
-    await until(() => has('easylist', 2), (v) => v === true, 'the missing list')
-    await settled()
+  await part('R2', 'a list that failed from the first fetch on does not keep the others from being refreshed', async () => {
+    for (const how of [404, 500]) {
+      const run = await start()
+      bad.set('easylist.txt', how)
+      await run()
+      await until(() => has('easyprivacy', 1), (v) => v === true, `the lists that came (${how})`)
+      version = 2
+      await until(() => has('easyprivacy', 2), (v) => v === true, `their new version (${how})`)
+      assert.equal(await marked(), 2, 'the new scriptlet')
+      assert.equal(due(), true)
+      bad.clear()
+      await until(() => has('easylist', 2), (v) => v === true, `the missing list (${how})`)
+      await settled()
+    }
   })
 
   const HTML = '\n<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>Sign in to this network</body></html>\n'
