@@ -1,7 +1,7 @@
 // A permission question on a window the person is not in takes no focus. One hidden launch with two windows, pages on
 // 127.0.0.1. Hidden windows never become key, so the test says which window reads as focused (it replaces isFocused on
 // the window objects) and notes which contents swyr asks to focus.
-//   F1 a question of a page in the window behind comes up there and asks for no focus; its Block button works
+//   F1 a question of a page in the window behind comes up there and asks for no focus
 //   F2 it asks for none as it goes away by itself either
 //   F3 when that window gets the focus, the question on screen in it gets the keyboard; after one that went away the page does
 //   F4 a question in the focused window gets the focus as it comes up, and its page gets it back
