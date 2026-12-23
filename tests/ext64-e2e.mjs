@@ -21,8 +21,9 @@
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 //   C1  tabs.create with no recent user action opens in the background in a window the person is not in, and says so
 //   C2  after one it opens in front there, as in the window the person is in
-//   C3  windows.create with no recent user action focuses nothing and shows its window behind the one the person is in
+//   C3  windows.create with no recent user action focuses nothing and shows its window behind the window of swyr the person is in
 //   C4  after one the window is shown as before
+//   C5  tabs.create with no recent user action and no window its tab fits in: the window made for it takes no focus
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
 // EXT64_ONLY=T1,T4 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
@@ -718,7 +719,7 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
   })
 
   /** a window the extension opens, shown the way SwyrWindow shows it; the calls that show or raise a window are noted, not run */
-  const createWindow = async () => {
+  const createWindow = async (ns = 'windows', props = {}, url = 'https://ext64-win.test/') => {
     await ev(({ BaseWindow }) => {
       globalThis.__did = []
       for (const how of ['show', 'showInactive', 'focus', 'moveTop']) {
@@ -731,9 +732,9 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
       globalThis.__focused?.splice(0)
     })
     const before = (await t.state()).windows.map((w) => w.id)
-    const r = await call('windows', 'create', { url: 'https://ext64-win.test/' })
+    const r = await call(ns, 'create', { url, ...props })
     assert.equal(r.err, undefined, JSON.stringify(r))
-    const s = await t.waitFor((s) => s.windows.length === before.length + 1 && s.items.some((i) => i.url === 'https://ext64-win.test/' && i.title === 'page'), 'the new window')
+    const s = await t.waitFor((s) => s.windows.length === before.length + 1 && s.items.some((i) => i.url === url && i.title === 'page'), 'the new window')
     const id = s.windows.find((w) => !before.includes(w.id)).id
     const out = await ev(({ BaseWindow }, id) => {
       const w = BaseWindow.fromId(id)
@@ -761,6 +762,21 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     await action()
     const { id, ...r } = await createWindow()
     assert.deepEqual([r.selected, r.next, r.did, r.focused.length > 0], ['https://ext64-win.test/', id, [`show ${id}`], true])
+  })
+
+  await part('C5', 'a window made for a tab with no user action takes no focus', async () => {
+    await noteFocus()
+    // every open window goes to a space of another profile
+    const profileId = await t.dispatch('profile.new', { name: 'another' })
+    const spaceId = await dispatchIn(A, 'space.new', { name: 'another', profileId })
+    for (const w of (await t.state()).windows) await dispatchIn(w.id, 'space.switch', { id: spaceId })
+    await t.waitFor((s) => s.windows.every((w) => w.activeSpaceId === spaceId), 'no window of the profile')
+    await setFront(A)
+    await sleep(5200)
+    for (const [props, url, front] of [[{ active: false }, 'https://ext64-back.test/', false], [{}, 'https://ext64-front.test/', true]]) {
+      const { id, selected, did, focused } = await createWindow('tabs', props, url)
+      assert.deepEqual([selected === url, did, focused], [front, [`showInactive ${id}`, `moveTop ${A}`], []], url)
+    }
   })
   await ev(() => globalThis.__driver.destroy())
 } finally {

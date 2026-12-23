@@ -300,12 +300,12 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
         else if (d.windowId !== WINDOW_ID_CURRENT && ![...ctx.store.tabs].some((x) => !x.isDestroyed() && host.windowOfTab(x)?.id === id)) throw new Error(`No window with id: ${String(d.windowId)}.`)
         delete d.windowId
       }
-      if (d.active === false || recentAction(e, ses, deps.userActions)) return create(e, d)
+      if (recentAction(e, ses, deps.userActions)) return create(e, d)
       // (the library selects a tab made with active: true once more, whatever became of it)
-      delete d.active
+      if (d.active !== false) delete d.active
       const made = await quietly(() => create(e, d))
       const wc = isRecord(made) && typeof made.id === 'number' ? ctx.store.getTabById(made.id) : undefined
-      if (isRecord(made) && wc) made.active = made.highlighted = host.windowOfTab(wc)?.activeContents() === wc
+      if (isRecord(made) && wc) made.active = host.windowOfTab(wc)?.activeContents() === wc
       return made
     })
   )
