@@ -461,9 +461,9 @@ export class Store {
   }
 
   /**
-   * the copies of damaged state files already on disk (an earlier version kept them whole) lose a private window's
-   * entries by the rule of keepCorrupt: a copy they cannot be taken out of is removed. One that cannot be read or
-   * written now is tried again at the next start
+   * the copies of damaged state files already on disk (earlier versions kept them whole, or those that did not
+   * parse) lose a private window's entries by the rule of keepCorrupt: a copy they cannot be taken out of is
+   * removed. One that cannot be read or written now is tried again at the next start
    */
   private cleanCorruptCopies(): void {
     for (const file of this.corruptCopies()) {

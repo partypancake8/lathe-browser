@@ -6,6 +6,7 @@
 // allow attribute) keeps from the frame. In a page that is not a secure context a "prompt" is passed on for
 // notifications, which can put up a question there, and told as "denied" for the rest. Frames of other sites are told
 // nothing: BUGS.md row 736. Only a report, as for the page: nothing is granted from it.
+// policyRefuses below asks frames, those of other sites too, what their policy allows, and that is used to refuse.
 import type { WebFrameMain } from 'electron'
 
 /** what PermissionStatus.name says in this engine where it is not the name the page asked with */

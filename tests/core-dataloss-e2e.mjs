@@ -6,6 +6,7 @@
 //       that asks only on the engine's own trusted event, as libraries do)
 //   K4  a damaged state.json loses only its bad entries: profile ids are kept, a leftover temp file or the backup of the
 //       last good file is used when nothing can be read, and the damaged file is kept as .corrupt-<time>
+//       (unless it holds private-window entries that cannot be taken out, row 1620)
 //   K5  notes and canvases of a private window are seen only by that window, are gone when it closes and never on disk
 //   K6  tabs closed in a private window are listed and changed only there; a private window's archive page lists and
 //       clears only its own

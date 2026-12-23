@@ -168,8 +168,8 @@ export class SwyrWindow {
     })
     // closing the window (its close button, Close Window): its pages are asked first, the way closing a tab asks them,
     // and note and canvas pages save their last edit; a Stay keeps the window. A quit asked the pages already.
-    // An update restart closes the windows before the quit starts: under its mark the pages are not asked, and a
-    // question already up goes with the window.
+    // An update restart closes the windows before the quit starts: under its mark, or a system shutdown's, the
+    // pages are not asked, and a question already up goes with the window.
     this.win.on('close', (e) => {
       if (this.closeCleared || appQuitting()) return
       const urgent = urgentQuitMarked()

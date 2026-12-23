@@ -134,7 +134,7 @@ export function clearUrgentQuit(): void {
   urgentWhy = ''
 }
 
-/** an urgent quit is marked: a window closing now closes as part of it, and its pages are not asked */
+/** an urgent quit is marked: a window closing now is taken to close as part of it, and its pages are not asked */
 export const urgentQuitMarked = (now = Date.now()): boolean => now < urgentUntil
 
 let quittingNow = false
