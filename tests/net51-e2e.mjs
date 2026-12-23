@@ -543,7 +543,6 @@ net.fetch = async (url, init) => {
     for (const fail of ['utimes', 'rename']) {
       const userData = tmpDir('swyr-net51-lists-')
       const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
-      // the next refresh starts 24 looks (4.8 s here) after the one before at the earliest
       await startLists('404', { check: 200, userData, fail })
       await open(LISTED)
       await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
