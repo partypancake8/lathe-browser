@@ -137,6 +137,24 @@ function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>
 /** a server answered for a file of the lists, but not with that file */
 class BadAnswer extends Error {}
 
+/**
+ * why a body answered with status 200 is plainly not a file of the lists, or undefined. A list is refused when it is
+ * blank or starts as a page does, with a tag; one rule or a few comments are enough. The resources file has to be read
+ * by the blocker's own parser and hold a scriptlet or a redirect.
+ */
+function notAFile(body: string, resources: boolean): string | undefined {
+  const start = body.trimStart()
+  if (!start) return 'an empty body'
+  if (!resources) return /^<[!?a-z]/i.test(start) ? 'a page' : undefined
+  try {
+    const engine = ElectronBlocker.empty()
+    engine.updateResources(body, 'check')
+    return engine.resources.scriptlets.length || engine.resources.resources.length ? undefined : 'no scriptlet and no redirect'
+  } catch {
+    return 'no resources file'
+  }
+}
+
 /** the fields of a request the blocker reads, in Electron's session.webRequest shape */
 interface BlockDetails {
   id: number
@@ -276,7 +294,10 @@ export class Adblock {
         try {
           const res = await limit.within(net.fetch(url, { signal: limit.signal }))
           if (!res.ok) throw new BadAnswer(`status ${res.status} for ${url}`)
-          return await limit.within(res.text())
+          const body = await limit.within(res.text())
+          const wrong = notAFile(body, url.endsWith('.json'))
+          if (wrong) throw new BadAnswer(`${wrong} for ${url}`)
+          return body
         } catch (err) {
           if (tries === 4 || limit.signal.aborted) throw err
           await new Promise((r) => setTimeout(r, 500))

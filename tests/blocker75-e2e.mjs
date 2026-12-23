@@ -4,6 +4,9 @@
 //   R1  a list, or the resources file, that gets an error status or no answer keeps its previous copy in a refresh,
 //       the files that came are used, and the set stays due, so the failed one is asked for again
 //   R2  a first fetch without one list: a later refresh takes new versions of the others while that list is still gone
+//   R3  an empty body or an HTML page in place of a list, and a resources file that is {} or a page, count as failed;
+//       a list of one rule and one of comments are taken
+//   R4  a first fetch in which every list is an HTML page leaves no set of lists; they come at a later look
 // BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -41,6 +44,8 @@ async function until(fn, ok, label, ms = 20000) {
 let version = 1
 /** what a file is answered with instead, by name: a status, 'cut' for no answer, or a body sent with status 200 */
 const bad = new Map()
+/** the same for every list, the resources file excepted */
+let everyList
 /** how often each file was asked for */
 const asks = new Map()
 const resources = () =>
@@ -53,7 +58,7 @@ const server = http.createServer((req, res) => {
   }
   const name = p.split('/').pop()
   asks.set(name, (asks.get(name) ?? 0) + 1)
-  const how = bad.get(name)
+  const how = bad.get(name) ?? (name === 'resources.json' ? undefined : everyList)
   if (how === 'cut') return res.destroy()
   res.writeHead(typeof how === 'number' ? how : 200, { 'content-type': 'text/plain', 'cache-control': 'no-store' })
   if (typeof how === 'number') return res.end('/ad-error-page.js')
@@ -84,8 +89,9 @@ const PAGE = at('/page')
 const inPage = (url, js) =>
   t.app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.executeJavaScript(code, false) ?? 'no page', [url, js])
 async function open(url) {
-  await t.dispatch('tab.new', { url })
+  const id = await t.dispatch('tab.new', { url })
   await until(() => inPage(url, 'document.readyState'), (v) => v === 'complete', 'the page ' + url)
+  return id
 }
 async function start() {
   await t?.close()
@@ -101,13 +107,20 @@ async function start() {
   }
 }
 /** whether this version of a list is in use */
-const has = async (list, v) => (await inPage(PAGE, `fetch('/ad-${list}-v${v}.js').then(() => 'reached', () => 'blocked')`)) === 'blocked'
+async function has(list, v) {
+  const got = await inPage(PAGE, `fetch('/ad-${list}-v${v}.js').then(() => 'reached', () => 'blocked')`)
+  assert.ok(got === 'reached' || got === 'blocked', 'the page to ask from: ' + got)
+  return got === 'blocked'
+}
 let loads = 0
 /** the version of the scriptlet a new page gets */
 async function marked() {
   const url = `${PAGE}?${++loads}`
-  await open(url)
-  return inPage(url, 'window.marked ?? 0')
+  const id = await open(url)
+  const got = await inPage(url, 'window.marked ?? 0')
+  // many open tabs would unload the page `has` asks from
+  await t.dispatch('tab.close', { id })
+  return got
 }
 const due = () => Date.now() - fs.statSync(cache).mtimeMs > 7 * DAY
 const setDue = () => fs.utimesSync(cache, new Date(), new Date(Date.now() - 8 * DAY))
@@ -156,6 +169,35 @@ try {
     assert.equal(due(), true)
     bad.clear()
     await until(() => has('easylist', 2), (v) => v === true, 'the missing list')
+    await settled()
+  })
+
+  const HTML = '\n<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>Sign in to this network</body></html>\n'
+  await part('R3', 'a body that is plainly not the file counts as a failed fetch', async () => {
+    await (await start())()
+    await settled()
+    assert.equal(await marked(), 1)
+    for (const body of ['', ' \n', HTML]) await refreshWithout('easylist.txt', { body })
+    for (const body of ['{}', HTML]) await refreshWithout('resources.json', { body })
+    // small but valid
+    bad.set('easylist.txt', { body: '/ad-small-v1.js' })
+    setDue()
+    await until(() => has('small', 1), (v) => v === true, 'a list of one rule')
+    await settled()
+    bad.set('easylist.txt', { body: '! Title: nothing now\n' })
+    setDue()
+    await until(() => has('small', 1), (v) => v === false, 'a list of comments')
+    await settled()
+  })
+
+  await part('R4', 'pages in place of all lists are not kept as a set of lists', async () => {
+    const run = await start()
+    everyList = { body: HTML }
+    await run()
+    await until(() => asks.get('easylist.txt'), (v) => v > 4, 'the second fetch')
+    assert.equal(fs.existsSync(cache), false, 'pages were kept as lists')
+    everyList = undefined
+    await until(() => has('easylist', 1), (v) => v === true, 'the lists')
     await settled()
   })
 } finally {
