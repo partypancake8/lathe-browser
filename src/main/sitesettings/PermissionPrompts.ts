@@ -331,8 +331,9 @@ function focusLater(w: SwyrWindow): void {
     const waiting = onScreen(w)
     if (waiting) waiting.handedAt = Date.now()
     setImmediate(() => {
-      if (!personIn(w)) return
       const prompt = onScreen(w)
+      // the focus has moved on already: the next time counts
+      if (!personIn(w)) return prompt ? focusLater(w) : undefined
       if (prompt) {
         // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
         prompt.handedAt = Date.now()

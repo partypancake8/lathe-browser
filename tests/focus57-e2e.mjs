@@ -143,6 +143,12 @@ try {
     await setFront(0)
     const p = await ask(B, '/b')
     assert.deepEqual(await focused(), [], 'none while no window of swyr is focused')
+    await ev(({ BaseWindow }, i) => {
+      globalThis.__front = 0
+      BaseWindow.fromId(i).emit('focus')
+    }, B)
+    await sleep(300)
+    assert.deepEqual(await focused(), [], 'none when the focus has moved on by then')
     await setFront(B)
     await sleep(300)
     assert.deepEqual(await focused(), [`${B} overlay`], 'the question')
