@@ -901,10 +901,10 @@ const SUBFRAME_CHECK = `(() => { try { const e = document.createEvent('BeforeUnl
  * handlers run through a navigation that is always held back; frames inside it are asked on an event of swyr's own.
  * The engine itself refuses navigations, windows and dialogs from inside beforeunload; a navigation the page starts
  * by itself just after (a timer set in its handler) is refused until the person acts in it again, for 500 ms when it
- * does not object. A page that does not answer within waitMs does not hold anything up, and nothing stays switched
- * on after an error or a time out (finally).
+ * does not object. A page that does not answer within waitMs does not hold anything up.
+ * unanswered: what a page that does not answer in time counts as.
  */
-async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = Infinity): Promise<boolean> {
+async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = Infinity, unanswered = false): Promise<boolean> {
   if (wc.isDestroyed()) return false
   cancelJsDialogs(wc)
   probing.add(wc)
@@ -917,7 +917,7 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = I
     // each step waits waitMs at most, and never past the deadline shared with the other pages being asked
     const within = <T>(p: Promise<T>, fallback: T): Promise<T> =>
       Promise.race([p.catch(() => fallback), new Promise<T>((r) => (timer = setTimeout(() => r(fallback), Math.max(0, Math.min(waitMs, deadline - Date.now())))))])
-    const main = await within(wc.executeJavaScriptInIsolatedWorld(UNLOAD_CHECK_WORLD, [{ code: MAIN_FRAME_CHECK }], false) as Promise<unknown>, false)
+    const main = await within(wc.executeJavaScriptInIsolatedWorld(UNLOAD_CHECK_WORLD, [{ code: MAIN_FRAME_CHECK }], false) as Promise<unknown>, unanswered)
     clearTimeout(timer)
     // the listener did not run (a handler stopped the event): the engine's own answer counts, an objection only if
     // the page's handlers asked to stay before it (the held-back unload then came from them)
@@ -945,7 +945,7 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = I
             let left = answers.length
             for (const a of answers) void a.then((v) => (v ? resolve(true) : --left === 0 && resolve(false)))
           }),
-          false
+          unanswered
         )
       }
     }
@@ -955,6 +955,14 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = I
     if (!objects) setTimeout(() => (pending.get(wc) === mark ? void pending.delete(wc) : undefined), 500)
   }
   return objects
+}
+
+/**
+ * whether a page may object to a close the person did not ask for (automatic archiving), found without a question: its
+ * main frame's handlers run as for a close by the person, and a page that does not answer in time counts as one that objects
+ */
+export async function mayObjectQuietly(wc: WebContents | undefined): Promise<boolean> {
+  return closesAsking(wc) && (await wouldObject(wc, CLOSE_WAIT_MS, Infinity, true).catch(() => true))
 }
 
 /** the pages of a window that may ask before they go: every tab page the person clicked or typed in since it loaded */
@@ -1100,12 +1108,12 @@ let archiveQuestion: { abort: AbortController; forQuit: boolean } | null = null
 let quitDecision: Promise<boolean> | null = null
 
 /**
- * before tabs are archived by hand (Archive All Today Tabs, deleting a space): every page among them the person
+ * before a command of the person takes several tabs away: every page among them the person
  * clicked or typed in since it loaded is asked whether it may go, the way a window close asks, and none is closed
  * here; a page that asks to stay gets the Leave question on its own tab, one tab after the other (a test run with no
  * queued answer: Stay). items: each tab's id and the ids of the pages it shows (a split's panes), in the order they
  * are asked. Each page is asked once at most. A Stay keeps only that tab, and the next tab is asked (with stopAtStay,
- * for deleting a space, the first Stay ends it and every tab stays). A page that does not answer the check within
+ * for a close of all or none, the first Stay ends it and every tab stays). A page that does not answer the check within
  * CLOSE_WAIT_MS (hung or busy) counts as one that does not ask, and its tab may go. A question taken down unanswered
  * (a quit, the window closed) ends it: nothing more is asked, and that tab and every tab after it stay.
  * Resolves the ids that stay (every other tab may go), or null when another archive is still asking its pages (the

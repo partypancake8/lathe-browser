@@ -7,7 +7,7 @@ import { newId } from '../util/id'
 import { documents, docIdFromUrl, docUrl, isDocId } from '../documents/DocumentStore'
 import { blankBoardDataUrl } from '../documents/BoardThumb'
 import { AUTO_REFRESH_MS, cleanConfig, isLiveSource, liveFolders, refreshFolder } from '../livefolders/LiveFolders'
-import { archiveItems } from './builtins'
+import { allMayClose, archiveItems } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -640,8 +640,12 @@ export function registerDocumentCommands(c: Commands): void {
     return next
   })
 
-  c.register('liveFolder.delete', ({ core }, p) => {
-    const folder = liveOf(core, p)
+  c.register('liveFolder.delete', async ({ core }, p) => {
+    const target = liveOf(core, p)
+    if (!target) return false
+    // the pages open from its list are asked first, and a Stay keeps the folder with all of them
+    if (!(await allMayClose(core, childrenOf(core.store.state, target.id)))) return false
+    const folder = core.store.state.items.find((i) => i.id === target.id)
     if (!folder) return false
     const kids = childrenOf(core.store.state, folder.id)
     const ids = new Set([folder.id, ...kids.map((k) => k.id)])

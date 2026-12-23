@@ -30,7 +30,7 @@ import {
   profileSession,
   regularProfiles
 } from '../profiles/Profiles'
-import { openTabAt } from './builtins'
+import { allMayClose, openTabAt } from './builtins'
 import { openingQuietly, personIn } from '../extensions/api/personIn'
 import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
@@ -1172,9 +1172,14 @@ export function registerPlatformCommands(c: Commands): void {
     core.store.update(() => (profile.name = name))
     return true
   })
-  c.register('profile.delete', ({ core }, p) => {
+  c.register('profile.delete', async ({ core }, p) => {
+    const target = profileById(core, str(p.id))
+    if (!target || target.incognito || regularProfiles(core.store.state).length < 2) return false
+    // its tabs load again in another profile: their pages are asked first, and a Stay keeps the profile
+    if (!(await allMayClose(core, core.store.state.items.filter((i) => i.profileId === target.id)))) return false
+    // the state as it is now (it may have changed while the pages were asked)
     const s = core.store.state
-    const profile = profileById(core, str(p.id))
+    const profile = profileById(core, target.id)
     const regular = regularProfiles(s)
     if (!profile || profile.incognito || regular.length < 2) return false
     const fallback = regular.find((x) => x.id !== profile.id)!

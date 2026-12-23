@@ -4,8 +4,7 @@ import { baseColor, isDark } from '@shared/theme'
 import { spaceById, regularSpaces } from '@shared/ops'
 import { makeSpace } from '../state/defaults'
 import { DEFAULT_SPACE_ICON, isSpaceIcon } from '@shared/spaceIcons'
-import { archiveItems, pagesOf } from './builtins'
-import { askPagesBeforeArchive } from '../dialogs/PageDialogs'
+import { allMayClose, archiveItems } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 
@@ -61,7 +60,7 @@ export function registerSpaceCommands(c: Commands): void {
     return space.id
   })
 
-  c.register('space.edit', ({ core, w }, p) => {
+  c.register('space.edit', async ({ core, w }, p) => {
     const s = core.store.state
     const space = spaceById(s, str(p.id) ?? w?.activeSpaceId)
     if (!space) return false
@@ -74,10 +73,16 @@ export function registerSpaceCommands(c: Commands): void {
     }
     const profileId = str(p.profileId)
     // a private space keeps its in-memory profile, and a regular space never takes a private one
-    const newProfile =
+    let newProfile =
       !space.incognito && profileId && profileId !== space.profileId && s.profiles.some((x) => x.id === profileId && !x.incognito) ? profileId : undefined
     // a profile that cannot be used here is refused out loud, and nothing of the edit is applied
     if (profileId && profileId !== space.profileId && !newProfile) return { error: space.incognito ? 'A private space keeps its own profile.' : 'That profile cannot be used by this space.' }
+    // another profile loads the space's tabs again: their pages are asked first, and a Stay keeps the space's profile
+    // (the rest of the edit is applied)
+    const kept = newProfile !== undefined && !(await allMayClose(core, s.items.filter((i) => i.spaceId === space.id)))
+    // the state as it is now (the space or the profile may have gone while the pages were asked)
+    if (!core.store.state.spaces.includes(space)) return false
+    if (kept || !core.store.state.profiles.some((x) => x.id === newProfile)) newProfile = undefined
     const reload: Item[] = []
     core.store.update((st) => {
       if (typeof p.name === 'string' && p.name.trim()) space.name = p.name.trim().slice(0, 80)
@@ -103,7 +108,7 @@ export function registerSpaceCommands(c: Commands): void {
       }
     }
     repaint(core, space)
-    return true
+    return !kept
   })
 
   c.register('space.reorder', ({ core, w }, p) => {
@@ -129,8 +134,7 @@ export function registerSpaceCommands(c: Commands): void {
     // its pages with unsaved work are asked first, as closing them one by one would; a Stay keeps the whole space,
     // and nothing more is asked
     const asked = core.store.state.items.filter((i) => i.spaceId === target.id)
-    const stays = await askPagesBeforeArchive(core, asked.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
-    if (!stays || stays.size) return false
+    if (!(await allMayClose(core, asked))) return false
     // the space as it is now (it may have changed while the pages were asked)
     const s = core.store.state
     const space = spaceById(s, target.id)
