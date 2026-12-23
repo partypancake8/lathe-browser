@@ -7,6 +7,7 @@
 //   D1  a tab opened on an address typed without its last slash that turns out to be a file goes to the new tab page
 //   D2  the same for a file address with a #part
 //   R1  a Reload just after an address was entered in a tab whose first load hangs does not load the old address again
+//   R2  the same after two addresses were entered, once the first of them loads
 //   S1  after a trackpad swipe Back the page that loads may ask for the camera again
 //   M1  Search for a selection that reads like a local file, a data: address or a swyr page searches for the text
 //   K1  releasing a key held from before a page dialog does not answer it
@@ -156,7 +157,7 @@ await part('P2', 'text shaped like a secret or an address is held back, ordinary
   assert.deepEqual(sent.filter((q) => !isPlainSearchPhrase(q)), [], 'held back')
 })
 
-if (wants('P1', 'P3', 'H1', 'D1', 'D2', 'R1', 'S1', 'M1', 'K1', 'X1')) {
+if (wants('P1', 'P3', 'H1', 'D1', 'D2', 'R1', 'R2', 'S1', 'M1', 'K1', 'X1')) {
   const t = await launch({})
   const h = bind(t)
   try {
@@ -260,6 +261,29 @@ if (wants('P1', 'P3', 'H1', 'D1', 'D2', 'R1', 'S1', 'M1', 'K1', 'X1')) {
       await sleep(500)
       assert.equal(log.filter((p) => p === '/hang').length, 1, 'requests for the old address')
       assert.equal(log.filter((p) => p === '/r1-typed').length, 1, 'requests for the typed address')
+      await t.dispatch('tab.close', { id })
+    })
+
+    await part('R2', 'the same after two addresses were entered, once the first of them loads', async () => {
+      const id = await t.dispatch('tab.new', { url: A('/hang?r2') })
+      await until(() => log.filter((p) => p === '/hang').length >= 2, 5000, 'the first request')
+      await sleep(300)
+      log.length = 0
+      // the first address loads 1.5 s after it was entered, the second 1.5 s after that one was; a Reload in between
+      await h.ev(async (_e, [item, first, second]) => {
+        const run = (c, p) => void globalThis.__swyr.dispatch(c, p)
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+        run('tab.navigate', { itemId: item, url: first })
+        await wait(1400)
+        run('tab.navigate', { itemId: item, url: second })
+        await wait(250)
+        run('tab.reload', {})
+      }, [id, A('/hang?r2-first'), A('/r2-second')])
+      await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'r2-second', 'the second address', 8000)
+      await sleep(500)
+      console.log('win52: R2 requests', log.join(' '))
+      assert.ok(log.filter((p) => p === '/hang').length <= 1, 'the first address was requested again')
+      assert.equal(log.filter((p) => p === '/r2-second').length, 1, 'requests for the second address')
       await t.dispatch('tab.close', { id })
     })
 
