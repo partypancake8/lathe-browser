@@ -378,9 +378,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const flat = useMemo(() => sections.flatMap((s) => s.rows), [sections])
   const first = flat[0]?.value ?? ''
 
-  // the selected row: the first row whenever the query or the top row changes, then wherever the arrows move it
+  // the selected row: the first row whenever the query or the top row changes, then wherever a key or the mouse
+  // moves it
   const [selected, setSelected] = useState(first)
-  // the row chosen by typing: the top row as the query changed, or the one an arrow key moved to; none once the mouse
+  // the row chosen by typing: the top row as the query changed, or the one a key moved to; none once the mouse
   // chose a row, or the list changed by itself (a tab's page took another title or address, and another row is on top)
   const [typedRow, setTypedRow] = useState<string | null>(null)
   const typedQ = useRef(q)
@@ -392,12 +393,12 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   }, [first, q])
   const selectedRow = flat.find((r) => r.value === selected) ?? flat[0]
 
-  // the site of the row Enter would open is connected to while the person still types: main decides whether it may be
-  // (network/Preconnect.ts: only a site in this profile's history or favorites, https, never in a private window). It is
-  // made whether or not Enter is then pressed. Only for a row chosen by typing or the arrow keys, never one the mouse
-  // passes over, nor for the address the bar opened with. Two limits live here, in the bar, per opening (the bar is
+  // the site of the row Enter would open is connected to while the person still types: main decides whether it may be,
+  // by the rules in network/Preconnect.ts. It is made whether or not Enter is then pressed. Only for a row chosen by
+  // typing or moved to with a key, never one the mouse passes over, never an open tab's row, and not while the text is
+  // the one the bar opened with. Two limits live here, in the bar, per opening (the bar is
   // mounted afresh each time) and counting only asks main accepted: each site once and WARM_PER_OPENING sites at most; a
-  // refused site may be asked again. The rules on which sites, and one connection per site every 2 s, are main's
+  // refused site may be asked again
   const warmed = useRef(new Set<string>())
   const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
   useEffect(() => {
