@@ -356,6 +356,11 @@ function removeHidden(hidden: string): void {
   }
 }
 
+/** a test run may ask for the way to another disk: the first move fails as it does there */
+function testOtherDisk(): void {
+  if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
+}
+
 /** a Retry waiting for its server's answer */
 interface Restart {
   source: Source
@@ -797,8 +802,7 @@ export class Downloads {
       await q.marking
       startMove()
       try {
-        // a test run may ask for the way to another disk
-        if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
+        testOtherDisk()
         await fs.promises.rename(q.hidden, target)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
@@ -808,8 +812,8 @@ export class Downloads {
         await quarantineFile(q.copy)
         startMove()
         await fs.promises.rename(q.copy, target)
-        q.copy = undefined
         await fs.promises.unlink(q.hidden).catch(() => undefined)
+        q.copy = undefined
       }
       placed.set(q.item, { path: target, stamp: fileStamp(target) })
       // whatever way it came, the file in its place is the one that has to be marked
@@ -850,14 +854,38 @@ export class Downloads {
     for (const q of [...this.hiddenFiles.values()]) {
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
       else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
-        // answered and finished, on its way to its place: it is put there now (on another disk there is no time to copy)
+        this.placeNow(q)
+      }
+    }
+  }
+
+  /**
+   * swyr quits while an answered, finished file is on its way to its place: it is put there now. On another disk there is
+   * no time to copy it: it gets its chosen name in the downloads folder, or a free name beside one that is taken.
+   */
+  private placeNow(q: SaveQuestion): void {
+    if (typeof q.target !== 'string') return
+    if (q.copy) {
+      try {
+        fs.unlinkSync(q.copy)
+      } catch {
         try {
-          quarantineFileNow(q.hidden)
-          fs.renameSync(q.hidden, q.target)
+          // the copy is gone and a file of its size is at the path answered: the hidden file is not needed
+          if (!q.stoppable && !fs.existsSync(q.copy) && fs.statSync(q.target).size === fs.statSync(q.hidden).size) return removeHidden(q.hidden)
         } catch {
-          /* there already, or it stays under its hidden name */
+          /* no file can be read there: the hidden file is kept */
         }
-        if (q.copy) removeHidden(q.copy)
+      }
+    }
+    quarantineFileNow(q.hidden)
+    try {
+      testOtherDisk()
+      fs.renameSync(q.hidden, q.target)
+    } catch {
+      try {
+        fs.renameSync(q.hidden, uniquePath(path.dirname(q.hidden), path.basename(q.target)))
+      } catch {
+        /* there already, or it stays under its hidden name */
       }
     }
   }
