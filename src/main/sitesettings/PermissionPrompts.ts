@@ -141,7 +141,7 @@ export function pageState(core: Core, ses: Session, origin: string): Record<stri
   return out
 }
 
-/** a site's decisions changed: every open page of that origin gets its new state, and so do its frames at an address of that origin */
+/** a site's decisions changed: every open page of that origin gets its new state, and so do its frames that ofSite accepts */
 function sendPageState(origin: string): void {
   const core = coreRef
   if (!core || !origin) return
@@ -163,7 +163,7 @@ function sendPageState(origin: string): void {
  */
 const ofSite = (f: WebFrameMain, origin: string): boolean => /^https?:/.test(origin) && f.origin === origin && originOf(f.url) === origin
 
-/** a new document in a frame at an address of the page's own origin is told the page's states */
+/** a new document in a frame that ofSite accepts is told the page's states */
 function watchFrameStates(core: Core): void {
   const watch = (wc: WebContents): void => {
     wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame, processId, routingId) => {
