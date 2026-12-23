@@ -1,4 +1,4 @@
-// Windows, tabs, navigation and the command bar (BUGS.md rows 1801 to 1814 and 1715). Hidden launches, temporary profiles, local
+// Windows, tabs, navigation and the command bar (BUGS.md rows 1715, 1801 to 1810 and 1814). Hidden launches, temporary profiles, local
 // pages on 127.0.0.1 only; a stand-in answers for the suggestion service.
 //   P1  text with a line break put into the command bar asks for no suggestions until the bar closes
 //   P2  text shaped like a labelled secret, a script address, a card number or an IP address is held back
