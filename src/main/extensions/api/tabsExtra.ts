@@ -135,7 +135,7 @@ export class TabsExtra {
       if (!target) throw new Error(`No window with id: ${String(props.windowId)}.`)
       if (target.incognito) throw new Error('Tabs can only be moved to and from normal windows.')
       if (!this.host.windowShowsProfileOf(target, ctx.session)) throw new Error('Tabs can only be moved between windows in the same profile.')
-      if (tabs.some((t) => t.w.id !== target.id)) throw new Error('Tabs cannot be moved to another window in swyr: a tab stays in the window it was opened in.')
+      if (tabs.some((t) => t.w.id !== target.id)) throw new Error('Tabs cannot be moved to another window in lathe: a tab stays in the window it was opened in.')
     }
     const stuck = tabs.find((t) => this.host.tabIndex(t.wc) < 0)
     if (stuck) throw new Error(`Tab ${stuck.wc.id} cannot be moved: it is inside a split view or a closed folder.`)
