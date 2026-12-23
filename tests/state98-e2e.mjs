@@ -5,7 +5,7 @@
 //   B3  a backup without a private mark keeps its bytes, whether it parses or not
 //   B4  a start without a state.json cleans the backup too
 //   B5  a backup that parses is kept when a private mark is left in it, without the private entries found
-//   L1  a tab on a private space whose entry is damaged does not come back when the state is loaded, from state.json or the backup
+//   L1  a tab on a private space whose entry lost its profile id does not come back when the state is loaded, from state.json or the backup
 // STATE98_ONLY=B1[,B2] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -112,7 +112,7 @@ await part('B5 a backup that parses is kept when a private mark is left in it', 
   await start('b5', repaired(), JSON.stringify(st), (_s, backup) => assert.deepEqual(JSON.parse(backup), { ...regular('backup-tab'), profiles: st.profiles }))
 })
 
-await part('L1 a tab on a private space whose entry is damaged is not loaded', async () => {
+await part('L1 a tab on a private space whose entry lost its profile id is not loaded', async () => {
   const st = withPrivate('backup-tab')
   // the space lost its profile, and a regular profile's tab was left on it
   delete st.spaces[1].profileId
