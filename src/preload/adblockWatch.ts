@@ -195,7 +195,8 @@ function watch(): void {
   let askedAt = 0
   /**
    * Whether changes can bring in rules depends on the blocker's settings and on the address, which a page can change
-   * without a new document. Once they can, the page is watched and what main refused before is sent again.
+   * without a new document. An answer that they can starts the watching, if it has not started, and sends again what
+   * main refused before.
    */
   const decide = (): void => {
     const again = askedAt > 0
