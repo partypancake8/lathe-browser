@@ -334,8 +334,8 @@ const TEXT_NAME =
   /\.(txt|text|log|md|markdown|rst|csv|tsv|tab|json|jsonl|ndjson|geojson|topojson|ipynb|har|map|webmanifest|xml|xsd|xsl|xslt|gpx|kml|tcx|rss|atom|opml|svg|plist|x?html?|css|scss|less|m?[jt]sx?|cjs|vue|ya?ml|toml|ini|cfg|conf|env|properties|srt|vtt|ass|lrc|sql|sh|bash|zsh|fish|command|bat|ps1|py|rb|pl|php|lua|r|c|h|cc|cpp|hpp|m|mm|java|kt|swift|go|rs|cs|scala|dart|tex|bib|ris|ics|vcf|eml|pem|crt|key|pub|asc|sig|diff|patch|m3u8?|pls|cue|torrc|obj|stl|step|stp|gcode|dxf|scad|ps|eps)$/i
 
 /**
- * an error in plain text, JSON or XML in place of the file, by the change of type: the first answer was no text, by
- * its type and its name, or it was another kind of text than JSON. A file sent with the same disposition as before is the file.
+ * an error in plain text, JSON or XML in place of the file, as far as the change of type tells. An answer sent with
+ * the same disposition as before is taken for the file.
  */
 function isErrorInPlace(was: Answer, now: Answer): boolean {
   const json = JSON_TYPE.test(now.mime)
