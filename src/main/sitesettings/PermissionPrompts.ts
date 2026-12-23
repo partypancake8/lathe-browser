@@ -307,12 +307,13 @@ function personIn(w: SwyrWindow): boolean {
   return !w.gone() && (w.win.isFocused() || w.win.getChildWindows().some((c) => c.isFocused()))
 }
 
-/** windows whose prompt came up while the person was elsewhere: the keyboard is handed over when they come */
+/** windows whose prompt came or went while the person was elsewhere: the keyboard is handed over when they come */
 const awaitsPerson = new WeakSet<SwyrWindow>()
 
 /**
- * focusing a window's contents can also bring the window to the front, so a prompt that comes up in a window the
- * person is not in leaves the focus alone. When that window gets the focus, the prompt on screen in it takes the keyboard
+ * focusing a window's contents can also bring the window to the front, so a prompt that comes up or goes away in a
+ * window the person is not in leaves the focus alone. When that window gets the focus, the prompt on screen in it
+ * takes the keyboard, or its page does if nothing is on screen over it
  */
 function focusLater(w: SwyrWindow): void {
   if (w.gone() || awaitsPerson.has(w)) return
@@ -321,7 +322,8 @@ function focusLater(w: SwyrWindow): void {
     awaitsPerson.delete(w)
     setImmediate(() => {
       if (!personIn(w)) return
-      if (w.overlayState?.kind === 'permission' && !w.overlay.webContents.isDestroyed()) w.overlay.webContents.focus()
+      if (!w.overlayState) w.focusContent()
+      else if (w.overlayState.kind === 'permission' && !w.overlay.webContents.isDestroyed()) w.overlay.webContents.focus()
     })
   })
 }
@@ -338,6 +340,13 @@ function show(w: SwyrWindow): void {
   }
   const here = personIn(w)
   w.openOverlay(overlayFor(head), here)
+  if (!here) focusLater(w)
+}
+
+/** take the answered or refused prompt off screen; the page gets the keyboard back */
+function hide(w: SwyrWindow): void {
+  const here = personIn(w)
+  w.closeOverlay(here)
   if (!here) focusLater(w)
 }
 
@@ -394,9 +403,9 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
   if (q.length) {
     if (showing || !w.overlayState) show(w)
     // the questions left wait for tabs in the background: this one still leaves the screen
-    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) w.closeOverlay()
+    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) hide(w)
   } else if (showing) {
-    w.closeOverlay()
+    hide(w)
   }
 }
 
