@@ -1,10 +1,11 @@
-// The backup of the state (state.json.backup) and private-window entries (BUGS.md row 2470), in hidden
+// The backup of the state (state.json.backup) and private-window entries (BUGS.md rows 2470 and 2490), in hidden
 // launches with temporary profiles only.
 //   B1  a start on a damaged state.json takes the private entries out of a backup it did not load from; the rest stays
 //   B2  a backup that does not parse and marks a private entry is removed at the start
 //   B3  a backup without a private mark keeps its bytes, whether it parses or not
 //   B4  a start without a state.json cleans the backup too
 //   B5  a backup that parses is kept when a private mark is left in it, without the private entries found
+//   L1  a tab on a private space whose entry is damaged does not come back when the state is loaded, from state.json or the backup
 // STATE98_ONLY=B1[,B2] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -109,6 +110,21 @@ await part('B5 a backup that parses is kept when a private mark is left in it', 
   // its profiles are no list, so the private one there is not found; the entries with a private profile's id are
   const st = { ...withPrivate('backup-tab'), profiles: { [PRIV]: { id: PRIV, incognito: true } } }
   await start('b5', repaired(), JSON.stringify(st), (_s, backup) => assert.deepEqual(JSON.parse(backup), { ...regular('backup-tab'), profiles: st.profiles }))
+})
+
+await part('L1 a tab on a private space whose entry is damaged is not loaded', async () => {
+  const st = withPrivate('backup-tab')
+  // the space lost its profile, and a regular profile's tab was left on it
+  delete st.spaces[1].profileId
+  st.items.push(item('secret-on-space', { spaceId: 'space-priv' }))
+  const text = JSON.stringify(st)
+  for (const main of [text, cut(regular('live-tab'))]) await start('l1', main, text, (s, backup, dir) => {
+    assert.ok(has(s, 'backup-tab') && has(s, 'pinned-tab'), 'the regular tabs were not loaded')
+    assert.ok(!s.items.some((i) => SECRET.test(i.id)), 'private tabs came back: ' + s.items.map((i) => i.id))
+    assert.ok(!s.spaces.some((x) => x.id === 'space-priv'), 'the private space came back')
+    assert.ok(!SECRET.test(backup), 'the backup holds private entries')
+    assert.ok(!SECRET.test(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')), 'state.json holds private entries')
+  })
 })
 
 if (failures.length) {
