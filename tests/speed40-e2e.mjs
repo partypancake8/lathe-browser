@@ -23,7 +23,7 @@
 //   S13 a class html shares with another element: the general rule hides both, and so the page
 //   S14 the record of rules a document has is never the one of the document before it, also where the frame keeps its id
 //       (a javascript: address does, a reload does not). A document the blocker was off for, or whose site was allowed,
-//       gets its rules once that ends and its address changes
+//       gets the general rules for its names once that ends and its address changes
 //   S16 names a page sent while main refused them (its address was too long, or the blocker was off or its site allowed)
 //       are sent again without a reload: when the address changes, when the page changes, and when it is shown again.
 //       A name that first comes after a page without names shortened its long hash is hidden too

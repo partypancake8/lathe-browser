@@ -221,7 +221,7 @@ function watch(): void {
         if (on !== true || !root) return
         if (!watched) {
           watched = true
-          // what was sent for the old address got no general rules
+          // what was sent before may have got no general rules
           if (again) for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
           start(root)
         }
