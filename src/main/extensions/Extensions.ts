@@ -431,30 +431,64 @@ function readStagingRecord(root: string): string[] {
 }
 
 function writeStagingRecord(root: string, names: string[]): void {
-  fs.mkdirSync(root, { recursive: true })
   fs.writeFileSync(path.join(root, STAGING_RECORD), JSON.stringify(names))
 }
 
-/** a new, recorded staging folder (recorded before anything is written into it) */
+/**
+ * a path to the folder at `dir` that goes on naming that folder when something else takes its place: macOS finds
+ * /.vol/<device>/<inode> by number. null when `dir` is not a folder (a link is not one); `dir` itself on a disk
+ * without such paths
+ */
+function heldFolder(dir: string): string | null {
+  try {
+    const st = fs.lstatSync(dir, { bigint: true })
+    if (!st.isDirectory()) return null
+    const held = `/.vol/${st.dev}/${st.ino}`
+    try {
+      if (fs.lstatSync(held, { bigint: true }).ino === st.ino) return held
+    } catch {
+      /* no such paths here */
+    }
+    return dir
+  } catch {
+    return null
+  }
+}
+
+/** the staging folder `root`, held (heldFolder); null when it or the folder it is in is missing or a link */
+function heldStaging(root: string): string | null {
+  const parent = heldFolder(path.dirname(root))
+  return parent && heldFolder(path.join(parent, path.basename(root)))
+}
+
+/** a new, recorded staging folder (recorded before anything is written into it); throws when a link is in the way */
 function newStaging(extensionsDir: string): string {
   const root = stagingRoot(extensionsDir)
+  fs.mkdirSync(path.dirname(root), { recursive: true })
+  const parent = heldFolder(path.dirname(root))
+  if (parent) fs.mkdirSync(path.join(parent, path.basename(root)), { recursive: true })
+  const held = heldStaging(root)
+  if (!held) throw new Error('the staging folder is not a folder of its own')
   const name = crypto.randomUUID()
-  writeStagingRecord(root, [...readStagingRecord(root), name])
-  const dir = path.join(root, name)
-  fs.mkdirSync(dir)
-  return dir
+  writeStagingRecord(held, [...readStagingRecord(held), name])
+  fs.mkdirSync(path.join(held, name))
+  return path.join(root, name)
 }
 
 /** remove one staging folder swyr made, and its record (only a recorded name directly inside the staging root) */
 async function dropStaged(dir: string): Promise<void> {
-  const root = path.dirname(dir)
+  const root = heldStaging(path.dirname(dir))
   const name = path.basename(dir)
-  if (!STAGING_NAME.test(name) || !readStagingRecord(root).includes(name)) return
-  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined)
-  writeStagingRecord(
-    root,
-    readStagingRecord(root).filter((x) => x !== name)
-  )
+  if (!root || !STAGING_NAME.test(name) || !readStagingRecord(root).includes(name)) return
+  await fs.promises.rm(path.join(root, name), { recursive: true, force: true }).catch(() => undefined)
+  try {
+    writeStagingRecord(
+      root,
+      readStagingRecord(root).filter((x) => x !== name)
+    )
+  } catch {
+    /* the folder went meanwhile */
+  }
 }
 
 /**
@@ -463,13 +497,9 @@ async function dropStaged(dir: string): Promise<void> {
  * (pending.json). Returns the paths of the folders it tried to remove.
  */
 export function clearStaging(extensionsDir: string): string[] {
-  const root = stagingRoot(extensionsDir)
-  // a link in place of the staging folder or the one that holds it: nothing is removed through it
-  try {
-    if (![path.dirname(root), root].every((d) => fs.lstatSync(d).isDirectory())) return []
-  } catch {
-    return []
-  }
+  // a link in place of the staging folder or the one that holds it: nothing is removed
+  const root = heldStaging(stagingRoot(extensionsDir))
+  if (!root) return []
   const names = readStagingRecord(root)
   try {
     for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && STAGING_NAME.test(e.name) && !names.includes(e.name)) names.push(e.name)
@@ -490,7 +520,7 @@ export function clearStaging(extensionsDir: string): string[] {
       /* nothing recorded */
     }
   }
-  return names.map((n) => path.join(root, n))
+  return names.map((n) => path.join(stagingRoot(extensionsDir), n))
 }
 
 /**
