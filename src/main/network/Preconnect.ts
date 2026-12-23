@@ -1,6 +1,8 @@
 // A connection opened ahead of the page: the lookup, TCP and TLS steps for the site of the row Enter would open in the
-// command bar are started before Enter, when the rules below allow it, so the page's own request need not wait for all
-// of them. It is made whether or not Enter is then pressed, and the row need not be an address being typed. A connection
+// command bar are started before Enter, so the page's own request need not wait for all of them. The rules below have to
+// allow it, and they are not the whole story: the bar (CommandBar.tsx) asks only for a row chosen by typing or with
+// the arrow keys, never for a tab's row or the address it opened with, and waits 50 ms before it asks. The
+// connection is made whether or not Enter is then pressed, and the row need not be an address being typed. A connection
 // and nothing else: no request, no cookie and no path, and of what was typed at most the site's name, leave with it.
 // Only the command bar asks for one, never anything in a page (a link pointed at, focused or pressed included): a page
 // chooses its links, and a connection made only to places in the person's history or favorites would show whoever
@@ -9,8 +11,8 @@
 // the default port (never an IP address or a name of the local network), only an origin in this profile's own history
 // or favorites (a favorite counts even if never visited; a typed name in neither is not looked up), not a site whose
 // root swyr's content blocker, while it is on, would stop (BUGS row 1205 says what that leaves out), and no second
-// connection to an origin within REWARM_MS while it is among the RECENT_MAX remembered (refused asks have no limit
-// here). The bar keeps two limits of its own (CommandBar.tsx), per opening and on accepted asks only: each site once,
+// connection to an origin in the same session within REWARM_MS while it is among the RECENT_MAX remembered there (refused
+// asks have no limit here). The bar keeps two limits of its own, per opening and on accepted asks only: each site once,
 // and a few sites at most.
 import type { Session } from 'electron'
 import type { Core } from '../windows/WindowManager'
@@ -20,7 +22,7 @@ import { profileOf } from '../profiles/Profiles'
 import { historyService } from '../commands/pages'
 import { mayUpgradeHost } from './HttpsFirst'
 
-/** how long after a connection to an origin another one is refused */
+/** how long after a connection to an origin another one is refused in the same session */
 export const REWARM_MS = 2_000
 /** the origins remembered per session (the oldest goes first) */
 const RECENT_MAX = 200
@@ -28,7 +30,7 @@ const RECENT_MAX = 200
 const recent = new WeakMap<Session, Map<string, number>>()
 /**
  * test runs: every connection asked of the engine, and every ask a rule (judge) refused, with why; asks refused by the
- * 2 s limit are not listed
+ * REWARM_MS limit are not listed
  */
 export const preconnectLog: Array<{ origin: string; refused?: string }> = []
 
