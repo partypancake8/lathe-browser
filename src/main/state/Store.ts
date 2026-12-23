@@ -412,8 +412,8 @@ export class Store {
   }
 
   /**
-   * the damaged file is kept as a copy for recovery, and not overwritten before it is. The copy is made without a
-   * private window's entries; when they cannot be taken out (the file does not parse, say) no copy is kept
+   * the damaged file is kept as a copy for recovery, without the private window's entries found in it; when they
+   * cannot be taken out (the file does not parse, say) no copy is kept
    */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
