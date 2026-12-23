@@ -1004,7 +1004,7 @@ export class Downloads {
 
   /**
    * a row, to open or show its file; undefined for a finished one whose path a later download was given, once the file
-   * there is another one (not told by isReplaced: a file the person edited is to open too).
+   * there has changed since.
    */
   get(id: string): DownloadEntry | undefined {
     const d = this.list.find((x) => x.id === id)
