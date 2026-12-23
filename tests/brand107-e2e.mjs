@@ -89,7 +89,8 @@ if (!app.getPath('userData').startsWith(${JSON.stringify(support)})) process.exi
   } finally {
     await t.close()
   }
-  assert.deepEqual(fs.readdirSync(support), ['swyr'], 'another data folder was made')
+  // Electron makes the folder it is asked for the path of; nothing may be in it
+  for (const f of fs.readdirSync(support)) if (f !== 'swyr') assert.deepEqual(fs.readdirSync(path.join(support, f)), [], `${f} was written to`)
 })
 
 // a page whose answer waits until it is let go
@@ -111,6 +112,8 @@ async function withSlowTab(fn) {
     await t.dispatch('tab.new', { url: `${site}/slow` })
     const s = await t.waitFor((s) => s.items.some((i) => i.url.endsWith('/slow') && s.windows[0].tabs[i.id]?.loading), 'the tab loading')
     const id = s.items.find((i) => i.url.endsWith('/slow')).id
+    // the tab counts as loading before its request arrives, and letGo ends the answers that wait
+    for (const end = Date.now() + 10000; !held.length; await sleep(50)) assert.ok(Date.now() < end, 'the page was not asked for')
     const shell = (js) => t.app.evaluate(({ webContents }, code) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://shell')).executeJavaScript(code), js)
     /** the marks drawn in an element: which art, how its moving part is animated, and whether the site's icon shows */
     const marks = (selector) =>
