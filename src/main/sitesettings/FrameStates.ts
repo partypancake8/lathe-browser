@@ -18,7 +18,7 @@ const ENGINE_NAMES: Record<string, string> = {
 
 /**
  * runs in the frame's page. PermissionStatus.state and Notification.permission answer with the page's states; their
- * getters stay the engine's own behind a proxy, so they still refuse other objects and read as native code. Running it
+ * getters stay the engine's own behind a proxy, so they still read as native code. Running it
  * again puts the new states in front of the old ones.
  */
 const REPORT = `((states, engineNames) => {
