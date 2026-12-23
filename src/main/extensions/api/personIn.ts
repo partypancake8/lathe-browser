@@ -1,5 +1,6 @@
-// Whether the person is in a window. Showing or focusing something in a window can bring that window to the front, so
-// for an extension swyr does it only in a window the person is in.
+// Whether the person is in a window. In a window they are not in, swyr refuses an extension's change of the window's
+// state, selects a tab for chrome.tabs.update without focusing it, and closes an extension's popup instead of showing
+// it. Opening a tab or a window and closing a tab are not held back (BUGS.md row 2144).
 import type { BaseWindow } from 'electron'
 
 /**
