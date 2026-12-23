@@ -225,6 +225,8 @@ interface Prompt {
   shownAt: number
   /** when its window got the focus, for a prompt that came up without it: Allow and Share wait PICKER_ARM_MS from then */
   handedAt?: number
+  /** it came up without the focus and its window has not got it since: Allow and Share are refused */
+  waits?: boolean
   /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
   document?: number
   /** a local file asks: its path, shown in place of a site */
@@ -335,6 +337,7 @@ function focusLater(w: SwyrWindow): void {
       // the focus has moved on already: the next time counts
       if (!personIn(w)) return focusLater(w)
       // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
+      prompt.waits = false
       prompt.handedAt = Date.now()
       w.openOverlay(overlayFor(prompt), true)
     })
@@ -361,6 +364,7 @@ function show(w: SwyrWindow): void {
     head.timer.unref?.()
   }
   const here = personIn(w)
+  head.waits = !here
   w.openOverlay(overlayFor(head), here)
   if (!here) focusLater(w)
 }
@@ -437,6 +441,8 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
   const onScreen = w.overlayState?.kind === 'permission' ? w.overlayState.promptId : undefined
   const prompt = q?.find((p) => p.id === (promptId ?? onScreen))
   if (!prompt) return false
+  // its window has not had the focus since it came up. A window that is not visible (a hidden test run) is left out
+  if (allow && prompt.waits && w.win.isVisible()) return false
   // its window got the focus a moment ago: the click may be the one that brought the person here
   if (allow && prompt.handedAt && Date.now() - prompt.handedAt < PICKER_ARM_MS) return false
   if (allow && prompt.sources) {
