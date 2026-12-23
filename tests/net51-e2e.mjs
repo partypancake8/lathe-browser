@@ -18,6 +18,7 @@
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 //   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
 //   W23 a tab restored at launch is watched for failures a network sign-in page causes
+//   U1  a local file behind too many view-source: is refused wherever a local file is, and gives a page nothing
 //   T1  a packaged app takes neither the test names nor the test certificate from its environment
 //   E1  a scriptlet that failed before the page's scripts ran gets its later run, and one that worked does not run twice
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
@@ -30,6 +31,7 @@ import https from 'node:https'
 import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
+import { isFile, refusedInput, webContentMayNavigate, webImageKind } from '../src/main/security/urlPolicy.ts'
 
 watchdog('net51', 8)
 const only = (process.env.NET51_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
@@ -323,6 +325,33 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     await open(url)
     await sleep(1500)
     assert.deepEqual(await inPage(url, '({ works: window.works, tries: window.tries })'), { works: 1, tries: 2 })
+  })
+
+  await part('U1', 'a local file behind view-source: gets nowhere it did not before', async () => {
+    const FILE = 'file:///tmp/u1.txt'
+    const behind = (n, url) => 'view-source:'.repeat(n) + url
+    for (let n = 0; n <= 4; n++) {
+      assert.equal(isFile(behind(n, FILE)), true, `${n} in front`)
+      assert.equal(isFile(behind(n, 'https://example.com/')), false, `${n} in front`)
+      assert.ok(refusedInput(behind(n, FILE), true))
+      assert.equal(webContentMayNavigate(FILE, behind(n, FILE)), true)
+    }
+    assert.equal(isFile(' View-Source:\tview-source:FILE:///tmp/u1.txt'), true)
+    const items = async () => (await t.state()).items.length
+    const n0 = await items()
+    // past the limit, up to one that no recursion would get through
+    for (const n of [5, 6, 50, 200000]) {
+      const deep = behind(n, FILE)
+      assert.ok(refusedInput(deep, true), `${n} from a page of swyr`)
+      assert.ok(refusedInput(deep, false), `${n} from main`)
+      assert.equal(webContentMayNavigate(deep, FILE), false, `${n} as the target`)
+      assert.equal(webContentMayNavigate(FILE, deep), false, `${n} as the page`)
+      assert.equal(webImageKind('file:///tmp/u1.png', deep), null, `${n} as the page of an image`)
+      assert.ok(!(await t.dispatch('history.visit', { url: deep })), `${n} from the history page`)
+    }
+    assert.ok(!(await t.dispatch('history.visit', { url: behind(2, FILE) })), 'a file that is not in history')
+    await sleep(300)
+    assert.equal(await items(), n0, 'a tab was opened')
   })
 
   // (more parts in the first launch go above)

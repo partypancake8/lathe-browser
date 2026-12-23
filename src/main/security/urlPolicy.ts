@@ -28,7 +28,7 @@ export function schemeOf(url: string): string {
 
 /**
  * how many view-source: in a row are looked behind. An address with more counts as code (isCodeUrl), as a script
- * (isScriptUrl), and as one a page may not go to (webContentMayNavigate)
+ * (isScriptUrl), as one a page may not go to (webContentMayNavigate), and not as a local file (isFile)
  */
 const VIEW_SOURCE_DEPTH = 4
 
@@ -49,7 +49,16 @@ export function isScriptUrl(url: string, depth = 0): boolean {
 }
 
 export const isInternal = (url: string): boolean => schemeOf(url) === 'swyr'
-export const isFile = (url: string): boolean => schemeOf(url) === 'file' || (schemeOf(url) === 'view-source' && isFile(cleanUrl(url).slice(12)))
+
+/**
+ * a local file, also behind up to VIEW_SOURCE_DEPTH view-source:. An address with more of them is none: isScriptUrl and
+ * isCodeUrl refuse it already wherever a local file is refused, and a page there gets nothing a local file may do
+ */
+export function isFile(url: string): boolean {
+  let at = url
+  for (let n = 0; n < VIEW_SOURCE_DEPTH && schemeOf(at) === 'view-source'; n++) at = cleanUrl(at).slice('view-source:'.length)
+  return schemeOf(at) === 'file'
+}
 
 /**
  * why a URL typed in a renderer (Command Bar, URL field, internal pages) or passed by a page is refused, or null
