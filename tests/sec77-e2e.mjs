@@ -3,6 +3,7 @@
 //   I1  importing the same sidebar file again adds nothing that is there and keeps what the person changed
 //   I2  the same for a sidebar an older version imported, which kept no ids of the file
 //   I3  importing it into a second profile gives that profile its own and changes nothing of the first
+//   I4  a space without an id in the file is found again by another import
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -192,6 +193,29 @@ await part('I3', 'the same sidebar file imported into a second profile', async (
     await t.dispatch('profile.switch', { id: c })
     assert.deepEqual(await load(newer), { ...none, spaces: 1, today: 1, favorites: 1, spaceIds: 1 })
     assert.deepEqual(of(await t.state(), a), first)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I4', 'spaces without an id in the file imported again', async () => {
+  const file = withFile('sidebar.json', (c) => {
+    for (const sp of c.spaces) if (typeof sp === 'object') Object.assign(sp, { id: undefined, title: 'Same name' })
+    c.spaces.push({ title: 'Same name' }, { title: 'Same name' })
+  })
+  const t = await launch()
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    const first = await t.dispatch('import.arc', { path: file })
+    assert.deepEqual({ ...first, spaceIds: first.spaceIds.length }, { spaces: 4, folders: 1, pinned: 2, today: 2, favorites: 0, spaceIds: 4 })
+    let before = lists(await t.state())
+    assert.notEqual(ofFile(before, 'tab-3').spaceId, ofFile(before, 'tab-4').spaceId, 'two spaces of one name stay two')
+    assert.deepEqual(await t.dispatch('import.arc', { path: file }), nothing)
+    assert.deepEqual(lists(await t.state()), before)
+    for (const id of first.spaceIds) await t.dispatch('space.edit', { id, name: 'Mine' })
+    before = lists(await t.state())
+    assert.deepEqual(await t.dispatch('import.arc', { path: file }), nothing, 'after the person renamed them')
+    assert.deepEqual(lists(await t.state()), before)
   } finally {
     await t.close()
   }

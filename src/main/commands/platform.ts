@@ -582,8 +582,8 @@ function plainAddress(url: string): string {
 
 /**
  * Puts a sidebar file's spaces, folders and tabs into one profile and returns what it added; what another profile has
- * from the file does not count as there. A tab with an importId (its id in the file) that is in the archive is not added again to a space
- * that is still there. What has no importId is looked for by name and address.
+ * from the file does not count as there. A tab with an importId (its id in the file) that is in the archive is not
+ * added again to a space that is still there. What has no importId is looked for by name and address.
  */
 function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): { spaceIds: string[]; added: ImportSummary } {
   const s = core.store.state
@@ -641,7 +641,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
     const spaceTabs = (nodes: ImportedNode[]): string[] => nodes.flatMap((n) => (n.kind === 'tab' ? [n.url] : spaceTabs(n.children)))
 
     for (const sp of sidebar.spaces) {
-      let space = sp.id ? st.spaces.find((x) => x.importId === sp.id && x.profileId === profileId) : undefined
+      let space = st.spaces.find((x) => x.importId === sp.id && x.profileId === profileId)
       if (!space) {
         const urls = [...spaceTabs(sp.pinned), ...sp.today.map((t) => t.url)]
         const at = olderSpaces.findIndex((x) => {
@@ -651,7 +651,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
         })
         if (at >= 0) {
           space = olderSpaces.splice(at, 1)[0]
-          if (sp.id) space.importId = sp.id
+          space.importId = sp.id
         }
       }
       const isNew = !space
@@ -659,7 +659,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
         space = makeSpace(sp.title, profileId, order++, iconFromEmoji(sp.icon))
         if (sp.theme?.colors.length) space.theme.colors = [...sp.theme.colors]
         if (sp.theme?.appearance) space.theme.appearance = sp.theme.appearance
-        if (sp.id) space.importId = sp.id
+        space.importId = sp.id
         st.spaces.push(space)
         created.push(space.id)
         added.spaces++
