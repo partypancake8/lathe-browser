@@ -959,7 +959,7 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = I
 
 /**
  * whether a page may object to a close the person did not ask for (automatic archiving), found without a question: its
- * handlers run as for a close by the person, and a page that does not answer in time counts as one that objects
+ * main frame's handlers run as for a close by the person, and a page that does not answer in time counts as one that objects
  */
 export async function mayObjectQuietly(wc: WebContents | undefined): Promise<boolean> {
   return closesAsking(wc) && (await wouldObject(wc, CLOSE_WAIT_MS, Infinity, true).catch(() => true))

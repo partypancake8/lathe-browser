@@ -48,8 +48,8 @@ async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
   if (at !== undefined && now >= at && now - at < PROBE_AGAIN_MS) return true
   for (const w of core.windows) {
     for (const id of pagesOf(item)) {
-      // the first check sends an event of swyr's own and passes over swyr's pages; the second runs the page's handlers
-      // as a real close does
+      // the first check sends an event of swyr's own and passes over swyr's pages; the second runs the main
+      // frame's handlers as a real close does
       if ((await w.tabs.unsavedWorkOf(id)) || (await mayObjectQuietly(w.tabs.get(id)?.webContents))) {
         unsavedAt.set(item.id, now)
         return true
