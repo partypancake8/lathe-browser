@@ -240,6 +240,8 @@ interface SaveQuestion {
   stoppable?: boolean
   /** where the file is copied to on another disk, until it has its name there */
   copy?: string
+  /** swyr quits: placeNow sees to the file */
+  left?: boolean
   log: (typeof saveAsTest.log)[number]
 }
 
@@ -372,6 +374,28 @@ function fileStamp(p: string): string {
   }
 }
 
+/** whether a file was made since a time and this process has it open for writing: the engine writes its downloads from here */
+function isWrittenSince(p: string, since: number): boolean {
+  try {
+    const st = fs.lstatSync(p)
+    if (st.birthtimeMs < since) return false
+    for (const name of fs.readdirSync('/dev/fd')) {
+      try {
+        const open = fs.fstatSync(Number(name))
+        if (open.ino !== st.ino || open.dev !== st.dev) continue
+        // a write of nothing is refused for a file that is open for reading
+        fs.writeSync(Number(name), Buffer.alloc(0), 0, 0, 0)
+        return true
+      } catch {
+        /* closed meanwhile, or open for reading */
+      }
+    }
+  } catch {
+    /* no file there */
+  }
+  return false
+}
+
 /** rows whose path a later download was given, and the file there at that time (fileStamp) */
 const takenOver = new WeakMap<DownloadEntry, string>()
 
@@ -383,6 +407,30 @@ function removeHidden(hidden: string): void {
     } catch {
       /* not there */
     }
+  }
+}
+
+const COPY_STEP = 4 * 1024 * 1024
+/** copies a file in steps, as long as goOn says so: a copy in one piece keeps the process from ending until it is done */
+async function copyInSteps(from: string, to: string, goOn: () => boolean): Promise<void> {
+  const source = await fs.promises.open(from, 'r')
+  try {
+    const copy = await fs.promises.open(to, 'wx', (await source.stat()).mode)
+    try {
+      const buf = Buffer.allocUnsafe(COPY_STEP)
+      for (;;) {
+        const { bytesRead } = await source.read(buf, 0, COPY_STEP, null)
+        if (!bytesRead) break
+        for (let at = 0; at < bytesRead; ) {
+          if (!goOn()) throw new Error('given up')
+          at += (await copy.write(buf, at, bytesRead - at, null)).bytesWritten
+        }
+      }
+    } finally {
+      await copy.close()
+    }
+  } finally {
+    await source.close()
   }
 }
 
@@ -615,8 +663,11 @@ export class Downloads {
       queue.push(q)
       if (queue.length === 1) void this.nextPanel(key)
     }
-    // the first file seen at the path (its inode; '' when it stopped before one was seen): another one may be the person's
+    // the first file seen at the path (its inode; '' when it stopped before one was seen), or the new one it was started
+    // over in: another one may be the person's
     let own: string | undefined
+    // when the engine last let go of the bytes it had, to start over in a new file (0 once that file was seen)
+    let over = 0
     // the partial file marked last (its inode): a download started over goes on in a new file
     let marked = ''
     // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
@@ -628,37 +679,44 @@ export class Downloads {
       if (state === 'interrupted' || got < last || (size > 0 && item.getTotalBytes() !== size)) this.restarted.add(item)
       last = got
     }
-    // the file's first bytes, read while the first answer is certainly still the one being written
+    // the file's first bytes, read while the first answer is certainly still the one being written (the older file's for
+    // a download that overwrites one: the engine writes beside it)
     let began: Buffer = Buffer.alloc(0)
     // judged once, for whoever asks first (an extension's own listener may run before the one below)
     let swapped: boolean | undefined
     refusals.set(item, () => {
       if (swapped === undefined) {
         watch(item.getState())
-        swapped = this.isSwapped(item, answer, began, path.basename(savePath))
+        swapped = this.isSwapped(item, answer, began, path.basename(savePath), before !== '')
       }
       return swapped
     })
     item.on('updated', (_e, state) => {
+      if (item.getReceivedBytes() < last) over = Date.now()
       watch(state)
       if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(item.getSavePath())
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
+      const now = before ? '' : fileStamp(hidden)
+      const inode = now.split(' ')[0]
       if (!q) {
-        const now = fileStamp(hidden)
-        const inode = now.split(' ')[0]
         if (own === undefined && (inode || state === 'interrupted')) own = inode
+        // made since then and written by the engine from its first byte. One it goes on with after some bytes can be a
+        // file the person put there meanwhile.
+        if (over && last === 0 && inode && inode !== own && isWrittenSince(hidden, over)) {
+          own = inode
+          over = 0
+        }
         if (state === 'interrupted' && before) this.parts.set(entry.id, { path: hidden, stamp: '' })
         else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
         else this.parts.delete(entry.id)
       }
-      // the file at the download's path is marked, and again when another file is there (an overwrite's part is
-      // elsewhere: row 2320)
-      const part = fileStamp(item.getSavePath()).split(' ')[0]
-      if (part && part !== marked) {
-        marked = part
-        void quarantineFile(item.getSavePath())
+      // the file at the download's path is marked, and again when another file is there; one that is to be overwritten is
+      // not (the engine writes beside it), and the new file is marked once it is done
+      if (inode && inode !== marked) {
+        marked = inode
+        void quarantineFile(hidden)
       }
       this.changed()
     })
@@ -728,10 +786,11 @@ export class Downloads {
    * once a download was started over), and a page sent under a file's type is told by its own first bytes, unless
    * the file began like a page too.
    */
-  private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string): boolean {
+  private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string, overwrites: boolean): boolean {
     const now = answerOf(item)
     const restarted = this.restarted.has(item) || now.disposition !== first.disposition || now.mime !== first.mime
-    if (!restarted && !began.length) return false
+    // an older file's bytes can clear a download that was cut, and say nothing against one that was not
+    if (!restarted && (overwrites || !began.length)) return false
     const head = fileHead(item.getSavePath())
     if (began.length && head.subarray(0, began.length).equals(began)) return false
     if (otherAnswer(first, now, !began.length)) return true
@@ -889,7 +948,7 @@ export class Downloads {
     if (typeof target !== 'string') return
     // right before a move, in the same step: a cancel does nothing while it runs, so no move is stopped halfway
     const startMove = (): void => {
-      if (q.target === null) throw new Error('cancelled')
+      if (q.target === null || q.left) throw new Error('cancelled')
       q.stoppable = false
       this.takeOver(target, q.entry)
     }
@@ -904,7 +963,7 @@ export class Downloads {
         if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
         q.stoppable = true
         q.copy = path.join(path.dirname(target), `.swyr-saving-${newId('dl')}`)
-        await fs.promises.copyFile(q.hidden, q.copy)
+        await copyInSteps(q.hidden, q.copy, () => q.target !== null && !q.left)
         await quarantineFile(q.copy)
         startMove()
         await fs.promises.rename(q.copy, target)
@@ -922,6 +981,7 @@ export class Downloads {
       q.stoppable = false
       // cancelled, or it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
+      if (q.left) return
       await fs.promises.unlink(q.hidden).catch(() => undefined)
       // cancelled: cancelWaiting has done the rest
       if (q.target === null) return
@@ -978,6 +1038,7 @@ export class Downloads {
    */
   private placeNow(q: SaveQuestion): void {
     if (typeof q.target !== 'string') return
+    q.left = true
     if (q.copy) {
       try {
         fs.unlinkSync(q.copy)

@@ -39,19 +39,39 @@ const runTool = (tool: string, list: string[], limit: number, cwd?: string): Pro
     }
   })
 
+const PROBE = '.swyr-mark-probe-'
+/** a probe this much older than a new one is taken for one that a crash left */
+const PROBE_LEFT_MS = 60_000
+
+/** removes the empty probe files a crash left in a folder, told by their name, their age and their owner, which is the new probe's */
+async function dropOldProbes(dir: string, probe: string): Promise<void> {
+  try {
+    const own = await fs.promises.lstat(probe)
+    for (const name of await fs.promises.readdir(dir)) {
+      if (!name.startsWith(PROBE) || !/^[0-9a-f]{12}$/.test(name.slice(PROBE.length))) continue
+      const file = path.join(dir, name)
+      const st = await fs.promises.lstat(file)
+      if (st.isFile() && st.size === 0 && st.uid === own.uid && own.mtimeMs - st.mtimeMs > PROBE_LEFT_MS) await fs.promises.unlink(file)
+    }
+  } catch {
+    /* the next probe tries again */
+  }
+}
+
 /**
  * a disk with no place for the mark: asked with an empty file of swyr's own beside the download. The download's own
  * error is never read, as it holds the file's name, which the server chose; here the tool is given a name without any
  * folder, so nothing it says comes from outside.
  */
 async function diskHasNoMarks(dir: string): Promise<boolean> {
-  const name = `.swyr-mark-probe-${randomBytes(6).toString('hex')}`
+  const name = `${PROBE}${randomBytes(6).toString('hex')}`
   const probe = path.join(dir, name)
   try {
     await fs.promises.writeFile(probe, '', { flag: 'wx' })
   } catch {
     return false
   }
+  await dropOldProbes(dir, probe)
   const ended = testMode() === 'unsupported' ? { status: 1, said: `xattr: [Errno 45] Operation not supported: '${name}'` } : await runTool(TOOL, args(name), LIMIT_MS, dir)
   await fs.promises.unlink(probe).catch(() => undefined)
   // ENOTSUP and EOPNOTSUPP, at the very start of what it says
