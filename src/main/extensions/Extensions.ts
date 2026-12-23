@@ -932,6 +932,8 @@ export class Extensions {
 
   /** a popup made now is one the person opened (openPopup), not one an extension asked for */
   private personOpens = false
+  /** told of each tab that comes to the front of its window: the open popups an extension opened itself (showQuietly) */
+  private readonly quietPopups = new Set<(wc: WebContents) => void>()
   /** the tab swyr last reported as focused */
   private lastSelected: WebContents | null = null
 
@@ -1020,7 +1022,8 @@ export class Extensions {
    * Showing a popup gives it the keyboard and can bring its window to the front. So when its page is ready: in a window
    * the person is not in (any more) it is closed instead, and one the extension opened itself (action.openPopup) comes
    * up without the keyboard. Until the person clicks in it, that one gets no blur: a press in the page that was in
-   * front when it came up, or going straight from its window to another window of swyr, closes it.
+   * front when it came up, another tab coming to the front of its window, or going straight from its window to another
+   * window of swyr, closes it.
    */
   private showQuietly(popup: PopupLike, win: Electron.BrowserWindow): void {
     const parent = (popup as PopupLike & { parent?: BaseWindow }).parent
@@ -1043,9 +1046,14 @@ export class Extensions {
           if (!win.isDestroyed() && !win.isFocused() && BaseWindow.getAllWindows().some((w) => w !== parent && w.isFocused())) popup.destroy()
         })
       }
+      const onTab = (wc: WebContents): void => {
+        if (wc !== page && this.host.api.windowOfTab(wc)?.id === parent.id) close()
+      }
+      this.quietPopups.add(onTab)
       page?.on('before-mouse-event', onMouse)
       parent.on('blur', onBlur)
       win.once('closed', () => {
+        this.quietPopups.delete(onTab)
         if (page && !page.isDestroyed()) page.off('before-mouse-event', onMouse)
         if (!parent.isDestroyed()) parent.off('blur', onBlur)
       })
@@ -1582,6 +1590,7 @@ export class Extensions {
   }
 
   tabSelected(wc: WebContents): void {
+    for (const tell of this.quietPopups) tell(wc)
     this.lastSelected = wc
     this.selecting = true
     try {

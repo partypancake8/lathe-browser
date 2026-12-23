@@ -8,7 +8,7 @@
 //   P2  one whose window the person has left before it is ready is not shown, and is closed
 //   P3  one the extension opens itself is shown without the keyboard, and a press in the page closes it
 //   P4  one the extension opens in a window the person is not in is not shown, and is closed
-//   P5  a popup the extension opened itself can stay open when the person changes tabs (open, BUGS.md row 2145)
+//   P5  a popup the extension opened itself closes when the person changes tabs
 //   W1  windows.update changes the state of no window when swyr has recorded no user action on the extension
 //   W2  after one it changes the window the person is in, once, and no other window
 //   D1  a click in a page an extension is debugging is no user action, from the extension or the person; later one is
@@ -19,6 +19,11 @@
 //   D6  a key it sends, of any type and with a native key code, reaches no shortcut of swyr's
 //   D7  a page the person clicked in while an extension is debugging it still asks before it goes
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
+//   C1  tabs.create with no recent user action opens in the background in a window the person is not in, and says so
+//   C2  after one it opens in front there, as in the window the person is in
+//   C3  windows.create with no recent user action focuses nothing and shows its window behind the window of swyr the person is in
+//   C4  after one the window is shown as before
+//   C5  tabs.create with no recent user action and no window its tab fits in: the window made for it takes no focus
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
 // EXT64_ONLY=T1,T4 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
@@ -355,7 +360,7 @@ try {
     assert.deepEqual(await popup(), { shown: [], there: false })
   })
 
-  await part('P5', 'a popup the extension opened itself can stay open when the person changes tabs', async () => {
+  await part('P5', 'a popup the extension opened itself closes when the person changes tabs', async () => {
     await reset()
     await setFront(A)
     const front = () => t.state().then((s) => s.windows.find((w) => w.id === A).activeItemId)
@@ -366,7 +371,7 @@ try {
     assert.deepEqual(await popup(), { shown: ['showInactive'], there: true })
     await dispatchIn(A, 'tab.activate', { id: first })
     await until(front, (id) => id === first, 'the other tab is in front')
-    assert.equal((await popup(500)).there, true)
+    assert.equal((await popup(500)).there, false, 'the change of tabs left it open')
     await dispatchIn(A, 'tab.close', { id: second })
   })
   await reset()
@@ -664,6 +669,114 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     }
     assert.deepEqual(await select(B, 'https://ext64-b.test/'), [], 'in the other window')
     assert.deepEqual(await select(A, 'https://ext64-a.test/'), ['https://ext64-a.test/'], 'in the window in use')
+  })
+
+  /** which pages are focused from here on, noted and not run */
+  const noteFocus = () =>
+    ev(({ webContents }) => {
+      globalThis.__focused = []
+      Object.getPrototypeOf(webContents.getAllWebContents()[0]).focus = function () {
+        globalThis.__focused.push(this.getURL())
+      }
+    })
+  const activeIn = (w) => t.state().then((s) => s.windows.find((x) => x.id === w).activeItemId)
+  /** a click on the extension's button, its popup closed by the test: only the action counts */
+  const action = async () => {
+    await setFront(A)
+    await dispatchIn(A, 'extensions.openPopup', { id: extId })
+    await popup(300)
+    await reset()
+  }
+  /** a tab the extension opens: what the call says of it, and what became of it */
+  const create = async (w, props) => {
+    const before = await activeIn(w)
+    const r = await call('tabs', 'create', { url: 'https://ext64-new.test/', windowId: w, ...props })
+    assert.equal(r.err, undefined, JSON.stringify(r))
+    await sleep(500)
+    const active = (await call('tabs', 'query', { windowId: w, active: true })).ok.map((x) => x.id)
+    const focused = await ev(() => globalThis.__focused.splice(0))
+    return { says: r.ok.active, listed: active.includes(r.ok.id), selected: (await activeIn(w)) !== before, focused: focused.length > 0 }
+  }
+  const BACK = { says: false, listed: false, selected: false, focused: false }
+  const FRONT = { says: true, listed: true, selected: true, focused: true }
+
+  await part('C1', 'a tab an extension opens in another window with no user action is in the background', async () => {
+    await noteFocus()
+    await setFront(A)
+    await sleep(5200)
+    assert.deepEqual(await create(B), BACK, 'in the other window')
+    assert.deepEqual(await create(B, { active: true }), BACK, 'asked for in front')
+    assert.deepEqual(await create(A), FRONT, 'in the window in use')
+    await setFront(0)
+    assert.deepEqual(await create(A), BACK, 'with the person in another app')
+  })
+
+  await part('C2', 'after a user action it opens in front there', async () => {
+    await noteFocus()
+    await action()
+    assert.deepEqual(await create(B), FRONT)
+    assert.deepEqual(await create(B), FRONT, 'a second one')
+  })
+
+  /** a window the extension opens, shown the way SwyrWindow shows it; the calls that show or raise a window are noted, not run */
+  const createWindow = async (ns = 'windows', props = {}, url = 'https://ext64-win.test/') => {
+    await ev(({ BaseWindow }) => {
+      globalThis.__did = []
+      for (const how of ['show', 'showInactive', 'focus', 'moveTop']) {
+        const note = function () {
+          globalThis.__did.push(`${how} ${this.id}`)
+        }
+        BaseWindow.prototype[how] = note
+        for (const w of BaseWindow.getAllWindows()) w[how] = note
+      }
+      globalThis.__focused?.splice(0)
+    })
+    const before = (await t.state()).windows.map((w) => w.id)
+    const r = await call(ns, 'create', { url, ...props })
+    assert.equal(r.err, undefined, JSON.stringify(r))
+    const s = await t.waitFor((s) => s.windows.length === before.length + 1 && s.items.some((i) => i.url === url && i.title === 'page'), 'the new window')
+    const id = s.windows.find((w) => !before.includes(w.id)).id
+    const out = await ev(({ BaseWindow }, id) => {
+      const w = BaseWindow.fromId(id)
+      if (!String(w.showInactive).includes('__did')) throw new Error('the window would really be shown')
+      w.show()
+      return { did: globalThis.__did.splice(0), focused: globalThis.__focused.splice(0) }
+    }, id)
+    const selected = s.items.find((i) => i.id === s.windows.find((w) => w.id === id).activeItemId)?.url
+    // where a tab opens that names no window
+    const next = (await call('tabs', 'create', { active: false })).ok.windowId
+    await dispatchIn(id, 'window.close')
+    return { id, selected, next, ...out }
+  }
+
+  await part('C3', 'a window an extension opens with no user action takes no focus', async () => {
+    await noteFocus()
+    await setFront(A)
+    await sleep(5200)
+    const { id, ...r } = await createWindow()
+    assert.deepEqual(r, { selected: 'https://ext64-win.test/', next: A, did: [`showInactive ${id}`, `moveTop ${A}`], focused: [] })
+  })
+
+  await part('C4', 'after a user action the window is shown as before', async () => {
+    await noteFocus()
+    await action()
+    const { id, ...r } = await createWindow()
+    assert.deepEqual([r.selected, r.next, r.did, r.focused.length > 0], ['https://ext64-win.test/', id, [`show ${id}`], true])
+  })
+
+  await part('C5', 'a window made for a tab with no user action takes no focus', async () => {
+    await noteFocus()
+    // every open window goes to a space of another profile
+    const profileId = await t.dispatch('profile.new', { name: 'another' })
+    const spaceId = await dispatchIn(A, 'space.new', { name: 'another', profileId })
+    for (const w of (await t.state()).windows) await dispatchIn(w.id, 'space.switch', { id: spaceId })
+    await t.waitFor((s) => s.windows.every((w) => w.activeSpaceId === spaceId), 'no window of the profile')
+    await setFront(A)
+    await sleep(5200)
+    for (const [props, url, front] of [[{ active: false }, 'https://ext64-back.test/', false], [{}, 'https://ext64-front.test/', true]]) {
+      const { id, selected, did, focused } = await createWindow('tabs', props, url)
+      assert.deepEqual([selected === url, did, focused], [front, [`showInactive ${id}`, `moveTop ${A}`], []], url)
+    }
   })
   await ev(() => globalThis.__driver.destroy())
 } finally {

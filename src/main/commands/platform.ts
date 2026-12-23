@@ -31,6 +31,7 @@ import {
   regularProfiles
 } from '../profiles/Profiles'
 import { openTabAt } from './builtins'
+import { openingQuietly, personIn } from '../extensions/api/personIn'
 import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
@@ -313,9 +314,9 @@ function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space
  * the window an extension's new tab opens in, as Chrome picks it: the focused window when it shows the extension's
  * own profile and is not private, else the newest such window, else a new window on a space of that profile. An
  * extension never opens a tab in a private window, nor in a window of another profile. windowId: the window the call
- * named, taken when it is such a window
+ * named, taken when it is such a window. quiet: a new window opens as in windowForExtension
  */
-export function extensionWindow(core: Core, ses: Session, windowId?: number): SwyrWindow {
+export function extensionWindow(core: Core, ses: Session, windowId?: number, quiet = false): SwyrWindow {
   const profile = profileOf(ses)
   if (!profile || profile.incognito) throw new Error('No window for this extension.')
   const fits = (w: SwyrWindow | undefined): boolean => !!w && !w.gone() && !w.incognito && w.space().profileId === profile.id
@@ -327,7 +328,26 @@ export function extensionWindow(core: Core, ses: Session, windowId?: number): Sw
   if (newest) return newest
   const space = extensionSpace(core, ses, focused?.incognito ? undefined : focused?.activeSpaceId)
   if (!space) throw new Error('No window for this extension.')
-  return core.createWindow({ spaceId: space.id })
+  return windowForExtension(core, space.id, quiet)
+}
+
+/**
+ * a new window for an extension. quiet: it is shown without the focus and behind the window of swyr the person is in,
+ * which swyr goes on taking for the one in front
+ */
+function windowForExtension(core: Core, spaceId: string, quiet: boolean): SwyrWindow {
+  const before = core.current()
+  const w = core.createWindow({ spaceId })
+  if (!quiet) return w
+  const win = w.win as { show?: () => void }
+  // SwyrWindow shows it once its sidebar has loaded
+  win.show = () => {
+    delete win.show
+    w.win.showInactive()
+    core.windows.find((x) => x !== w && personIn(x.win, false))?.win.moveTop()
+  }
+  if (before) core.onWindowFocus(before)
+  return w
 }
 
 /**
@@ -336,9 +356,9 @@ export function extensionWindow(core: Core, ses: Session, windowId?: number): Sw
  * tab opens on the address itself; a blank page first, replaced while its process was still starting, could crash that
  * process under the test tool (bug 2200)
  */
-async function openForExtension(core: Core, w: SwyrWindow, url: string | undefined, background: boolean): Promise<string> {
-  if (url && /^(chrome-extension|blob|filesystem):/i.test(url)) return openTabAt(core, w, url, { background })
-  return (await core.commands.run('tab.new', { url, background }, w)) as string
+async function openForExtension(core: Core, w: SwyrWindow, url: string | undefined, how: { background?: boolean; focus?: boolean }): Promise<string> {
+  if (url && /^(chrome-extension|blob|filesystem):/i.test(url)) return openTabAt(core, w, url, how)
+  return (await core.commands.run('tab.new', { url, ...how }, w)) as string
 }
 
 export function initPlatform(core: Core): void {
@@ -358,11 +378,22 @@ export function initPlatform(core: Core): void {
     settings: () => core.store.state.settings.extensions ?? [],
     saveSettings: (list: ExtensionSetting[]) => core.store.update((s) => (s.settings.extensions = list)),
     createTab: async (url, active, ses, windowId) => {
-      const w = extensionWindow(core, ses, windowId)
-      const id = await openForExtension(core, w, url, !active)
+      const quiet = openingQuietly()
+      const open = core.windows
+      const w = extensionWindow(core, ses, windowId, quiet)
+      // quietly, a tab asked for in front is selected without focus in a window made for it
+      const fresh = !open.includes(w)
+      const id = await openForExtension(core, w, url, { background: !active || (quiet && !fresh && !personIn(w.win, core.test)), focus: !(quiet && fresh) })
       const item = core.store.state.items.find((i) => i.id === id)
       const view = w.tabs.get(id) ?? (item ? w.tabs.ensure(item) : undefined)
       if (!view) throw new Error('tab not created')
+      // the extensions library takes a tab it is told of for the one selected in its window, until told again
+      const shown = w.activeContents()
+      if (shown && shown !== view.webContents) {
+        const front = core.current()?.activeContents()
+        extensions.tabSelected(shown)
+        if (front && front !== shown) extensions.tabSelected(front)
+      }
       return [view.webContents, w.win]
     },
     selectTab: (wc) => {
@@ -385,8 +416,9 @@ export function initPlatform(core: Core): void {
       // would open on another profile's space, so the call is refused as for a new tab
       const space = extensionSpace(core, ses)
       if (!space) throw new Error('No window for this extension.')
-      const w = core.createWindow({ spaceId: space.id })
-      if (url) await openForExtension(core, w, url, false)
+      const quiet = openingQuietly()
+      const w = windowForExtension(core, space.id, quiet)
+      if (url) await openForExtension(core, w, url, { focus: !quiet })
       return w.win
     },
     closeWindow: async (win) => core.windows.find((w) => w.win === win)?.closeForExtension() ?? true,
