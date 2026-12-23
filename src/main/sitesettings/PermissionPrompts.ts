@@ -302,6 +302,30 @@ function reachable(w: SwyrWindow, wc: WebContents): boolean {
   return w.blank ? item.blankWindow === w.id : item.blankWindow === undefined && w.mayShowItem(item)
 }
 
+/** the person is in this window: it has the keyboard, or a window that hangs on it (an extension's popup) has */
+function personIn(w: SwyrWindow): boolean {
+  return !w.gone() && (w.win.isFocused() || w.win.getChildWindows().some((c) => c.isFocused()))
+}
+
+/** windows whose prompt came up while the person was elsewhere: the keyboard is handed over when they come */
+const awaitsPerson = new WeakSet<SwyrWindow>()
+
+/**
+ * focusing a window's contents can also bring the window to the front, so a prompt that comes up in a window the
+ * person is not in leaves the focus alone. When that window gets the focus, the prompt on screen in it takes the keyboard
+ */
+function focusLater(w: SwyrWindow): void {
+  if (w.gone() || awaitsPerson.has(w)) return
+  awaitsPerson.add(w)
+  w.win.once('focus', () => {
+    awaitsPerson.delete(w)
+    setImmediate(() => {
+      if (!personIn(w)) return
+      if (w.overlayState?.kind === 'permission' && !w.overlay.webContents.isDestroyed()) w.overlay.webContents.focus()
+    })
+  })
+}
+
 /** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
 function show(w: SwyrWindow): void {
   const head = queues.get(w)?.find((p) => inFront(w, p.wc))
@@ -312,7 +336,9 @@ function show(w: SwyrWindow): void {
     head.timer = setTimeout(() => timedOut(w, head), promptTimeoutMs())
     head.timer.unref?.()
   }
-  w.openOverlay(overlayFor(head))
+  const here = personIn(w)
+  w.openOverlay(overlayFor(head), here)
+  if (!here) focusLater(w)
 }
 
 /** a prompt taken off screen because its tab went to the background: it waits, unanswered */
