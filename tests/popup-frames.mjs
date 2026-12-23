@@ -269,7 +269,8 @@ try {
     assert.ok(rows[0].text.includes('/p/' + N(0)), 'shows the address: ' + rows[0].text)
     const allowText = await overlayJs("document.querySelector('[data-testid=popup-allow]')?.textContent")
     assert.equal(allowText, `Always allow pop-ups on 127.0.0.1:${pA}`)
-    // the menu arms on a timer of its own page (ARM_MS in PopupMenu.tsx, 650 ms) that can run late: wait for the mark it draws
+    // the menu marks itself 650 ms after its list last changed (ARM_MS in PopupMenu.tsx); the rest of the 3 s is margin
+    // for a loaded machine
     const armed = () => overlayJs("document.querySelector('[data-testid=popup-menu]')?.dataset.armed")
     for (const end = Date.now() + 3000; (await armed()) !== 'yes' && Date.now() < end; ) await sleep(50)
     assert.equal(await armed(), 'yes')
