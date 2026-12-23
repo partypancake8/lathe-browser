@@ -236,6 +236,8 @@ interface SaveQuestion {
   releaseSuggested: () => void
   /** the finished hidden file is being marked as downloaded */
   marking?: Promise<MarkResult>
+  /** answered and finished, but its file is not being moved to its place yet: a cancel can still stop it */
+  stoppable?: boolean
   /** where the file is copied to on another disk, until it has its name there */
   copy?: string
   log: (typeof saveAsTest.log)[number]
@@ -249,19 +251,28 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 /** the save question of each download that has one */
 const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
- * a download with a save panel whose row still says it is under way: it is downloading, waits for the panel's answer, or
- * is being marked or put in its place. The row says finished, cancelled or failed after that. A download without a
- * panel is written to its own place, so its file is there once the engine is done.
+ * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
+ * for the panel's answer or is being marked or moved: it is under way until the file is in its place, and cancelled
+ * after a cancel swyr took. A download without a panel is written to its own place, so its file is there once the engine is done.
  */
-const isUnderWay = (item: DownloadItem): boolean => questions.get(item)?.entry.state === 'progressing'
+export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
+  const state = item.getState()
+  if (state !== 'completed') return state
+  if (wasRefused(item)) return 'interrupted'
+  const q = questions.get(item)
+  if (!q || q.entry.state === 'completed') return 'completed'
+  return q.target === null ? 'cancelled' : 'progressing'
+}
+/** an extension cancels a download; for one the engine has finished its own cancel does nothing, swyr may still stop it */
+export function cancelForExtension(item: DownloadItem): void {
+  const q = questions.get(item)
+  if (q && current?.cancelWaiting(q)) return
+  item.cancel()
+}
 /** where each finished download's file was put, and which file that was (fileStamp) */
 const placed = new WeakMap<DownloadItem, { path: string; stamp: string }>()
-/**
- * an extension may not remove what is at the download's path: its file is not there yet, or the file there now is
- * another one, or was written to since
- */
-export function isUnplaced(item: DownloadItem): boolean {
-  if (isUnderWay(item)) return true
+/** the file now at a finished download's path is another one, or was written to since: an extension may not remove it */
+export function isReplaced(item: DownloadItem): boolean {
   const own = placed.get(item)
   const now = own ? fileStamp(own.path) : ''
   return now !== '' && now !== own?.stamp
@@ -274,20 +285,20 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download with a save panel was put in its place, or could not be: the engine has no event for that */
-export const onMisplaced = new WeakMap<DownloadItem, () => void>()
+/** told when a finished download was cancelled before its file was being moved to its place, or its file was put in its place or could not be: the engine has no event for that */
+export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered; '' for a
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after cancelWaiting); '' for a
  * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
  * until it has
  */
 export function shownSavePath(item: DownloadItem): string {
   if (wasRefused(item)) return ''
-  if (questions.get(item)?.replaces && isUnderWay(item) && item.getState() === 'completed') return ''
+  if (questions.get(item)?.replaces && item.getState() === 'completed' && stateForExtensions(item) === 'progressing') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -720,13 +731,8 @@ export class Downloads {
     if (target !== null && isReserved(target)) target = uniquePath(path.dirname(target), path.basename(target))
     q.target = target
     if (target === null) {
-      if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
-      else void fs.promises.unlink(q.hidden).catch(() => undefined)
-      this.hiddenFiles.delete(q.entry.id)
-      q.entry.state = 'cancelled'
-      q.entry.path = ''
       q.release()
-      this.changed()
+      this.endCancelled(q)
       return
     }
     q.replaces = fs.existsSync(target)
@@ -744,34 +750,77 @@ export class Downloads {
     this.changed()
   }
 
+  /** a download cancelled in its save panel, or finished and cancelled by cancelWaiting: its file goes, its row says cancelled and extensions are told */
+  private endCancelled(q: SaveQuestion): void {
+    if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
+    else void fs.promises.unlink(q.hidden).catch(() => undefined)
+    this.hiddenFiles.delete(q.entry.id)
+    q.entry.state = 'cancelled'
+    q.entry.path = ''
+    this.changed()
+    // the engine tells of the cancel itself when the download was still running
+    if (q.item.getState() === 'completed') onSettled.get(q.item)?.()
+  }
+
+  /**
+   * cancels a finished download that waits for its save panel's answer, as Cancel there does, or whose answered file is
+   * not being moved to its place yet; false for any other
+   */
+  cancelWaiting(q: SaveQuestion): boolean {
+    if (q.item.getState() !== 'completed') return false
+    if (q.target === undefined) this.dropQuestion(q)
+    else if (q.stoppable) {
+      // settleFile sees this before it moves anything
+      q.stoppable = false
+      q.target = null
+      q.release()
+      if (q.copy) removeHidden(q.copy)
+    } else return false
+    this.endCancelled(q)
+    return true
+  }
+
   /**
    * the finished file goes where the panel's answer says, marked before it has its name there. On another disk it is
    * copied under a hidden name first, and marked again: a copy does not keep the mark.
    */
   private async settleFile(q: SaveQuestion): Promise<void> {
-    if (typeof q.target !== 'string') return
+    const target = q.target
+    if (typeof target !== 'string') return
+    // right before a move, in the same step: a cancel does nothing while it runs, so no move is stopped halfway
+    const startMove = (): void => {
+      if (q.target === null) throw new Error('cancelled')
+      q.stoppable = false
+    }
+    q.stoppable = true
     try {
       await q.marking
+      startMove()
       try {
         // a test run may ask for the way to another disk
         if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
-        await fs.promises.rename(q.hidden, q.target)
+        await fs.promises.rename(q.hidden, target)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
-        q.copy = path.join(path.dirname(q.target), `.swyr-saving-${newId('dl')}`)
+        q.stoppable = true
+        q.copy = path.join(path.dirname(target), `.swyr-saving-${newId('dl')}`)
         await fs.promises.copyFile(q.hidden, q.copy)
         await quarantineFile(q.copy)
-        await fs.promises.rename(q.copy, q.target)
+        startMove()
+        await fs.promises.rename(q.copy, target)
         q.copy = undefined
         await fs.promises.unlink(q.hidden).catch(() => undefined)
       }
-      placed.set(q.item, { path: q.target, stamp: fileStamp(q.target) })
+      placed.set(q.item, { path: target, stamp: fileStamp(target) })
       // whatever way it came, the file in its place is the one that has to be marked
-      this.finish(q.entry, await quarantineFile(q.target))
+      this.finish(q.entry, await quarantineFile(target))
     } catch {
-      // it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
+      q.stoppable = false
+      // cancelled, or it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
       await fs.promises.unlink(q.hidden).catch(() => undefined)
+      // cancelled: cancelWaiting has done the rest
+      if (q.target === null) return
       refusals.set(q.item, () => true)
       misplaced.add(q.item)
       q.entry.state = 'interrupted'
@@ -779,7 +828,7 @@ export class Downloads {
     this.hiddenFiles.delete(q.entry.id)
     q.release()
     this.changed()
-    onMisplaced.get(q.item)?.()
+    onSettled.get(q.item)?.()
   }
 
   /**
@@ -897,7 +946,10 @@ export class Downloads {
     return 'restarted'
   }
 
+  /** Cancel in the list; for one the engine has finished its own cancel does nothing, swyr may still stop it */
   cancel(id: string): boolean {
+    const q = this.hiddenFiles.get(id)
+    if (q && this.cancelWaiting(q)) return true
     const item = this.items.get(id)
     if (!item) return false
     item.cancel()
