@@ -3,6 +3,7 @@
 //       the deleted one in another profile
 //   F2  a deleted folder that held a tab and a folder is not added again when the file has a new tab in it
 //   F3  a nested folder that was deleted is not added again to the folder it was in
+//   F4  folders moved to another space that was then deleted are not added again
 // The run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -101,6 +102,19 @@ try {
     const s = await t.state()
     assert.equal(find(s, 'inner'), undefined)
     assert.equal(find(s, 'in-outer').parentId, find(s, 'outer').id)
+  })
+
+  await part('F4', 'folders that went to the archive with their space are not added again', async () => {
+    const file = sidebar('moved.json', [...base, folder('moved', []), folder('moved-outer', [folder('moved-inner', [])])])
+    assert.deepEqual(await load(file), { ...nothing, folders: 3 })
+    const spaceId = await t.dispatch('space.new', { name: 'Other', profileId: profileA, activate: false })
+    for (const id of ['moved', 'moved-outer']) {
+      await t.dispatch('tab.move', { itemId: find(await t.state(), id).id, section: 'pinned', spaceId, parentId: null })
+      assert.equal(find(await t.state(), id).spaceId, spaceId)
+    }
+    assert.equal(await t.dispatch('space.delete', { id: spaceId }), true)
+    assert.equal(find(await t.state(), 'moved'), undefined)
+    assert.deepEqual(await load(file), nothing)
   })
 } finally {
   await t.close()
