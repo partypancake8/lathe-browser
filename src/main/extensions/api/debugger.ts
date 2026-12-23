@@ -12,7 +12,8 @@
 // or to a child session handed over this way (flat sessions only: Target.setAutoAttach needs flatten: true). Network
 // and Fetch events and results reach the extension without cookies or Authorization headers. A paused request or
 // response for a site the extension holds no permission for may only go on unchanged or fail (see credentialPolicy).
-// While a session is attached, no input to the tab is recorded as a user action (UserGesture.ts).
+// While a session is attached, no input to the tab is recorded as a user action (UserGesture.ts), an extension
+// keyboard command aside.
 // An attach answered after the extension was turned off, removed or updated is refused.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
