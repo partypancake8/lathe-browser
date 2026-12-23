@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
+import { isUnplaced, leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -616,7 +616,8 @@ export class MiscApis {
     }, P)
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
       const item = this.downloadItem(ses, id)
-      if (item.getState() !== 'completed' || wasRefused(item)) throw new Error('Download must be complete')
+      // until swyr has put the file in its place, an older file the person chose to replace may be at its path
+      if (item.getState() !== 'completed' || wasRefused(item) || isUnplaced(item)) throw new Error('Download must be complete')
       // where the file is now (a download saved through a save panel was moved from its hidden name)
       const file = shownSavePath(item)
       if (file) await fs.promises.unlink(file).catch(() => undefined)

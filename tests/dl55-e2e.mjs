@@ -1,0 +1,185 @@
+// What extensions are told about downloads, and removeFile (BUGS.md row 1950). A hidden launch with a temporary
+// profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
+// file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
+//   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
+//       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
+//   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
+//   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
+// DL55_ONLY=A1,N1 runs only those parts; every part runs even when an earlier one failed.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('dl55', 5)
+const only = (process.env.DL55_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const failed = []
+async function part(id, label, fn) {
+  if (only.length && !only.includes(id)) return
+  console.log('--', id, label)
+  try {
+    await fn()
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
+  } finally {
+    await reset()
+  }
+}
+
+// /as/NAME sends the file; /slow/NAME sends half, and the rest when letGo() is called; /export is a form post's file, cut
+// (a GET of it answers with a page)
+const slow = []
+const letGo = () => slow.splice(0).forEach((f) => f())
+const HALF = 'x'.repeat(4096)
+const server = http.createServer((req, res) => {
+  const [, kind, name = ''] = new URL(req.url, 'http://x').pathname.split('/')
+  const attached = { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${name || 'export.csv'}"`, 'cache-control': 'no-store' }
+  if (kind === 'as') return void (res.writeHead(200, attached), res.end('new ' + name))
+  if (kind === 'slow') {
+    res.writeHead(200, attached)
+    res.write(HALF)
+    return void slow.push(() => res.end(HALF))
+  }
+  if (kind === 'export' && req.method === 'POST') {
+    res.writeHead(200, { ...attached, 'content-length': 300 * 1024 })
+    res.write(Buffer.alloc(64 * 1024, 55))
+    return void setTimeout(() => req.socket.destroy(), 50)
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+  res.end('<!doctype html><title>dl55</title><form method="post" action="/export"><button>go</button></form>')
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
+async function until(fn, pred, label, ms = 15000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await fn()
+    if (pred(last)) return last
+    await sleep(50)
+  }
+  throw new Error('timeout waiting for ' + label + ': ' + JSON.stringify(last)?.slice(0, 600))
+}
+const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)
+
+const dir = tmpDir('swyr-dl55-dl-')
+let t = null
+const ev = (fn, arg) => t.app.evaluate(fn, arg)
+const env = (k, v) => ev((_e, [k, v]) => void (v === null ? delete process.env[k] : (process.env[k] = v)), [k, v])
+const panels = (hold) => ev((_e, x) => globalThis.__swyr.savePanels(x), hold)
+const answer = (a) => ev((_e, x) => globalThis.__swyr.answerSavePanel(x), a)
+const list = async () => (await t.state()).downloads
+async function reset() {
+  letGo()
+  await env('SWYR_TEST_QUARANTINE', null)
+  await env('SWYR_TEST_OTHER_DISK', null)
+  while ((await panels(false)).open.length) await answer(null)
+  await t.dispatch('settings.set', { askDownloadLocation: false })
+}
+
+try {
+  t = await launch({ log: process.env.DL55_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length === 1, 'window')
+  await t.dispatch('settings.set', { downloadDirectory: dir })
+  const tab = await t.dispatch('tab.new', { url: A('/page') })
+  await t.waitFor((s) => s.items.find((i) => i.id === tab)?.title === 'dl55' && !s.windows[0].tabs[tab]?.loading, 'the page')
+  const wc = await ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).id, A('/page'))
+  const get = (p) => ev(({ webContents }, [id, u]) => void webContents.fromId(id).downloadURL(u), [wc, A(p)])
+  const partition = await ev(() => {
+    const p = globalThis.__swyr.getState().profiles.find((x) => !x.incognito)
+    return p.partition || `persist:profile-${p.id}`
+  })
+  const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/dl25') })
+  assert.match(ext?.id ?? '', /^[a-p]{32}$/, 'the test extension loaded')
+  await ev(
+    async ({ session, BrowserWindow }, [p, i]) => {
+      const w = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(p), sandbox: true, contextIsolation: true } })
+      await w.loadURL(`chrome-extension://${i}/driver.html`)
+      globalThis.__dl55Driver = w
+    },
+    [partition, ext.id]
+  )
+  const run = (step, args) => ev((_e, m) => globalThis.__dl55Driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), { type: 'run', step, args: args ?? {} })
+  await until(() => run('hello').catch(() => false), (v) => v === true, 'the extension worker')
+  const call = (fn, ...args) => run('call', { ns: 'downloads', fn, args })
+  const records = async (p) => (await call('search', {})).ok.filter((d) => d.url.endsWith(p)).sort((a, b) => b.id - a.id)
+  const refusal = /Download must be complete/
+
+  /** a download that asks; its panel is open */
+  const ask = async (p) => {
+    await t.dispatch('settings.set', { askDownloadLocation: true })
+    await panels(true)
+    await get(p)
+    await until(() => panels(), (x) => x.open.length === 1, 'the panel')
+  }
+  const engineDone = (p) => until(() => records(p), (r) => r[0]?.state === 'complete', 'the engine done with ' + p)
+
+  await part('A1', 'removeFile leaves the older file alone until the new one is in its place', async () => {
+    for (const otherDisk of [false, true]) {
+      const name = otherDisk ? 'copied.bin' : 'moved.bin'
+      const old = path.join(tmpDir('swyr-dl55-other-'), 'old.bin')
+      fs.writeFileSync(old, 'older')
+      await env('SWYR_TEST_QUARANTINE', 'slow')
+      await env('SWYR_TEST_OTHER_DISK', otherDisk ? '1' : null)
+      await ask('/as/' + name)
+      const [rec] = await engineDone('/as/' + name)
+      await answer(old)
+      if (otherDisk) await until(() => fs.readdirSync(path.dirname(old)), (f) => f.some((x) => x.startsWith('.swyr-saving-')), 'the copy')
+      assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+      const r = await call('removeFile', rec.id)
+      assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+      assert.equal(read(old), 'older', 'the older file was removed')
+      assert.match(r.err ?? '', refusal)
+      await until(list, (l) => l[0].state === 'completed', 'the new file in its place')
+      assert.equal(read(old), 'new ' + name)
+      assert.equal((await call('removeFile', rec.id)).err, undefined)
+      assert.equal(read(old), null)
+    }
+  })
+
+  await part('A2', 'removeFile is refused while a download without a panel is being marked', async () => {
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    await get('/as/plain.bin')
+    const [rec] = await engineDone('/as/plain.bin')
+    const r = await call('removeFile', rec.id)
+    assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+    assert.match(r.err ?? '', refusal)
+    assert.equal(read(path.join(dir, 'plain.bin')), 'new plain.bin')
+    await until(list, (l) => l[0].state === 'completed', 'marked')
+    assert.equal((await call('removeFile', rec.id)).err, undefined)
+    assert.equal(read(path.join(dir, 'plain.bin')), null)
+  })
+
+  await part('N1', 'the hidden saving name is in no event', async () => {
+    const inFolder = async (name, target, early) => {
+      await ask((early ? '/slow/' : '/as/') + name)
+      if (!early) await engineDone('/as/' + name)
+      await answer(target)
+      letGo()
+      await until(list, (l) => l[0].state === (target ? 'completed' : 'cancelled'), name)
+    }
+    await inFolder('early.bin', path.join(dir, 'early-chosen.bin'), true)
+    await inFolder('late.bin', path.join(dir, 'late-chosen.bin'), false)
+    await inFolder('early-no.bin', null, true)
+    await inFolder('late-no.bin', null, false)
+    await sleep(300)
+    const seen = (await run('events')).filter((e) => e.type === 'changed')
+    console.log('N1', JSON.stringify(seen.filter((e) => e.filename).map((e) => e.filename)))
+    assert.ok(seen.some((e) => e.filename), 'no event had a name')
+    assert.ok(!JSON.stringify(seen).includes('.swyr-saving'), 'a hidden name reached an extension')
+  })
+} finally {
+  if (t) await t.close().catch(() => undefined)
+  server.close()
+}
+if (failed.length) {
+  console.log(`\ndl55 failed parts: ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('dl55-e2e: all passed')
+process.exit(0)
