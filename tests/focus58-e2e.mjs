@@ -9,6 +9,7 @@
 //   G4 a sign-in question likewise
 //   G5 Close Page of "Page not responding" is refused until the window got the focus, Wait is taken at once
 //   G6 a page's alert in the focused window gets the focus as it comes up and gives it back
+//   G7 an alert that waited behind a permission question there comes up without focus too, and gets it with the window
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -70,6 +71,7 @@ async function open(w, path) {
     return s.items.find((i) => i.id === id)?.title === 'site' && x.activeItemId === id && !x.tabs[id]?.loading
   }, 'loaded ' + path)
   await sleep(300)
+  return id
 }
 async function ask(w, path) {
   await focused()
@@ -120,7 +122,7 @@ try {
   const B = await t.dispatch('window.new', {})
   await t.waitFor((s) => s.windows.length === 2, 'a second window')
   await open(A, '/a')
-  await open(B, '/b')
+  const tabB = await open(B, '/b')
   await ev(({ BaseWindow, webContents }) => {
     globalThis.__front = 0
     globalThis.__focused = []
@@ -205,7 +207,7 @@ try {
     await dispatchIn(B, 'auth.respond', { promptId: p.promptId, cancel: true })
     await dialogGone(B)
     assert.deepEqual(await focused(), [], 'none as it goes away')
-    await dispatchIn(B, 'tab.reload', { itemId: tab })
+    await dispatchIn(B, 'tab.reload', {})
     const q = await dialogUp(B, 'httpAuth')
     assert.deepEqual(await focused(), [], 'nothing was asked to focus')
     const signIn = () => dispatchIn(B, 'auth.respond', { promptId: q.promptId, username: 'u', password: 'p' })
@@ -250,6 +252,27 @@ try {
     assert.equal(await dispatchIn(A, 'page.dialogRespond', { promptId: p.promptId, ok: true }), true)
     await dialogGone(A)
     assert.deepEqual(await focused(), [`${A} page`])
+  })
+
+  await check('G7 an alert that waited behind a permission question on the window behind takes no focus as it comes up', async () => {
+    await setFront(A)
+    await dispatchIn(B, 'tab.activate', { id: tabB })
+    const p = await ask(B, '/b')
+    await pageJs(at('/b'), "setTimeout(() => alert('four'), 50); 1")
+    await sleep(500)
+    assert.equal(promptIn(await t.state(), B)?.promptId, p.promptId, 'the permission question is on screen, the alert waits')
+    assert.deepEqual(await focused(), [], 'none for the question')
+    await dispatchIn(B, 'permission.respond', { allow: false, promptId: p.promptId, remember: false })
+    const d = await dialogUp(B, 'jsDialog')
+    assert.deepEqual(await focused(), [], 'none as the one goes and the other comes')
+    await setFront(B)
+    await sleep(300)
+    const again = dialogIn(await t.state(), B)
+    assert.ok(again?.promptId === d.promptId && again.seq > d.seq, 'opened anew')
+    assert.deepEqual(await focused(), [`${B} overlay`], 'the alert got the keyboard')
+    await sleep(700)
+    await press(B, 'OK')
+    await dialogGone(B)
   })
 } finally {
   await t.close()
