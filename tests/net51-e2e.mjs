@@ -337,8 +337,9 @@ net.fetch = async (url) => {
   if (g.mode === 'offline') throw new Error('offline')
   if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
   if (g.mode === 'all-404' && !name.endsWith('.json')) return new Response('404: Not Found', { status: 404 })
-  if (g.mode === 'all-429') return new Response('no', { status: 429 })
-  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response('404: Not Found', { status: 404 }) : new Response(RESOURCES)
+  if (g.mode === 'all-429' && !name.endsWith('.json')) return new Response('no', { status: 429 })
+  // the error answer for the scriptlet file is a file that could be read as one, without any scriptlet
+  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response(JSON.stringify({ redirects: [], scriptlets: [] }), { status: 404 }) : new Response(RESOURCES)
   return new Response('/n-list-' + name.replace('.txt', '.js') + (name === 'serverlist.txt' ? '\\nexample.org##+js(l-mark)' : ''))
 }
 `
@@ -367,6 +368,12 @@ net.fetch = async (url) => {
     const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
     const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
     const setAge = (days) => fs.utimesSync(cache, new Date(), new Date(Date.now() - days * DAY))
+    /** the stand-in answers in another way from here on, once a fetch under way (its tries take 1.5 s) has ended */
+    const between = async (mode) => {
+      setAge(0)
+      await sleep(3000)
+      await setLists(mode)
+    }
     await startLists('429', { check: 100, userData })
     await open(LISTED)
     // nothing good in hand: the lists that came are used, and are due again at once
@@ -403,21 +410,33 @@ net.fetch = async (url) => {
       return inPage(url, 'window.marked === true')
     }
     assert.equal(await marked('before'), true, 'the scriptlet of the lists in hand')
-    await setLists('resources-404')
+    await between('resources-404')
     setAge(40)
     const k = await rounds()
     await until(rounds, (v) => v > k, 'a fetch of the lists')
     await sleep(3000)
     assert.equal(await marked('after'), true, 'the scriptlets were lost')
     assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
-    // every list answered with an error: nothing changes
-    await setLists('all-429')
+    // every list answered with an error, the scriptlet file not: nothing changes
+    await between('all-429')
     setAge(40)
     const m = await rounds()
     await until(rounds, (v) => v > m, 'a fetch of the lists')
     await sleep(3000)
     assert.equal(await has('serverlist'), true)
     assert.ok(age() > 39)
+    // nothing in hand and every list answered with an error: the built-in list is not kept as a set of lists, and the
+    // next look tries again
+    const fresh = tmpDir('swyr-net51-lists-')
+    const made = path.join(fresh, 'adblock', 'engine-ads-tracking.bin')
+    await startLists('all-404', { check: 1000, userData: fresh })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 3, 'the first tries')
+    assert.equal(fs.existsSync(made), false, 'the built-in list was kept as if the lists had come')
+    assert.equal(await has('serverlist'), false)
+    await setLists('ok')
+    await until(() => has('serverlist'), (v) => v === true, 'the lists once they are there')
+    assert.ok(Date.now() - fs.statSync(made).mtimeMs < DAY)
   })
 
   await part('L7', 'the full lists come without a restart', async () => {
