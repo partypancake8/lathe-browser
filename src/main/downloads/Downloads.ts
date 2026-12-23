@@ -252,16 +252,18 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 
 /** the save question of each download that has one */
 const questions = new WeakMap<DownloadItem, SaveQuestion>()
+/** finished downloads whose file cancelMarking removed: the engine still calls them completed */
+const cancelledMarking = new WeakSet<DownloadItem>()
 /**
  * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
  * for the panel's answer or is being marked or moved: it is under way until the file is in its place and
- * marking it was tried, and cancelled after a cancel swyr took. A download without a panel
- * stays completed after Cancel in the list removed its file (BUGS.md row 2351).
+ * marking it was tried. One ended by a cancel that swyr took (cancelWaiting, cancelMarking) is cancelled.
  */
 export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
   const state = item.getState()
   if (state !== 'completed') return state
   if (wasRefused(item)) return 'interrupted'
+  if (cancelledMarking.has(item)) return 'cancelled'
   const q = questions.get(item)
   if (!q || q.entry.state === 'completed') return 'completed'
   return q.target === null ? 'cancelled' : 'progressing'
@@ -295,12 +297,12 @@ export const onSettled = new WeakMap<DownloadItem, () => void>()
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after cancelWaiting or cancelMarking); '' for a
- * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
- * until it has
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after
+ * cancelWaiting); '' for one ended by cancelMarking, for a refused one (what is at its path, if anything, is not its
+ * file), and for a finished one that is to replace a file, until it has
  */
 export function shownSavePath(item: DownloadItem): string {
-  if (wasRefused(item)) return ''
+  if (wasRefused(item) || cancelledMarking.has(item)) return ''
   if (questions.get(item)?.replaces && item.getState() === 'completed' && stateForExtensions(item) === 'progressing') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
@@ -927,6 +929,7 @@ export class Downloads {
       return false
     }
     this.marking.delete(id)
+    cancelledMarking.add(m.item)
     if (m.q) {
       m.q.target = null
       m.q.release()
