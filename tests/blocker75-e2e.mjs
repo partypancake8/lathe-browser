@@ -1,12 +1,17 @@
-// Refreshing the content blocker's filter lists when some of their files do not come (BUGS rows 1753 and 1765), in
+// Refreshing the content blocker's filter lists when some of their files do not come (BUGS rows 1753, 1765 and 2270), in
 // hidden launches with temporary profiles. The lists are a few lines of text served from 127.0.0.1 by this file: the
 // app's requests for the live list servers are sent there instead.
 //   R1  a list, or the resources file, that gets an error status or no answer keeps its previous copy in a refresh,
 //       the files that came are used, and the set stays due, so the failed one is asked for again
-//   R2  a first fetch without one list: a later refresh takes new versions of the others while that list is still gone
+//   R2  a first fetch without one list (404, 500): a later refresh takes new versions of the others while that list
+//       still fails the same way
 //   R3  an empty body or an HTML page in place of a list, and a resources file that is {} or a page, count as failed;
 //       a list of one rule and one of comments are taken
 //   R4  a first fetch in which every list is an HTML page leaves no set of lists; they come at a later look
+//   R5  lists without a copy of each file, as older versions left them: a refresh goes on without a list that is gone
+//       (404, 410), and with the scriptlets in hand when the resources file is; without any list it changes nothing
+//   R6  the same lists, and a file that does not come for another reason: the engine and the cache are left as they
+//       are, the files that came are kept as copies, and the set stays due
 // BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -42,7 +47,7 @@ async function until(fn, ok, label, ms = 20000) {
 
 // ----- the list server: every list has one rule that names the list and `version`, and one scriptlet marks a page
 let version = 1
-/** what a file is answered with instead, by name: a status, 'cut' for no answer, or a body sent with status 200 */
+/** what a file is answered with instead, by name: a status, 'cut' for no answer, a body sent with status 200, or a function that gives one of these */
 const bad = new Map()
 /** the same for every list, the resources file excepted */
 let everyList
@@ -58,7 +63,8 @@ const server = http.createServer((req, res) => {
   }
   const name = p.split('/').pop()
   asks.set(name, (asks.get(name) ?? 0) + 1)
-  const how = bad.get(name) ?? (name === 'resources.json' ? undefined : everyList)
+  const set = bad.get(name) ?? (name === 'resources.json' ? undefined : everyList)
+  const how = typeof set === 'function' ? set() : set
   if (how === 'cut') return res.destroy()
   res.writeHead(typeof how === 'number' ? how : 200, { 'content-type': 'text/plain', 'cache-control': 'no-store' })
   if (typeof how === 'number') return res.end('/ad-error-page.js')
@@ -159,17 +165,20 @@ try {
     for (const how of [404, 'cut']) await refreshWithout('resources.json', how)
   })
 
-  await part('R2', 'a list that was gone from the first fetch on does not keep the others from being refreshed', async () => {
-    const run = await start()
-    bad.set('easylist.txt', 404)
-    await run()
-    await until(() => has('easyprivacy', 1), (v) => v === true, 'the lists that came')
-    version = 2
-    await until(() => has('easyprivacy', 2), (v) => v === true, 'their new version')
-    assert.equal(due(), true)
-    bad.clear()
-    await until(() => has('easylist', 2), (v) => v === true, 'the missing list')
-    await settled()
+  await part('R2', 'a list that failed from the first fetch on does not keep the others from being refreshed', async () => {
+    for (const how of [404, 500]) {
+      const run = await start()
+      bad.set('easylist.txt', how)
+      await run()
+      await until(() => has('easyprivacy', 1), (v) => v === true, `the lists that came (${how})`)
+      version = 2
+      await until(() => has('easyprivacy', 2), (v) => v === true, `their new version (${how})`)
+      assert.equal(await marked(), 2, 'the new scriptlet')
+      assert.equal(due(), true)
+      bad.clear()
+      await until(() => has('easylist', 2), (v) => v === true, `the missing list (${how})`)
+      await settled()
+    }
   })
 
   const HTML = '\n<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>Sign in to this network</body></html>\n'
@@ -199,6 +208,86 @@ try {
     everyList = undefined
     await until(() => has('easylist', 1), (v) => v === true, 'the lists')
     await settled()
+  })
+
+  const copyOf = (name) => path.join(path.dirname(cache), 'lists', name)
+  /** the files are answered with `how` from the next version on, and there is no copy of any file */
+  const without = (names, how) => {
+    fs.rmSync(path.dirname(copyOf('x')), { recursive: true })
+    version += 1
+    for (const name of names) bad.set(name, how)
+    setDue()
+  }
+  const askedAgain = async (name) => {
+    const n = asks.get(name)
+    await until(() => asks.get(name), (v) => v > n + 4, 'the missing file being asked for in a later refresh')
+  }
+  const comes = async () => {
+    bad.clear()
+    everyList = undefined
+    await settled()
+    for (const list of ['easylist', 'easyprivacy']) assert.equal(await has(list, version), true, `the new version of ${list}`)
+    assert.equal(await marked(), version, 'the new scriptlet')
+  }
+
+  await part('R5', 'a refresh goes on without a file that is gone and has no copy', async () => {
+    await (await start())()
+    await settled()
+    for (const how of [404, 410]) {
+      without(['easylist.txt'], how)
+      await until(() => has('easyprivacy', version), (v) => v === true, `the lists that came (${how})`)
+      assert.equal(await marked(), version, 'the scriptlet that came')
+      assert.equal(due(), true, 'a set without a list counted as fresh')
+      await askedAgain('easylist.txt')
+      await comes()
+      without(['resources.json'], how)
+      await until(() => has('easyprivacy', version), (v) => v === true, `the lists without the resources file (${how})`)
+      assert.equal(await marked(), version - 1, 'the scriptlet in hand')
+      assert.equal(due(), true, 'a set without the resources file counted as fresh')
+      await askedAgain('resources.json')
+      await comes()
+      // no list comes: with the resources file, and without it
+      for (const names of [[], ['resources.json']]) {
+        everyList = how
+        without(names, how)
+        await askedAgain('easylist.txt')
+        for (const list of ['easylist', 'easyprivacy']) assert.equal(await has(list, version - 1), true, `${list} was lost`)
+        assert.equal(await marked(), version - 1, 'the scriptlet of the lists in hand')
+        assert.equal(due(), true)
+        await comes()
+      }
+    }
+  })
+
+  await part('R6', 'a passing failure of a file that has no copy leaves the lists in hand', async () => {
+    await (await start())()
+    await settled()
+    // a refresh asks four times: one 500 among them is not a file that is gone
+    let turn = 0
+    const once500 = () => (turn++ % 4 === 1 ? 500 : 404)
+    for (const [name, how, label] of [
+      ['easylist.txt', 500, 'status 500'],
+      ['easylist.txt', 'cut', 'no answer'],
+      ['easylist.txt', { body: HTML }, 'a page'],
+      ['easylist.txt', once500, 'status 404 and once 500'],
+      ['resources.json', 500, 'status 500'],
+      ['resources.json', 'cut', 'no answer']
+    ]) {
+      const what = `${name}, ${label}: `
+      const before = fs.readFileSync(cache)
+      without([name], how)
+      await askedAgain(name)
+      for (const list of ['easylist', 'easyprivacy']) {
+        assert.equal(await has(list, version - 1), true, `${what}${list} in hand was lost`)
+        assert.equal(await has(list, version), false, `${what}${list} was replaced`)
+      }
+      assert.equal(await marked(), version - 1, what + 'the scriptlet in hand')
+      assert.equal(before.equals(fs.readFileSync(cache)), true, what + 'the cache was replaced')
+      assert.equal(due(), true, what + 'the set counted as fresh')
+      assert.equal(fs.existsSync(copyOf(name)), false, what + 'a copy of the file that did not come')
+      assert.match(fs.readFileSync(copyOf('easyprivacy.txt'), 'utf8'), new RegExp(`-v${version}\\.js`), what + 'the copy of a list that came')
+      await comes()
+    }
   })
 } finally {
   await t?.close().catch((err) => failed.push('close: ' + err.message))

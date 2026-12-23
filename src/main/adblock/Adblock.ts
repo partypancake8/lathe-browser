@@ -59,6 +59,8 @@ const CSP_HEADER = 'content-security-policy'
 /** how long the answer whether a worker's site is shown by allowed pages only is kept at most (see workerPage) */
 const WORKER_PAGE_MS = 1000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
+/** the longest address the calls for hiding rules and for early scriptlets take */
+const URL_LIMIT = 8192
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
 /** the page script's report of the early scriptlets it was given that failed (the later answer skips the others) */
@@ -136,6 +138,9 @@ function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>
 
 /** a server answered for a file of the lists, but not with that file */
 class BadAnswer extends Error {}
+
+/** the server answered each try for a file with status 404 or 410 */
+class Gone extends BadAnswer {}
 
 /**
  * why a body answered with status 200 is plainly not a file of the lists, or undefined. A list is refused when it is
@@ -289,17 +294,19 @@ export class Adblock {
   /** one file of the lists from its server, tried up to four times within FILE_LIMIT_MS; fails when none of them brought it */
   private async download(url: string): Promise<string> {
     const limit = timeLimit(FILE_LIMIT_MS)
+    let gone = 0
     try {
       for (let tries = 1; ; tries++) {
         try {
           const res = await limit.within(net.fetch(url, { signal: limit.signal }))
+          if (res.status === 404 || res.status === 410) gone += 1
           if (!res.ok) throw new BadAnswer(`status ${res.status} for ${url}`)
           const body = await limit.within(res.text())
           const wrong = notAFile(body, url.endsWith('.json'))
           if (wrong) throw new BadAnswer(`${wrong} for ${url}`)
           return body
         } catch (err) {
-          if (tries === 4 || limit.signal.aborted) throw err
+          if (tries === 4 || limit.signal.aborted) throw gone === tries ? new Gone((err as Error).message) : err
           await new Promise((r) => setTimeout(r, 500))
         }
       }
@@ -311,14 +318,19 @@ export class Adblock {
   /**
    * the cached engine, or one made from the lists and written to the cache. A copy of each file that comes is kept beside
    * the cache, and stands in when a later fetch does not bring that file; the cache is then marked as due for a refresh.
-   * A file that did not come and has no copy makes the fetch fail, with one exception: on the first fetch (`first`) there
-   * is no readable cache to keep, so the bundled list stands in for a list that got a bad answer, as long as there is
-   * another. Nothing stands in for the scriptlet file but its copy: an engine made without that file has no scriptlets.
+   * For a file that is gone from its server and has no copy, a refresh takes the bundled list, or the scriptlets in hand.
+   * After another failure of a file without a copy the refresh fails and the lists in hand stay; it can also fail when no
+   * list came. On the first fetch (`first`) there is no readable cache to keep: the bundled list stands in for a list
+   * that got a bad answer, as long as there is another, and any other file without a copy makes the fetch fail. The
+   * bundled list is then written as that list's copy, so a refresh can go on while the list still fails.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
-    /** files that came, files something stands in for, and lists that are not the bundled one */
+    /** files that came, lists among them, files something stands in for, and lists the bundled one stands in for */
     let came = 0
+    let listsCame = 0
     let missing = 0
+    let bundled = 0
+    /** lists that are not the bundled one */
     let lists = 0
     const text = async (url: string): Promise<string> => {
       const resources = url.endsWith('.json')
@@ -335,17 +347,19 @@ export class Adblock {
       try {
         all = await this.download(url)
         came += 1
+        if (!resources) listsCame += 1
         await keep(all)
       } catch (err) {
         const kept = await fs.promises.readFile(copy, 'utf8').catch(() => undefined)
-        if (kept === undefined && (resources || !first || !(err instanceof BadAnswer))) throw err
-        console.warn('[swyr] ad blocker: a file of the lists did not come; an older one is used', (err as Error).message)
+        if (kept === undefined && (first ? resources || !(err instanceof BadAnswer) : !(err instanceof Gone))) throw err
+        console.warn('[swyr] ad blocker: a file of the lists did not come; what is in hand is used', (err as Error).message)
         missing += 1
-        all = kept ?? BUNDLED_FILTERS
-        // also the copy from here on, so a list that stays away does not make every refresh fail
-        if (kept === undefined) await keep(all)
+        all = kept ?? (resources ? this.resourcesInHand() : BUNDLED_FILTERS)
+        // a list here: the resources file without a copy has failed the first fetch above
+        if (first && kept === undefined) await keep(all)
       }
-      if (!resources && all !== BUNDLED_FILTERS) lists += 1
+      if (!resources && all === BUNDLED_FILTERS) bundled += 1
+      else if (!resources) lists += 1
       return all
     }
     // the tries and the time limit are download's, so the package's own tries have nothing to do
@@ -355,7 +369,7 @@ export class Adblock {
       read,
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
       write: async (p: string, buf: Uint8Array) => {
-        if (first ? !lists : !came) throw new Error('no list came')
+        if (first ? !lists : !came || (bundled && !listsCame)) throw new Error('no list came')
         // before the writes, which can fail
         if (missing) this.partial = true
         try {
@@ -369,6 +383,12 @@ export class Adblock {
         }
       }
     })
+  }
+
+  /** the scriptlets and redirects of the engine in hand, in the form of the resources file */
+  private resourcesInHand(): string {
+    const { resources, scriptlets } = this.engine.resources
+    return JSON.stringify({ redirects: resources, scriptlets })
   }
 
   private listAge(): number {
@@ -686,8 +706,9 @@ export class Adblock {
       COSMETIC_CHANNELS[0],
       roles,
       async (event, sender, url, msg) => {
+        // true: the question was taken. The page script sends the names of a refused one again later (preload/adblockWatch.ts)
         if (sender.role !== 'webPage') return undefined
-        if (typeof url !== 'string' || url.length > 8192 || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
+        if (typeof url !== 'string' || url.length > URL_LIMIT || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
         const first = !msg || typeof msg !== 'object'
@@ -719,7 +740,8 @@ export class Adblock {
           }
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
-        return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
+        await this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
+        return true
       },
       { subframes: true }
     )
@@ -759,7 +781,7 @@ export class Adblock {
     } catch {
       return []
     }
-    if (!/^https?:/i.test(url) || url.length > 8192 || !this.sessions.has(wc.session) || !this.active(url)) return []
+    if (!/^https?:/i.test(url) || url.length > URL_LIMIT || !this.sessions.has(wc.session) || !this.active(url)) return []
     const scripts: string[] = []
     const collect = {
       insertCSS: async () => undefined,
