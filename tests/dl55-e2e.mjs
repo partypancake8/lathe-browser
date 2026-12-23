@@ -1,4 +1,4 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952 and 2120 to 2122). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953 and 2120 to 2122). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
@@ -7,6 +7,7 @@
 //   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
 //   A4  the mark tool of a finished download throws: the download ends as one that could not be marked
 //   A5  the same with a save panel: the file is still put in its place
+//   A6  removeFile on an earlier download leaves a newer file at the same path alone
 //   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
 //   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
@@ -220,6 +221,35 @@ try {
       assert.equal(row.unmarked, true)
       assert.equal(read(target), 'new kept.bin')
     })
+  })
+
+  await part('A6', 'removeFile on an earlier download leaves a newer file at its path alone', async () => {
+    const target = path.join(tmpDir('swyr-dl55-same-'), 'same.bin')
+    const save = async (name) => {
+      await ask('/as/' + name)
+      const [rec] = await engineDone('/as/' + name)
+      await answer(target)
+      await until(list, (l) => l[0].state === 'completed', name)
+      return rec
+    }
+    const first = await save('first.bin')
+    const second = await save('second.bin')
+    assert.match((await call('removeFile', first.id)).err ?? '', refusal)
+    assert.equal(read(target), 'new second.bin', 'the newer file was removed')
+    assert.equal((await call('removeFile', second.id)).err, undefined)
+    assert.equal(read(target), null)
+    // nothing there: nothing to refuse
+    assert.equal((await call('removeFile', first.id)).err, undefined)
+    // the same without a panel: another file put at the path of a finished download
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    await get('/as/direct.bin')
+    const [rec] = await engineDone('/as/direct.bin')
+    await until(list, (l) => l[0].state === 'completed', 'direct.bin')
+    const at = path.join(dir, 'direct.bin')
+    fs.writeFileSync(at + '.new', 'put there later')
+    fs.renameSync(at + '.new', at)
+    assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
+    assert.equal(read(at), 'put there later', 'the newer file was removed')
   })
 
   await part('A7', 'an onChanged event says that the file of a save panel is in its place', async () => {

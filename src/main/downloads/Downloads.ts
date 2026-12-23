@@ -253,7 +253,19 @@ const questions = new WeakMap<DownloadItem, SaveQuestion>()
  * is being marked or put in its place. The row says finished, cancelled or failed after that. A download without a
  * panel is written to its own place, so its file is there once the engine is done.
  */
-export const isUnplaced = (item: DownloadItem): boolean => questions.get(item)?.entry.state === 'progressing'
+const isUnderWay = (item: DownloadItem): boolean => questions.get(item)?.entry.state === 'progressing'
+/** where each finished download's file was put, and which file that was (fileStamp) */
+const placed = new WeakMap<DownloadItem, { path: string; stamp: string }>()
+/**
+ * an extension may not remove what is at the download's path: its file is not there yet, or the file there now is
+ * another one, or was written to since
+ */
+export function isUnplaced(item: DownloadItem): boolean {
+  if (isUnderWay(item)) return true
+  const own = placed.get(item)
+  const now = own ? fileStamp(own.path) : ''
+  return now !== '' && now !== own?.stamp
+}
 
 /** downloads whose finished file could not be put in its place */
 const misplaced = new WeakSet<DownloadItem>()
@@ -275,7 +287,7 @@ const answeredPaths = new WeakMap<DownloadItem, () => string>()
  */
 export function shownSavePath(item: DownloadItem): string {
   if (wasRefused(item)) return ''
-  if (questions.get(item)?.replaces && isUnplaced(item) && item.getState() === 'completed') return ''
+  if (questions.get(item)?.replaces && isUnderWay(item) && item.getState() === 'completed') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -592,6 +604,7 @@ export class Downloads {
         entry.filename = path.basename(entry.path)
         entry.dangerous = isDangerousDownload(entry.filename)
         if (state === 'completed') {
+          placed.set(item, { path: entry.path, stamp: fileStamp(entry.path) })
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
           void quarantineFile(entry.path).then((mark) => {
@@ -752,6 +765,7 @@ export class Downloads {
         q.copy = undefined
         await fs.promises.unlink(q.hidden).catch(() => undefined)
       }
+      placed.set(q.item, { path: q.target, stamp: fileStamp(q.target) })
       // whatever way it came, the file in its place is the one that has to be marked
       this.finish(q.entry, await quarantineFile(q.target))
     } catch {
