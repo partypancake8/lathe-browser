@@ -1,9 +1,11 @@
-// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617 and 1618), in hidden launches with temporary
+// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617, 1618 and 2360), in hidden launches with temporary
 // profiles and local pages only.
 //   K1  the cookies and cached icons of swyr's own session go with the cookies and cache choices, for a time range too
 //   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
 //   B1  a tab open at the last start, then closed and cleared, leaves the list of open tabs of the backup and of a
 //       damaged copy that can be read; tabs still open, and those of another profile, stay in it
+//   B2  a pinned tab or Favorite that only an older copy of the state still holds is not taken out of it by all time; an
+//       ordinary tab, a Live Folder's page and a pinned tab cleared from the Archive are
 // PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -175,6 +177,61 @@ await part('B1 a tab open at the last start, then closed and cleared, leaves the
     }
     await clear(t, 'all', { history: true })
     for (const f of copies) assert.deepEqual(ids(f), ['other-closed', 'pane-open', 'stays-open'], f + ' after all time')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== B2
+await part('B2 a pinned tab or Favorite that only an older copy of the state holds stays in it', async () => {
+  const dir = tmpDir('swyr-priv74-b2-')
+  const now = Date.now()
+  const item = (id, over = {}) => ({
+    id, kind: 'tab', profileId: 'main', spaceId: 'space-main', parentId: null, section: 'pinned', order: 0, url: A('/' + id), title: 'title ' + id, customTitle: null, pinnedUrl: A('/' + id), favicon: null, createdAt: now - 1000, lastActiveAt: now - 1000, ...over
+  })
+  const base = {
+    schemaVersion: 1,
+    profiles: [{ id: 'main', name: 'main', partition: 'persist:profile-main', createdAt: now }],
+    spaces: [{ id: 'space-main', name: 'main', icon: 'home', profileId: 'main', order: 0, theme: { colors: ['#222222', '#333333'], angle: 160, noise: 0, appearance: 'dark' } }],
+    archive: [],
+    settings: {},
+    styles: []
+  }
+  const today = { section: 'today', pinnedUrl: null }
+  const live = [item('open-tab', today), item('closed-pin', { order: 1 })]
+  const lost = [
+    item('lost-pin', { order: 2 }),
+    item('lost-favorite', { section: 'favorites', spaceId: null }),
+    item('lost-folder', { order: 3, kind: 'folder', url: '', pinnedUrl: null }),
+    item('lost-in-folder', { parentId: 'lost-folder' }),
+    item('lost-split', { order: 4, kind: 'split', panes: { itemIds: ['lost-pane-1', 'lost-pane-2'], layout: 'horizontal', ratios: [0.5, 0.5] } }),
+    item('lost-pane-1', { parentId: 'lost-split' }),
+    item('lost-pane-2', { parentId: 'lost-split', order: 1 })
+  ]
+  const feed = item('lost-live', { order: 5, kind: 'liveFolder', url: '', pinnedUrl: null, live: { source: 'test', sourceConfig: {}, lastRefreshedAt: 0, error: null } })
+  const cleared = [item('lost-today', { ...today, order: 1 }), item('feed-page', { parentId: 'lost-live' })]
+  const whole = { ...base, items: [...live, ...lost, feed, ...cleared], archive: [{ id: 'arch-pin', item: item('archived-pin'), archivedAt: now - 3 * 3600_000, reason: 'closed' }] }
+  const copies = ['state.json.backup', 'state.json.corrupt-1700000000000']
+  for (const f of copies) fs.writeFileSync(path.join(dir, f), JSON.stringify(whole))
+  // an entry that cannot be used: the backup is then not made again from this file at the start
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ ...base, items: [...live, { id: 'unusable' }] }))
+  const t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
+    const items = (f) => JSON.parse(text(f)).items
+    const names = (list) => list.map((i) => i.id).sort()
+    for (const f of copies) assert.deepEqual(names(items(f)), names(whole.items), f + ' at the start')
+    assert.ok(!(await t.state()).items.some((i) => i.id.startsWith('lost-')), 'the live state has none of them')
+    await t.dispatch('tab.close', { id: 'closed-pin', force: true })
+    await t.waitFor((s) => s.archive.some((a) => a.item.id === 'closed-pin'), 'the closed pinned tab in the Archive')
+    await clear(t, 'hour', { history: true })
+    for (const f of copies) assert.deepEqual(names(items(f)), names([live[0], ...lost, feed, ...cleared]), f + ' after the last hour')
+    await clear(t, 'all', { history: true })
+    for (const f of copies) {
+      assert.deepEqual(items(f), [live[0], ...lost, feed], f + ' after all time')
+      assert.ok(!/closed-pin|archived-pin|lost-today|feed-page/.test(text(f)), f + ' still names a cleared page')
+    }
   } finally {
     await t.close()
   }
