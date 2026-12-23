@@ -336,10 +336,10 @@ await part('C3 what played and suggestions go with history, each tab\'s under it
       await suggest()
       check(() => assert.equal(asked, 2, 'the typed words were still in memory'))
       assert.equal(await uiCookies(), 1, 'cookies stay when only history is cleared')
-      // swyr's own session is shared by every profile and its cookies carry no time: no Clear touches it
+      // swyr's own session is shared by every profile: the cookies choice takes all of its cookies, for a range too
       await t.dispatch('browsingData.clear', { range: 'hour', ...none, cookies: true, cache: true })
       const icons = await uiCookies()
-      check(() => assert.equal(icons, 1, 'a range for one profile emptied the session all of them share'))
+      check(() => assert.equal(icons, 0, 'an icon server\'s cookie is left in swyr\'s own session'))
     } finally {
       await t.close()
     }
