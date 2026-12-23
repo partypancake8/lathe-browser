@@ -625,7 +625,7 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     })
   )
 
-  // last on this page: swyr takes no input there as a user action from now on
+  // last on this page: no click or key press there is the page's user action from now on
   await part('D4', 'nor is a tap still going on when the extension detaches', async () => {
     let tap
     let before
