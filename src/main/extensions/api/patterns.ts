@@ -441,14 +441,12 @@ export function mayDebugUrl(url: string, extensionId: string): boolean {
  * discovery and creation, SystemInfo, ...) is refused, as is anything that reads or writes local files.
  */
 const ALLOWED_DOMAINS = new Set(['Page', 'Runtime', 'DOM', 'DOMSnapshot', 'CSS', 'Accessibility', 'Input', 'Emulation', 'Log', 'Console', 'Overlay', 'Performance', 'Fetch'])
-/** methods of the allowed domains that are refused all the same */
+/** methods of the allowed domains that still reach past the tab or into local files */
 const REFUSED_IN_ALLOWED = new Set([
   // the cookie jar, through the Page domain's older commands (whether or not the engine still has them)
   'Page.getCookies',
   'Page.deleteCookie',
   'Page.setDownloadBehavior',
-  // the window a page is in is the person's to bring to the front
-  'Page.bringToFront',
   'Page.close',
   'Page.crash',
   'Page.setSPCTransactionMode',

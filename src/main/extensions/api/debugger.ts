@@ -241,6 +241,8 @@ export class DebuggerApi {
     if (refusal) throw new Error(refusal)
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined
     if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
+    // answered and not sent on: the window a page is in is the person's to bring to the front
+    if (method === 'Page.bringToFront') return {}
     const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? params : {}, sessionId)
     const send = (): Promise<unknown> => a.wc.debugger.sendCommand(method as string, sent, sessionId)
     const result = await ((method as string).startsWith('Input.') ? this.sendInput(a, method as string, send) : send())

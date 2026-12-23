@@ -13,7 +13,7 @@
 //   W2  after one it changes the window the person is in, once, and no other window
 //   D1  a click an extension sends to its own page through the debugger is no user action; the person's click there is
 //   D2  nor is a key it sends that way, the one of its keyboard command here; the person's press of it is
-//   D3  Page.bringToFront is refused
+//   D3  Page.bringToFront is answered and not sent to the page
 //   D4  a tap an extension started through the debugger before it detached is no user action either
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
@@ -509,8 +509,26 @@ try {
     })
   )
 
-  await part('D3', 'Page.bringToFront through the debugger is refused', () =>
-    debugging(async () => assert.match((await send('Page.bringToFront')).err ?? 'sent', /not allowed/))
+  await part('D3', 'Page.bringToFront through the debugger is answered and not sent on', () =>
+    debugging(async () => {
+      await ev(({ webContents }, i) => {
+        const d = webContents.fromId(i).debugger
+        const real = d.sendCommand
+        globalThis.__sent = []
+        d.sendCommand = function (method, ...rest) {
+          globalThis.__sent.push(method)
+          return real.call(this, method, ...rest)
+        }
+        globalThis.__sendBack = () => void (d.sendCommand = real)
+      }, own.tabId)
+      try {
+        assert.deepEqual(await send('Page.bringToFront'), { ok: {} })
+        assert.equal((await send('Page.getFrameTree')).err, undefined)
+        assert.deepEqual(await ev(() => globalThis.__sent), ['Page.getFrameTree'])
+      } finally {
+        await ev(() => globalThis.__sendBack())
+      }
+    })
   )
 
   // last on this page: swyr records no input there from now on
