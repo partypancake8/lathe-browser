@@ -901,8 +901,8 @@ const SUBFRAME_CHECK = `(() => { try { const e = document.createEvent('BeforeUnl
  * handlers run through a navigation that is always held back; frames inside it are asked on an event of swyr's own.
  * The engine itself refuses navigations, windows and dialogs from inside beforeunload; a navigation the page starts
  * by itself just after (a timer set in its handler) is refused until the person acts in it again, for 500 ms when it
- * does not object. A page that does not answer within waitMs does not hold anything up, and nothing stays switched
- * on after an error or a time out (finally). unanswered: what a page that does not answer in time counts as.
+ * does not object. A page that does not answer within waitMs does not hold anything up.
+ * unanswered: what a page that does not answer in time counts as.
  */
 async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = Infinity, unanswered = false): Promise<boolean> {
   if (wc.isDestroyed()) return false
