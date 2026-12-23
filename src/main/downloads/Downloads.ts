@@ -293,13 +293,13 @@ export const failureText = (item: DownloadItem): string => (misplaced.has(item) 
 /** told when a finished download was cancelled, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
-/** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
+/** downloads written under a hidden name: where they really go ('' until their save panel is answered) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after
- * cancelWaiting); '' for one ended by cancelMarking, for a refused one (what is at its path, if anything, is not its
- * file), and for a finished one that is to replace a file, until it has
+ * under a hidden name: the path of the file it is to replace, or, with a save panel, '' until the answer and then the
+ * path answered ('' again after cancelWaiting); '' for one ended by cancelMarking, for a refused one (what is at its
+ * path, if anything, is not its file), and for a finished one that is to replace a file, until it has
  */
 export function shownSavePath(item: DownloadItem): string {
   if (wasRefused(item) || cancelledMarking.has(item)) return ''
@@ -354,10 +354,8 @@ function isErrorInPlace(was: Answer, now: Answer): boolean {
  * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
  * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
  * tells neither the method nor the form of a page's download, so the answers are compared. unseen: no first
- * bytes were read (for a download that overwrites a file they are the older file's, so it can be false there though
- * none of the first answer's are known), and a disposition that is gone then says nothing while the type is the same,
- * unless a page or an error is commonly sent as that type: a real file can be refused so, which is better than an
- * error saved as it.
+ * bytes were read, and a disposition that is gone then says nothing while the type is the same, unless a page or an
+ * error is commonly sent as that type: a real file can be refused so, which is better than an error saved as it.
  */
 function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   // no answer at all (the first or the second time, a lost connection) says nothing
@@ -375,6 +373,22 @@ function fileStamp(p: string): string {
     return `${st.ino} ${st.size} ${st.mtimeMs}`
   } catch {
     return ''
+  }
+}
+
+/** a finished download takes the place of an older file, with that file's permissions; false when it could not be moved there */
+function replaceFile(from: string, to: string): boolean {
+  try {
+    const st = fs.lstatSync(to)
+    if (st.isFile()) fs.chmodSync(from, st.mode & 0o777)
+  } catch {
+    /* the older file is gone, or the permissions could not be changed */
+  }
+  try {
+    fs.renameSync(from, to)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -492,7 +506,7 @@ export class Downloads {
   private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
   /**
    * partial files to remove at the quit, of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
-   * '' when a file was at its path before it started: the engine then writes beside it, under a name it does not tell
+   * '' for one that is to replace a file: it is under a hidden name, and goes whatever its stamp
    */
   private readonly parts = new Map<string, { path: string; stamp: string }>()
 
@@ -627,11 +641,12 @@ export class Downloads {
     }
     const savePath = ext ? requestedSavePath(dir, ext, item.getFilename(), !panel) : uniquePath(dir, item.getFilename())
     // until the panel is answered the file is written under a hidden name in the folder, then moved
-    // (a fresh id: a name nothing else uses; uniquePath would drop its leading dot)
-    const hidden = panel ? path.join(dir, `.swyr-saving-${newId('dl')}`) : savePath
-    // what was there before (an extension may overwrite a file): never taken for something this download wrote
-    const before = fileStamp(hidden)
+    // (a fresh id: a name nothing else uses; uniquePath would drop its leading dot). So is one that is to replace a file
+    // (an extension may overwrite one), beside that file: the older file is there until the new one was judged.
+    const replaces = !panel && fileStamp(savePath) !== ''
+    const hidden = panel || replaces ? path.join(panel ? dir : path.dirname(savePath), `.swyr-saving-${newId('dl')}`) : savePath
     item.setSavePath(hidden)
+    if (replaces) answeredPaths.set(item, () => savePath)
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
@@ -647,8 +662,8 @@ export class Downloads {
       ...(saveAs ? { saveAs: true } : {})
     }
     // the path is held until the download ends, however it ends
-    const release = reservePath(hidden)
-    if (!panel) this.takeOver(hidden)
+    const release = reservePath(panel ? hidden : savePath)
+    if (!panel) this.takeOver(savePath)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
@@ -683,26 +698,29 @@ export class Downloads {
       if (state === 'interrupted' || got < last || (size > 0 && item.getTotalBytes() !== size)) this.restarted.add(item)
       last = got
     }
-    // the file's first bytes, read while the first answer is certainly still the one being written (the older file's for
-    // a download that overwrites one: the engine writes beside it)
+    // the file's first bytes, read while the first answer is certainly still the one being written
     let began: Buffer = Buffer.alloc(0)
     // judged once, for whoever asks first (an extension's own listener may run before the one below)
     let swapped: boolean | undefined
     refusals.set(item, () => {
       if (swapped === undefined) {
         watch(item.getState())
-        swapped = this.isSwapped(item, answer, began, path.basename(savePath), before !== '')
+        swapped = this.isSwapped(item, answer, began, path.basename(savePath), hidden)
+        if (!swapped && replaces && !replaceFile(hidden, savePath)) {
+          misplaced.add(item)
+          swapped = true
+        }
       }
       return swapped
     })
     item.on('updated', (_e, state) => {
       if (item.getReceivedBytes() < last) over = Date.now()
       watch(state)
-      if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(item.getSavePath())
+      if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(hidden)
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
-      const now = before ? '' : fileStamp(hidden)
+      const now = fileStamp(hidden)
       const inode = now.split(' ')[0]
       if (!q) {
         if (own === undefined && (inode || state === 'interrupted')) own = inode
@@ -712,12 +730,11 @@ export class Downloads {
           own = inode
           over = 0
         }
-        if (state === 'interrupted' && before) this.parts.set(entry.id, { path: hidden, stamp: '' })
+        if (state === 'interrupted' && replaces) this.parts.set(entry.id, { path: hidden, stamp: '' })
         else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
         else this.parts.delete(entry.id)
       }
-      // the file at the download's path is marked, and again when another file is there; one that is to be overwritten is
-      // not (the engine writes beside it), and the new file is marked once it is done
+      // the file being written is marked, and again when another file is there
       if (inode && inode !== marked) {
         marked = inode
         void quarantineFile(hidden)
@@ -728,8 +745,8 @@ export class Downloads {
       this.parts.delete(entry.id)
       const refused = ended === 'completed' && wasRefused(item)
       const state = refused ? 'interrupted' : ended
-      // its own file only: nothing beside it, and not what was there before when nothing was written
-      if (refused && !q && fileStamp(hidden) !== before) {
+      // its own file only: not the one it was to replace
+      if (!q && (refused || (replaces && ended !== 'completed'))) {
         try {
           fs.unlinkSync(hidden)
         } catch {
@@ -742,7 +759,7 @@ export class Downloads {
       this.items.delete(entry.id)
       if (!q) {
         release()
-        entry.path = item.getSavePath() || entry.path
+        if (!replaces) entry.path = item.getSavePath() || entry.path
         entry.filename = path.basename(entry.path)
         entry.dangerous = isDangerousDownload(entry.filename)
         if (state === 'completed') {
@@ -788,14 +805,13 @@ export class Downloads {
    * that still begins with the bytes it began with is the file: a server that goes on with one may leave its
    * disposition out. Otherwise the last answer is judged as a Retry's is (the engine reports its type and disposition
    * once a download was started over), and a page sent under a file's type is told by its own first bytes, unless
-   * the file began like a page too. For a download that overwrites a file, the bytes it began with are the older file's.
+   * the file began like a page too.
    */
-  private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string, overwrites: boolean): boolean {
+  private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string, file: string): boolean {
     const now = answerOf(item)
     const restarted = this.restarted.has(item) || now.disposition !== first.disposition || now.mime !== first.mime
-    // an older file's bytes can clear a download that was cut, and say nothing against one that was not
-    if (!restarted && (overwrites || !began.length)) return false
-    const head = fileHead(item.getSavePath())
+    if (!restarted && !began.length) return false
+    const head = fileHead(file)
     if (began.length && head.subarray(0, began.length).equals(began)) return false
     if (otherAnswer(first, now, !began.length)) return true
     return startsAsPage(head) && !startsAsPage(began) && !isPageName(name) && !/html/i.test(first.mime)
@@ -1028,7 +1044,7 @@ export class Downloads {
   private dropParts(): void {
     for (const [id, part] of [...this.parts]) {
       try {
-        // under a name of the engine's own: the engine removes it
+        // under a hidden name: the engine removes it
         if (!part.stamp) this.items.get(id)?.cancel()
         else if (fileStamp(part.path) === part.stamp) fs.unlinkSync(part.path)
       } catch {
