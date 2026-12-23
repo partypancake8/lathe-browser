@@ -68,6 +68,8 @@ port = server.address().port
 process.env.SWYR_WARM_TABS ??= '3'
 const userData = tmpDir('swyr-p1-rows-')
 const downloadsDir = tmpDir('swyr-p1-rows-dl-')
+// the search a composition ends in is checked by its address: it goes to this machine, not to the live search engine
+process.env.SWYR_TEST_HOST_RULES = 'MAP www.google.com 127.0.0.1'
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]

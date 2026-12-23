@@ -390,6 +390,8 @@ fs.writeFileSync(path.join(work, 'vault.json'), JSON.stringify({ [A('').replace(
 
 process.env.SWYR_WARM_TABS ??= '2'
 process.env.SWYR_CAPTIVE_PROBE_URL = A('/hotspot-detect.html')
+// what the protocol handler below does not answer (the page's icon) goes to this machine, not to the live store
+process.env.SWYR_TEST_HOST_RULES = 'MAP chromewebstore.google.com 127.0.0.1'
 let t = await launch({ userData: path.join(work, 'profile'), log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
