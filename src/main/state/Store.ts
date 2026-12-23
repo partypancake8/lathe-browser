@@ -489,8 +489,8 @@ export class Store {
    * one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read. Its list of
    * open tabs is from an earlier start: of the tabs that are not open now, those cleared from the archive in this run go,
    * and for all time the other web pages the Clear covers too, except the pinned tabs and Favorites of the profile
-   * being cleared (this copy may be the last place that has them). What the copy marks as a private window's goes for
-   * any range, as when a state is loaded
+   * being cleared (this copy may be the last place that has them). The private entries a load would drop go for any
+   * range
    */
   private cleanCopy(file: string, what: ClosedPages): 'done' | 'removed' | 'failed' {
     let text: string
