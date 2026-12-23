@@ -1,6 +1,7 @@
 // Tabs that open directly on their address, headless, with a local server and a fixture extension.
 //   W1 chrome.windows.create shows an extension's own page in the new window, and nothing is searched for (bug 2201)
 //   W2 chrome.tabs.create and chrome.windows.create do not search for a blob: address of the extension
+//   N1 the network sign-in tab starts on the sign-in page, with no blank page before it
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import path from 'node:path'
@@ -20,10 +21,14 @@ const check = async (label, fn) => {
   }
 }
 
-/** every address asked of the server, which stands in for the search engine */
+/** every address asked of the server, which stands in for the search engine and for a network's check and sign-in pages */
 const seen = []
 const server = http.createServer((req, res) => {
   seen.push(req.url)
+  if (req.url === '/probe') {
+    res.writeHead(302, { location: '/login' })
+    return res.end()
+  }
   res.writeHead(200, { 'content-type': 'text/html' })
   res.end(`<!doctype html><title>${req.url.split('?')[0]}</title>`)
 })
@@ -90,6 +95,14 @@ try {
     })
   }
 
+  await check('N1 the network sign-in tab starts on the sign-in page', async () => {
+    assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: at('/probe') }), 'portal')
+    const tab = await t.dispatch('network.captiveSignIn')
+    const s = await t.waitFor((x) => x.windows.some((w) => w.tabs[tab]?.loading === false && x.items.some((i) => i.id === tab && i.title === '/login')), 'the sign-in page', 10000)
+    assert.equal(s.items.find((i) => i.id === tab).url, at('/login'))
+    const entries = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).navigationHistory.getAllEntries().map((e) => e.url), at('/login'))
+    assert.deepEqual(entries, [at('/login')], 'the page is the first in the tab')
+  })
   await check('no page crashed', () => assert.deepEqual(t.pageCrashes(), []))
 } finally {
   await t.close()
