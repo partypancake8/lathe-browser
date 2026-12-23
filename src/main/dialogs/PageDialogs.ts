@@ -381,9 +381,9 @@ function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.
 }
 
 /**
- * Reload and hard reload, safe in a page that has not shown anything yet. The engine crashes the new renderer when a
- * reload is asked for while a page's very first navigation is between its response and its commit (every time in
- * that moment, any page, also in a bare engine app with no swyr code); once anything committed in the page a reload is
+ * Reload and hard reload, safe in a page that has not shown anything yet. The engine can crash the new renderer when a
+ * reload is asked for while a page's very first navigation is between its response and its commit (seen with the test
+ * tool's focus emulation on, also in a bare engine app with no swyr code); once anything committed in the page a reload is
  * safe, during later loads too. A reload asked for before the first commit therefore waits for that first load to end
  * and is then made as asked (a form sent into a new tab then gets the engine's own handling of a reload after a form,
  * and is never sent again or loaded by address instead). It is dropped when that load ends without a page (a download,
