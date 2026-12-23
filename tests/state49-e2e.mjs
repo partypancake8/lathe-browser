@@ -9,7 +9,7 @@
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
 //   P3  a damaged state file that does not parse and marks private entries is not kept as a copy, and the older copies
-//       lose such entries or go at the start; a regular window's Clear removes a copy that marks them, a private window's none
+//       lose such entries or go at the start; a regular window's Clear removes a copy that does not parse and marks them, a private window's none
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
 //   P5  a private profile or space with a damaged id goes by its own mark; one that only looks like it stays
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
@@ -508,7 +508,7 @@ await part('P2 a link rule or bookmark of a private profile never reaches state.
 })
 
 // ===================================================================================== P3
-await part('P3 no copy of a damaged state file holds private entries after the start; a regular window\'s Clear removes one that marks them', async () => {
+await part('P3 no copy of a damaged state file holds private entries after the start; a regular window\'s Clear removes an unparseable one that marks them', async () => {
   const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
   const clean = JSON.parse(JSON.stringify({ ...st, archive: st.archive.slice(0, 1) }))
   st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
