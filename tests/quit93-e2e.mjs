@@ -1,4 +1,4 @@
-// An update restart and pages that ask to stay (BUGS.md row 2421). Hidden launches with temporary profiles, a local
+// Urgent quits and pages that ask to stay (BUGS.md rows 2421, 2530, 2531 and 2550). Hidden launches with temporary profiles, a local
 // feed and local pages. No update is downloaded or installed: the test tells electron-updater that one is there.
 //   R1  the restart goes on with a page that would answer Stay
 //   R2  the same with that page's Leave question already on screen, just asked by a window close
@@ -7,6 +7,12 @@
 //   R5  a note's last edit is saved by the restart
 //   R6  the main windows open at the restart are back at the next launch, a private one is not (row 2440)
 //   R7  one of two windows, closed during a restart that then failed, does not come back after an ordinary quit
+//   R8  a window closed after a system shutdown was announced asks its page (row 2530)
+//   R9  a window closed while a restart waits for the system's updater asks its page, and the restart then goes on
+//       (row 2531)
+//   R10 the Quit command after a system shutdown was announced asks the page, and a quit the system makes after that
+//       Stay goes on without asking (row 2550)
+//   R11 a quit the system makes while the Quit command's question is on screen goes on (row 2550)
 // QUIT93_ONLY=R1[,R2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -145,6 +151,8 @@ await appPart('R4', 'after an install that failed a window close asks again', as
   await h.ready(false)
   await h.install()
   await sleep(300)
+  // the system's updater was about to close the windows: the restart's mark is set
+  await h.ev(({ autoUpdater }) => void autoUpdater.emit('before-quit-for-update'))
   await h.ev(({ autoUpdater }) => void autoUpdater.emit('error', new Error('refused by the test')))
   const n0 = await h.asked()
   await h.closeWindow()
@@ -228,6 +236,8 @@ await appPart(
     await h.ready(false)
     await h.install()
     await sleep(300)
+    // the system's updater was about to close the windows: the restart's mark is set
+    await h.ev(({ autoUpdater }) => void autoUpdater.emit('before-quit-for-update'))
     await h.ev(({ BaseWindow }, id) => void setTimeout(() => BaseWindow.fromId(id).close(), 0), second)
     await h.t.waitFor((s) => s.windows.length === 1, 'the second window closed')
     await h.ev(({ autoUpdater }) => void autoUpdater.emit('error', new Error('refused by the test')))
@@ -236,6 +246,64 @@ await appPart(
   },
   failedInstall
 )
+
+await appPart('R8', 'a window closed after a system shutdown was announced asks its page', async (h) => {
+  await h.draft()
+  await h.answers('stay')
+  const n0 = await h.asked()
+  // the announcement alone: no quit follows it
+  await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+  await h.closeWindow()
+  await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
+  await sleep(500)
+  assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+})
+
+await appPart('R9', "a window closed while a restart waits for the system's updater asks its page", async (h) => {
+  await h.draft()
+  await h.answers('stay', 'stay')
+  await h.ready(false)
+  await h.install()
+  await sleep(300)
+  const n0 = await h.asked()
+  await h.closeWindow()
+  await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
+  await sleep(500)
+  assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+  // the update is handed over: a second Stay is there to be given, and the restart goes on
+  await h.ev(({ autoUpdater }) => void setTimeout(() => autoUpdater.emit('update-downloaded'), 0))
+  await h.ended('swyr to end for the update')
+})
+
+/** a quit the system makes: it reaches the app without the Quit command */
+const systemQuit = (h) => h.ev(({ app }) => void setTimeout(() => app.quit(), 0))
+
+await appPart('R10', 'the Quit command after a system shutdown was announced asks the page', async (h) => {
+  await h.draft()
+  await h.answers('stay', 'stay')
+  const n0 = await h.asked()
+  // the announcement alone: no quit of the system's follows it
+  await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+  await h.t.dispatch('app.quit')
+  await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
+  // past the 10 s in which any quit after a Stay goes ahead
+  await sleep(10500)
+  assert.equal(h.t.exit, null, 'swyr ended after Stay')
+  assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+  // the shutdown goes on after all: a second Stay is there to be given, and the quit is not held up
+  await systemQuit(h)
+  await h.ended('swyr to end for the shutdown')
+})
+
+await appPart('R11', "the system's quit goes on while the Quit command's question is on screen", async (h) => {
+  await h.draft()
+  await h.answers('none')
+  await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+  await h.t.dispatch('app.quit')
+  await until(() => h.ev(() => globalThis.__swyrLeaveTest.asking()), 'the question')
+  await systemQuit(h)
+  await h.ended('swyr to end for the shutdown')
+})
 
 server.close()
 server.closeAllConnections()
