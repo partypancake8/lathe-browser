@@ -384,7 +384,7 @@ function newerVersion(a: unknown, b: unknown): boolean {
   return false
 }
 
-/** the newest store package of `id` already in `extensionsDir` (the one the store library would load), or null */
+/** the store package of `id` already in `extensionsDir` with the highest version by newerVersion, or null */
 function existingPackage(id: string, extensionsDir: string): StorePackage | null {
   if (!STORE_EXTENSION_ID.test(id)) return null
   const root = path.join(extensionsDir, id)
@@ -720,11 +720,11 @@ function readManifest(dir: string): Manifest | undefined {
 }
 
 /**
- * Which copy of an installed store extension a launch loads. The store library loads the newest copy it finds in the
- * extension's folder, and of two with the same version the one it finds first, so a copy left there (an update cut off before it
- * loaded, say) could take the place of the one swyr loaded last (own, its saved path). A copy that is not newer gives way to that
- * one; a newer copy is treated as an update is (runUpdateCheck): loaded when it asks for nothing more, else held for
- * approval. Without a saved copy beside it that can still be read, the copy the library found is loaded.
+ * Which copy of an installed store extension a launch loads, asked for the copy the store library picked in the
+ * extension's folder (found). When that is another one than swyr loaded last (own, its saved path), found is loaded if
+ * newerVersion says it is newer and it asks for nothing more, held for approval if it is newer and asks for more, and
+ * passed over for own if it is not newer. When own is not beside found, or its manifest cannot be read or has another
+ * extension's key, found is loaded.
  */
 function launchCopy(id: string, own: string | undefined, found: string): { dir: string } | { added: string[] } {
   const saved = own ? path.resolve(own) : found
