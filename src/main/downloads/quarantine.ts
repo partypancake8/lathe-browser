@@ -28,10 +28,15 @@ const testMode = (): string => (process.env.SWYR_TEST === '1' ? (process.env.SWY
 type Ended = { status: number; said: string } | null
 const runTool = (tool: string, list: string[], limit: number, cwd?: string): Promise<Ended> =>
   new Promise((resolve) => {
-    execFile(tool, list, { timeout: limit, cwd, env: { LANG: 'C' } }, (err, _out, stderr) => {
-      if (!err) resolve({ status: 0, said: '' })
-      else resolve(typeof err.code === 'number' && !err.killed ? { status: err.code, said: stderr } : null)
-    })
+    try {
+      execFile(tool, list, { timeout: limit, cwd, env: { LANG: 'C' } }, (err, _out, stderr) => {
+        if (!err) resolve({ status: 0, said: '' })
+        else resolve(typeof err.code === 'number' && !err.killed ? { status: err.code, said: stderr } : null)
+      })
+    } catch {
+      // some reasons not to start are thrown instead of told: the file is one that could not be marked
+      resolve(null)
+    }
   })
 
 /**

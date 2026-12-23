@@ -119,10 +119,10 @@ function folderInside(dir: string, filename: string, create: boolean): string | 
       let real: string
       try {
         real = fs.realpathSync(next)
+        if (!within(real) || !fs.statSync(real).isDirectory()) return null
       } catch {
         return null
       }
-      if (!within(real) || !fs.statSync(real).isDirectory()) return null
       cur = real
       shown = path.join(shown, part)
       continue
@@ -229,6 +229,8 @@ interface SaveQuestion {
   key: BaseWindow | 'app'
   /** null: cancelled; undefined: not answered yet */
   target?: string | null
+  /** a file was at the path answered when the answer came */
+  replaces?: boolean
   release: () => void
   /** lets go of the suggested path, held until the answer so that no other download takes or suggests it */
   releaseSuggested: () => void
@@ -244,13 +246,26 @@ const refusals = new WeakMap<DownloadItem, () => boolean>()
 /** the engine completed it, but swyr did not keep the file: to extensions it is an interrupted download without a file */
 export const wasRefused = (item: DownloadItem): boolean => item.getState() === 'completed' && refusals.get(item)?.() === true
 
-/** the row of each download swyr took on */
-const rows = new WeakMap<DownloadItem, DownloadEntry>()
+/** the save question of each download that has one */
+const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
- * its row still says it is under way: it is downloading, waits for its save panel's answer, or is being marked or put in
- * its place. The row says finished, cancelled or failed after that; when the marking throws, the row is let go here.
+ * a download with a save panel whose row still says it is under way: it is downloading, waits for the panel's answer, or
+ * is being marked or put in its place. The row says finished, cancelled or failed after that. A download without a
+ * panel is written to its own place, so its file is there once the engine is done.
  */
-export const isUnplaced = (item: DownloadItem): boolean => rows.get(item)?.state === 'progressing'
+const isUnderWay = (item: DownloadItem): boolean => questions.get(item)?.entry.state === 'progressing'
+/** where each finished download's file was put, and which file that was (fileStamp) */
+const placed = new WeakMap<DownloadItem, { path: string; stamp: string }>()
+/**
+ * an extension may not remove what is at the download's path: its file is not there yet, or the file there now is
+ * another one, or was written to since
+ */
+export function isUnplaced(item: DownloadItem): boolean {
+  if (isUnderWay(item)) return true
+  const own = placed.get(item)
+  const now = own ? fileStamp(own.path) : ''
+  return now !== '' && now !== own?.stamp
+}
 
 /** downloads whose finished file could not be put in its place */
 const misplaced = new WeakSet<DownloadItem>()
@@ -259,7 +274,7 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download could not be put in its place: the engine has no event for that */
+/** told when a finished download with a save panel was put in its place, or could not be: the engine has no event for that */
 export const onMisplaced = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
@@ -267,10 +282,12 @@ const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
  * under a hidden name while its save panel waits, which is '' until the answer and then the path answered; '' for a
- * refused one (what is at its path, if anything, is not its file)
+ * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
+ * until it has
  */
 export function shownSavePath(item: DownloadItem): string {
   if (wasRefused(item)) return ''
+  if (questions.get(item)?.replaces && isUnderWay(item) && item.getState() === 'completed') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -516,7 +533,6 @@ export class Downloads {
     const release = reservePath(hidden)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
-    rows.set(item, entry)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
     this.sources.set(entry.id, { ses, url: first, answer })
     let q: SaveQuestion | undefined
@@ -525,6 +541,7 @@ export class Downloads {
       saveAsTest.log.push(log)
       q = { item, entry, suggested: savePath, ext, fallback: item.getFilename(), hidden, win, key, release, releaseSuggested: reservePath(savePath), log }
       const asked = q
+      questions.set(item, q)
       answeredPaths.set(item, () => (typeof asked.target === 'string' ? asked.target : ''))
       this.hiddenFiles.set(entry.id, q)
       const queue = this.panels.get(key) ?? []
@@ -587,15 +604,13 @@ export class Downloads {
         entry.filename = path.basename(entry.path)
         entry.dangerous = isDangerousDownload(entry.filename)
         if (state === 'completed') {
+          placed.set(item, { path: entry.path, stamp: fileStamp(entry.path) })
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
-          void quarantineFile(entry.path)
-            .then((mark) => {
-              this.finish(entry, mark)
-              this.changed()
-            })
-            // the marking threw: the row stays as it is, and removeFile is not refused for it
-            .catch(() => rows.delete(item))
+          void quarantineFile(entry.path).then((mark) => {
+            this.finish(entry, mark)
+            this.changed()
+          })
         }
       } else if (q.target === undefined) {
         // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or
@@ -714,6 +729,7 @@ export class Downloads {
       this.changed()
       return
     }
+    q.replaces = fs.existsSync(target)
     q.entry.path = target
     q.entry.filename = path.basename(target)
     q.entry.dangerous = isDangerousDownload(q.entry.filename)
@@ -749,6 +765,7 @@ export class Downloads {
         q.copy = undefined
         await fs.promises.unlink(q.hidden).catch(() => undefined)
       }
+      placed.set(q.item, { path: q.target, stamp: fileStamp(q.target) })
       // whatever way it came, the file in its place is the one that has to be marked
       this.finish(q.entry, await quarantineFile(q.target))
     } catch {
@@ -762,7 +779,7 @@ export class Downloads {
     this.hiddenFiles.delete(q.entry.id)
     q.release()
     this.changed()
-    if (misplaced.has(q.item)) onMisplaced.get(q.item)?.()
+    onMisplaced.get(q.item)?.()
   }
 
   /**

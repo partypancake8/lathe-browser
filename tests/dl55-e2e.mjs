@@ -1,11 +1,15 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953 and 2120 to 2122). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
-//   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
+//   A2  removeFile while a download saved straight into the folder is being marked: works at once
 //   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
-//   A4  the marking of a finished download throws: removeFile is not refused afterwards
+//   A4  the mark tool of a finished download throws: the download ends as one that could not be marked
+//   A5  the same with a save panel: the file is still put in its place
+//   A6  removeFile on an earlier download leaves a newer file at the same path alone
+//   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
+//   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no onChanged event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving
@@ -148,17 +152,16 @@ try {
     }
   })
 
-  await part('A2', 'removeFile is refused while a download without a panel is being marked', async () => {
+  await part('A2', 'removeFile works while a download without a panel is being marked', async () => {
     await env('SWYR_TEST_QUARANTINE', 'slow')
     await get('/as/plain.bin')
     const [rec] = await engineDone('/as/plain.bin')
+    assert.equal(read(path.join(dir, 'plain.bin')), 'new plain.bin')
     const r = await call('removeFile', rec.id)
     assert.equal((await list())[0].state, 'progressing', 'the test came too late')
-    assert.match(r.err ?? '', refusal)
-    assert.equal(read(path.join(dir, 'plain.bin')), 'new plain.bin')
-    await until(list, (l) => l[0].state === 'completed', 'marked')
-    assert.equal((await call('removeFile', rec.id)).err, undefined)
+    assert.equal(r.err, undefined)
     assert.equal(read(path.join(dir, 'plain.bin')), null)
+    await until(list, (l) => l[0].state === 'completed', 'the marking over')
   })
 
   await part('A3', 'after Cancel in the panel of a finished download removeFile does nothing', async () => {
@@ -172,25 +175,139 @@ try {
     assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('.')), before)
   })
 
-  await part('A4', 'a marking that throws does not leave removeFile refused', async () => {
+  /** runs fn while the mark tool cannot start; gives how often it threw */
+  const withoutTool = async (fn) => {
     await ev(() => {
       const cp = process.getBuiltinModule('node:child_process')
       const real = cp.execFile
+      globalThis.__dl55Threw = 0
       cp.execFile = (tool, ...rest) => {
-        if (String(tool).endsWith('/xattr')) throw new Error('dl55 the tool cannot start')
+        if (String(tool).endsWith('/xattr')) {
+          globalThis.__dl55Threw++
+          throw new Error('dl55 the tool cannot start')
+        }
         return real(tool, ...rest)
       }
       globalThis.__dl55Back = () => void (cp.execFile = real)
     })
     try {
-      await get('/as/thrown.bin')
-      const [rec] = await engineDone('/as/thrown.bin')
-      await sleep(300)
-      assert.equal((await call('removeFile', rec.id)).err, undefined)
-      assert.equal(read(path.join(dir, 'thrown.bin')), null)
+      await fn(() => ev(() => globalThis.__dl55Threw))
     } finally {
       await ev(() => globalThis.__dl55Back())
     }
+  }
+
+  await part('A4', 'a mark tool that throws leaves a finished download that is not marked', async () => {
+    await withoutTool(async (threw) => {
+      await get('/as/thrown.bin')
+      const [rec] = await engineDone('/as/thrown.bin')
+      await until(threw, (n) => n > 0, 'the mark tool to throw')
+      const [row] = await until(list, (l) => l[0].state === 'completed', 'the row finished', 3000)
+      assert.equal(row.unmarked, true)
+      assert.equal((await call('removeFile', rec.id)).err, undefined)
+      assert.equal(read(path.join(dir, 'thrown.bin')), null)
+    })
+  })
+
+  await part('A5', 'a mark tool that throws does not lose a file with a save panel', async () => {
+    const target = path.join(tmpDir('swyr-dl55-thrown-'), 'kept.bin')
+    await withoutTool(async (threw) => {
+      await ask('/as/kept.bin')
+      await engineDone('/as/kept.bin')
+      await answer(target)
+      await until(threw, (n) => n > 0, 'the mark tool to throw')
+      const [row] = await until(list, (l) => l[0].state !== 'progressing', 'the row ended')
+      assert.equal(row.state, 'completed')
+      assert.equal(row.unmarked, true)
+      assert.equal(read(target), 'new kept.bin')
+    })
+  })
+
+  await part('A6', 'removeFile on an earlier download leaves a newer file at its path alone', async () => {
+    const target = path.join(tmpDir('swyr-dl55-same-'), 'same.bin')
+    const save = async (name) => {
+      await ask('/as/' + name)
+      const [rec] = await engineDone('/as/' + name)
+      await answer(target)
+      await until(list, (l) => l[0].state === 'completed', name)
+      return rec
+    }
+    const first = await save('first.bin')
+    const second = await save('second.bin')
+    assert.match((await call('removeFile', first.id)).err ?? '', refusal)
+    assert.equal(read(target), 'new second.bin', 'the newer file was removed')
+    assert.equal((await call('removeFile', second.id)).err, undefined)
+    assert.equal(read(target), null)
+    // nothing there: nothing to refuse
+    assert.equal((await call('removeFile', first.id)).err, undefined)
+    // the same without a panel: another file put at the path of a finished download
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    await get('/as/direct.bin')
+    const [rec] = await engineDone('/as/direct.bin')
+    await until(list, (l) => l[0].state === 'completed', 'direct.bin')
+    const at = path.join(dir, 'direct.bin')
+    fs.writeFileSync(at + '.new', 'put there later')
+    fs.renameSync(at + '.new', at)
+    assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
+    assert.equal(read(at), 'put there later', 'the newer file was removed')
+  })
+
+  await part('A7', 'an onChanged event says that the file of a save panel is in its place', async () => {
+    for (const [early, older] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const name = `told-${early ? 'early' : 'late'}-${older ? 'over' : 'new'}.bin`
+      const p = (early ? '/slow/' : '/as/') + name
+      const target = path.join(tmpDir('swyr-dl55-told-'), name)
+      if (older) fs.writeFileSync(target, 'older')
+      await env('SWYR_TEST_QUARANTINE', 'slow')
+      await ask(p)
+      if (!early) await engineDone(p)
+      await answer(target)
+      letGo()
+      const [rec] = await engineDone(p)
+      assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
+      const before = await events(rec.id)
+      assert.ok(before.some((e) => e.state?.current === 'complete'), name + ': no complete event')
+      assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+      const seen = await until(() => events(rec.id), (l) => l.length > before.length, name + ': an event once it is there')
+      console.log('A7', name, JSON.stringify(seen.at(-1)))
+      assert.equal(seen.at(-1).exists?.current, true, name)
+      assert.equal((await records(p))[0].filename, target)
+      assert.equal((await call('removeFile', rec.id)).err, undefined, name)
+      assert.equal(read(target), null)
+    }
+  })
+
+  await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {
+    fs.mkdirSync(path.join(dir, 'real'))
+    fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'))
+    await panels(true)
+    const r = await call('download', { url: A('/as/linked.bin'), filename: 'link/linked.bin', saveAs: true })
+    assert.equal(r.err, undefined)
+    await until(() => panels(), (x) => x.open.length === 1, 'the panel')
+    await engineDone('/as/linked.bin')
+    await ev((_e, real) => {
+      const m = process.getBuiltinModule('node:fs')
+      const stat = m.statSync
+      globalThis.__dl55Stat = 0
+      m.statSync = (p, ...rest) => {
+        if (String(p) === real) {
+          globalThis.__dl55Stat++
+          throw new Error('dl55 cannot be looked at')
+        }
+        return stat(p, ...rest)
+      }
+      globalThis.__dl55Back = () => void (m.statSync = stat)
+    }, fs.realpathSync(path.join(dir, 'real')))
+    try {
+      await answer('save')
+      await until(() => ev(() => globalThis.__dl55Stat), (n) => n > 0, 'the look to throw')
+      await until(list, (l) => l[0].state === 'completed', 'the file saved', 3000)
+    } finally {
+      await ev(() => globalThis.__dl55Back())
+    }
+    assert.equal(read(path.join(dir, 'linked.bin')), 'new linked.bin')
+    await call('download', { url: A('/as/after.bin'), saveAs: true })
+    await until(() => panels(), (x) => x.open.length === 1, 'the next panel', 3000)
   })
 
   await part('B1', 'a finished download that cannot be moved to its place is interrupted to extensions', async () => {
