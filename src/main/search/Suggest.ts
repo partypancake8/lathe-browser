@@ -45,22 +45,46 @@ function decodeBody(body: ArrayBuffer, contentType: string | null): string {
   }
 }
 
+/** an answer longer than this is not read on, and gives no suggestions */
+const MAX_ANSWER_BYTES = 100_000
+
+/** the answer's bytes, or null once more than MAX_ANSWER_BYTES have come (the caller then ends the request) */
+async function readShort(res: Response): Promise<ArrayBuffer | null> {
+  if (!res.body) return new ArrayBuffer(0)
+  const reader = res.body.getReader()
+  const parts: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return new Blob(parts).arrayBuffer()
+    size += value.byteLength
+    if (size > MAX_ANSWER_BYTES) return null
+    parts.push(value)
+  }
+}
+
 export async function fetchSuggestions(endpoint: string, query: string, signal?: AbortSignal): Promise<string[]> {
   const url = endpoint.replace('{query}', encodeURIComponent(query))
   const key = url
   const hit = cache.get(key)
   if (hit) return hit
-  const timeout = AbortSignal.timeout(3000)
+  // (ends the request: after 3 s, or once the answer is too long, which cancelling the reader alone does not do)
+  const own = new AbortController()
+  const ends = [own.signal, AbortSignal.timeout(3000)]
   const res = await ownSession().fetch(url, {
     credentials: 'omit',
     cache: 'no-store',
     redirect: 'error',
     headers: { accept: 'application/json' },
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    signal: AbortSignal.any(signal ? [signal, ...ends] : ends)
   })
   if (!res.ok) return []
-  const text = decodeBody(await res.arrayBuffer(), res.headers.get('content-type'))
-  if (text.length > 100_000) return []
+  const body = await readShort(res)
+  if (!body) {
+    own.abort()
+    return []
+  }
+  const text = decodeBody(body, res.headers.get('content-type'))
   const list = parseSuggestions(JSON.parse(text))
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string)
   cache.set(key, list)
