@@ -16,6 +16,7 @@
 //   D3  Page.bringToFront is answered and not sent to the page
 //   D4  a tap an extension started through the debugger before it detached is no user action either
 //   D5  nor a tap it sends as a mouse event, which can arrive after the command was answered
+//   D6  a key it sends, of any type and with a native key code, reaches no shortcut of swyr's
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
@@ -578,6 +579,28 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
       )
       assert.ok(answered < free - 1000, 'precondition: they were answered while the page was busy')
       assert.deepEqual(await change(), REFUSED)
+    })
+  )
+
+  await part('D6', "a key it sends reaches no shortcut of swyr's", () =>
+    debugging(async () => {
+      await ev(({ webContents }, i) => {
+        globalThis.__keys = []
+        webContents.fromId(i).on('before-input-event', (_e, input) => globalThis.__keys.push(input.type))
+      }, own.tabId)
+      const tabs = () => t.state().then((s) => s.items.length)
+      const before = await tabs()
+      const key = { key: 't', code: 'KeyT', windowsVirtualKeyCode: 84, nativeVirtualKeyCode: 17, modifiers: 4, isSystemKey: true }
+      for (const type of ['keyDown', 'rawKeyDown', 'char', 'keyUp']) {
+        const r = await send('Input.dispatchKeyEvent', { type, ...key, ...(type === 'char' ? { text: 't' } : {}) })
+        assert.equal(r.err, undefined, type + JSON.stringify(r))
+      }
+      await sleep(500)
+      assert.deepEqual(await ev(() => globalThis.__keys), [], 'the browser took a key')
+      assert.equal(await tabs(), before)
+      // the same listener hears the person's key
+      await ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'keyDown', keyCode: 'A' }]), A)
+      await until(() => ev(() => globalThis.__keys.length), (n) => n > 0, "the browser saw the person's key")
     })
   )
 
