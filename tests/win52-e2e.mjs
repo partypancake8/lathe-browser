@@ -5,6 +5,7 @@
 //   P3  a suggestion answer that never ends is cut off once 100,000 bytes were read
 //   H1  an in-page change to the address just loaded, then one to a new address, leaves both in history
 //   D1  a tab opened on an address typed without its last slash that turns out to be a file goes to the new tab page
+//   D2  the same for a file address with a #part
 //   R1  a Reload just after an address was entered in a tab whose first load hangs does not load the old address again
 //   S1  after a trackpad swipe Back the page that loads may ask for the camera again
 //   M1  Search for a selection that reads like a local file, a data: address or a swyr page searches for the text
@@ -155,7 +156,7 @@ await part('P2', 'text shaped like a secret or an address is held back, ordinary
   assert.deepEqual(sent.filter((q) => !isPlainSearchPhrase(q)), [], 'held back')
 })
 
-if (wants('P1', 'P3', 'H1', 'D1', 'R1', 'S1', 'M1', 'K1', 'X1')) {
+if (wants('P1', 'P3', 'H1', 'D1', 'D2', 'R1', 'S1', 'M1', 'K1', 'X1')) {
   const t = await launch({})
   const h = bind(t)
   try {
@@ -234,6 +235,14 @@ if (wants('P1', 'P3', 'H1', 'D1', 'R1', 'S1', 'M1', 'K1', 'X1')) {
     await part('D1', 'a new tab whose address is a file goes to the new tab page', async () => {
       const typed = `http://127.0.0.1:${files.address().port}`
       const id = await t.dispatch('tab.new', { url: typed })
+      const got = await t.waitFor((s) => s.items.find((i) => i.id === id)?.url.startsWith('swyr://newtab'), 'the new tab page', 6000).then(() => true, () => false)
+      const url = (await t.state()).items.find((i) => i.id === id)?.url
+      await t.dispatch('tab.close', { id })
+      assert.ok(got, 'the tab kept ' + url)
+    })
+
+    await part('D2', 'the same for a file address with a #part', async () => {
+      const id = await t.dispatch('tab.new', { url: `http://127.0.0.1:${files.address().port}/f.bin#a` })
       const got = await t.waitFor((s) => s.items.find((i) => i.id === id)?.url.startsWith('swyr://newtab'), 'the new tab page', 6000).then(() => true, () => false)
       const url = (await t.state()).items.find((i) => i.id === id)?.url
       await t.dispatch('tab.close', { id })

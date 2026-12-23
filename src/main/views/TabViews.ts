@@ -562,9 +562,9 @@ export class TabViews {
     onDownload.set(wc, (dl) => {
       const it = item()
       if (!it || appQuitting()) return
-      const chain = dl.getURLChain()
+      const chain = dl.getURLChain().map(requestedForm)
       // the tab may hold the address as it was typed (no slash after the host, capitals, a #part): compared in the
-      // form the engine requests it in
+      // form the engine requests it in, without the #part on either side
       const wanted = requestedForm(it.url)
       if (!chain.some((u) => u === wanted || u.replace(/^https:/, 'http:') === wanted)) return
       const shown = shownUrl(wc)
