@@ -283,20 +283,21 @@ for (const [name, range] of [
     const [backup, copy, noProfile, noArchive, spaceOnly] = ['state.json.backup', ...[0, 1, 2, 3].map((n) => 'state.json.corrupt-170000000000' + n)]
     const write = (f, state) => fs.writeFileSync(path.join(dir, f), JSON.stringify(state))
     write(backup, marked)
-    write(copy, marked)
-    // the damage took the profile and space entries: only the ids tell that these were private
-    write(noProfile, { ...base, items: [...ordinary, ...secret, ...pair('deleted', 'gone')], archive })
-    // the damage took the profile entry only
-    write(spaceOnly, { ...marked, profiles: base.profiles, archive })
-    // it parses, and its archive is no list
-    write(noArchive, { ...marked, archive: 'damaged' })
     // an entry that cannot be used: the backup is then not made again from this file at the start
     write('state.json', { ...base, items: [...base.items, { id: 'unusable' }] })
     const t = await launch({ userData: dir })
     try {
       await firstWindow(t)
+      // written after the start, which cleans or removes such copies itself (tests/state49-e2e.mjs P3)
+      write(copy, marked)
+      // the damage took the profile and space entries: only the ids tell that these were private
+      write(noProfile, { ...base, items: [...ordinary, ...secret, ...pair('deleted', 'gone')], archive })
+      // the damage took the profile entry only
+      write(spaceOnly, { ...marked, profiles: base.profiles, archive })
+      // it parses, and its archive is no list
+      write(noArchive, { ...marked, archive: 'damaged' })
       const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
-      for (const f of [backup, copy, noProfile, noArchive, spaceOnly]) assert.ok(/secret-pin/.test(text(f)) && /secret-favorite/.test(text(f)), f + ' at the start')
+      for (const f of [backup, copy, noProfile, noArchive, spaceOnly]) assert.ok(/secret-pin/.test(text(f)) && /secret-favorite/.test(text(f)), f + ' before the Clear')
       const r = await clear(t, range, { history: true })
       assert.equal(r.failed, 0, JSON.stringify(r))
       const checked = [backup, copy, noProfile, spaceOnly, ...(range === 'all' ? [] : [noArchive])]
