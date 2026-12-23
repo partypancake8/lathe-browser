@@ -7,6 +7,7 @@
 //   H3 Close Page of "Page not responding" is refused for a moment after the window got the focus, Wait is taken at once
 //   H4 each time the window gets the focus again, Allow, OK, Sign In and Close Page are refused for a moment, and the
 //      question stays as it is (what was typed in it too)
+//   H5 Share in the screen sharing picker is refused until the window got the focus and for a moment after
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -219,6 +220,32 @@ try {
     assert.equal(await overlayJs(B, "document.querySelector('input[aria-label=\"Answer\"]').value"), 'typed')
     await sleep(600)
     assert.equal(await ok(), true, 'taken after the wait')
+    await gone(B)
+  })
+
+  await check('H5 Share waits for the window to get the focus, and a moment after', async () => {
+    await open(B, '/share')
+    await setFront(A)
+    await ev((_e, i) => globalThis.__swyr.sendInputIn(i, 'page', [
+      { type: 'mouseMove', x: 200, y: 200 },
+      { type: 'mouseDown', x: 200, y: 200, button: 'left', clickCount: 1 },
+      { type: 'mouseUp', x: 200, y: 200, button: 'left', clickCount: 1 }
+    ]), B)
+    const p = await up(B, (o) => o?.kind === 'permission' && Array.isArray(o.sources), 'a picker')
+    await sleep(600)
+    const share = () => dispatchIn(B, 'permission.respond', { allow: true, promptId: p.promptId, sourceId: p.sources[0].id })
+    assert.equal(await share(), false, 'refused before')
+    await setFront(B)
+    await sleep(100)
+    assert.equal(await share(), false, 'refused right after')
+    const again = await overlayNow(B)
+    assert.ok(again?.promptId === p.promptId && again.seq > p.seq, 'opened anew')
+    await sleep(600)
+    await setFront(A)
+    await focused()
+    await waitsAgain(B, share)
+    await sleep(600)
+    assert.equal(await share(), true, 'taken after the wait')
     await gone(B)
   })
 
