@@ -215,7 +215,7 @@ const REPLACE_IN_PAGE = String.raw`(query, replacement, all, deadline, href) => 
 /**
  * a new tab in `w`, made with `url` as it stands: the address-field rules and checks of tab.new are not applied here, so
  * the caller checks that the address may open. For main's own code: a renderer can send tab.new, so it takes no such
- * address. p: background, section and title as in tab.new
+ * address. p: background, section and title as in tab.new; focus: false selects the tab without focusing its page
  */
 export function openTabAt(core: Core, w: SwyrWindow, url: string, p: Record<string, unknown> = {}, space: Space = w.space()): string {
   const s = core.store.state
@@ -237,7 +237,7 @@ export function openTabAt(core: Core, w: SwyrWindow, url: string, p: Record<stri
     core.scheduleBroadcast()
   } else {
     if (space.id !== w.activeSpaceId) w.activeSpaceId = space.id
-    w.activate(item.id)
+    w.activate(item.id, { focus: p.focus !== false })
   }
   return item.id
 }

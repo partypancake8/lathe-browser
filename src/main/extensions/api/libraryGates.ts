@@ -12,6 +12,8 @@
 //    extension may reach
 //  - tabs.create, tabs.update, windows.create: never to swyr's own pages (the new tab page aside), data: or
 //    javascript: URLs, local files without file access, or another extension's pages
+//  - tabs.create, windows.create: with no recent user action, a tab in a window the person is not in opens in the
+//    background, and a new window opens without the focus (platform.ts)
 //  - windows.update: a state change needs a recent user action swyr recorded (userActions.ts), and only the window in
 //    use is changed
 //  - contextMenus.create, remove, removeAll: the "contextMenus" permission
@@ -28,6 +30,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isKnownPermission } from '@shared/extensionAsks'
 import { classify } from '../../security/IpcGuard'
+import { hasGesture } from '../../security/UserGesture'
 import { recordError } from '../../util/errorLog'
 import type { ActiveTabGrants } from './activeTab'
 import {
@@ -48,8 +51,8 @@ import {
 } from './common'
 import type { ExtensionApiHost } from './host'
 import { cookieDomainMatches, cookieUrl, extensionMayReachPage, extensionNavigationRefusal, hostPatternMatches, isHostPermission, isNewTabUrl, matchesPattern, originPatternCovered } from './patterns'
-import { personIn } from './personIn'
-import type { UserActions } from './userActions'
+import { personIn, quietly } from './personIn'
+import { USER_ACTION_MS, type UserActions } from './userActions'
 
 type Callback = (e: ApiEvent, ...a: unknown[]) => unknown
 type RouterInternals = Router & { handlers?: Map<string, { callback: Callback }>; listeners?: Map<string, Array<{ extensionId: string }>> }
@@ -171,6 +174,15 @@ function checkNavigation(e: ApiEvent, url: unknown, deps: GateDeps): void {
   if (refusal) throw new Error(refusal)
 }
 
+/** whether UserActions.takeFor would succeed for the call, without using the action up */
+function recentAction(e: ApiEvent, ses: Electron.Session, actions: UserActions): boolean {
+  const at = actions['at'].get(ses)?.get(e.extension.id)
+  if (at !== undefined && Date.now() - at <= USER_ACTION_MS) return true
+  if (e.type !== 'frame') return false
+  const wc = e.sender as unknown as WebContents
+  return typeof wc.isDestroyed === 'function' && !wc.isDestroyed() && hasGesture(wc, callerUrl(e.sender))
+}
+
 /** the extension a call really comes from, by the caller's own URL (never the id it names) */
 function callerExtensionId(e: ApiEvent): string | null {
   const m = /^chrome-extension:\/\/([a-p]{32})\//.exec(callerUrl(e.sender))
@@ -270,7 +282,7 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
 
   // ----- tabs.create, tabs.update, windows.create: where an extension may send a tab
   gate('tabs.create', (create) =>
-    apiHandler(router, 'tabs.create', (e, details) => {
+    apiHandler(router, 'tabs.create', async (e, details) => {
       const d = isRecord(details) ? { ...details } : {}
       if (d.url !== undefined) {
         checkNavigation(e, d.url, deps)
@@ -288,7 +300,13 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
         else if (d.windowId !== WINDOW_ID_CURRENT && ![...ctx.store.tabs].some((x) => !x.isDestroyed() && host.windowOfTab(x)?.id === id)) throw new Error(`No window with id: ${String(d.windowId)}.`)
         delete d.windowId
       }
-      return create(e, d)
+      if (d.active === false || recentAction(e, ses, deps.userActions)) return create(e, d)
+      // (the library selects a tab made with active: true once more, whatever became of it)
+      delete d.active
+      const made = await quietly(() => create(e, d))
+      const wc = isRecord(made) && typeof made.id === 'number' ? ctx.store.getTabById(made.id) : undefined
+      if (isRecord(made) && wc) made.active = made.highlighted = host.windowOfTab(wc)?.activeContents() === wc
+      return made
     })
   )
   gate('tabs.update', (update) =>
@@ -310,7 +328,7 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
         if (pages.length) d.url = Array.isArray(d.url) ? pages : pages[0]
         else delete d.url
       }
-      return create(e, d)
+      return recentAction(e, ses, deps.userActions) ? create(e, d) : quietly(() => create(e, d))
     })
   )
 
