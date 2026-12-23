@@ -25,6 +25,7 @@ import { isErrorPageUrl } from '../errorpage/ErrorPage'
 import type { CaptivePortalRuntime, SecureDnsChoice, Settings } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { Commands } from '../commands/Commands'
+import { openTabAt } from '../commands/builtins'
 import { runAsGesture } from '../security/UserGesture'
 
 // ----- Secure DNS
@@ -447,12 +448,12 @@ export function registerNetworkCommands(c: Commands): void {
     return probe('command')
   })
   /** open the network sign-in page in an ordinary tab of this window */
-  c.register('network.captiveSignIn', async ({ core, w }) => {
+  c.register('network.captiveSignIn', ({ core, w }) => {
     const portal = N?.portal
     if (!portal || !w) return null
-    // the tab is known before the sign-in page loads in it: only that tab may skip the notice for it
-    const id = await core.commands.run('tab.new', { url: 'about:blank' }, w)
-    const wc = typeof id === 'string' ? w.tabs.get(id)?.webContents : undefined
+    // the tab is noted below, before anything can have answered its load: only that tab may skip the notice for the page
+    const id = openTabAt(core, w, portal.url)
+    const wc = w.tabs.get(id)?.webContents
     if (!N || !wc || wc.isDestroyed()) return id
     N.signIn = { wc, host: hostnameOf(portal.url), fellBack: false }
     wc.once('destroyed', () => {
@@ -472,7 +473,6 @@ export function registerNetworkCommands(c: Commands): void {
       }
       if (u.hostname.toLowerCase() !== s.host || u.protocol === 'https:') s.fellBack = false
     })
-    await core.commands.run('tab.navigate', { itemId: id, url: portal.url }, w)
     N.dismissed = portal.url
     N.notify()
     return id
