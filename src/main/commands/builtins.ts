@@ -329,8 +329,8 @@ export function registerBuiltins(c: Commands): void {
     // goes and its tabs stay, moved up to where it was; a Live Folder goes with the pages its feed lists)
     if (item.kind === 'folder') return core.commands.run('folder.delete', { itemId: item.id }, w)
     if (item.kind === 'liveFolder') return core.commands.run('liveFolder.delete', { itemId: item.id }, w)
-    // focusing a page can bring its window forward: another window that moves on from the tab does so without that,
-    // and so does this one when the person has gone elsewhere to answer a question about a copy (asked)
+    // focusing a page can bring its window forward: another window that moves on from the tab does so without that
+    // unless the person is in it, and so does this one after copies in other windows were asked (asked)
     const focus = (x: SwyrWindow): boolean => (x === w && p.asked !== true) || personIn(x.win, core.test)
     if (item.section === 'favorites' && p.remove !== true) {
       // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
