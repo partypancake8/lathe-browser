@@ -3,6 +3,7 @@
 // whether they read as visible (it replaces isFocused and isVisible on the window objects), emits the window's focus
 // event itself and notes which contents swyr asks to focus.
 //   H1 outside test runs Allow is refused before the window got the focus, also when the window does not read as visible
+//   H2 Allow is refused from the moment the window gets the focus
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -155,6 +156,27 @@ try {
     await gone(B)
   })
   await setVisible(true)
+  await forget()
+
+  await check('H2 Allow is refused from the moment the window gets the focus', async () => {
+    await setFront(A)
+    const p = await ask(B, '/b')
+    await setVisible(false)
+    try {
+      const taken = await ev(async ({ BaseWindow }, [i, payload]) => {
+        const core = globalThis.__core
+        const w = core.windows.find((x) => x.id === i)
+        globalThis.__front = i
+        BaseWindow.fromId(i).emit('focus')
+        return core.commands.run('permission.respond', payload, w)
+      }, [B, { allow: true, promptId: p.promptId, remember: false }])
+      assert.equal(taken, false)
+    } finally {
+      await setVisible(true)
+    }
+    await dispatchIn(B, 'permission.respond', { allow: false, promptId: p.promptId, remember: false })
+    await gone(B)
+  })
   await forget()
 } finally {
   await t.close()

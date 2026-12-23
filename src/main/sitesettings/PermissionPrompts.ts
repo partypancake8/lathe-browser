@@ -340,6 +340,7 @@ export function openQuestion(w: SwyrWindow, q: Handover, overlay: () => Omit<Per
   }
   const onFocus = (): void => {
     awaitsPerson.delete(w)
+    q.handedAt = Date.now()
     setImmediate(() => {
       // gone meanwhile, or put up again (which waits for the focus itself)
       if (w.gone() || !onScreen() || awaitsPerson.has(w)) return
