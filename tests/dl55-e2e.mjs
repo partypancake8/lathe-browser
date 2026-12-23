@@ -4,6 +4,7 @@
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
+//   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
@@ -156,6 +157,17 @@ try {
     await until(list, (l) => l[0].state === 'completed', 'marked')
     assert.equal((await call('removeFile', rec.id)).err, undefined)
     assert.equal(read(path.join(dir, 'plain.bin')), null)
+  })
+
+  await part('A3', 'after Cancel in the panel of a finished download removeFile does nothing', async () => {
+    await ask('/as/cancelled.bin')
+    const [rec] = await engineDone('/as/cancelled.bin')
+    assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
+    const before = fs.readdirSync(dir).filter((f) => !f.startsWith('.'))
+    await answer(null)
+    await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
+    assert.equal((await call('removeFile', rec.id)).err, undefined)
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('.')), before)
   })
 
   await part('B1', 'a finished download that cannot be moved to its place is interrupted to extensions', async () => {

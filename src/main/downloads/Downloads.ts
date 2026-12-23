@@ -245,9 +245,9 @@ const refusals = new WeakMap<DownloadItem, () => boolean>()
 export const wasRefused = (item: DownloadItem): boolean => item.getState() === 'completed' && refusals.get(item)?.() === true
 
 /** downloads swyr has not finished with: from their start until the file is in its place and its mark was tried (one cancelled or failed stays here) */
-const unplaced = new WeakSet<DownloadItem>()
+const rows = new WeakMap<DownloadItem, DownloadEntry>()
 /** the engine may call it completed, but swyr is still marking it or putting it in its place: its path may hold an older file */
-export const isUnplaced = (item: DownloadItem): boolean => unplaced.has(item)
+export const isUnplaced = (item: DownloadItem): boolean => rows.get(item)?.state === 'progressing'
 
 /** downloads whose finished file could not be put in its place */
 const misplaced = new WeakSet<DownloadItem>()
@@ -513,7 +513,7 @@ export class Downloads {
     const release = reservePath(hidden)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
-    unplaced.add(item)
+    rows.set(item, entry)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
     this.sources.set(entry.id, { ses, url: first, answer })
     let q: SaveQuestion | undefined
@@ -588,7 +588,6 @@ export class Downloads {
           entry.state = 'progressing'
           void quarantineFile(entry.path).then((mark) => {
             this.finish(entry, mark)
-            unplaced.delete(item)
             this.changed()
           })
         }
@@ -746,7 +745,6 @@ export class Downloads {
       }
       // whatever way it came, the file in its place is the one that has to be marked
       this.finish(q.entry, await quarantineFile(q.target))
-      unplaced.delete(q.item)
     } catch {
       // it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
