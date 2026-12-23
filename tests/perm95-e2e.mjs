@@ -3,7 +3,7 @@
 //   K1 a frame its allow attribute keeps the camera or the microphone from is refused without a question: one of another
 //      site, one of the page's own site, and one beside a frame of its site that is handed the camera
 //   K2 a frame that is handed what it asks for, or a part of it, puts the question up, and a yes gives it
-//   K3 a frame that says it may not have the camera is refused; one that never answers puts the question up
+//   K3 a frame that says it may not have the camera is refused; one that does not answer in time puts the question up
 //   K4 a question held back while the frame is looked at does not come up on the page the tab went to meanwhile
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
