@@ -185,13 +185,16 @@ export function readDump(file) {
   return out
 }
 
-/** reports the renderer crashes of one launch that were not reported yet; returns every one found in it so far */
-function checkDumps(d) {
-  let asked = []
-  try {
-    asked = fs.readFileSync(path.join(d.dir, 'asked.txt'), 'utf8').split('\n').filter(Boolean).map(Number)
-  } catch {
-    // no renderer was crashed on request
+/** the renderer crashes in a dump folder ({ dir, appPid, seen }) that are not in `seen` yet, one line each */
+export function newDumps(d) {
+  const lines = []
+  // read after the dump it is asked about: the app notes a crash on request before it makes the crash
+  const asked = (pid) => {
+    try {
+      return fs.readFileSync(path.join(d.dir, 'asked.txt'), 'utf8').split('\n').filter(Boolean).map(Number).includes(pid)
+    } catch {
+      return false // no renderer was crashed on request
+    }
   }
   for (const sub of ['pending', 'completed']) {
     let files = []
@@ -206,15 +209,28 @@ function checkDumps(d) {
       let line
       try {
         const x = readDump(path.join(d.dir, sub, f))
-        if (x.code === NOT_A_CRASH || !/\(Renderer\)/.test(x.program ?? '') || asked.includes(x.pid)) continue
+        if (x.code === NOT_A_CRASH || !/\(Renderer\)/.test(x.program ?? '') || asked(x.pid)) continue
         line = `a page's process crashed (pid ${x.pid}, address ${x.address}) in app pid ${d.appPid}`
       } catch (e) {
+        if (e.code === 'ENOENT') {
+          // moved (pending to completed) or removed since the folder was listed: found again where it is now, if it is
+          d.seen.delete(f)
+          continue
+        }
         line = `a crash dump of app pid ${d.appPid} could not be read: ${e.message}`
       }
-      console.log(`[harness] ${line}`)
-      d.lines.push(line)
-      rendererCrashLines.push(line)
+      lines.push(line)
     }
+  }
+  return lines
+}
+
+/** reports the renderer crashes of one launch that were not reported yet; returns every one found in it so far */
+function checkDumps(d) {
+  for (const line of newDumps(d)) {
+    console.log(`[harness] ${line}`)
+    d.lines.push(line)
+    rendererCrashLines.push(line)
   }
   return d.lines
 }
