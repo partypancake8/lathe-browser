@@ -1,7 +1,7 @@
 // Crashes of a page's process that send no event, headless, with a fixture extension only (bug 2200).
 //   D1 a test run whose page crashes fails, though the run itself passed
 //   D2 a page the test crashes on purpose fails nothing
-//   D3 a dump that is moved or removed while the harness reads the folder, or that is made then, is judged like any other
+//   D3 a dump moved or made while the harness reads the folder is judged like any other; a removed one is left out
 //   P1 extensions.openOptions opens the options page in a tab with no page crash
 //   P2 chrome.tabs.create does the same for an extension's page, in front and in the background
 import assert from 'node:assert/strict'
