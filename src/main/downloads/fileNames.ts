@@ -10,7 +10,7 @@ import { trimHiddenTail } from '../security/urlPolicy'
  */
 const reserved = new Set<string>()
 /** one key for every spelling the disk takes for the same file (macOS ignores case and how an accent is written) */
-const pathKey = (p: string): string => path.resolve(p).normalize('NFD').toUpperCase().toLowerCase().normalize('NFC')
+export const pathKey = (p: string): string => path.resolve(p).normalize('NFD').toUpperCase().toLowerCase().normalize('NFC')
 export const isReserved = (p: string): boolean => reserved.has(pathKey(p))
 const takenOrReserved = (p: string): boolean => isReserved(p) || fs.existsSync(p)
 

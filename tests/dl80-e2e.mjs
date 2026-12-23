@@ -1,5 +1,9 @@
-// Downloads (BUGS.md rows 1176 and 1183). Hidden launches with a temporary profile and folders and a local
+// Downloads (BUGS.md rows 1176, 1183 and 1184). Hidden launches with a temporary profile and folders and a local
 // server; a save panel is answered through the test hook.
+//   O1  Open and Show on a finished row are refused once an extension's new download has overwritten its file, and while
+//       one is being written to its path after the file was removed; the new row opens
+//   O2  Open and Show still work on a file the person changed
+//   O3  O1 for a file replaced by way of a save panel
 //   M1  a cut download that is started over: its new partial file carries the quarantine mark while it runs
 //   Q1  a quit removes the partial files of a failed, a running and a private window's failed download, also of one
 //       that was to overwrite a file; that older file and a finished one stay
@@ -133,6 +137,48 @@ async function start() {
 }
 
 try {
+  await part('O1', 'an old row does not open the file of a download that overwrites its own', async () => {
+    await get('/as/same.bin')
+    const old = await done('/as/same.bin')
+    assert.deepEqual(await opens(old), [true, true])
+    await overwrite('/as/next.bin', 'same.bin')
+    const now = await done('/as/next.bin')
+    assert.equal(now.path, old.path, 'not the same path')
+    assert.deepEqual(await opens(old), [false, false])
+    assert.deepEqual(await opens(now), [true, true])
+    // no file at the path: the new one is written there from the start
+    const file = path.join(dir, 'same.bin')
+    fs.unlinkSync(file)
+    await overwrite('/slow/last.bin', 'same.bin')
+    await until(() => fs.existsSync(file) && fs.statSync(file).size, (n) => n === HALF.length, 'the new download writing')
+    assert.deepEqual(await opens(now), [false, false], 'the unfinished file')
+    letGo()
+    await done('/slow/last.bin')
+    assert.deepEqual(await opens(now), [false, false])
+  })
+
+  await part('O2', 'a row still opens its file after the person changed it', async () => {
+    await get('/as/edited.bin')
+    const d = await done('/as/edited.bin')
+    const file = path.join(dir, 'edited.bin')
+    // in place, then as editors save: another file under the same name
+    fs.appendFileSync(file, ' edited')
+    assert.deepEqual(await opens(d), [true, true])
+    fs.writeFileSync(file + '.new', 'edited again')
+    fs.renameSync(file + '.new', file)
+    assert.deepEqual(await opens(d), [true, true])
+  })
+
+  await part('O3', 'an old row does not open the file a save panel put in place of its own', async () => {
+    await get('/as/same.bin')
+    const old = await done('/as/same.bin')
+    await saveTo('/as/other.bin', path.join(dir, 'same.bin'))
+    const now = await done('/as/other.bin')
+    assert.equal(now.path, old.path)
+    assert.deepEqual(await opens(old), [false, false])
+    assert.deepEqual(await opens(now), [true, true])
+  })
+
   await part('M1', 'the new partial file of a download started over is marked', async () => {
     await get('/over/again.bin')
     const file = path.join(dir, 'again.bin')

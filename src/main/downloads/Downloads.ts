@@ -10,7 +10,7 @@ import { newId } from '../util/id'
 import { onQuitCleanup } from '../util/QuitCleanup'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
-import { fitName, isReserved, reservePath, uniquePath } from './fileNames'
+import { fitName, isReserved, pathKey, reservePath, uniquePath } from './fileNames'
 import { fileHead, isPageName, startsAsPage } from './content'
 import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
 
@@ -345,6 +345,9 @@ function fileStamp(p: string): string {
   }
 }
 
+/** rows whose path a later download was given, and the file there at that time (fileStamp) */
+const takenOver = new WeakMap<DownloadEntry, string>()
+
 /** the hidden file a download waiting for its save panel is written to, and the partial name Chromium may give it */
 function removeHidden(hidden: string): void {
   for (const f of [hidden, hidden + '.crdownload']) {
@@ -552,6 +555,7 @@ export class Downloads {
     }
     // the path is held until the download ends, however it ends
     const release = reservePath(hidden)
+    if (!panel) this.takeOver(hidden)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
@@ -808,6 +812,7 @@ export class Downloads {
     const startMove = (): void => {
       if (q.target === null) throw new Error('cancelled')
       q.stoppable = false
+      this.takeOver(target, q.entry)
     }
     q.stoppable = true
     try {
@@ -948,8 +953,20 @@ export class Downloads {
     if (queue && i > 0) queue.splice(i, 1)
   }
 
+  /** a download is given a path: the other rows of that path are told apart from it from now on */
+  private takeOver(p: string, own?: DownloadEntry): void {
+    const key = pathKey(p)
+    for (const d of this.list) if (d !== own && !takenOver.has(d) && pathKey(d.path) === key) takenOver.set(d, fileStamp(d.path))
+  }
+
+  /**
+   * a row, to open or show its file; undefined for a finished one whose path a later download was given, once the file
+   * there is another one (not told by isReplaced: a file the person edited is to open too).
+   */
   get(id: string): DownloadEntry | undefined {
-    return this.list.find((d) => d.id === id)
+    const d = this.list.find((x) => x.id === id)
+    const then = d && takenOver.get(d)
+    return d?.state === 'completed' && then !== undefined && fileStamp(d.path) !== then ? undefined : d
   }
 
   /** downloads the network cut: resume the ones Chromium can continue (the server keeps the file); returns how many */
