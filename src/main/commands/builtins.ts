@@ -309,8 +309,8 @@ export function registerBuiltins(c: Commands): void {
     // beforeunload handlers first, and one that asks to stay gets the Leave question; Stay keeps it open
     const closing = p.force === true || !w ? null : closedBy(core, w, p)
     if (closing?.elsewhere) {
-      // the close ends the copies in other windows too: every copy is asked, each on its own window, before any is
-      // closed, and a Stay keeps them all
+      // the close ends the copies in other windows too: every copy that can object is asked, each on its own window,
+      // before any is closed, and a Stay keeps them all
       return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true, asked: true }, w))
     }
     if (closing && closing.pages.length) {
