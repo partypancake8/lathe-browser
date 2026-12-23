@@ -248,7 +248,7 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 const rows = new WeakMap<DownloadItem, DownloadEntry>()
 /**
  * its row still says it is under way: it is downloading, waits for its save panel's answer, or is being marked or put in
- * its place. The row says finished, cancelled or failed after that.
+ * its place. The row says finished, cancelled or failed after that; when the marking throws, the row is let go here.
  */
 export const isUnplaced = (item: DownloadItem): boolean => rows.get(item)?.state === 'progressing'
 
@@ -589,10 +589,13 @@ export class Downloads {
         if (state === 'completed') {
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
-          void quarantineFile(entry.path).then((mark) => {
-            this.finish(entry, mark)
-            this.changed()
-          })
+          void quarantineFile(entry.path)
+            .then((mark) => {
+              this.finish(entry, mark)
+              this.changed()
+            })
+            // the marking threw: the row stays as it is, and removeFile is not refused for it
+            .catch(() => rows.delete(item))
         }
       } else if (q.target === undefined) {
         // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or

@@ -5,6 +5,7 @@
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
 //   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
+//   A4  the marking of a finished download throws: removeFile is not refused afterwards
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
@@ -168,6 +169,27 @@ try {
     await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
     assert.equal((await call('removeFile', rec.id)).err, undefined)
     assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('.')), before)
+  })
+
+  await part('A4', 'a marking that throws does not leave removeFile refused', async () => {
+    await ev(() => {
+      const cp = process.getBuiltinModule('node:child_process')
+      const real = cp.execFile
+      cp.execFile = (tool, ...rest) => {
+        if (String(tool).endsWith('/xattr')) throw new Error('dl55 the tool cannot start')
+        return real(tool, ...rest)
+      }
+      globalThis.__dl55Back = () => void (cp.execFile = real)
+    })
+    try {
+      await get('/as/thrown.bin')
+      const [rec] = await engineDone('/as/thrown.bin')
+      await sleep(300)
+      assert.equal((await call('removeFile', rec.id)).err, undefined)
+      assert.equal(read(path.join(dir, 'thrown.bin')), null)
+    } finally {
+      await ev(() => globalThis.__dl55Back())
+    }
   })
 
   await part('B1', 'a finished download that cannot be moved to its place is interrupted to extensions', async () => {
