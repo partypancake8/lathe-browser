@@ -631,7 +631,8 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     let before
     await debugging(async () => {
       before = await heard('touchend')
-      tap = send('Input.synthesizeTapGesture', { x: 300, y: 300, duration: 2000, gestureSourceType: 'touch' })
+      // long enough to end after DEBUGGED_TAIL_MS (UserGesture.ts)
+      tap = send('Input.synthesizeTapGesture', { x: 300, y: 300, duration: 4000, gestureSourceType: 'touch' })
       await sleep(300)
     })
     assert.match((await tap).err ?? 'done', /closed/, 'precondition: the session ended before the tap')
