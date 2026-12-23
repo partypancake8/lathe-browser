@@ -1,4 +1,4 @@
-// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617, 1618 and 2360), in hidden launches with temporary
+// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617, 1618, 2360 and 2361), in hidden launches with temporary
 // profiles and local pages only.
 //   K1  the cookies and cached icons of swyr's own session go with the cookies and cache choices, for a time range too
 //   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
@@ -6,6 +6,9 @@
 //       damaged copy that can be read; tabs still open, and those of another profile, stay in it
 //   B2  a pinned tab or Favorite that only an older copy of the state still holds is not taken out of it by all time; an
 //       ordinary tab, a Live Folder's page and a pinned tab cleared from the Archive are
+//   B3  all time takes a private window's pinned tab and Favorite, and those of a profile that no longer exists, out of
+//       the older copies; the window's own profile's stay
+//   B4  the last hour takes the entries marked private out of the older copies that parse; the others stay
 // PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -236,6 +239,65 @@ await part('B2 a pinned tab or Favorite that only an older copy of the state hol
     await t.close()
   }
 })
+
+// ===================================================================================== B3, B4
+for (const [name, range] of [
+  ['B3 all time takes a private window\'s pinned tab and Favorite out of the older copies', 'all'],
+  ['B4 the last hour takes the entries marked private out of the older copies', 'hour']
+]) {
+  await part(name, async () => {
+    const dir = tmpDir('swyr-priv74-b34-')
+    const now = Date.now()
+    const PRIV = 'private_0123456789ab'
+    const item = (id, profileId, over = {}) => ({
+      id, kind: 'tab', profileId, spaceId: 'space-' + profileId, parentId: null, section: 'pinned', order: 0, url: A('/' + id), title: 'title ' + id, customTitle: null, pinnedUrl: A('/' + id), favicon: null, createdAt: now - 1000, lastActiveAt: now - 1000, ...over
+    })
+    const pair = (id, profileId) => [item(id + '-pin', profileId), item(id + '-favorite', profileId, { section: 'favorites', spaceId: null })]
+    const space = (id, over = {}) => ({ id: 'space-' + id, name: id, icon: 'home', profileId: id, order: 0, theme: { colors: ['#222222', '#333333'], angle: 160, noise: 0, appearance: 'dark' }, ...over })
+    const base = {
+      schemaVersion: 1,
+      profiles: [{ id: 'main', name: 'main', partition: 'persist:profile-main', createdAt: now }],
+      spaces: [space('main')],
+      items: [item('open-tab', 'main', { section: 'today', pinnedUrl: null })],
+      archive: [],
+      settings: {},
+      styles: []
+    }
+    const ordinary = [...base.items, ...pair('lost', 'main')]
+    const marked = {
+      ...base,
+      profiles: [...base.profiles, { id: PRIV, name: 'Private', partition: 'incognito-2', incognito: true, createdAt: now }],
+      spaces: [...base.spaces, space(PRIV, { incognito: true })],
+      items: [...ordinary, ...pair('secret', PRIV)]
+    }
+    const [backup, copy, noProfile, noArchive] = ['state.json.backup', ...[0, 1, 2].map((n) => 'state.json.corrupt-170000000000' + n)]
+    const write = (f, state) => fs.writeFileSync(path.join(dir, f), JSON.stringify(state))
+    write(backup, marked)
+    write(copy, marked)
+    // the damage took the profiles' own entries: nothing there marks them private
+    write(noProfile, { ...base, items: [...ordinary, ...pair('secret', PRIV), ...pair('deleted', 'gone')] })
+    // it parses, and its archive is no list
+    write(noArchive, { ...marked, archive: 'damaged' })
+    // an entry that cannot be used: the backup is then not made again from this file at the start
+    write('state.json', { ...base, items: [...base.items, { id: 'unusable' }] })
+    const t = await launch({ userData: dir })
+    try {
+      await firstWindow(t)
+      const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
+      for (const f of [backup, copy, noProfile, noArchive]) assert.ok(/secret-pin/.test(text(f)) && /secret-favorite/.test(text(f)), f + ' at the start')
+      const r = await clear(t, range, { history: true })
+      assert.equal(r.failed, 0, JSON.stringify(r))
+      const checked = [backup, copy, range === 'all' ? noProfile : noArchive]
+      for (const f of checked) {
+        assert.deepEqual(JSON.parse(text(f)).items, ordinary, f)
+        assert.ok(!/secret|incognito|private_/.test(text(f)), f + ' still holds private entries')
+      }
+      assert.equal(fs.existsSync(path.join(dir, noArchive)), range !== 'all', 'the copy that is no state')
+    } finally {
+      await t.close()
+    }
+  })
+}
 
 server.close()
 if (failures.length) {
