@@ -2205,7 +2205,7 @@
  {
   "id": "A11Y-03",
   "area": "Accessibility",
-  "requirement": "With Reduce Motion on, swyr's animations stop.",
+  "requirement": "With Reduce Motion on, swyr's animations stop, except the loading mark, which moves more calmly.",
   "priority": "P1",
   "status": "done",
   "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading mark turns slower (tests/brand107-e2e.mjs). The check emulates Reduce Motion through CDP and reads the computed styles before and after",
