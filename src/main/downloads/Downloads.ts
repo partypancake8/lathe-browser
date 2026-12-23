@@ -919,7 +919,7 @@ export class Downloads {
     }
   }
 
-  /** the partial files of stopped downloads go: one whose name is known when its stamp is still the one it stopped with */
+  /** the files in `parts` go: one whose name is known when its stamp is still the one it stopped with */
   private dropParts(): void {
     for (const [id, part] of [...this.parts]) {
       try {
