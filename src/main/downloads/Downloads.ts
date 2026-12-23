@@ -392,7 +392,7 @@ export class Downloads {
   /** finished downloads whose file is in its place and is being marked, by entry id */
   private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
   /**
-   * partial files of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
+   * partial files to remove at the quit, of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
    * '' when a file was at its path before it started: the engine then writes beside it, under a name it does not tell
    */
   private readonly parts = new Map<string, { path: string; stamp: string }>()
