@@ -86,6 +86,8 @@ const START_PATHS = new RegExp('(?<![\\w.<>~/-])(?:~|/home|/tmp)/' + PATH_REST, 
 // a host whose last part is one of these reads as a file name (index.js); with three parts or more it goes too
 const FILE_ENDINGS = 'js|ts|mjs|cjs|tsx|jsx|json|html|css|map|txt|log|ips|node|dylib|plist|asar'
 const HOSTS = new RegExp(`\\b(?:(?:[a-z0-9-]+\\.)+(?!(?:${FILE_ENDINGS})\\b)|(?:[a-z0-9-]+\\.){2,})[a-z]{2,}\\b`, 'gi')
+// an IPv6 address on its own: hex groups with :: among them, or eight of them (a time such as 10:00:00 is neither)
+const IPV6 = /(?<!\w)(?=[\da-f:.]*(?:::|(?::[\da-f]{1,4}){7}))(?=[:.]*[\da-f])[\da-f:.]+(?:%[\w.-]+)?(?![\w:])/gi
 // a longer text is cut before it is matched: the time some of these patterns take grows with the square of its length
 const MAX_TEXT = 4000
 /** the start of a long text, without the word the cut falls in (half a token would not look like one) */
@@ -100,6 +102,7 @@ export function scrub(text) {
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s'"<>)\]/@]*@)?(?:\[[^\s\]]*\])?[^\s'"<>)\]]*/gi, (m) => (/^(swyr|chrome|devtools|file):/i.test(m) ? m.split(/[?#]/)[0].replace(/^file:\/\/.*/, 'file://<path>') : '<url>'))
     // the name a lookup or connection failed for, whatever it looks like (intranet, printer.lan)
     .replace(/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH) [^\s'",;)]+/g, '$1 <host>')
+    .replace(IPV6, '<ip>')
     .replace(HOME_PATHS, '~/<path>')
     .replace(OTHER_PATHS, '<path>')
     .replace(/\?[^\s'"]*/g, '?<query>')

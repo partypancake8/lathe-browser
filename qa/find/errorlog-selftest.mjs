@@ -207,20 +207,22 @@ writeSymbols(ID)
     ['ending', 'no answer from zebra.quokka.map or www.walrus.js'],
     ['lookup', 'getaddrinfo ENOTFOUND zebra'],
     ['connect', 'connect ECONNREFUSED quokka.lan:8443'],
+    ['bare', 'no route to 2001:db8::7, fe80::db8%en0 or 2001:db8:1:2:3:4:5:6'],
     ['tilde', 'cannot open ~/Zebra Folder/quokka.txt'],
     ['home', 'cannot open /home/zebra/walrus.txt'],
     ['tmp', 'cannot open /tmp/quokka/walrus.txt'],
     ['ptmp', 'cannot open /private/tmp/quokka/walrus.txt'],
     ['long', 'x '.repeat(1000) + 'y'.repeat(300_000) + ' zebra ' + 'a.'.repeat(100_000)]
   ]
-  fs.writeFileSync(path.join(logDir, 'paths.log'), lines.map(([k, l]) => `Uncaught Error: ${k} ${l}\n`).join('') + 'Uncaught Error: kept in src/home/list.ts and index.js\n')
+  fs.writeFileSync(path.join(logDir, 'paths.log'), lines.map(([k, l]) => `Uncaught Error: ${k} ${l}\n`).join('') + 'Uncaught Error: kept in src/home/list.ts and index.js\nUncaught Error: at 10:00:01 in std::vector and cc::Layer\n')
   const t0 = Date.now()
   const r = run()
   const ms = Date.now() - t0
   const rows = r.groups.filter((g) => g.kind === 'log-error')
   const text = JSON.stringify(r.groups) + r.tsv + r.stdout + r.stderr
-  check('IPv6 addresses, names with a file ending, failed lookups and ~/, /home and /tmp paths are scrubbed', rows.length === lines.length + 1 && !/zebra|quokka|walrus|db8/i.test(text), rows.map((g) => g.message.slice(0, 120)).join(' | '))
+  check('IPv6 addresses, names with a file ending, failed lookups and ~/, /home and /tmp paths are scrubbed', rows.length === lines.length + 2 && !/zebra|quokka|walrus|db8/i.test(text), rows.map((g) => g.message.slice(0, 120)).join(' | '))
   check('a file name and a path inside the project are kept', rows.some((g) => g.message.endsWith('kept in src/home/list.ts and index.js')), rows.at(-1)?.message)
+  check('a time and names with :: are not taken for addresses', rows.some((g) => /at N:\S+ in std::vector and cc::Layer$/.test(g.message)), rows.at(-1)?.message)
   check('a very long line takes no long time', ms < 20_000, `${ms} ms`)
   fs.unlinkSync(path.join(logDir, 'paths.log'))
 }
