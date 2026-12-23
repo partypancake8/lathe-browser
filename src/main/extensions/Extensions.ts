@@ -465,6 +465,12 @@ async function dropStaged(dir: string): Promise<void> {
  */
 export function clearStaging(extensionsDir: string): string[] {
   const root = stagingRoot(extensionsDir)
+  // a link in place of the staging folder or the one that holds it: nothing is removed through it
+  try {
+    if (![path.dirname(root), root].every((d) => fs.lstatSync(d).isDirectory())) return []
+  } catch {
+    return []
+  }
   const names = readStagingRecord(root)
   try {
     for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && STAGING_NAME.test(e.name) && !names.includes(e.name)) names.push(e.name)

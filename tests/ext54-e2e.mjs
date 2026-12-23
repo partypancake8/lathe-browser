@@ -1,10 +1,12 @@
-// Extension fixes (BUGS.md rows 1900 and on). Two hidden launches on one temporary profile folder; pages come from a
+// Extension fixes (BUGS.md rows 1900 and on). Three hidden launches on one temporary profile folder; pages come from a
 // local server on 127.0.0.1, and the store extensions are folders this run writes itself.
 //   L1  a copy left in the extensions folder with the version of the installed one is not loaded in its place
 //   L2  a newer copy that asks for more waits for approval, as an update does, and loads once approved
 //   L3  a newer copy that asks for nothing more is loaded, as before
 //   L4  an extension whose own copy is gone still loads from the copy that is there, as before
 //   S1  a package folder in staging goes at launch when the record of it is cut off; other folders there stay
+//   S2  a profile's staging folder that is a link: nothing in the folder it points at is removed
+//   S3  the same when the folder that holds the staging folders is a link
 //   Q1  a worker's permissions.request asks in another window of the profile when the one in front has no tab
 // EXT54_ONLY=L1,Q1 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
@@ -79,6 +81,7 @@ async function start() {
 
 // ======================================================================= the first launch: four extensions installed
 const own = {}
+let second = ''
 const A = await start()
 try {
   const { t, ev, profile, partition } = A
@@ -89,6 +92,7 @@ try {
   own.gone = writeCopy(exts.gone, '1.0.0_0', { version: '1.0.0' })
   for (const dir of Object.values(own)) await ev(({ session }, [p, dir]) => session.fromPartition(p).extensions.loadExtension(dir).then(() => true), [partition, dir])
   await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id && e.enabled && e.source === 'store')), 'four store extensions')
+  second = await t.dispatch('profile.new', { name: 'second' })
 } finally {
   await A.t.close({ keepProfile: true })
 }
@@ -110,6 +114,16 @@ for (const dir of [staged, other]) {
 }
 // a record whose writing was cut off
 fs.writeFileSync(path.join(staging, 'pending.json'), `["${path.basename(staged).slice(0, 9)}`)
+
+/** a folder outside swyr's data that holds one with the kind of name swyr gives a staged package */
+function outside(name) {
+  const file = path.join(work, name, crypto.randomUUID(), 'file.txt')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'x')
+  return { dir: path.join(work, name), file }
+}
+const linked = outside('linked')
+fs.symlinkSync(linked.dir, path.join(userData, 'extension-staging', second))
 
 // ======================================================================= the second launch
 const B = await start()
@@ -145,6 +159,15 @@ try {
   await part('S1', 'a staged package goes at launch when its record is cut off', async () => {
     assert.equal(fs.existsSync(staged), false, 'the staged package is still there')
     assert.equal(fs.existsSync(path.join(other, 'file.txt')), true, 'a folder that is no staged package was removed')
+  })
+
+  await part('S2', "nothing is removed through a link in place of a profile's staging folder", async () => {
+    const dir = path.join(work, 'plain')
+    fs.mkdirSync(dir)
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'ext54 plain', version: '1.0' }))
+    // answered once the launch steps of the second profile are done
+    assert.ok((await t.dispatch('extensions.loadUnpacked', { path: dir, profileId: second }))?.id)
+    assert.equal(fs.existsSync(linked.file), true, "the link's target was emptied")
   })
 
   await part('Q1', "a worker's permissions.request asks in a window that has a tab", async () => {
@@ -197,11 +220,29 @@ try {
     await ev(() => globalThis.__e54.destroy())
   })
 } finally {
-  await B.t.close().catch((e) => {
+  await B.t.close({ keepProfile: true }).catch((e) => {
     console.log('ext54:', String(e?.message ?? e))
     failures.push('close')
   })
   server.close()
+}
+
+// ======================================================================= the third launch
+const holder = path.join(userData, 'extension-staging')
+fs.renameSync(holder, path.join(work, 'old-staging'))
+const held = outside(path.join('holder', path.basename(extensionsDir)))
+fs.symlinkSync(path.join(work, 'holder'), holder)
+const C = await start()
+try {
+  await part('S3', 'nothing is removed through a link in place of the folder that holds the staging folders', async () => {
+    await until(() => C.pathOf(exts.less.id), Boolean, 'the extensions are loaded', 15000)
+    assert.equal(fs.existsSync(held.file), true, "the link's target was emptied")
+  })
+} finally {
+  await C.t.close().catch((e) => {
+    console.log('ext54:', String(e?.message ?? e))
+    failures.push('close')
+  })
 }
 
 if (failures.length) {
