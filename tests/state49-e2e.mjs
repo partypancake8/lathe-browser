@@ -1,7 +1,7 @@
 // Saved state, documents, privacy and identity (BUGS.md rows 1600 to 1620), in hidden launches with temporary profiles
 // and local pages only.
 //   C1  Clear Browsing Data's history choice takes the closed tabs of the range out of the archive, and out of the backup
-//       and the kept copies of the state; another profile's, notes, Live Folders and everything saved stay
+//       and the kept copies of the state, a deleted profile's too; another profile's, notes, Live Folders and everything saved stay
 //   C2  history and cookies cleared together: a site only the history of an earlier run names loses its cookies
 //   C3  what played in the range and the suggestions of typed words go too, each tab's under its own profile
 //   C4  a private window's Clear takes its own closed tabs only
@@ -155,6 +155,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     closed('old', 3 * HOUR),
     closed('other-recent', 10 * min, { profileId: 'other', spaceId: 'space-other' }),
     closed('deleted-profile', 10 * min, { profileId: 'gone', spaceId: 'space-gone' }),
+    closed('deleted-profile-old', 3 * HOUR, { profileId: 'gone', spaceId: 'space-gone' }),
     // swyr archived these by itself minutes ago: one last used long before, one in the range, and a folder of both
     closed('auto-old', 5 * min, {}, { reason: 'auto' }),
     closed('auto-used', 5 * min, { lastActiveAt: now - 20 * min }, { reason: 'auto' }),
@@ -217,9 +218,9 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     const r = await t.dispatch('browsingData.clear', { range: 'hour', history: true, ...only })
     const s = await t.state()
     console.log('  archive after the last hour:', archiveIds(s).join(' '))
-    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split']
+    const left = ['arch-auto-folder', 'arch-auto-old', 'arch-deleted-profile-old', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-long-ago', 'arch-long-ago-folder', 'arch-no-time', 'arch-note', 'arch-old', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split']
     assert.deepEqual(archiveIds(s), left)
-    assert.equal(r.archive, 7, 'entries reported: ' + JSON.stringify(r))
+    assert.equal(r.archive, 8, 'entries reported: ' + JSON.stringify(r))
     assert.equal(r.failed, 0)
     const entry = (id) => s.archive.find((a) => a.id === id)
     assert.deepEqual(entry('arch-long-ago-folder').children.map((c) => c.id), ['again-kid', 'other-kid'], 'the old folder is whole')
@@ -228,11 +229,11 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     assert.equal(entry('arch-split').item.id, 'pane-note', 'the canvas of a split stands on its own')
     assert.deepEqual(entry('arch-live').children, [], 'the Live Folder stays without its feed\'s pages')
     // on disk at once, in the state and in every copy of it
-    const gone = ['/recent', '/secure', '/auto-used', '/kid-used', '/in-folder', '/pane"', '/feed-page']
+    const gone = ['/recent', '/deleted-profile"', '/secure', '/auto-used', '/kid-used', '/in-folder', '/pane"', '/feed-page']
     for (const f of ['state.json', 'state.json.backup', 'state.json.corrupt-1700000000000']) {
       const text = fs.readFileSync(path.join(dir, f), 'utf8')
       assert.deepEqual(gone.filter((g) => text.includes(g)), [], `${f} still names cleared pages`)
-      for (const kept of ['/old', '/other-recent', '/deleted-profile', '/again', '/other-kid', '/kid-unused', '/no-time', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
+      for (const kept of ['/old', '/other-recent', '/deleted-profile-old', '/again', '/other-kid', '/kid-unused', '/no-time', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
     }
     assert.ok(fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'a range leaves the damaged history file: its times are unknown')
     assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a range leaves a state copy nobody can read')
@@ -240,6 +241,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     const priv = await t.dispatch('window.newIncognito')
     await t.waitFor((x) => x.windows.length === 2, 'the private window')
     await dispatchIn(t, priv, 'browsingData.clear', { range: 'all', history: true, ...only })
+    assert.deepEqual(archiveIds(await t.state()), left, 'a private window took entries out of the archive')
     assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a private window removed a copy')
     await dispatchIn(t, priv, 'window.close')
     await t.waitFor((x) => x.windows.length === 1, 'the private window closed')
@@ -247,7 +249,7 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
     await t.dispatch('browsingData.clear', { range: 'all', history: true, ...only })
     const all = await t.state()
     console.log('  archive after all time:', archiveIds(all).join(' '))
-    assert.deepEqual(archiveIds(all), ['arch-deleted-profile', 'arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split'])
+    assert.deepEqual(archiveIds(all), ['arch-ext', 'arch-file', 'arch-folder', 'arch-live', 'arch-note', 'arch-other-recent', 'arch-pinned-file', 'arch-source', 'arch-split'])
     assert.deepEqual(all.bookmarks.map((b) => b.id), ['bm'])
     for (const id of ['open-tab', 'pinned-tab', 'favorite']) assert.ok(all.items.some((i) => i.id === id), id + ' stays')
     assert.ok(!fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'the state copy nobody can read went')

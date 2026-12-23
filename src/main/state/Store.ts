@@ -202,12 +202,18 @@ function withSalvagedProfiles(state: PersistedState, text: string): PersistedSta
 /** what of the archive a Clear takes: one profile's closed pages, from a time on (all of them without one) */
 export interface ClosedPages {
   profileId: string
+  /** the profiles there are; an entry of any other profile goes too (undefined: such entries are left alone) */
+  existing?: ReadonlySet<string>
   /** ms since 1970; undefined: all time */
   from?: number
 }
 
 /** a closed tab that shows a web page (http or https); a local file, an extension's page, a note and the like are none */
 const isWebPage = (i: Record<string, unknown>): boolean => typeof i.url === 'string' && /^https?:/i.test(i.url)
+
+/** whether a Clear covers an item: it is the profile's, or belongs to a profile that no longer exists */
+const covers = (what: ClosedPages, profileId: unknown): boolean =>
+  profileId === what.profileId || Boolean(what.existing && !(typeof profileId === 'string' && what.existing.has(profileId)))
 
 /** an archive entry without the pages `goes` picks: what is left of it (nothing, for a plain tab) */
 function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, unknown>) => boolean): Record<string, unknown>[] {
@@ -235,13 +241,13 @@ function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, u
  * entry is looked at only when it went to the archive in the range (a visit to one of its addresses since then says
  * nothing about it), and of one swyr archived by itself only the pages also used in the range go. An entry without a
  * time stays for any range but all time. Only web pages go: notes, canvases, Live Folders, local files and extension
- * pages stay, and so does every entry of another profile, also of one that no longer exists.
+ * pages stay, and so does every entry of another profile that exists.
  */
 export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages): { kept: unknown[]; removed: number } {
   const { from } = what
   let removed = 0
   const kept = archive.flatMap((x) => {
-    if (!isObj(x) || !isObj(x.item) || x.item.profileId !== what.profileId) return [x]
+    if (!isObj(x) || !isObj(x.item) || !covers(what, x.item.profileId)) return [x]
     if (from !== undefined && !(numOr(x.archivedAt, -Infinity) >= from)) return [x]
     const used = (i: Record<string, unknown>): boolean => from === undefined || x.reason !== 'auto' || numOr(i.lastActiveAt, -Infinity) >= from
     const left = withoutPages(x, (i) => isWebPage(i) && used(i))
