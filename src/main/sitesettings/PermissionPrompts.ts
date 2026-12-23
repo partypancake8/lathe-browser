@@ -141,7 +141,7 @@ export function pageState(core: Core, ses: Session, origin: string): Record<stri
   return out
 }
 
-/** a site's decisions changed: every open page of that origin gets its new state, and so do frames of that origin in it */
+/** a site's decisions changed: every open page of that origin gets its new state, and so do its frames at an address of that origin */
 function sendPageState(origin: string): void {
   const core = coreRef
   if (!core || !origin) return
@@ -157,10 +157,13 @@ function sendPageState(origin: string): void {
   }
 }
 
-/** the frame's document has this web origin itself (a sandboxed one has none) */
-const ofSite = (f: WebFrameMain, origin: string): boolean => /^https?:/.test(origin) && f.origin === origin
+/**
+ * the frame's document has this web origin itself (one sandboxed without allow-same-origin has none), and so has its
+ * address, which the request handler decides by: what a srcdoc or blank frame asks is refused without a question
+ */
+const ofSite = (f: WebFrameMain, origin: string): boolean => /^https?:/.test(origin) && f.origin === origin && originOf(f.url) === origin
 
-/** a new document in a frame of the page's own site is told the page's states */
+/** a new document in a frame at an address of the page's own origin is told the page's states */
 function watchFrameStates(core: Core): void {
   const watch = (wc: WebContents): void => {
     wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame, processId, routingId) => {

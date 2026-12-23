@@ -1,11 +1,13 @@
-// What a frame of the page's own site reads when it looks at a permission before it asks. One hidden launch, pages on
+// What a frame at an address of the page's own origin reads when it looks at a permission before it asks. One hidden launch, pages on
 // 127.0.0.1 and localhost (two sites), fake camera.
-//   F1 it reads what the page reads, in its first look too, and asking then puts the question up
+//   F1 it reads what the page reads, in its first permissions.query too, and asking then puts the question up
 //   F2 a frame the page keeps the camera and the location from reads "denied" for both, and asking for the location puts
-//      no question up; a sandboxed one reads "denied"
+//      no question up; one sandboxed without allow-same-origin reads "denied"
 //   F3 it follows Allow, Block and Reset, in a status it kept and in a new look
 //   F4 a frame of another site is told nothing; one of the page's own site inside it reads "denied" for what is not
 //      handed on to it
+//   F5 a srcdoc and a blank frame read "denied" after load and after Allow then Reset, and asking for the location puts
+//      no question up
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -45,7 +47,7 @@ window.cam = () => { r = 'pending'; navigator.mediaDevices.getUserMedia({ video:
 </script>`
 const frame = (src, attrs = '') => `<iframe src="${src}" ${attrs}></iframe>`
 const pages = {
-  '/top': () => frame('/own') + frame('/without', `allow="camera 'none'; geolocation 'none'"`) + frame('/boxed', 'sandbox="allow-scripts"') + frame(B('/other')) + frame(B('/handed'), 'allow="camera"'),
+  '/top': () => frame('/own') + frame('/without', `allow="camera 'none'; geolocation 'none'"`) + frame('/boxed', 'sandbox="allow-scripts"') + frame(B('/other')) + frame(B('/handed'), 'allow="camera"') + '<iframe srcdoc="<p>text</p>"></iframe>' + frame('about:blank'),
   '/own': () => '',
   '/without': () => '',
   '/boxed': () => '',
@@ -99,7 +101,7 @@ try {
     assert.equal(await until(() => js('/own', 'r'), (x) => x !== 'pending', 'an answer'), 'NotAllowedError')
   })
 
-  await check('F2 a frame the page keeps the camera and the location from, and a sandboxed one, read "denied"', async () => {
+  await check('F2 a frame the page keeps the camera and the location from, and one sandboxed without allow-same-origin, read "denied"', async () => {
     const without = await js('/without', 'look()')
     assert.deepEqual([without.camera, without.geolocation, without.microphone], ['denied', 'denied', 'prompt'])
     await js('/without', `r = 'pending'; navigator.geolocation.getCurrentPosition(() => { r = 'ok' }, (e) => { r = e.code }); 1`)
@@ -125,6 +127,21 @@ try {
       assert.equal(await js('/handed', 'one("camera")'), value === 'allow' ? 'granted' : 'denied', '/handed ' + value)
     }
     for (const p of ['/other', '/handed']) assert.equal(await js(p, `Object.getOwnPropertyDescriptor(PermissionStatus.prototype, 'state').get.toString()`), 'function get state() { [native code] }', p)
+  })
+  await check('F5 a srcdoc and a blank frame read "denied", as what they ask is refused without a question', async () => {
+    const look = `navigator.permissions.query({ name: 'camera' }).then((s) => [origin, s.state, Notification.permission])`
+    const paths = ['about:srcdoc', 'about:blank']
+    for (const p of paths) assert.deepEqual(await js(p, look), [A(''), 'denied', 'denied'], p)
+    await setCamera('allow')
+    await until(() => js('/own', 'one("camera")'), (x) => x === 'granted', 'allowed', 3000)
+    await setCamera(null)
+    await until(() => js('/own', 'one("camera")'), (x) => x === 'prompt', 'reset', 3000)
+    for (const p of paths) {
+      assert.deepEqual(await js(p, look), [A(''), 'denied', 'denied'], p + ' after Allow and Reset')
+      const asked = 'new Promise((r) => navigator.geolocation.getCurrentPosition(() => r("ok"), (e) => r(e.code)))'
+      assert.equal(await until(() => js(p, asked), () => true, 'an answer'), 1, p)
+      assert.equal(promptOf(await t.state()), null, 'no question')
+    }
   })
 } finally {
   await t.close()
