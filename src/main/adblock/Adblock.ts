@@ -134,6 +134,9 @@ function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>
   return { signal: stop.signal, within: (p) => Promise.race([p, late]), lift: () => clearTimeout(timer) }
 }
 
+/** a server answered for a file of the lists, but not with that file */
+class BadAnswer extends Error {}
+
 /** the fields of a request the blocker reads, in Electron's session.webRequest shape */
 interface BlockDetails {
   id: number
@@ -176,7 +179,7 @@ export class Adblock {
   lists: 'bundled' | 'full' = 'bundled'
   /** the lists are being read or fetched */
   private fetching = false
-  /** the first fetch of this run lacked a list and no refresh worked since: due, whatever the date of the cache says */
+  /** the last lists made in this run lacked a file that is still to come: due, whatever the date of the cache says */
   private partial = false
   /** when the last refresh started */
   private refreshedAt = 0
@@ -253,7 +256,7 @@ export class Adblock {
     this.fetching = true
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true })
-      // there are no better lists to keep: what comes is used, also when a list is answered with an error
+      // there are no better lists to keep: what comes is used, also when a list gets a bad answer
       this.engine = await this.fetchLists(async (p) => new Uint8Array(await fs.promises.readFile(p)), true)
       this.lists = 'full'
       this.host.changed()
@@ -265,46 +268,79 @@ export class Adblock {
     }
   }
 
+  /** one file of the lists from its server, tried four times within FILE_LIMIT_MS; fails when none of them brought it */
+  private async download(url: string): Promise<string> {
+    const limit = timeLimit(FILE_LIMIT_MS)
+    try {
+      for (let tries = 1; ; tries++) {
+        try {
+          const res = await limit.within(net.fetch(url, { signal: limit.signal }))
+          if (!res.ok) throw new BadAnswer(`status ${res.status} for ${url}`)
+          return await limit.within(res.text())
+        } catch (err) {
+          if (tries === 4 || limit.signal.aborted) throw err
+          await new Promise((r) => setTimeout(r, 500))
+        }
+      }
+    } finally {
+      limit.lift()
+    }
+  }
+
   /**
-   * the cached engine, or one made from the lists and written to the cache. A file answered with an error status is not
-   * read as a list or as the scriptlet file, and there is no new engine then. The first fetch (`first`) is different for
-   * the lists: there is no readable cache to keep, so the bundled list stands in for one answered with an error status, as
-   * long as another came, and the cache is marked as due for a refresh. Nothing stands in for the scriptlet file.
+   * the cached engine, or one made from the lists and written to the cache. A copy of each file that comes is kept beside
+   * the cache, and stands in when a later fetch does not bring that file; the cache is then marked as due for a refresh.
+   * A file that did not come and has no copy makes the fetch fail, with one exception: on the first fetch (`first`) there
+   * is no readable cache to keep, so the bundled list stands in for a list that got a bad answer, as long as there is
+   * another. Nothing stands in for the scriptlet file but its copy: an engine made without that file has no scriptlets.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
+    /** files that came, files something stands in for, and lists that are not the bundled one */
     let came = 0
     let missing = 0
-    const limits = new Map<string, ReturnType<typeof timeLimit>>()
-    const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
-      const limit = limits.get(url) ?? timeLimit(FILE_LIMIT_MS)
-      limits.set(url, limit)
-      const res = await limit.within(net.fetch(url, { signal: limit.signal }))
+    let lists = 0
+    const text = async (url: string): Promise<string> => {
       const resources = url.endsWith('.json')
-      if (res.ok) {
-        if (!resources) came += 1
-        const text = async (): Promise<string> => {
-          const all = await limit.within(res.text())
-          limit.lift()
-          return all
+      const copy = path.join(this.cacheDir, 'lists', path.basename(url))
+      const keep = async (all: string): Promise<void> => {
+        try {
+          await fs.promises.mkdir(path.dirname(copy), { recursive: true })
+          await writeFileAtomic(copy, all)
+        } catch (err) {
+          console.warn('[swyr] ad blocker: a copy of a list could not be written', (err as Error).message)
         }
-        return { text }
       }
-      // never without the scriptlets and redirect bodies: an engine made without them has none
-      if (resources || !first) throw new Error(`status ${res.status} for ${url}`)
-      missing += 1
-      return { text: async () => BUNDLED_FILTERS }
+      let all: string
+      try {
+        all = await this.download(url)
+        came += 1
+        await keep(all)
+      } catch (err) {
+        const kept = await fs.promises.readFile(copy, 'utf8').catch(() => undefined)
+        if (kept === undefined && (resources || !first || !(err instanceof BadAnswer))) throw err
+        console.warn('[swyr] ad blocker: a file of the lists did not come; an older one is used', (err as Error).message)
+        missing += 1
+        all = kept ?? BUNDLED_FILTERS
+        // also the copy from here on, so a list that stays away does not make every refresh fail
+        if (kept === undefined) await keep(all)
+      }
+      if (!resources && all !== BUNDLED_FILTERS) lists += 1
+      return all
     }
+    // the tries and the time limit are download's, so the package's own tries have nothing to do
+    const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => ({ text: () => text(url) })
     return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
       path: this.cachePath(),
       read,
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
       write: async (p: string, buf: Uint8Array) => {
-        if (!came) throw new Error('every list was answered with an error')
+        if (first ? !lists : !came) throw new Error('no list came')
         // before the writes, which can fail
         if (missing) this.partial = true
         try {
           await writeFileAtomic(p, buf)
           if (missing) await fs.promises.utimes(p, new Date(), new Date(0))
+          else this.partial = false
         } catch (err) {
           // a refresh fails; on the first fetch the new engine is used all the same
           if (!first) throw err
@@ -339,10 +375,9 @@ export class Adblock {
     try {
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
       this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), false)
-      this.partial = false
       this.host.changed()
     } catch (err) {
-      console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)
+      console.warn('[swyr] ad blocker: list refresh failed; keeping the lists in hand', (err as Error).message)
     } finally {
       this.fetching = false
     }
