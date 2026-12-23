@@ -33,16 +33,36 @@ const FREE = { left: 'free', right: 'free' }
 /** a steady sideways two-finger scroll: dx per sample (negative scrolls left), 8 ms apart */
 const gesture = (dx, count = 14) => Array.from({ length: count }, (_, i) => ({ k: 's', dx, dy: 0, t: 1000 + i * 8, ...(i === 0 ? { start: FREE } : {}) }))
 
-/** real wheel input on the page (a small vertical scroll, which the swipe ignores), then the gesture without its end */
-async function swipe(urlPrefix, dx) {
-  return ev(async ({ webContents }, [u, msgs]) => {
+/**
+ * real wheel input on the page (a small vertical scroll, which the swipe ignores), then the samples. swyr takes samples
+ * only within 500 ms of wheel input reaching the page and goes back or forward only after a scroll the browser made
+ * from it, so the samples are sent as soon as both were seen.
+ */
+const full = (urlPrefix, messages) =>
+  ev(async ({ webContents }, [u, msgs]) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(u))
     if (!wc) return ['no-page']
+    const came = new Promise((resolve) => {
+      const seen = { wheel: false, scroll: false }
+      const done = (ok) => {
+        clearTimeout(timer)
+        wc.off('input-event', on)
+        resolve(ok)
+      }
+      const on = (_e, input) => {
+        if (input.type === 'mouseWheel') seen.wheel = true
+        else if (/^gestureScroll(Begin|Update)$/.test(input.type)) seen.scroll = true
+        if (seen.wheel && seen.scroll) done(true)
+      }
+      const timer = setTimeout(() => done(false), 5000)
+      wc.on('input-event', on)
+    })
     wc.sendInputEvent({ type: 'mouseWheel', x: 200, y: 200, deltaX: 0, deltaY: -4, hasPreciseScrollingDeltas: true, canScroll: true })
-    await new Promise((r) => setTimeout(r, 150))
+    if (!(await came)) return ['no wheel input in 5 s']
     return globalThis.__swyr.swipeFeed(u, msgs)
-  }, [urlPrefix, gesture(dx)])
-}
+  }, [urlPrefix, messages])
+/** the gesture without its end */
+const swipe = (urlPrefix, dx) => full(urlPrefix, gesture(dx))
 const end = (urlPrefix) => ev((_e, u) => globalThis.__swyr.swipeFeed(u, [{ k: 'e' }]), urlPrefix)
 
 try {
@@ -86,16 +106,6 @@ try {
     await t.waitFor((s) => s.items.find((i) => i.id === id)?.url === P('/second'), 'went forward', 8000)
     await t.waitFor((s) => s.windows[0].overlay === null, 'the arrow is gone', 3000)
   })
-
-  /** real wheel input, then the whole gesture with its end */
-  const full = (u, msgs) =>
-    ev(async ({ webContents }, [url, m]) => {
-      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(url))
-      if (!wc) return ['no-page']
-      wc.sendInputEvent({ type: 'mouseWheel', x: 200, y: 200, deltaX: 0, deltaY: -4, hasPreciseScrollingDeltas: true, canScroll: true })
-      await new Promise((r) => setTimeout(r, 150))
-      return globalThis.__swyr.swipeFeed(url, m)
-    }, [u, msgs])
 
   await check('a short swipe cancels and stays; with nothing behind, a back swipe shows nothing', async () => {
     await t.waitFor((s) => !s.windows[0].tabs[id]?.loading, 'loaded', 8000)
