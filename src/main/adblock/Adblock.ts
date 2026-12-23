@@ -176,6 +176,8 @@ export class Adblock {
   lists: 'bundled' | 'full' = 'bundled'
   /** the lists are being read or fetched */
   private fetching = false
+  /** the first fetch of this run lacked a list and no refresh worked since: due, whatever the date of the cache says */
+  private partial = false
   /** when the last refresh started */
   private refreshedAt = 0
   private refreshTimer: NodeJS.Timeout | null = null
@@ -297,6 +299,8 @@ export class Adblock {
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
       write: async (p: string, buf: Uint8Array) => {
         if (!came) throw new Error('every list was answered with an error')
+        // before the writes, which can fail
+        if (missing) this.partial = true
         try {
           await writeFileAtomic(p, buf)
           if (missing) await fs.promises.utimes(p, new Date(), new Date(0))
@@ -317,9 +321,9 @@ export class Adblock {
     }
   }
 
-  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while later */
+  /** a cached engine older than LIST_MAX_AGE_MS, or a partial one, is fetched again in the background a while later */
   private scheduleRefresh(): void {
-    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || this.listAge() < LIST_MAX_AGE_MS) return
+    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || (!this.partial && this.listAge() < LIST_MAX_AGE_MS)) return
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null
       void this.refresh()
@@ -334,6 +338,7 @@ export class Adblock {
     try {
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
       this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), false)
+      this.partial = false
       this.host.changed()
     } catch (err) {
       console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)

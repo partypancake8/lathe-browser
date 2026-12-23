@@ -9,6 +9,7 @@
 //       no lists in hand but the built-in one, the lists that came are used and are due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
 //   L8  a list whose server never answers, or stops part way, fails the fetch after a while; the next look fetches again
+//   L9  lists that came in part are fetched again also when their cache could not be written or its date not be set
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
@@ -326,13 +327,23 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
 
   // (more parts in the first launch go above)
   /** a launch without the test filter file, whose list downloads are answered by a stand-in for net.fetch */
-  async function startLists(mode, { check, userData, limit = 60000 }) {
+  async function startLists(mode, { check, userData, limit = 60000, fail = '' }) {
     const stand = path.join(dir, 'lists.cjs')
     fs.writeFileSync(
       stand,
       `const { net } = require('electron')
 const RESOURCES = JSON.stringify({ redirects: [], scriptlets: [{ name: 'l-mark.js', aliases: [], dependencies: [], body: 'function lMark() { window.marked = true }' }] })
-const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
+const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0, fail: process.env.NET51_FAIL, failed: 0 })
+// L9: setting the date of the lists' cache, or putting it in place, fails while told to
+const files = require('node:fs').promises
+for (const [name, at] of [['utimes', 0], ['rename', 1]]) {
+  const own = files[name]
+  files[name] = async (...a) => {
+    if (g.fail !== name || !String(a[at]).endsWith('engine-ads-tracking.bin')) return own(...a)
+    g.failed++
+    throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' })
+  }
+}
 const ask = net.fetch.bind(net)
 net.fetch = async (url, init) => {
   const name = String(url).split('/').pop()
@@ -352,13 +363,13 @@ net.fetch = async (url, init) => {
     const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
     delete process.env.SWYR_ADBLOCK_FILTERS
     delete process.env.SWYR_ADBLOCK_RESOURCES
-    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP) })
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP), NET51_FAIL: fail })
     if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
     try {
       await start({ userData, require: [stand] })
     } finally {
       Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
-      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT']) delete process.env[k]
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT', 'NET51_FAIL']) delete process.env[k]
     }
   }
   const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
@@ -495,6 +506,30 @@ net.fetch = async (url, init) => {
       assert.ok(age() > 39, mode + ' counted as a refresh')
       await setLists('ok')
       await until(age, (v) => v < 1, 'a refresh after ' + mode)
+    }
+  })
+
+  await part('L9', 'a first fetch without one list is due again also when its cache cannot say so', async () => {
+    for (const fail of ['utimes', 'rename']) {
+      const userData = tmpDir('swyr-net51-lists-')
+      const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+      // the next refresh starts 5 s after the one before at the earliest
+      await startLists('404', { check: 200, userData, fail })
+      await open(LISTED)
+      await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
+      assert.equal(await has('easylist'), false)
+      assert.ok((await t.app.evaluate(() => globalThis.__lists.failed)) > 0, 'precondition: the write failed: ' + fail)
+      if (fail === 'utimes') assert.ok(Date.now() - fs.statSync(cache).mtimeMs < DAY, 'precondition: the cache is dated as fresh')
+      else assert.equal(fs.existsSync(cache), false, 'precondition: no cache')
+      await t.app.evaluate(() => void (globalThis.__lists.fail = ''))
+      await setLists('ok')
+      await until(() => has('easylist'), (v) => v === true, 'the missing list after ' + fail, 15000)
+      // whole now: nothing more is fetched
+      await sleep(1000)
+      const n = await rounds()
+      await sleep(6000)
+      assert.equal(await rounds(), n, 'the whole lists were fetched again')
+      assert.ok(Date.now() - fs.statSync(cache).mtimeMs < DAY)
     }
   })
 
