@@ -132,6 +132,8 @@ const workerViewsBySession = new WeakMap<Session, Map<string, WebContentsView>>(
 const workerViews = new WeakSet<WebContents>()
 /** every such view alive now, in any session */
 const liveWorkerViews = new Set<WebContentsView>()
+/** whether this page is one of those hidden views */
+export const isWorkerView = (wc: WebContents): boolean => workerViews.has(wc)
 
 /**
  * The views end before swyr does: one still open, its DevTools client on the extension's worker, when the app shut
@@ -238,7 +240,11 @@ export function installExtensionWorkerIdentity(ses: Session): void {
     }
     d.on('detach', () => {
       if (views.get(ext.id) === view) views.delete(ext.id)
-      if (!wc.isDestroyed()) wc.close()
+      // on a later turn: the engine can send this from inside its own work on the page (a precaution, bug 2540). Until
+      // then the view is still in liveWorkerViews, so a normal quit in between closes it
+      setImmediate(() => {
+        if (!wc.isDestroyed()) wc.close()
+      })
     })
     // a resource of the extension itself, so the extension's service workers are in reach of this view's client
     void wc

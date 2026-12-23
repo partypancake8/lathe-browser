@@ -17,6 +17,7 @@ import { webauthnTest, type WebAuthnAccountChoice } from '../security/WebAuthn'
 import { clientCertTest, type ClientCertChoice } from '../security/ClientCerts'
 import { handleSwipe, setSwipePrefs } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
+import { isWorkerView } from '../extensions/ExtensionPageIdentity'
 import { storeGuardState, storeInstallTest, storePackageTest, type StoreInstallQuestion } from '../extensions/Extensions'
 import { installSecretsHook } from './SecretsHook'
 import { savePageTest } from '../commands/savePage'
@@ -170,6 +171,39 @@ declare global {
   var __swyr: SwyrTestHook | undefined
 }
 
+/** the most page load lines one test run prints */
+const LOAD_LINES = 5000
+
+/**
+ * The start of page loads, and the failure of those that show an error page, one line each on the app's output (shown by
+ * the tests that launch with log, as tests/parity.mjs does with SWYR_TEST_LOG=1), so a crash inside a load can be put to
+ * a page: the page's id, what it is and the address without its query string.
+ */
+function logPageLoads(current: () => Core | null): void {
+  let lines = 0
+  const print = (text: string): void => {
+    if (lines > LOAD_LINES) return
+    console.log('[swyr test] load ' + (lines++ < LOAD_LINES ? text : 'no more lines'))
+  }
+  // a data: address is its whole content, so its kind is all that is printed
+  const plain = (url: string): string => (/^data:/i.test(url) ? 'data:' : url.replace(/[?#][^]*$/, '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1').slice(0, 200))
+  app.on('web-contents-created', (_e, wc) => {
+    const id = wc.id
+    let tab = false
+    const about = (mainFrame: boolean, url: string): string => {
+      // a tab that was closed is no longer in its window when its load ends
+      tab ||= Boolean(current()?.windows.some((w) => w.tabs.idOf(wc)))
+      return `contents ${id} ${isWorkerView(wc) ? 'hidden extension view' : tab ? 'tab' : 'other page'} ${mainFrame ? 'main frame' : 'subframe'} ${plain(url)}`
+    }
+    wc.on('did-start-navigation', (d) => {
+      if (!d.isSameDocument) print(`start ${about(d.isMainFrame, d.url)}`)
+    })
+    // sent when a failed load shows an error page, an aborted one too (did-fail-load leaves those out); a load cancelled
+    // before that sends neither
+    wc.on('did-fail-provisional-load', (_ev, code, _text, url, mainFrame) => print(`failed ${about(mainFrame, url)} code ${code}`))
+  })
+}
+
 interface Layer {
   image: NativeImage
   bounds: Rect
@@ -240,6 +274,7 @@ export function composite(width: number, height: number, scale: number, layers: 
  * calls made before the app is ready return null (getState) or wait for readiness.
  */
 export function installTestHook(ready: Promise<Core>, current: () => Core | null): void {
+  logPageLoads(current)
   globalThis.__swyr = {
     getState(): TestState | null {
       const core = current()
