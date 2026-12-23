@@ -346,7 +346,7 @@ export class Store {
     const parse = (text: string): { state: PersistedState; dropped: number; purged: number } => {
       const report = { dropped: 0, purged: 0 }
       const raw = JSON.parse(text)
-      // before migrate drops a damaged entry too: a damaged private space still says which tabs were on it
+      // before migrate drops a damaged entry too: a private space that lost its profile id still says which tabs were on it
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       const state = migrate(raw, report)
       return { state, dropped: report.dropped, purged: purged + report.purged }
