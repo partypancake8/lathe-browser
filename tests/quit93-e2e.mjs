@@ -6,7 +6,7 @@
 //   R4  after an install that failed, closing the window asks the page again
 //   R5  a note's last edit is saved by the restart
 //   R6  the windows open at the restart are back at the next launch, a private one is not (row 2440)
-//   R7  a window closed right after a restart that then failed does not come back after an ordinary quit
+//   R7  a window closed during a restart that then failed does not come back after an ordinary quit
 // QUIT93_ONLY=R1[,R2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -222,7 +222,7 @@ await appPart(
 const failedInstall = tmpDir('swyr-quit93-')
 await appPart(
   'R7',
-  'a window closed after a restart that failed stays closed',
+  'a window closed during a restart that then failed stays closed',
   async (h) => {
     const second = await twoWindows(h)
     await h.ready(false)
