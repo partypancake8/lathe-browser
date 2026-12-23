@@ -10,7 +10,7 @@ import { newId } from '../util/id'
 import { onQuitCleanup } from '../util/QuitCleanup'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
-import { fitName, isReserved, reservePath, uniquePath } from './fileNames'
+import { fitName, isReserved, pathKey, reservePath, uniquePath } from './fileNames'
 import { fileHead, isPageName, startsAsPage } from './content'
 import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
 
@@ -286,7 +286,7 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download was cancelled before its file was being moved to its place, or its file was put in its place or could not be: the engine has no event for that */
+/** told when a finished download was cancelled, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
@@ -346,6 +346,9 @@ function fileStamp(p: string): string {
   }
 }
 
+/** rows whose path a later download was given, and the file there at that time (fileStamp) */
+const takenOver = new WeakMap<DownloadEntry, string>()
+
 /** the hidden file a download waiting for its save panel is written to, and the partial name Chromium may give it */
 function removeHidden(hidden: string): void {
   for (const f of [hidden, hidden + '.crdownload']) {
@@ -387,6 +390,13 @@ export class Downloads {
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
+  /** finished downloads whose file is in its place and is being marked, by entry id */
+  private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
+  /**
+   * partial files to remove at the quit, of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
+   * '' when a file was at its path before it started: the engine then writes beside it, under a name it does not tell
+   */
+  private readonly parts = new Map<string, { path: string; stamp: string }>()
 
   constructor(private readonly host: DownloadsHost) {
     // at the quit, also one the quit watchdog ends
@@ -548,6 +558,7 @@ export class Downloads {
     }
     // the path is held until the download ends, however it ends
     const release = reservePath(hidden)
+    if (!panel) this.takeOver(hidden)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
@@ -566,7 +577,10 @@ export class Downloads {
       queue.push(q)
       if (queue.length === 1) void this.nextPanel(key)
     }
-    let marked = false
+    // the first file seen at the path (its inode; '' when it stopped before one was seen): another one may be the person's
+    let own: string | undefined
+    // the partial file marked last (its inode): a download started over goes on in a new file
+    let marked = ''
     // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
     // another size, once is enough
     let last = 0
@@ -593,14 +607,25 @@ export class Downloads {
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
-      // a part on disk has its final name already: it is marked too
-      if (!marked && fs.existsSync(item.getSavePath())) {
-        marked = true
+      if (!q) {
+        const now = fileStamp(hidden)
+        const inode = now.split(' ')[0]
+        if (own === undefined && (inode || state === 'interrupted')) own = inode
+        if (state === 'interrupted' && before) this.parts.set(entry.id, { path: hidden, stamp: '' })
+        else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
+        else this.parts.delete(entry.id)
+      }
+      // the file at the download's path is marked, and again when another file is there (an overwrite's part is
+      // elsewhere: row 2320)
+      const part = fileStamp(item.getSavePath()).split(' ')[0]
+      if (part && part !== marked) {
+        marked = part
         void quarantineFile(item.getSavePath())
       }
       this.changed()
     })
     item.once('done', (_e, ended) => {
+      this.parts.delete(entry.id)
       const refused = ended === 'completed' && wasRefused(item)
       const state = refused ? 'interrupted' : ended
       // its own file only: nothing beside it, and not what was there before when nothing was written
@@ -624,7 +649,10 @@ export class Downloads {
           placed.set(item, { path: entry.path, stamp: fileStamp(entry.path) })
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
+          this.marking.set(entry.id, { item })
           void quarantineFile(entry.path).then((mark) => {
+            // cancelled meanwhile
+            if (!this.marking.delete(entry.id)) return
             this.finish(entry, mark)
             this.changed()
           })
@@ -787,6 +815,33 @@ export class Downloads {
   }
 
   /**
+   * cancels a finished download whose file is in its place and is being marked: the file is removed. False when there is
+   * none, or when the file there is not the one that was put there.
+   */
+  private cancelMarking(id: string): boolean {
+    const m = this.marking.get(id)
+    const own = m && placed.get(m.item)
+    const d = this.list.find((x) => x.id === id)
+    if (!own || !d || fileStamp(own.path) !== own.stamp) return false
+    try {
+      fs.unlinkSync(own.path)
+    } catch {
+      return false
+    }
+    this.marking.delete(id)
+    if (m.q) {
+      m.q.target = null
+      m.q.release()
+      this.hiddenFiles.delete(id)
+    }
+    d.state = 'cancelled'
+    d.path = ''
+    this.changed()
+    onSettled.get(m.item)?.()
+    return true
+  }
+
+  /**
    * the finished file goes where the panel's answer says, marked before it has its name there. On another disk it is
    * copied under a hidden name first, and marked again: a copy does not keep the mark.
    */
@@ -797,6 +852,7 @@ export class Downloads {
     const startMove = (): void => {
       if (q.target === null) throw new Error('cancelled')
       q.stoppable = false
+      this.takeOver(target, q.entry)
     }
     q.stoppable = true
     try {
@@ -818,7 +874,11 @@ export class Downloads {
       }
       placed.set(q.item, { path: target, stamp: fileStamp(target) })
       // whatever way it came, the file in its place is the one that has to be marked
-      this.finish(q.entry, await quarantineFile(target))
+      this.marking.set(q.entry.id, { item: q.item, q })
+      const mark = await quarantineFile(target)
+      // cancelled meanwhile: cancelMarking has done the rest
+      if (!this.marking.delete(q.entry.id)) return
+      this.finish(q.entry, mark)
     } catch {
       q.stoppable = false
       // cancelled, or it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
@@ -837,11 +897,11 @@ export class Downloads {
   }
 
   /**
-   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come), and so is
-   * the part of a download under a hidden name that stopped and could still be resumed (nothing resumes it after
-   * the quit)
+   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come); the
+   * parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(): void {
+    this.dropParts()
     for (const queue of this.panels.values()) {
       for (const q of queue) {
         if (q.target !== undefined || q.item.getState() !== 'completed') continue
@@ -856,6 +916,19 @@ export class Downloads {
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
       else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
         this.placeNow(q)
+      }
+    }
+  }
+
+  /** the files in `parts` go: one whose name is known when its stamp is still the one it stopped with */
+  private dropParts(): void {
+    for (const [id, part] of [...this.parts]) {
+      try {
+        // under a name of the engine's own: the engine removes it
+        if (!part.stamp) this.items.get(id)?.cancel()
+        else if (fileStamp(part.path) === part.stamp) fs.unlinkSync(part.path)
+      } catch {
+        /* the quit goes on */
       }
     }
   }
@@ -924,8 +997,20 @@ export class Downloads {
     if (queue && i > 0) queue.splice(i, 1)
   }
 
+  /** a download is given a path: the other rows of that path are told apart from it from now on */
+  private takeOver(p: string, own?: DownloadEntry): void {
+    const key = pathKey(p)
+    for (const d of this.list) if (d !== own && !takenOver.has(d) && pathKey(d.path) === key) takenOver.set(d, fileStamp(d.path))
+  }
+
+  /**
+   * a row, to open or show its file; undefined for a finished one whose path a later download was given, once the file
+   * there has changed since.
+   */
   get(id: string): DownloadEntry | undefined {
-    return this.list.find((d) => d.id === id)
+    const d = this.list.find((x) => x.id === id)
+    const then = d && takenOver.get(d)
+    return d?.state === 'completed' && then !== undefined && fileStamp(d.path) !== then ? undefined : d
   }
 
   /** downloads the network cut: resume the ones Chromium can continue (the server keeps the file); returns how many */
@@ -978,7 +1063,7 @@ export class Downloads {
   /** Cancel in the list; for one the engine has finished its own cancel does nothing, swyr may still stop it */
   cancel(id: string): boolean {
     const q = this.hiddenFiles.get(id)
-    if (q && this.cancelWaiting(q)) return true
+    if ((q && this.cancelWaiting(q)) || this.cancelMarking(id)) return true
     const item = this.items.get(id)
     if (!item) return false
     item.cancel()
