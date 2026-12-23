@@ -132,9 +132,96 @@ export const QUIT_LIMIT_MS = 15000
 const slowQuitLines = []
 
 process.on('exit', () => {
-  if (!crashLines.length && !slowQuitLines.length) return
-  for (const line of [...crashLines, ...slowQuitLines]) console.log(`[harness] FAIL ${line}`)
+  const lines = [...crashLines, ...slowQuitLines, ...rendererCrashLines]
+  if (!lines.length) return
+  for (const line of lines) console.log(`[harness] FAIL ${line}`)
   if (!process.exitCode) process.exitCode = 1
+})
+
+/*
+ * Crashes of a page's process (a renderer). The engine sends no event for some of them (bug 2200), so each launch gets a
+ * crash dump folder of its own and the dumps in it are what is counted: when close() is done and again as the test file
+ * ends. A dump of a renderer that the app did not crash on request (webContents.forcefullyCrashRenderer) is reported when
+ * found and fails the test file at exit. An engine note that is no crash (code NOT_A_CRASH, seen from the main process)
+ * is left out.
+ */
+const NOT_A_CRASH = 0x43507378
+const dumpFolders = new Set()
+const rendererCrashLines = []
+
+/** runs in the app before swyr: dumps go to the folder this file is in, and renderers crashed on request are noted */
+const RECORDER = `const { app, crashReporter } = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+app.setPath('crashDumps', __dirname)
+crashReporter.start({ uploadToServer: false, submitURL: '', ignoreSystemCrashHandler: false })
+app.on('web-contents-created', (_e, wc) => {
+  const crash = wc.forcefullyCrashRenderer
+  wc.forcefullyCrashRenderer = function () {
+    fs.appendFileSync(path.join(__dirname, 'asked.txt'), wc.getOSProcessId() + '\\n')
+    return crash.call(this)
+  }
+})
+`
+
+/** what a crash dump (a minidump file) is of: { pid, program, code, address }; a field it does not name is null */
+export function readDump(file) {
+  const b = fs.readFileSync(file)
+  const out = { pid: null, program: null, code: null, address: null }
+  const count = b.readUInt32LE(8)
+  const dir = b.readUInt32LE(12)
+  for (let i = 0; i < count; i++) {
+    const type = b.readUInt32LE(dir + 12 * i)
+    const at = b.readUInt32LE(dir + 12 * i + 8)
+    if (type === 4 && b.readUInt32LE(at) > 0) {
+      // the first module is the program itself
+      const name = b.readUInt32LE(at + 4 + 20)
+      out.program = path.basename(b.toString('utf16le', name + 4, name + 4 + b.readUInt32LE(name)))
+    } else if (type === 6) {
+      out.code = b.readUInt32LE(at + 8)
+      out.address = '0x' + b.readBigUInt64LE(at + 24).toString(16)
+    } else if (type === 15) out.pid = b.readUInt32LE(at + 8)
+  }
+  return out
+}
+
+/** reports the renderer crashes of one launch that were not reported yet; returns every one found in it so far */
+function checkDumps(d) {
+  let asked = []
+  try {
+    asked = fs.readFileSync(path.join(d.dir, 'asked.txt'), 'utf8').split('\n').filter(Boolean).map(Number)
+  } catch {
+    // no renderer was crashed on request
+  }
+  for (const sub of ['pending', 'completed']) {
+    let files = []
+    try {
+      files = fs.readdirSync(path.join(d.dir, sub)).filter((f) => f.endsWith('.dmp'))
+    } catch {
+      // no dump was written there
+    }
+    for (const f of files) {
+      if (d.seen.has(f)) continue
+      d.seen.add(f)
+      let line
+      try {
+        const x = readDump(path.join(d.dir, sub, f))
+        if (x.code === NOT_A_CRASH || !/\(Renderer\)/.test(x.program ?? '') || asked.includes(x.pid)) continue
+        line = `a page's process crashed (pid ${x.pid}, address ${x.address}) in app pid ${d.appPid}`
+      } catch (e) {
+        line = `a crash dump of app pid ${d.appPid} could not be read: ${e.message}`
+      }
+      console.log(`[harness] ${line}`)
+      d.lines.push(line)
+      rendererCrashLines.push(line)
+    }
+  }
+  return d.lines
+}
+
+// before the cleanup above removes the folders
+process.prependListener('exit', () => {
+  for (const d of dumpFolders) checkDumps(d)
 })
 
 // require: modules the main process loads before the app (a test's stand-in for a changed dependency)
@@ -142,9 +229,13 @@ process.on('exit', () => {
 // slowQuit: true when the test makes the app's quit hang on purpose: the harness's stop after QUIT_LIMIT_MS is no failure
 export async function launch({ userData, log, onboarding = false, require: preload = [], expectExit, slowQuit = false } = {}) {
   const dir = userData ?? tmpDir('swyr-test-')
+  const dumps = { dir: tmpDir('swyr-dumps-'), appPid: null, seen: new Set(), lines: [] }
+  dumpFolders.add(dumps)
+  const recorder = path.join(dumps.dir, 'recorder.cjs')
+  fs.writeFileSync(recorder, RECORDER)
   const app = await _electron.launch({
     executablePath: testElectron(),
-    args: [...preload.flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
+    args: [...[recorder, ...preload].flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
     // round 3c: suites written before onboarding start past it unless they ask for it
     env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
     timeout: 60000
@@ -156,6 +247,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
   const proc = app.process()
   const pid = proc.pid
   appPids.add(pid)
+  dumps.appPid = pid
   const ownKill = proc.kill.bind(proc)
   proc.kill = (signal) => {
     noteSent(pid, signal ?? 'SIGTERM')
@@ -219,6 +311,8 @@ export async function launch({ userData, log, onboarding = false, require: prelo
       }
       throw new Error('timeout waiting for ' + label)
     },
+    /** the crashes of its pages' processes so far, one line each (each one fails the test file at exit) */
+    pageCrashes: () => [...checkDumps(dumps)],
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
       if (!watch.end) {
@@ -240,6 +334,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
         // the process 'exit' event can come after the app reports closed: its end is what is judged
         await Promise.race([ended, sleep(5000)])
       }
+      checkDumps(dumps)
       if (!keepProfile && userData === undefined) removeOwned(dir)
       if (watch.crash) throw crashError(watch.crash)
       if (watch.stuck) throw new Error(watch.stuck)
