@@ -65,6 +65,8 @@ export class SwyrWindow {
   private closeCleared = false
   /** the pages are being asked before the window closes */
   private closeAsking = false
+  /** extensions waiting to hear what became of the window they asked to close (closeForExtension) */
+  private readonly closeHeard = new Set<(closed: boolean) => void>()
   // round 5
   readonly blank: boolean
   private boundsTimer: NodeJS.Timeout | null = null
@@ -72,6 +74,24 @@ export class SwyrWindow {
   sidePanelRuntime: SidePanelRuntime | null = null
   /** the window's bounds when last read, for a read after its native window is gone */
   private lastBounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
+
+  private tellClose(closed: boolean): void {
+    const heard = [...this.closeHeard]
+    this.closeHeard.clear()
+    for (const tell of heard) tell(closed)
+  }
+
+  /**
+   * an extension closes the window (chrome.windows.remove): its pages are asked as for Close Window. While they are
+   * being asked it only waits for the outcome: it is never the second close that goes on without the answer
+   * (closeAgain). Resolves true once the window closed, false when it stays open.
+   */
+  closeForExtension(): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.closeHeard.add(resolve)
+      if (!this.closeAsking) this.win.close()
+    })
+  }
 
   constructor(
     readonly core: Core,
@@ -166,6 +186,7 @@ export class SwyrWindow {
         } finally {
           this.closeAsking = false
         }
+        if (!goOn && !this.closed) this.tellClose(false)
         if (!goOn || this.closed || this.win.isDestroyed()) return
         this.closeCleared = true
         this.win.close()
@@ -173,6 +194,7 @@ export class SwyrWindow {
     })
     this.win.on('closed', () => {
       this.closed = true
+      this.tellClose(true)
       // a private window's notes and canvases go with the last window on its space (they were never written)
       const owner = this.privateProfileId
       if (owner && !core.windows.some((x) => x !== this && !x.closed && x.privateProfileId === owner)) documents().forgetOwner(owner)

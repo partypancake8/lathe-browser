@@ -571,6 +571,8 @@ export interface ExtensionsHost {
   selectTab(wc: WebContents): void
   closeTab(wc: WebContents): void
   createWindow(url: string | undefined, ses: Session): Promise<BaseWindow>
+  /** close a window for an extension, its pages asked first; false when it stays open */
+  closeWindow(win: BaseWindow): Promise<boolean>
   changed(): void
   /** windows and tabs for the extension API layer (side panel, debugger, tab groups...) */
   api: ExtensionApiHost
@@ -910,6 +912,15 @@ export class Extensions {
         if (!this.releasing.has(wc)) host.closeTab(wc)
       },
       createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url, ses),
+      // chrome.windows.remove: closed the way Close Window closes it, its pages asked first (without this the library
+      // destroys the window with what was typed in its pages). The library has dropped it from its list by now: it is
+      // put back until the window is gone.
+      removeWindow: async (win) => {
+        const closing = host.closeWindow(win)
+        if (!win.isDestroyed()) (ece as unknown as { ctx: { store: { windows: Set<BaseWindow> } } }).ctx.store.windows.add(win)
+        // (the library then tells no extension that the window is gone)
+        if (!(await closing)) throw new Error('The window was not closed: a page in it asked to stay.')
+      },
       assignTabDetails: (details, tab) => this.apis.assignTabDetails(details as unknown as Record<string, unknown>, tab)
     })
     this.apis.install(ece)

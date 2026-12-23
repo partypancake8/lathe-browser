@@ -383,6 +383,7 @@ export function initPlatform(core: Core): void {
       if (url) await core.commands.run('tab.new', { url }, w)
       return w.win
     },
+    closeWindow: async (win) => core.windows.find((w) => w.win === win)?.closeForExtension() ?? true,
     changed: notifyPlatform
   })
   extensionsRef = extensions
