@@ -861,7 +861,7 @@ export class Downloads {
 
   /**
    * swyr quits while an answered, finished file is on its way to its place: it is put there now. On another disk there is
-   * no time to copy it: it gets its chosen name in the folder it was saved in, or a free name beside one that is taken.
+   * no time to copy it: it gets its chosen name in the downloads folder, or a free name beside one that is taken.
    */
   private placeNow(q: SaveQuestion): void {
     if (typeof q.target !== 'string') return
@@ -869,8 +869,12 @@ export class Downloads {
       try {
         fs.unlinkSync(q.copy)
       } catch {
-        // its move had begun and it is gone: it has its name already, and the hidden file is not needed
-        if (!q.stoppable && !fs.existsSync(q.copy)) return removeHidden(q.hidden)
+        try {
+          // the copy is gone and a file of its size is at the path answered: the hidden file is not needed
+          if (!q.stoppable && !fs.existsSync(q.copy) && fs.statSync(q.target).size === fs.statSync(q.hidden).size) return removeHidden(q.hidden)
+        } catch {
+          /* no file can be read there: the hidden file is kept */
+        }
       }
     }
     quarantineFileNow(q.hidden)

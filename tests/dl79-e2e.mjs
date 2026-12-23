@@ -5,6 +5,8 @@
 //   Q1  swyr quits while a finished file is being copied as to another disk: it has its chosen name in the downloads
 //       folder, beside a file of that name that was there, and the older file at the path answered stays
 //   Q2  swyr quits when the copy has its name and the hidden file is not removed yet: one file, in its place
+//   Q3  as Q2, but the other disk's folder is gone at the quit: the file is kept in the downloads folder, under its
+//       chosen name
 // DL79_ONLY=N1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -72,6 +74,13 @@ const toOtherDisk = async (name, target) => {
   await until(files, (f) => f.some((x) => x.startsWith('.swyr-saving-') && fs.statSync(path.join(dir, x)).size === 8), 'the finished hidden file')
   await ev((_e, p) => globalThis.__swyr.answerSavePanel(p), target)
 }
+/** the hidden file's removal does not come before the quit */
+const holdRemoval = () =>
+  ev(() => {
+    const { promises } = process.getBuiltinModule('node:fs')
+    const real = promises.unlink
+    promises.unlink = (p, ...rest) => (String(p).includes('.swyr-saving-') ? new Promise(() => undefined) : real(p, ...rest))
+  })
 const quit = async () => {
   await t.close()
   t = null
@@ -121,18 +130,26 @@ try {
 
   await part('Q2', 'a quit right after the copy has its name leaves one file', async () => {
     const other = tmpDir('swyr-dl79-disk-')
-    // the hidden file's removal does not come before the quit
-    await ev(() => {
-      const { promises } = process.getBuiltinModule('node:fs')
-      const real = promises.unlink
-      promises.unlink = (p, ...rest) => (String(p).includes('.swyr-saving-') ? new Promise(() => undefined) : real(p, ...rest))
-    })
+    await holdRemoval()
     await toOtherDisk('sent.bin', path.join(other, 'chosen.bin'))
     await until(() => files(other), (f) => f.join() === 'chosen.bin', 'the copy in its place')
     assert.equal(files().length, 1, 'the test came too late')
     await quit()
     assert.deepEqual(files(), [])
     assert.equal(fs.readFileSync(path.join(other, 'chosen.bin'), 'utf8'), 'new file')
+  })
+
+  await part('Q3', 'a quit when the other disk has gone keeps the file', async () => {
+    const other = tmpDir('swyr-dl79-disk-')
+    await holdRemoval()
+    await toOtherDisk('sent.bin', path.join(other, 'chosen.bin'))
+    await until(() => files(other), (f) => f.join() === 'chosen.bin', 'the copy in its place')
+    assert.equal(files().length, 1, 'the test came too late')
+    const away = path.join(tmpDir('swyr-dl79-away-'), 'disk')
+    fs.renameSync(other, away)
+    await quit()
+    assert.deepEqual(files(), ['chosen.bin'])
+    assert.equal(fs.readFileSync(path.join(dir, 'chosen.bin'), 'utf8'), 'new file')
   })
 } finally {
   if (t) await t.close().catch(() => undefined)
