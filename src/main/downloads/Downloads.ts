@@ -61,8 +61,8 @@ const requested: Array<RequestedDownload & { at: number }> = []
 /** how long an extension's request waits for its download to start */
 const REQUEST_MS = 20_000
 /**
- * how long a Retry waits for its server's answer before its row comes back as failed; an answer that comes in the same
- * time again after that is refused, and then the Retry is forgotten. A test run may shorten it.
+ * how long a Retry waits for its server's answer before its row comes back as failed; an answer that comes after that
+ * is refused. A test run may shorten it.
  */
 const retryWaitMs = (): number => (process.env.SWYR_TEST === '1' && Number(process.env.SWYR_TEST_RETRY_WAIT_MS)) || 5 * 60_000
 
@@ -315,7 +315,10 @@ function windowFor(page: WebContents | null | undefined): BaseWindow | null {
 interface Answer {
   mime: string
   disposition: string
+  /** the file name the engine made of it */
+  name: string
 }
+const answerOf = (item: DownloadItem): Answer => ({ mime: item.getMimeType(), disposition: item.getContentDisposition(), name: item.getFilename() })
 /** a download's source: its session, the full address it started from and the answer it got */
 interface Source {
   ses: Session
@@ -323,17 +326,40 @@ interface Source {
   answer: Answer
 }
 
+const JSON_TYPE = /^(application\/([\w.-]+\+)?|text\/)json$/i
+/** types an error is commonly sent as, web pages aside */
+const ERROR_TYPE = /^(text\/plain|(text|application)\/xml|application\/problem\+xml)$/i
+const TEXT_TYPE = /^text\/|[/+](x-)?(json|ndjson|xml|yaml|toml|javascript|ecmascript|typescript|sql|csv|sh|csh|perl|python|ruby|php|httpd-php|tex|latex|subrip|pem-file|mpegurl|bibtex|patch|diff)$/i
+const TEXT_NAME =
+  /\.(txt|text|log|md|markdown|rst|csv|tsv|tab|json|jsonl|ndjson|geojson|topojson|ipynb|har|map|webmanifest|xml|xsd|xsl|xslt|gpx|kml|tcx|rss|atom|opml|svg|plist|x?html?|css|scss|less|m?[jt]sx?|cjs|vue|ya?ml|toml|ini|cfg|conf|env|properties|srt|vtt|ass|lrc|sql|sh|bash|zsh|fish|command|bat|ps1|py|rb|pl|php|lua|r|c|h|cc|cpp|hpp|m|mm|java|kt|swift|go|rs|cs|scala|dart|tex|bib|ris|ics|vcf|eml|pem|crt|key|pub|asc|sig|diff|patch|m3u8?|pls|cue|torrc|obj|stl|step|stp|gcode|dxf|scad|ps|eps)$/i
+
 /**
- * a download started again got something else than the file: a page, or an answer not sent as a file any more. A form
- * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
- * tells neither the method nor the form of a page's download, so the answers are compared.
+ * an error in plain text, JSON or XML in place of the file, as far as the change of type tells. An answer sent with
+ * the same disposition as before is taken for the file.
  */
-function otherAnswer(was: Answer, now: Answer): boolean {
+function isErrorInPlace(was: Answer, now: Answer): boolean {
+  const json = JSON_TYPE.test(now.mime)
+  if (!was.mime || (!json && !ERROR_TYPE.test(now.mime))) return false
+  if (now.disposition && now.disposition === was.disposition) return false
+  if (!TEXT_TYPE.test(was.mime) && !TEXT_NAME.test(was.name)) return true
+  return json && /^text\/(?!plain$|json$)/i.test(was.mime) && !/json$/i.test(was.name)
+}
+
+/**
+ * a download started again got something else than the file: a page, an answer not sent as a file any more, or an error
+ * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
+ * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
+ * tells neither the method nor the form of a page's download, so the answers are compared. unseen: none of the first
+ * answer's bytes are known, and a disposition that is gone then says nothing while the type is the same, unless a page
+ * or an error is commonly sent as that type: a real file can be refused so, which is better than an error saved as it.
+ */
+function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   // no answer at all (the first or the second time, a lost connection) says nothing
   if (!(was.mime || was.disposition) || !(now.mime || now.disposition)) return false
   const isPage = (a: Answer): boolean => /^(text\/html|application\/xhtml\+xml)\b/i.test(a.mime)
   const isFile = (a: Answer): boolean => /^\s*attachment\b/i.test(a.disposition)
-  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now))
+  const goesOn = unseen && now.mime === was.mime && !isPage(now) && !JSON_TYPE.test(now.mime) && !ERROR_TYPE.test(now.mime)
+  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now) && !goesOn) || isErrorInPlace(was, now)
 }
 
 /** which file is at a path and when it was last written ('' for none) */
@@ -365,12 +391,32 @@ function testOtherDisk(): void {
   if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
 }
 
+/**
+ * a Retry's own mark, asked for as the #part of its address: a #part is not sent to the server, and the engine keeps
+ * it on the download, also through redirects without one of their own. Random for each run.
+ */
+const RETRY_MARK = `#swyr-${newId('retry')}-`
+/** the Retry a download was started by ('' for none) */
+const retryIdOf = (item: DownloadItem): string => item.getURLChain()[0]?.split(RETRY_MARK)[1] ?? ''
+/** from here on the download gives its addresses with the #part the Retry's own address had in place of the mark */
+function hideRetryMark(item: DownloadItem, part: string): void {
+  const url = item.getURL.bind(item)
+  const chain = item.getURLChain.bind(item)
+  const plain = (u: string): string => (u.includes(RETRY_MARK) ? u.split(RETRY_MARK)[0] + part : u)
+  item.getURL = () => plain(url())
+  item.getURLChain = () => chain().map(plain)
+}
+/** an address in two: what comes before its #part, and the #part */
+function splitPart(url: string): [string, string] {
+  const i = url.indexOf('#')
+  return i < 0 ? [url, ''] : [url.slice(0, i), url.slice(i)]
+}
+
 /** a Retry waiting for its server's answer */
 interface Restart {
+  id: string
   source: Source
   entry: DownloadEntry
-  /** its time ran out and its row is back in the list (or gone with its private window): a late answer is refused */
-  late: boolean
   timer: NodeJS.Timeout
 }
 
@@ -455,18 +501,7 @@ export class Downloads {
 
   /** waiting Retries whose rows are cleared: the rows do not come back, and their answers are refused */
   private dropRestarts(which: (d: DownloadEntry) => boolean): void {
-    for (const r of this.restarting) if (!r.late && which(r.entry)) this.refuseLater(r)
-  }
-
-  /** a Retry's time is over: an answer is refused for as long again, then a download of that address is a new one */
-  private refuseLater(r: Restart): void {
-    clearTimeout(r.timer)
-    r.late = true
-    r.timer = setTimeout(() => {
-      const i = this.restarting.indexOf(r)
-      if (i >= 0) this.restarting.splice(i, 1)
-    }, retryWaitMs())
-    r.timer.unref()
+    for (const r of [...this.restarting]) if (which(r.entry)) this.takeRestart(r.id)
   }
 
   /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
@@ -495,10 +530,12 @@ export class Downloads {
     } catch {
       /* setSavePath reports the failure through 'done' */
     }
+    // swyr's own Retry (a download on the session itself, like an extension's), known by its mark: never an extension's request
+    const retryId = page ? '' : retryIdOf(item)
+    const again = retryId ? this.takeRestart(retryId) : undefined
+    if (retryId) hideRetryMark(item, splitPart(again?.source.url ?? '')[1])
     const first = item.getURLChain()[0] ?? item.getURL()
-    // swyr's own Retry (a download on the session itself, like an extension's): never an extension's request
-    const again = page ? undefined : this.takeRestart(ses, first, false)
-    const answer: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
+    const answer = answerOf(item)
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
     if (again && otherAnswer(again.source.answer, answer)) {
       event.preventDefault()
@@ -507,20 +544,21 @@ export class Downloads {
       this.putBack(again)
       return
     }
-    // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
-    const ext = again ? undefined : takeRequested(first, ses, page)
-    // the answer to a Retry that came after its time: its row is back already, nothing is saved
-    if (!page && !again && !ext && this.takeRestart(ses, first, true)) {
+    // the answer to a Retry that is not waited for any more, however late it comes: nothing is saved
+    if (retryId && !again) {
       event.preventDefault()
       return
     }
+    // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
+    const ext = again ? undefined : takeRequested(first, ses, page)
     // an extension's download that was redirected anywhere not checked before it started: cancelled, nothing listed
     if (ext && leftCheckedChain(item, ext.chain)) {
       event.preventDefault()
       return
     }
-    const asked = this.askWhere.get(first)
-    this.askWhere.delete(first)
+    // Save Link As of this address: a Retry or an extension's download of it is not the one that asks
+    const asked = again || ext ? undefined : this.askWhere.get(first)
+    if (asked !== undefined) this.askWhere.delete(first)
     const saveAs = again?.entry.saveAs === true || (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
     // Save Link As, or every download with "Ask where to save each file" on: a save panel on the window, starting in
     // the downloads folder, one at a time per window (later ones wait, past SAVE_PANELS_WAITING they are refused);
@@ -687,21 +725,22 @@ export class Downloads {
    * a finished download that is not the file it began as: it was started over, and a page or an error came. A file
    * that still begins with the bytes it began with is the file: a server that goes on with one may leave its
    * disposition out. Otherwise the last answer is judged as a Retry's is (the engine reports its type and disposition
-   * once a download was started over), and a page sent under a file's type is told by its own first bytes.
+   * once a download was started over), and a page sent under a file's type is told by its own first bytes, unless
+   * the file began like a page too.
    */
   private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string): boolean {
-    const now: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
+    const now = answerOf(item)
     const restarted = this.restarted.has(item) || now.disposition !== first.disposition || now.mime !== first.mime
     if (!restarted && !began.length) return false
     const head = fileHead(item.getSavePath())
     if (began.length && head.subarray(0, began.length).equals(began)) return false
-    if (otherAnswer(first, now)) return true
-    return startsAsPage(head) && !isPageName(name) && !/html/i.test(first.mime)
+    if (otherAnswer(first, now, !began.length)) return true
+    return startsAsPage(head) && !startsAsPage(began) && !isPageName(name) && !/html/i.test(first.mime)
   }
 
-  /** the Retry an answer belongs to, taken off the waiting ones: one still in time, or (late) one whose time ran out */
-  private takeRestart(ses: Session, url: string, late: boolean): Restart | undefined {
-    const i = this.restarting.findIndex((r) => r.late === late && r.source.ses === ses && r.source.url === url)
+  /** a Retry is taken off the waiting ones: its answer is there, or is not waited for any more */
+  private takeRestart(id: string): Restart | undefined {
+    const i = this.restarting.findIndex((r) => r.id === id)
     if (i < 0) return undefined
     const [r] = this.restarting.splice(i, 1)
     clearTimeout(r.timer)
@@ -1045,17 +1084,17 @@ export class Downloads {
     const i = this.list.indexOf(d)
     if (i >= 0) this.list.splice(i, 1)
     const waiting: Restart = {
+      id: newId('r'),
       source,
       entry: d,
-      late: false,
       timer: setTimeout(() => {
-        this.refuseLater(waiting)
+        this.takeRestart(waiting.id)
         this.putBack(waiting)
       }, retryWaitMs())
     }
     waiting.timer.unref()
     this.restarting.push(waiting)
-    source.ses.downloadURL(source.url)
+    source.ses.downloadURL(splitPart(source.url)[0] + RETRY_MARK + waiting.id)
     this.changed()
     return 'restarted'
   }
