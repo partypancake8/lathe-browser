@@ -460,7 +460,7 @@ export class Store {
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones, from their list of open tabs too
    * (cleanCopy). A copy that cannot be read as a
    * state is removed whole for all time. For a time range it is removed only when it does not parse and marks a private
-   * window's entry, and else left as it is. `removed`: how many entries went or lost pages; `copies`: how many copies
+   * window's entry, and else kept. `removed`: how many entries went or lost pages; `copies`: how many copies
    * were removed whole; `failed`: how many files could not be cleaned (state.json itself included). A private window's
    * Clear leaves the files alone (`filesToo` false).
    */
@@ -488,7 +488,9 @@ export class Store {
   /**
    * one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read. Its list of
    * open tabs is from an earlier start: of the tabs that are not open now, those cleared from the archive in this run go,
-   * and for all time every web page of the profile
+   * and for all time the other web pages the Clear covers too, except the pinned tabs and Favorites of the profile
+   * being cleared (this copy may be the last place that has them). The private entries a load would drop go for any
+   * range
    */
   private cleanCopy(file: string, what: ClosedPages): 'done' | 'removed' | 'failed' {
     let text: string
@@ -505,21 +507,35 @@ export class Store {
       parses = false
     }
     const tmp = file + '.tmp'
+    const write = (state: Record<string, unknown>): void => {
+      fs.writeFileSync(tmp, JSON.stringify(state))
+      fs.renameSync(tmp, file)
+    }
     try {
+      const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       if (!isObj(raw) || (raw.archive !== undefined && !Array.isArray(raw.archive))) {
-        if (what.from !== undefined && (parses || !marksPrivate(text))) return 'done'
+        if (what.from !== undefined && (parses || !marksPrivate(text))) {
+          if (isObj(raw) && purged) write(raw)
+          return 'done'
+        }
         fs.rmSync(file)
         return 'removed'
       }
       const { kept, removed } = withoutClosedPages(raw.archive ?? [], what)
       const open = new Set(this.state.items.map((i) => i.id))
-      const goes = (i: Record<string, unknown>): boolean =>
-        isWebPage(i) && !(isId(i.id) && open.has(i.id)) && ((isId(i.id) && this.clearedTabs.has(i.id)) || (what.from === undefined && covers(what, i.profileId)))
       const before = Array.isArray(raw.items) ? raw.items : []
+      // the pages in a Live Folder are listed as pinned too, but come from its feed
+      const feeds = new Set(before.filter((i) => isObj(i) && i.kind === 'liveFolder' && isId(i.id)).map((i) => i.id))
+      // a profile that is gone keeps none: it can have been a private window's
+      const pinned = (i: Record<string, unknown>): boolean =>
+        i.profileId === what.profileId && (i.section === 'favorites' || (i.section === 'pinned' && !feeds.has(i.parentId)))
+      const goes = (i: Record<string, unknown>): boolean =>
+        isWebPage(i) &&
+        !(isId(i.id) && open.has(i.id)) &&
+        ((isId(i.id) && this.clearedTabs.has(i.id)) || (what.from === undefined && covers(what, i.profileId) && !pinned(i)))
       const items = withoutTabs(before, goes)
-      if (!removed && items.length === before.length) return 'done'
-      fs.writeFileSync(tmp, JSON.stringify({ ...raw, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) }))
-      fs.renameSync(tmp, file)
+      if (!purged && !removed && items.length === before.length) return 'done'
+      write({ ...raw, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) })
       return 'done'
     } catch (err) {
       console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)

@@ -1,7 +1,8 @@
 // Taking a private window's entries out of a loaded state file. Only entries positively marked private go: a profile
 // flagged incognito, or one whose storage partition has the exact form swyr gives private profiles
-// (profiles/Profiles.ts makeIncognitoProfile: "incognito-<n>"), a space flagged incognito, and what belongs to them.
-// Anything else (an empty, missing or unknown partition) is a regular profile and is kept. No electron import here, so
+// (profiles/Profiles.ts makeIncognitoProfile: "incognito-<n>"), a space flagged incognito, what belongs to them, and
+// what carries a profile id of the private form, also when that profile is not listed (a damaged file can have lost it).
+// An empty, missing or unknown partition does not mark a profile private. No electron import here, so
 // the rule can be checked on its own (tests/safe3-e2e.mjs).
 
 type Rec = Record<string, unknown>
@@ -11,8 +12,13 @@ const isRec = (v: unknown): v is Rec => Boolean(v) && typeof v === 'object' && !
 /** the partition form of a private profile, exactly as makeIncognitoProfile writes it */
 export const PRIVATE_PARTITION = /^incognito-\d+$/
 
-/** the id makeIncognitoProfile gives a private profile (no other profile's id has this form) */
+/**
+ * the id makeIncognitoProfile gives a private profile. swyr gives an ordinary profile an id that starts with "profile_"
+ * (makeProfile and defaults.ts defaultState), and ImportData.ts takes no other from a file
+ */
 const PRIVATE_ID = /^private_[A-Za-z0-9]+$/
+
+const isPrivateId = (id: unknown): boolean => typeof id === 'string' && PRIVATE_ID.test(id)
 
 /** a profile positively marked private */
 export function isPrivateProfile(p: unknown): boolean {
@@ -22,8 +28,9 @@ export function isPrivateProfile(p: unknown): boolean {
 
 /**
  * take every private window's profile, space, tab, archive entry, bookmark and link rule out of a state (parsed
- * state.json, or the state built from it), in place; returns how many entries went. `select` picks the profiles to remove; whatever
- * it picks, only those isPrivateProfile accepts are removed (a wider rule can never take a regular profile with it).
+ * state.json, or the state built from it), in place; returns how many entries went. `select` picks among the
+ * profiles isPrivateProfile accepts (a wider rule takes no regular profile with it); an entry with a profile id of the
+ * private form goes whatever it picks.
  */
 export function purgePrivateEntries(s: Rec, select: (p: unknown) => boolean = isPrivateProfile): number {
   const list = (k: string): unknown[] => (Array.isArray(s[k]) ? (s[k] as unknown[]) : [])
@@ -40,7 +47,7 @@ export function purgePrivateEntries(s: Rec, select: (p: unknown) => boolean = is
       .filter((id): id is string => typeof id === 'string')
   )
   const goneItem = (i: unknown): boolean =>
-    isRec(i) && ((typeof i.profileId === 'string' && priv.has(i.profileId)) || (typeof i.spaceId === 'string' && privSpaces.has(i.spaceId)))
+    isRec(i) && (isPrivateId(i.profileId) || (typeof i.profileId === 'string' && priv.has(i.profileId)) || (typeof i.spaceId === 'string' && privSpaces.has(i.spaceId)))
   let n = 0
   const keep = (k: string, gone: (x: unknown) => boolean): void => {
     if (!Array.isArray(s[k])) return
@@ -48,22 +55,27 @@ export function purgePrivateEntries(s: Rec, select: (p: unknown) => boolean = is
     s[k] = (s[k] as unknown[]).filter((x) => !gone(x))
     n += before - (s[k] as unknown[]).length
   }
-  const goneProfile = (p: unknown): boolean => isRec(p) && ((typeof p.id === 'string' && priv.has(p.id)) || (typeof p.id !== 'string' && select(p) && isPrivateProfile(p)))
+  const goneProfile = (p: unknown): boolean => isRec(p) && (isPrivateId(p.id) || (typeof p.id === 'string' && priv.has(p.id)) || (typeof p.id !== 'string' && select(p) && isPrivateProfile(p)))
   // a damaged one without an id goes by its own mark
   const goneSpace = (x: unknown): boolean =>
-    isRec(x) && ((typeof x.id === 'string' && privSpaces.has(x.id)) || x.incognito === true || (typeof x.profileId === 'string' && priv.has(x.profileId)))
+    isRec(x) && ((typeof x.id === 'string' && privSpaces.has(x.id)) || x.incognito === true || isPrivateId(x.profileId) || (typeof x.profileId === 'string' && priv.has(x.profileId)))
   keep('profiles', goneProfile)
   keep('spaces', goneSpace)
-  if (priv.size || privSpaces.size) {
-    keep('items', goneItem)
-    keep('archive', (a) => isRec(a) && goneItem(a.item))
+  keep('items', goneItem)
+  keep('archive', (a) => isRec(a) && goneItem(a.item))
+  if (Array.isArray(s.archive)) {
+    // the tabs closed with a folder or split go by their own ids too (the entry is copied, see withoutPrivateEntries)
+    s.archive = (s.archive as unknown[]).map((a) => {
+      if (!isRec(a) || !Array.isArray(a.children) || !a.children.some(goneItem)) return a
+      const children = a.children.filter((c) => !goneItem(c))
+      n += a.children.length - children.length
+      return { ...a, children }
+    })
   }
-  // a bookmark or link rule can outlive its private window in the state: its profile's id alone marks it
-  const goneSaved = (x: unknown): boolean => goneItem(x) || (isRec(x) && typeof x.profileId === 'string' && PRIVATE_ID.test(x.profileId))
-  keep('bookmarks', goneSaved)
+  keep('bookmarks', goneItem)
   if (isRec(s.settings) && Array.isArray(s.settings.linkRules)) {
     const rules = s.settings.linkRules as unknown[]
-    const kept = rules.filter((r) => !goneSaved(r))
+    const kept = rules.filter((r) => !goneItem(r))
     n += rules.length - kept.length
     if (kept.length !== rules.length) s.settings = { ...s.settings, linkRules: kept }
   }
