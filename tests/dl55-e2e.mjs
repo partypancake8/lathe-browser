@@ -1,10 +1,11 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 and 1951). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
+//   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
 // DL55_ONLY=A1,N1 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -175,6 +176,18 @@ try {
     } finally {
       fs.chmodSync(locked, 0o755)
     }
+  })
+
+  await part('C1', 'a Retry refused as it starts is not told as cancelled by the person', async () => {
+    await ev(({ webContents }, id) => webContents.fromId(id).executeJavaScript('document.forms[0].submit()', true), wc)
+    const d = (await until(list, (l) => l[0]?.filename === 'export.csv' && l[0].state === 'interrupted', 'the export failed', 30000))[0]
+    const [before] = await records('/export')
+    assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'restarted')
+    const [rec] = await until(() => records('/export'), (r) => r[0].id !== before.id && r[0].state === 'interrupted', 'the Retry refused')
+    const seen = await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
+    console.log('C1', JSON.stringify(seen))
+    assert.equal(seen.at(-1).error.current, 'SERVER_BAD_CONTENT')
+    assert.equal(rec.error, 'SERVER_BAD_CONTENT')
   })
 
   await part('N1', 'the hidden saving name is in no event', async () => {

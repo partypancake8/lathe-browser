@@ -251,6 +251,9 @@ export const isUnplaced = (item: DownloadItem): boolean => unplaced.has(item)
 
 /** downloads whose finished file could not be put in its place */
 const misplaced = new WeakSet<DownloadItem>()
+/** Retries refused as they started, because the answer was not the file */
+const refusedRetries = new WeakSet<DownloadItem>()
+export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
 /** told when a finished download could not be put in its place: the engine has no event for that */
@@ -452,6 +455,7 @@ export class Downloads {
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
     if (again && otherAnswer(again.source.answer, answer)) {
       event.preventDefault()
+      refusedRetries.add(item)
       again.entry.state = 'interrupted'
       this.putBack(again)
       return
