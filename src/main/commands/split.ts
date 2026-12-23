@@ -353,7 +353,10 @@ export function registerSplitCommands(c: Commands): void {
     const split = activeSplit(w)
     const pane = explicit ? itemById(s, explicit) : split ? itemById(s, focusedPaneId(s, split)) : undefined
     if (!pane) return false
-    return removePane(core, pane, p.keep === true)
+    if (p.keep === true) return removePane(core, pane, true)
+    if (!parentSplit(s, pane)) return false
+    // closed as tab.close closes it: the pane's page can ask to stay first
+    return core.commands.run('tab.close', { id: pane.id }, w)
   })
 
   c.register('split.focus', ({ core, w }, p) => {
