@@ -31,6 +31,14 @@ const CORRUPT_KEPT = 5
 const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+/** whether text is JSON that holds an object, as a state file does */
+const parsesAsState = (text: string): boolean => {
+  try {
+    return isObj(JSON.parse(text))
+  } catch {
+    return false
+  }
+}
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0
 const strOr = (v: unknown, d: string): string => (typeof v === 'string' ? v : d)
 const numOr = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d)
@@ -317,6 +325,8 @@ export class Store {
     // before load: a copy that goes here takes no place among those a new one leaves
     this.cleanCorruptCopies()
     this.state = this.load()
+    // after load, which can make the backup again from what it loaded
+    this.cleanAtStart(this.backupFile, true)
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
     this.heldSecrets = adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
     this.scheduleWrite()
@@ -462,29 +472,37 @@ export class Store {
 
   /**
    * the copies of damaged state files already on disk (an earlier version kept them whole) lose a private window's
-   * entries by the rule of keepCorrupt: a copy they cannot be taken out of is removed. One that cannot be read or
-   * written now is tried again at the next start
+   * entries by the rule of keepCorrupt: a copy they cannot be taken out of is removed
    */
   private cleanCorruptCopies(): void {
-    for (const file of this.corruptCopies()) {
-      const tmp = file + '.tmp'
+    for (const file of this.corruptCopies()) this.cleanAtStart(file, false)
+  }
+
+  /**
+   * take a private window's entries out of an older copy of the state. Text that marks one and does not parse is
+   * removed; so is a copy that still marks one after the cleaning, unless `keepParsed` (the backup, which a later
+   * start can load). A file that cannot be read or written now is tried again at the next start
+   */
+  private cleanAtStart(file: string, keepParsed: boolean): void {
+    const tmp = file + '.tmp'
+    try {
+      const text = fs.readFileSync(file, 'utf8')
+      if (!marksPrivate(text)) return
+      const clean = withoutPrivateText(text, withoutSecrets)
+      if (keepParsed ? clean === null && !parsesAsState(text) : clean === null || marksPrivate(clean)) {
+        fs.rmSync(file)
+        return
+      }
+      if (clean === null) return
+      fs.writeFileSync(tmp, clean)
+      fs.renameSync(tmp, file)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
       try {
-        const text = fs.readFileSync(file, 'utf8')
-        if (!marksPrivate(text)) continue
-        const clean = withoutPrivateText(text, withoutSecrets)
-        if (clean === null || marksPrivate(clean)) {
-          fs.rmSync(file)
-          continue
-        }
-        fs.writeFileSync(tmp, clean)
-        fs.renameSync(tmp, file)
-      } catch (err) {
-        console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
-        try {
-          fs.rmSync(tmp, { force: true })
-        } catch {
-          /* the folder takes no changes */
-        }
+        fs.rmSync(tmp, { force: true })
+      } catch {
+        /* the folder takes no changes */
       }
     }
   }
