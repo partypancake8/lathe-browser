@@ -4,6 +4,11 @@
 // which contents swyr asks to focus.
 //   G1 a permission question: Allow is refused until its window got the focus
 //   G2 Block is taken at once, and Allow on a question that came up with the focus is
+//   G3 a page's confirm: it comes up and goes away there without focus; OK is refused until the window got the focus and for
+//      a moment after, Cancel is taken at once
+//   G4 a sign-in question likewise
+//   G5 Close Page of "Page not responding" is refused until the window got the focus, Wait is taken at once
+//   G6 a page's alert in the focused window gets the focus as it comes up and gives it back
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -25,7 +30,11 @@ async function check(label, fn) {
   }
 }
 
-const server = http.createServer((_req, res) => {
+const server = http.createServer((req, res) => {
+  if (req.url === '/private' && !req.headers.authorization) {
+    res.writeHead(401, { 'www-authenticate': 'Basic realm="focus58"', 'content-type': 'text/html' })
+    return res.end('<title>refused</title>')
+  }
   res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>site</title><body style="height:600px">site<script>window.r = 'none'
 window.cam = () => { r = 'pending'; navigator.mediaDevices.getUserMedia({ video: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); r = 'ok' }, (e) => { r = e.name }) }</script>`)
@@ -39,6 +48,10 @@ const dispatchIn = (w, command, payload) => ev((_e, [i, c, p]) => globalThis.__s
 const promptIn = (s, w) => {
   const o = s.windows.find((x) => x.id === w)?.overlay
   return o?.kind === 'permission' ? o : null
+}
+const dialogIn = (s, w) => {
+  const o = s.windows.find((x) => x.id === w)?.overlay
+  return o?.kind === 'dialog' ? o : null
 }
 const pageJs = (url, js) =>
   ev(({ webContents }, [u, c]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).executeJavaScript(c, true), [url, js])
@@ -77,6 +90,22 @@ async function press(w, name) {
     { type: 'mouseUp', ...p, button: 'left', clickCount: 1 }
   ]), [w, spot])
   await sleep(100)
+}
+/** a dialog of this kind on screen in the window */
+async function dialogUp(w, kind) {
+  const s = await t.waitFor((x) => dialogIn(x, w)?.dialog === kind, kind)
+  await sleep(300)
+  return dialogIn(s, w)
+}
+/** the page calls alert or confirm (a moment later: the call blocks the page) and keeps the answer */
+async function say(w, path, call) {
+  await focused()
+  await pageJs(at(path), `r = 'pending'; setTimeout(() => { r = String(${call}) }, 50); 1`)
+  return dialogUp(w, 'jsDialog')
+}
+const dialogGone = async (w) => {
+  await t.waitFor((s) => !dialogIn(s, w), 'the dialog gone')
+  await sleep(300)
 }
 /** an answer is remembered for the site: the later checks ask anew */
 const forget = () => t.dispatch('siteSettings.setPermission', { origin: new URL(at('/')).origin, permission: 'camera', value: null })
@@ -138,6 +167,90 @@ try {
     assert.equal(await pageJs(at('/a'), 'r'), 'ok')
   })
   await forget()
+
+  await check('G3 a confirm on the window behind takes no focus, and OK waits for the window to get it', async () => {
+    await setFront(A)
+    const p = await say(B, '/b', "confirm('one')")
+    assert.deepEqual(await focused(), [], 'nothing was asked to focus')
+    await sleep(700)
+    const ok = () => dispatchIn(B, 'page.dialogRespond', { promptId: p.promptId, ok: true })
+    assert.equal(await ok(), false, 'refused by main')
+    await press(B, 'OK')
+    assert.equal(dialogIn(await t.state(), B)?.seq, p.seq, 'the dialog stays as it is')
+    await setFront(B)
+    assert.equal(await ok(), false, 'refused right after the window got the focus')
+    await press(B, 'OK')
+    const again = dialogIn(await t.state(), B)
+    assert.equal(again?.promptId, p.promptId, 'the dialog is still there')
+    assert.ok(again.seq > p.seq, 'opened anew')
+    assert.deepEqual(await focused(), [`${B} overlay`], 'the dialog got the keyboard')
+    await sleep(700)
+    await press(B, 'OK')
+    await dialogGone(B)
+    assert.equal(await pageJs(at('/b'), 'r'), 'true', 'OK works after the wait')
+    await setFront(A)
+    await say(B, '/b', "confirm('two')")
+    await press(B, 'Cancel')
+    await dialogGone(B)
+    assert.equal(await pageJs(at('/b'), 'r'), 'false', 'Cancel is taken at once')
+    assert.deepEqual(await focused(), [], 'none as it goes away')
+  })
+
+  await check('G4 a sign-in question on the window behind takes no focus, and Sign In waits for the window to get it', async () => {
+    await setFront(A)
+    await focused()
+    const tab = await dispatchIn(B, 'tab.new', { url: at('/private') })
+    const p = await dialogUp(B, 'httpAuth')
+    await focused()
+    await dispatchIn(B, 'auth.respond', { promptId: p.promptId, cancel: true })
+    await dialogGone(B)
+    assert.deepEqual(await focused(), [], 'none as it goes away')
+    await dispatchIn(B, 'tab.reload', { itemId: tab })
+    const q = await dialogUp(B, 'httpAuth')
+    assert.deepEqual(await focused(), [], 'nothing was asked to focus')
+    const signIn = () => dispatchIn(B, 'auth.respond', { promptId: q.promptId, username: 'u', password: 'p' })
+    assert.equal(await signIn(), false, 'refused by main')
+    await setFront(B)
+    assert.equal(await signIn(), false, 'refused right after the window got the focus')
+    const again = await dialogUp(B, 'httpAuth')
+    assert.ok(again.promptId === q.promptId && again.seq > q.seq, 'opened anew')
+    assert.deepEqual(await focused(), [`${B} overlay`])
+    await sleep(500)
+    assert.equal(await signIn(), true)
+    await dialogGone(B)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab)?.title === 'site', 'signed in')
+  })
+
+  await check('G5 Close Page on the window behind waits for the window to get the focus', async () => {
+    await setFront(A)
+    await focused()
+    const hang = () => ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).emit('unresponsive'), at('/private'))
+    const answer = (p, close) => dispatchIn(B, 'page.hungRespond', { promptId: p.promptId, close })
+    await hang()
+    const p = await dialogUp(B, 'pageHung')
+    assert.deepEqual(await focused(), [], 'nothing was asked to focus')
+    assert.equal(await answer(p, true), false, 'refused by main')
+    assert.equal(await answer(p, false), true, 'Wait is taken')
+    await dialogGone(B)
+    await hang()
+    const q = await dialogUp(B, 'pageHung')
+    await setFront(B)
+    await sleep(300)
+    assert.ok(dialogIn(await t.state(), B)?.seq > q.seq, 'opened anew')
+    assert.deepEqual(await focused(), [`${B} overlay`])
+    assert.equal(await answer(q, true), true)
+    await dialogGone(B)
+  })
+
+  await check('G6 an alert on the focused window gets the focus and gives it back', async () => {
+    await setFront(A)
+    await sleep(300)
+    const p = await say(A, '/a', "alert('three')")
+    assert.deepEqual(await focused(), [`${A} overlay`])
+    assert.equal(await dispatchIn(A, 'page.dialogRespond', { promptId: p.promptId, ok: true }), true)
+    await dialogGone(A)
+    assert.deepEqual(await focused(), [`${A} page`])
+  })
 } finally {
   await t.close()
   server.close()
