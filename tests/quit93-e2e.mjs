@@ -1,6 +1,5 @@
 // An update restart and pages that ask to stay (BUGS.md row 2421). Hidden launches with temporary profiles, a local
-// feed and local pages. No update is downloaded or installed: the test tells electron-updater that one is there, and
-// update.install then runs Electron's own quitAndInstall, which closes the windows and has nothing to install.
+// feed and local pages. No update is downloaded or installed: the test tells electron-updater that one is there.
 //   R1  the restart goes on with a page that would answer Stay
 //   R2  the same with that page's Leave question already on screen, just asked by a window close
 //   R3  the same when the update is handed over long after the restart was asked for
