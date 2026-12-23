@@ -292,7 +292,7 @@ export const onSettled = new WeakMap<DownloadItem, () => void>()
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after a cancel); '' for a
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after cancelWaiting); '' for a
  * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
  * until it has
  */
