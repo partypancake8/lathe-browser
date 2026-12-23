@@ -1,11 +1,12 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952 and 2120). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952, 2120 and 2121). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: works at once
 //   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
-//   A4  the marking of a finished download throws: removeFile is not refused afterwards
+//   A4  the mark tool of a finished download throws: the download ends as one that could not be marked
+//   A5  the same with a save panel: the file is still put in its place
 //   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
@@ -172,25 +173,52 @@ try {
     assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('.')), before)
   })
 
-  await part('A4', 'a marking that throws does not leave removeFile refused', async () => {
+  /** runs fn while the mark tool cannot start; gives how often it threw */
+  const withoutTool = async (fn) => {
     await ev(() => {
       const cp = process.getBuiltinModule('node:child_process')
       const real = cp.execFile
+      globalThis.__dl55Threw = 0
       cp.execFile = (tool, ...rest) => {
-        if (String(tool).endsWith('/xattr')) throw new Error('dl55 the tool cannot start')
+        if (String(tool).endsWith('/xattr')) {
+          globalThis.__dl55Threw++
+          throw new Error('dl55 the tool cannot start')
+        }
         return real(tool, ...rest)
       }
       globalThis.__dl55Back = () => void (cp.execFile = real)
     })
     try {
-      await get('/as/thrown.bin')
-      const [rec] = await engineDone('/as/thrown.bin')
-      await sleep(300)
-      assert.equal((await call('removeFile', rec.id)).err, undefined)
-      assert.equal(read(path.join(dir, 'thrown.bin')), null)
+      await fn(() => ev(() => globalThis.__dl55Threw))
     } finally {
       await ev(() => globalThis.__dl55Back())
     }
+  }
+
+  await part('A4', 'a mark tool that throws leaves a finished download that is not marked', async () => {
+    await withoutTool(async (threw) => {
+      await get('/as/thrown.bin')
+      const [rec] = await engineDone('/as/thrown.bin')
+      await until(threw, (n) => n > 0, 'the mark tool to throw')
+      const [row] = await until(list, (l) => l[0].state === 'completed', 'the row finished', 3000)
+      assert.equal(row.unmarked, true)
+      assert.equal((await call('removeFile', rec.id)).err, undefined)
+      assert.equal(read(path.join(dir, 'thrown.bin')), null)
+    })
+  })
+
+  await part('A5', 'a mark tool that throws does not lose a file with a save panel', async () => {
+    const target = path.join(tmpDir('swyr-dl55-thrown-'), 'kept.bin')
+    await withoutTool(async (threw) => {
+      await ask('/as/kept.bin')
+      await engineDone('/as/kept.bin')
+      await answer(target)
+      await until(threw, (n) => n > 0, 'the mark tool to throw')
+      const [row] = await until(list, (l) => l[0].state !== 'progressing', 'the row ended')
+      assert.equal(row.state, 'completed')
+      assert.equal(row.unmarked, true)
+      assert.equal(read(target), 'new kept.bin')
+    })
   })
 
   await part('A7', 'an onChanged event says that the file of a save panel is in its place', async () => {

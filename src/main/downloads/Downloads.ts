@@ -594,13 +594,10 @@ export class Downloads {
         if (state === 'completed') {
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
-          void quarantineFile(entry.path)
-            .then((mark) => {
-              this.finish(entry, mark)
-              this.changed()
-            })
-            // the marking threw: the row stays as it is
-            .catch(() => undefined)
+          void quarantineFile(entry.path).then((mark) => {
+            this.finish(entry, mark)
+            this.changed()
+          })
         }
       } else if (q.target === undefined) {
         // finished before the answer: the file waits under its hidden name (the answer moves it); one that failed or
