@@ -596,7 +596,7 @@ export class MiscApis {
         if (any) r.broadcastEvent('downloads.onChanged', delta)
       }
       item.on('updated', changed)
-      // not for a record that was erased, nor for an item the engine has dropped
+      // not for a record that has left the list (erased, or past the cap), nor for an item the engine has dropped
       onMisplaced.set(item, () => void (list.get(rec.id) === rec && !this.isGone(rec) && changed()))
       item.once('done', () => {
         changed()
