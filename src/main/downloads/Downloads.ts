@@ -349,14 +349,15 @@ function isErrorInPlace(was: Answer, now: Answer): boolean {
  * a download started again got something else than the file: a page, an answer not sent as a file any more, or an error
  * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
  * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
- * tells neither the method nor the form of a page's download, so the answers are compared.
+ * tells neither the method nor the form of a page's download, so the answers are compared. unseen: none of the first
+ * answer's bytes are known, and a disposition that is gone then says nothing while the type is the same.
  */
-function otherAnswer(was: Answer, now: Answer): boolean {
+function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   // no answer at all (the first or the second time, a lost connection) says nothing
   if (!(was.mime || was.disposition) || !(now.mime || now.disposition)) return false
   const isPage = (a: Answer): boolean => /^(text\/html|application\/xhtml\+xml)\b/i.test(a.mime)
   const isFile = (a: Answer): boolean => /^\s*attachment\b/i.test(a.disposition)
-  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now)) || isErrorInPlace(was, now)
+  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now) && !(unseen && now.mime === was.mime)) || isErrorInPlace(was, now)
 }
 
 /** which file is at a path and when it was last written ('' for none) */
@@ -710,7 +711,8 @@ export class Downloads {
    * a finished download that is not the file it began as: it was started over, and a page or an error came. A file
    * that still begins with the bytes it began with is the file: a server that goes on with one may leave its
    * disposition out. Otherwise the last answer is judged as a Retry's is (the engine reports its type and disposition
-   * once a download was started over), and a page sent under a file's type is told by its own first bytes.
+   * once a download was started over), and a page sent under a file's type is told by its own first bytes, unless
+   * the file began like a page too.
    */
   private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string): boolean {
     const now = answerOf(item)
@@ -718,8 +720,8 @@ export class Downloads {
     if (!restarted && !began.length) return false
     const head = fileHead(item.getSavePath())
     if (began.length && head.subarray(0, began.length).equals(began)) return false
-    if (otherAnswer(first, now)) return true
-    return startsAsPage(head) && !isPageName(name) && !/html/i.test(first.mime)
+    if (otherAnswer(first, now, !began.length)) return true
+    return startsAsPage(head) && !startsAsPage(began) && !isPageName(name) && !/html/i.test(first.mime)
   }
 
   /** the Retry an answer belongs to, taken off the waiting ones: one still in time, or (late) one whose time ran out */

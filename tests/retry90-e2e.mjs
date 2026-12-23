@@ -4,6 +4,8 @@
 //   T2  Retry answered with the file under another wording of its type: saved
 //   T3  Retry answered with an error status under the file's own type: not saved
 //   T4  a cut download started over and answered with an error in plain text or JSON: not saved
+//   B1  a file cut before any of its bytes were seen, which the server sends again without calling it an attachment: saved
+//   B2  a text file that starts like a web page, started over with other first bytes: saved
 // RETRY90_ONLY=T1,T2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -40,8 +42,8 @@ const sends = (type, disposition, body) => (_req, res) => (head(res, type, dispo
 /** the start of a file, and no more */
 const starts = (type, disposition) => (_req, res) => (head(res, type, disposition), res.write(HALF))
 /** the first 64 KB of a file, then the connection is cut after ms */
-const cuts = (type, disposition, ms, extra = {}, fill = 7) => (req, res) => {
-  head(res, type, disposition, { 'content-length': FULL, ...extra })
+const cuts = (type, disposition, ms, fill = 7) => (req, res) => {
+  head(res, type, disposition, { 'content-length': FULL })
   res.write(Buffer.alloc(64 * 1024, fill))
   setTimeout(() => req.socket.destroy(), ms)
 }
@@ -170,12 +172,40 @@ try {
       ['/n.bin', OCTET, attached('n.bin'), 'text/plain', attached('error.txt')]
     ]) {
       script.set(p, [cuts(type, disposition, 1200), sends(thenType, thenDisposition, 'not signed in'.padEnd(FULL))])
-      if (type === 'text/html') script.get(p)[0] = cuts(type, disposition, 1200, {}, 60)
+      if (type === 'text/html') script.get(p)[0] = cuts(type, disposition, 1200, 60)
       const d = await startedOver(p)
       if (files().length || d.state !== 'interrupted') saved.push([p, files(), d.state])
       await t.dispatch('downloads.clear')
     }
     assert.deepEqual(saved, [])
+  })
+
+  await part('B1', 'a file cut before its bytes were seen and sent on without its disposition is saved', async () => {
+    // the headers and none of the file, then the connection is cut
+    const nothing = (name) => (req, res) => {
+      head(res, OCTET, attached(name), { 'content-length': FULL })
+      res.flushHeaders()
+      setTimeout(() => req.socket.destroy(), 100)
+    }
+    for (const p of ['/early.bin', '/again.bin']) script.set(p, [nothing(p.slice(1)), sends(OCTET, '', Buffer.alloc(FULL, 7))])
+    for (const p of ['/early.bin', '/again.bin']) {
+      const d = await startedOver(p)
+      assert.equal(d.state, 'completed', p + ' was refused')
+      assert.ok(fs.readFileSync(path.join(dir, d.filename)).equals(Buffer.alloc(FULL, 7)), p)
+    }
+  })
+
+  await part('B2', 'a text file that starts like a web page and is started over with other first bytes is saved', async () => {
+    const text = (n) => (`<p>notes, version ${n}\n`).padEnd(FULL, '.')
+    const first = (req, res) => {
+      head(res, 'text/plain', attached('notes.txt'), { 'content-length': FULL })
+      res.write(text(1).slice(0, 64 * 1024))
+      setTimeout(() => req.socket.destroy(), 1200)
+    }
+    script.set('/notes.txt', [first, sends('text/plain', attached('notes.txt'), text(2))])
+    const d = await startedOver('/notes.txt')
+    assert.equal(d.state, 'completed')
+    assert.equal(read(d.filename), text(2))
   })
 } finally {
   if (t) await t.close().catch(() => undefined)
