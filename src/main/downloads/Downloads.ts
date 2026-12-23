@@ -119,10 +119,10 @@ function folderInside(dir: string, filename: string, create: boolean): string | 
       let real: string
       try {
         real = fs.realpathSync(next)
+        if (!within(real) || !fs.statSync(real).isDirectory()) return null
       } catch {
         return null
       }
-      if (!within(real) || !fs.statSync(real).isDirectory()) return null
       cur = real
       shown = path.join(shown, part)
       continue

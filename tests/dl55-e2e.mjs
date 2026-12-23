@@ -1,4 +1,4 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952, 2120 and 2121). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952 and 2120 to 2122). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
@@ -8,6 +8,7 @@
 //   A4  the mark tool of a finished download throws: the download ends as one that could not be marked
 //   A5  the same with a save panel: the file is still put in its place
 //   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
+//   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no onChanged event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving
@@ -244,6 +245,39 @@ try {
       assert.equal((await call('removeFile', rec.id)).err, undefined, name)
       assert.equal(read(target), null)
     }
+  })
+
+  await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {
+    fs.mkdirSync(path.join(dir, 'real'))
+    fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'))
+    await panels(true)
+    const r = await call('download', { url: A('/as/linked.bin'), filename: 'link/linked.bin', saveAs: true })
+    assert.equal(r.err, undefined)
+    await until(() => panels(), (x) => x.open.length === 1, 'the panel')
+    await engineDone('/as/linked.bin')
+    await ev((_e, real) => {
+      const m = process.getBuiltinModule('node:fs')
+      const stat = m.statSync
+      globalThis.__dl55Stat = 0
+      m.statSync = (p, ...rest) => {
+        if (String(p) === real) {
+          globalThis.__dl55Stat++
+          throw new Error('dl55 cannot be looked at')
+        }
+        return stat(p, ...rest)
+      }
+      globalThis.__dl55Back = () => void (m.statSync = stat)
+    }, fs.realpathSync(path.join(dir, 'real')))
+    try {
+      await answer('save')
+      await until(() => ev(() => globalThis.__dl55Stat), (n) => n > 0, 'the look to throw')
+      await until(list, (l) => l[0].state === 'completed', 'the file saved', 3000)
+    } finally {
+      await ev(() => globalThis.__dl55Back())
+    }
+    assert.equal(read(path.join(dir, 'linked.bin')), 'new linked.bin')
+    await call('download', { url: A('/as/after.bin'), saveAs: true })
+    await until(() => panels(), (x) => x.open.length === 1, 'the next panel', 3000)
   })
 
   await part('B1', 'a finished download that cannot be moved to its place is interrupted to extensions', async () => {
