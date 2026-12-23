@@ -59,7 +59,7 @@ const CSP_HEADER = 'content-security-policy'
 /** how long the answer whether a worker's site is shown by allowed pages only is kept at most (see workerPage) */
 const WORKER_PAGE_MS = 1000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
-/** the blocker answers no question of a page whose address is longer than this */
+/** the longest address the calls for hiding rules and for early scriptlets take */
 const URL_LIMIT = 8192
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
@@ -749,10 +749,10 @@ export class Adblock {
 
   /**
    * whether what a page contains (its ids, classes and links) can bring in more hiding rules: not while the blocker is
-   * off, the site is allowed or the address is too long, nor where the lists switch their general rules off. Such a page is not watched at all.
+   * off or the site is allowed, nor where the lists switch their general rules off. Such a page is not watched at all.
    */
   private hidesByContent(url: string | undefined): boolean {
-    if (!url || url.length > URL_LIMIT || !this.active(url) || !this.engine.config.enableMutationObserver) return false
+    if (!url || !this.active(url) || !this.engine.config.enableMutationObserver) return false
     const { hostname, domain } = parse(url)
     const none = { getRulesFromDOM: false, getRulesFromHostname: false, getInjectionRules: false, getExtendedRules: false }
     return this.engine.matchCosmeticFilters({ url, hostname: hostname ?? '', domain: domain ?? '', classes: [], hrefs: [], ids: [], callerContext: undefined, ...none }).allowGenericHides

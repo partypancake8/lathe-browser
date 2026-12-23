@@ -25,7 +25,8 @@
 //       (a javascript: address does, a reload does not). A document the blocker was off for, or whose site was allowed,
 //       gets its rules once that ends and its address changes
 //   S16 names a page sent while main refused them (its address was too long, or the blocker was off or its site allowed)
-//       are sent again without a reload: when the address changes, when the page changes, and when it is shown again
+//       are sent again without a reload: when the address changes, when the page changes, and when it is shown again.
+//       A name that first comes after a page without names shortened its long hash is hidden too
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -55,7 +56,7 @@ async function part(id, label, fn) {
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   res.end(`<!doctype html>${req.url === '/shared' ? '<html class="ad-first">' : req.url === '/rooted' ? '<html class="ad-root"><body class="ad-root" id="ad-root-id">' : ''}<title>${req.url.slice(1)}</title><p>A plain local test page.</p>
-<div class="ad-first">first</div><div id="later" class="plain">later</div><div id="host"></div>`)
+${req.url === '/bare' ? '' : '<div class="ad-first">first</div><div id="later" class="plain">later</div><div id="host"></div>'}`)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
@@ -356,6 +357,12 @@ try {
     await until(hidden('.ad-first'), 'a name it was refused for')
     await add('ad-late')
     await until(hidden('.ad-late'), 'a name that comes later')
+    // a page without any names, whose address is too long because of its hash
+    await open(`http://127.0.0.1:${port}/bare#${'x'.repeat(9000)}`, 'bare')
+    assert.equal(await page('location.hash.length > 9000 && !document.querySelector("[id],[class],[href]")'), true, 'a long hash and no names')
+    await page(`(() => { history.replaceState(1, '', '/bare'); return true })()`)
+    await add('ad-late')
+    await until(hidden('.ad-late'), 'the first name of a page whose long hash is gone')
     // a watched page that sends a name while the blocker is off, or its site allowed
     const settings = { 'the blocker off': [{ adblock: false }, { adblock: true }], 'the site allowed': [{ adblockAllow: ['127.0.0.1'] }, { adblockAllow: [] }] }
     for (const [how, [refuse, allow]] of Object.entries(settings)) {
