@@ -51,6 +51,8 @@ const GONE_BUSY = 50
  * classes looked at again. When the list is full it starts again.
  */
 const CLASS_LISTS = 5000
+/** refused names go out again in parts of this many ids, classes and links, of each, the next part once main took one */
+const PART = 1000
 
 /** asks main for rules; whether main took the question (it refuses while the blocker is off for the page, for one) */
 const ask = (features?: object): Promise<boolean> =>
@@ -68,7 +70,7 @@ function watch(): void {
   const none = (): typeof known => ({ ids: new Set(), classes: new Set(), hrefs: new Set() })
   let fresh = none()
   /** what main refused, to be sent again once it takes questions of this page; up to KNOWN of each */
-  let refused = none()
+  const refused = none()
   const some = (f: typeof known): boolean => f.ids.size + f.classes.size + f.hrefs.size > 0
   const add = (kind: keyof typeof known, v: string): void => {
     if (known[kind].has(v)) return
@@ -92,30 +94,34 @@ function watch(): void {
     read(root)
     for (const el of root.querySelectorAll(FEATURES)) read(el)
   }
-  const send = (): void => {
+  const send = async (): Promise<void> => {
     const f = fresh
     if (!some(f)) return
     fresh = none()
     const { href } = page.location
-    void ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] }).then((taken) => {
-      if (taken) return sendRefused()
-      for (const kind of ['ids', 'classes', 'hrefs'] as const) for (const v of f[kind]) if (refused[kind].size < KNOWN) refused[kind].add(v)
-      // the address it was refused for may be gone by now
-      if (page.location.href !== href) decide()
-    })
+    if (await ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })) return sendRefused()
+    for (const kind of ['ids', 'classes', 'hrefs'] as const) for (const v of f[kind]) if (refused[kind].size < KNOWN) refused[kind].add(v)
+    // the address it was refused for may be gone by now
+    if (page.location.href !== href) askAgain()
   }
-  const sendRefused = (): void => {
+  const sendRefused = async (): Promise<void> => {
     if (!some(refused)) return
-    for (const kind of ['ids', 'classes', 'hrefs'] as const) for (const v of refused[kind]) fresh[kind].add(v)
-    refused = none()
-    send()
+    for (const kind of ['ids', 'classes', 'hrefs'] as const) {
+      let left = PART
+      for (const v of refused[kind]) {
+        if (left-- <= 0) break
+        refused[kind].delete(v)
+        fresh[kind].add(v)
+      }
+    }
+    return send()
   }
 
   const whole = (): void => {
     if (page.document.documentElement) readTree(page.document.documentElement)
   }
   whole()
-  send()
+  void send()
 
   /** elements added with what is in them, and elements whose own attributes changed */
   const added = new Set<El>()
@@ -160,8 +166,8 @@ function watch(): void {
           gone.delete(el)
           readTree(el)
         }
-        send()
-        if (some(refused) && performance.now() - askedAt >= LATEST_MS) decide()
+        void send()
+        askAgain()
         if (!added.size && !changed.size) since = 0
         if (added.size || changed.size || gone.size) later()
       },
@@ -193,6 +199,11 @@ function watch(): void {
   /** the address and the time of the last question whether changes can bring in rules */
   let asked = path()
   let askedAt = 0
+  /** that question, or the names sent again after it, wait for main; and whether another was wanted meanwhile */
+  let asking = false
+  let wanted = false
+  /** a timer asks again when the last question is LATEST_MS old */
+  let timed = false
   /**
    * Whether changes can bring in rules depends on the blocker's settings and on the address, which a page can change
    * without a new document. An answer that they can starts the watching, if it has not started, and sends again what
@@ -202,8 +213,10 @@ function watch(): void {
     const again = askedAt > 0
     asked = path()
     askedAt = performance.now()
-    void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
-      (on) => {
+    asking = true
+    void ipcRenderer
+      .invoke('@ghostery/adblocker/is-mutation-observer-enabled')
+      .then((on) => {
         const root = page.document.documentElement
         if (on !== true || !root) return
         if (!watched) {
@@ -212,20 +225,40 @@ function watch(): void {
           if (again) for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
           start(root)
         }
-        sendRefused()
-      },
-      () => undefined
-    )
+        return sendRefused()
+      })
+      .catch(() => undefined)
+      .then(() => {
+        asking = false
+        if (!wanted) return
+        wanted = false
+        askAgain()
+      })
   }
-  page.navigation?.addEventListener('currententrychange', () => {
-    if (some(refused) || (!watched && path() !== asked)) decide()
-  })
+  /**
+   * Asks again if there is a reason to: names main refused, or a new address of a page that is not watched. The page
+   * can cause this as often as it likes (it can make the events below itself), so the question waits until the last one
+   * is answered and LATEST_MS old.
+   */
+  const askAgain = (): void => {
+    if (asking) {
+      wanted = true
+      return
+    }
+    if (!some(refused) && (watched || path() === asked)) return
+    const wait = askedAt + LATEST_MS - performance.now()
+    if (wait <= 0) return decide()
+    if (timed) return
+    timed = true
+    setTimeout(() => {
+      timed = false
+      askAgain()
+    }, wait)
+  }
+  page.navigation?.addEventListener('currententrychange', askAgain)
   // the person may have turned the blocker on elsewhere and come back
-  const back = (): void => {
-    if (some(refused)) decide()
-  }
-  page.document.addEventListener('visibilitychange', back)
-  page.addEventListener('focus', back, { passive: true })
+  page.document.addEventListener('visibilitychange', askAgain)
+  page.addEventListener('focus', askAgain, { passive: true })
   decide()
 }
 
