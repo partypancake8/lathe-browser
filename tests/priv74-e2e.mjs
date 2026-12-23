@@ -1,7 +1,9 @@
-// What Clear Browsing Data left behind (BUGS.md rows 1614 and 1617), in hidden launches with temporary
+// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617 and 1618), in hidden launches with temporary
 // profiles and local pages only.
 //   K1  the cookies and cached icons of swyr's own session go with the cookies and cache choices, for a time range too
 //   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
+//   B1  a tab open at the last start, then closed and cleared, leaves the list of open tabs of the backup and of a
+//       damaged copy that can be read; tabs still open, and those of another profile, stay in it
 // PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -118,6 +120,61 @@ await part('I1 an imported archive entry without a time is not taken for one jus
     assert.deepEqual(await ids(), ['1', '2'], 'the last hour')
     await clear(t, 'all', { history: true })
     assert.deepEqual(await ids(), [], 'all time')
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== B1
+await part('B1 a tab open at the last start, then closed and cleared, leaves the open tabs of the backup', async () => {
+  const dir = tmpDir('swyr-priv74-b1-')
+  const now = Date.now()
+  const theme = { colors: ['#222222', '#333333'], angle: 160, noise: 0, appearance: 'dark' }
+  const item = (id, over = {}) => ({
+    id, kind: 'tab', profileId: 'main', spaceId: 'space-main', parentId: null, section: 'today', order: 0, url: A('/' + id), title: 'title ' + id, customTitle: null, pinnedUrl: null, favicon: null, createdAt: now - 1000, lastActiveAt: now - 1000, ...over
+  })
+  const state = {
+    schemaVersion: 1,
+    profiles: ['main', 'other'].map((id) => ({ id, name: id, partition: `persist:profile-${id}`, createdAt: now })),
+    spaces: ['main', 'other'].map((id, order) => ({ id: 'space-' + id, name: id, icon: 'home', profileId: id, order, theme })),
+    items: [
+      item('stays-open'),
+      item('closed-tab', { order: 1 }),
+      item('split', { order: 2, kind: 'split', url: A('/pane-closed'), panes: { itemIds: ['pane-closed', 'pane-open'], layout: 'horizontal', ratios: [0.5, 0.5] } }),
+      item('pane-closed', { parentId: 'split' }),
+      item('pane-open', { parentId: 'split', order: 1 }),
+      item('unarchived', { order: 3 }),
+      item('other-closed', { profileId: 'other', spaceId: 'space-other' })
+    ],
+    archive: [],
+    settings: {},
+    styles: []
+  }
+  const copies = ['state.json.backup', 'state.json.corrupt-1700000000000']
+  for (const f of ['state.json', copies[1]]) fs.writeFileSync(path.join(dir, f), JSON.stringify(state))
+  const t = await launch({ userData: dir })
+  try {
+    await firstWindow(t)
+    const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
+    const items = (f) => JSON.parse(text(f)).items
+    const ids = (f) => items(f).map((i) => i.id).sort()
+    for (const f of copies) assert.deepEqual(ids(f), state.items.map((i) => i.id).sort(), f + ' at the start')
+    for (const id of ['closed-tab', 'pane-closed', 'unarchived', 'other-closed']) {
+      await t.dispatch('tab.close', { id, force: true })
+      await t.waitFor((s) => !s.items.some((i) => i.id === id) && s.archive.some((a) => a.item.id === id), id + ' in the Archive')
+    }
+    // one leaves the Archive by hand before the Clear
+    const entry = (await t.state()).archive.find((a) => a.item.id === 'unarchived').id
+    await t.dispatch('archive.delete', { id: entry })
+    await t.waitFor((s) => !s.archive.some((a) => a.id === entry), 'the entry deleted')
+    await clear(t, 'hour', { history: true })
+    for (const f of copies) {
+      assert.ok(!/closed-tab|pane-closed/.test(text(f)), f + ' still names a cleared tab')
+      assert.deepEqual(ids(f), ['other-closed', 'pane-open', 'stays-open', 'unarchived'], f)
+      assert.equal(items(f).find((i) => i.id === 'pane-open').parentId, null, f + ': the other pane stands on its own')
+    }
+    await clear(t, 'all', { history: true })
+    for (const f of copies) assert.deepEqual(ids(f), ['other-closed', 'pane-open', 'stays-open'], f + ' after all time')
   } finally {
     await t.close()
   }

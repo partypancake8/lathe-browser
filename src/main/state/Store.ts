@@ -237,25 +237,52 @@ function withoutPages(entry: Record<string, unknown>, goes: (i: Record<string, u
 }
 
 /**
- * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range. An
+ * an archive (of the live state, or of a parsed state file) without the pages one profile closed in a time range
+ * (`pages`: the ids of the tabs that went). An
  * entry is looked at only when it went to the archive in the range (a visit to one of its addresses since then says
  * nothing about it), and of one swyr archived by itself only the pages also used in the range go. An entry without a
  * time stays for any range but all time. Only web pages go: notes, canvases, Live Folders, local files and extension
  * pages stay, and so does every entry of another profile that exists.
  */
-export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages): { kept: unknown[]; removed: number } {
+export function withoutClosedPages(archive: readonly unknown[], what: ClosedPages): { kept: unknown[]; removed: number; pages: string[] } {
   const { from } = what
   let removed = 0
+  const pages: string[] = []
   const kept = archive.flatMap((x) => {
     if (!isObj(x) || !isObj(x.item) || !covers(what, x.item.profileId)) return [x]
     if (from !== undefined && !(numOr(x.archivedAt, -Infinity) >= from)) return [x]
     const used = (i: Record<string, unknown>): boolean => from === undefined || x.reason !== 'auto' || numOr(i.lastActiveAt, -Infinity) >= from
-    const left = withoutPages(x, (i) => isWebPage(i) && used(i))
+    const left = withoutPages(x, (i) => {
+      if (!isWebPage(i) || !used(i)) return false
+      if (isId(i.id)) pages.push(i.id)
+      return true
+    })
     if (left[0] === x) return [x]
     removed++
     return left
   })
-  return { kept, removed }
+  return { kept, removed, pages }
+}
+
+/**
+ * the list of tabs of an older copy of the state without the tabs `goes` picks. As in the archive, a split that loses a
+ * pane goes too (it carries the address of one), and its other panes stand where it stood
+ */
+function withoutTabs(items: readonly unknown[], goes: (i: Record<string, unknown>) => boolean): unknown[] {
+  const gone = new Set(items.filter((i) => isObj(i) && goes(i)))
+  if (!gone.size) return [...items]
+  const byId = new Map(items.filter(isObj).map((i) => [i.id, i]))
+  const parent = (i: unknown): Record<string, unknown> | undefined => (isObj(i) && isId(i.parentId) ? byId.get(i.parentId) : undefined)
+  for (const i of [...gone]) {
+    const p = parent(i)
+    if (p?.kind === 'split') gone.add(p)
+  }
+  return items
+    .filter((i) => !gone.has(i))
+    .map((i) => {
+      const p = parent(i)
+      return p?.kind === 'split' && gone.has(p) ? { ...(i as Record<string, unknown>), parentId: p.parentId ?? null } : i
+    })
 }
 
 export class Store {
@@ -272,6 +299,8 @@ export class Store {
   private writeBlocked = false
   /** the text of that file */
   private damaged = ''
+  /** the ids of the closed tabs Clear Browsing Data took out of the archive in this run (cleanCopy) */
+  private readonly clearedTabs = new Set<string>()
   /**
    * what state.json gets instead of the live state (private windows' spaces, tabs and profiles left out). It returns
    * a copy and never changes the live state: nothing that reads the state while the file is written (another window,
@@ -428,7 +457,8 @@ export class Store {
 
   /**
    * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
-   * copies of the state swyr keeps (the backup, damaged files) lose the same ones. A copy that cannot be read as a
+   * copies of the state swyr keeps (the backup, damaged files) lose the same ones, from their list of open tabs too
+   * (cleanCopy). A copy that cannot be read as a
    * state is removed whole for all time. For a time range it is removed only when it does not parse and marks a private
    * window's entry, and else left as it is. `removed`: how many entries went or lost pages; `copies`: how many copies
    * were removed whole; `failed`: how many files could not be cleaned (state.json itself included). A private window's
@@ -436,6 +466,7 @@ export class Store {
    */
   clearClosedPages(what: ClosedPages, filesToo = true): { removed: number; copies: number; failed: number } {
     const live = withoutClosedPages(this.state.archive, what)
+    for (const id of live.pages) this.clearedTabs.add(id)
     if (live.removed) {
       this.state.archive = live.kept as ArchiveEntry[]
       this.changed()
@@ -454,7 +485,11 @@ export class Store {
     return { removed: live.removed, copies, failed }
   }
 
-  /** one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read */
+  /**
+   * one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read. Its list of
+   * open tabs is from an earlier start: of the tabs that are not open now, those cleared from the archive in this run go,
+   * and for all time every web page of the profile
+   */
   private cleanCopy(file: string, what: ClosedPages): 'done' | 'removed' | 'failed' {
     let text: string
     try {
@@ -477,8 +512,13 @@ export class Store {
         return 'removed'
       }
       const { kept, removed } = withoutClosedPages(raw.archive ?? [], what)
-      if (!removed) return 'done'
-      fs.writeFileSync(tmp, JSON.stringify({ ...raw, archive: kept }))
+      const open = new Set(this.state.items.map((i) => i.id))
+      const goes = (i: Record<string, unknown>): boolean =>
+        isWebPage(i) && !(isId(i.id) && open.has(i.id)) && ((isId(i.id) && this.clearedTabs.has(i.id)) || (what.from === undefined && covers(what, i.profileId)))
+      const before = Array.isArray(raw.items) ? raw.items : []
+      const items = withoutTabs(before, goes)
+      if (!removed && items.length === before.length) return 'done'
+      fs.writeFileSync(tmp, JSON.stringify({ ...raw, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) }))
       fs.renameSync(tmp, file)
       return 'done'
     } catch (err) {
