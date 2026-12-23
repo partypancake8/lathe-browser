@@ -361,11 +361,8 @@ export function stopWaiting(w: SwyrWindow): void {
   if (onFocus && !w.gone()) w.win.off('focus', onFocus)
 }
 
-/**
- * its window has not had the focus since the question came up without it: a yes is refused. A window that is not
- * visible (a hidden test run) is left out
- */
-export const waitsForPerson = (w: SwyrWindow, q: Handover): boolean => q.waits === true && w.win.isVisible()
+/** the question has not been handed the keyboard since it came up without it: a yes is refused. Test runs leave out hidden windows */
+export const waitsForPerson = (w: SwyrWindow, q: Handover): boolean => q.waits === true && (!w.core.test || w.win.isVisible())
 
 /** a yes is refused: the window has not had the focus yet, or got it a moment ago (the click may be the one that brought the person here) */
 export function tooEarlyForYes(w: SwyrWindow, q: Handover): boolean {
