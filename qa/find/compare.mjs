@@ -223,7 +223,7 @@ function messageKind(msg) {
     String(msg)
       .replace(/^Uncaught (\(in promise\) )?/, '')
       // swyr's console line names the error type ("TypeError: ..."); Chromium's page error message does not
-      .replace(/^[A-Z][A-Za-z]*Error: /, '')
+      .replace(/^(?:[A-Z][A-Za-z]*)?Error: /, '')
       .replace(/https?:\/\/\S+/g, '<url>')
       .replace(/(["'`]).*?\1/g, '<str>')
       .replace(/\d+/g, 'N'),
