@@ -1,4 +1,4 @@
-// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617, 1618, 2360 and 2361), in hidden launches with temporary
+// What Clear Browsing Data left behind (BUGS.md rows 1614, 1617, 1618 and 2360 to 2362), in hidden launches with temporary
 // profiles and local pages only.
 //   K1  the cookies and cached icons of swyr's own session go with the cookies and cache choices, for a time range too
 //   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
@@ -8,7 +8,10 @@
 //       out of it by all time; an ordinary tab, a Live Folder's page and a pinned tab cleared from the Archive are
 //   B3  all time takes a private window's pinned tab and Favorite, and those of a profile that no longer exists, out of
 //       the older copies; the window's own profile's stay
-//   B4  the last hour takes a private window's entries out of the older copies that still list its profile; the others stay
+//   B4  the last hour takes a private window's entries out of the older copies, also of one that lists neither its profile
+//       nor its space, and of one that lists its space only; the others stay
+//   L1  a state file with private entries but no private profile entry loses them when it is loaded, and the ordinary
+//       profile's stay; the ids swyr gives private and ordinary profiles differ in form
 // PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -243,7 +246,7 @@ await part('B2 a pinned tab or Favorite of the window\'s own profile that only a
 // ===================================================================================== B3, B4
 for (const [name, range] of [
   ['B3 all time takes a private window\'s pinned tab and Favorite out of the older copies', 'all'],
-  ['B4 the last hour takes a private window\'s entries out of the older copies that still list its profile', 'hour']
+  ['B4 the last hour takes a private window\'s entries out of the older copies', 'hour']
 ]) {
   await part(name, async () => {
     const dir = tmpDir('swyr-priv74-b34-')
@@ -264,18 +267,27 @@ for (const [name, range] of [
       styles: []
     }
     const ordinary = [...base.items, ...pair('lost', 'main')]
+    const note = (id, profileId) => item(id, profileId, { kind: 'note', url: '', pinnedUrl: null })
+    const secret = [...pair('secret', PRIV), note('secret-note', PRIV)]
+    // closed three hours ago, and no web page: no range takes the ordinary one
+    const closed = (it, over = {}) => ({ id: 'arch-' + it.id, item: it, archivedAt: now - 3 * 3600_000, reason: 'closed', ...over })
+    const kept = closed(note('kept-note', 'main'))
+    const folder = closed(item('kept-folder', 'main', { kind: 'folder', url: '', pinnedUrl: null }), { children: [note('kept-child', 'main')] })
+    const archive = [kept, closed(item('secret-closed', PRIV)), { ...folder, children: [...folder.children, item('secret-child', PRIV)] }]
     const marked = {
       ...base,
       profiles: [...base.profiles, { id: PRIV, name: 'Private', partition: 'incognito-2', incognito: true, createdAt: now }],
       spaces: [...base.spaces, space(PRIV, { incognito: true })],
-      items: [...ordinary, ...pair('secret', PRIV)]
+      items: [...ordinary, ...secret]
     }
-    const [backup, copy, noProfile, noArchive] = ['state.json.backup', ...[0, 1, 2].map((n) => 'state.json.corrupt-170000000000' + n)]
+    const [backup, copy, noProfile, noArchive, spaceOnly] = ['state.json.backup', ...[0, 1, 2, 3].map((n) => 'state.json.corrupt-170000000000' + n)]
     const write = (f, state) => fs.writeFileSync(path.join(dir, f), JSON.stringify(state))
     write(backup, marked)
     write(copy, marked)
     // the damage took the profile and space entries: only the ids tell that these were private
-    write(noProfile, { ...base, items: [...ordinary, ...pair('secret', PRIV), ...pair('deleted', 'gone')] })
+    write(noProfile, { ...base, items: [...ordinary, ...secret, ...pair('deleted', 'gone')], archive })
+    // the damage took the profile entry only
+    write(spaceOnly, { ...marked, profiles: base.profiles, archive })
     // it parses, and its archive is no list
     write(noArchive, { ...marked, archive: 'damaged' })
     // an entry that cannot be used: the backup is then not made again from this file at the start
@@ -284,12 +296,16 @@ for (const [name, range] of [
     try {
       await firstWindow(t)
       const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
-      for (const f of [backup, copy, noProfile, noArchive]) assert.ok(/secret-pin/.test(text(f)) && /secret-favorite/.test(text(f)), f + ' at the start')
+      for (const f of [backup, copy, noProfile, noArchive, spaceOnly]) assert.ok(/secret-pin/.test(text(f)) && /secret-favorite/.test(text(f)), f + ' at the start')
       const r = await clear(t, range, { history: true })
       assert.equal(r.failed, 0, JSON.stringify(r))
-      const checked = [backup, copy, range === 'all' ? noProfile : noArchive]
+      const checked = [backup, copy, noProfile, spaceOnly, ...(range === 'all' ? [] : [noArchive])]
       for (const f of checked) {
-        assert.deepEqual(JSON.parse(text(f)).items, ordinary, f)
+        const left = JSON.parse(text(f))
+        // a profile that no longer exists and is not marked private loses its pages for all time only
+        assert.deepEqual(left.items, f === noProfile && range !== 'all' ? [...ordinary, ...pair('deleted', 'gone')] : ordinary, f)
+        assert.deepEqual([left.profiles, left.spaces], [base.profiles, base.spaces], f)
+        if (f === noProfile || f === spaceOnly) assert.deepEqual(left.archive, [kept, folder], f)
         assert.ok(!/secret|incognito|private_/.test(text(f)), f + ' still holds private entries')
       }
       assert.equal(fs.existsSync(path.join(dir, noArchive)), range !== 'all', 'the copy that is no state')
@@ -298,6 +314,59 @@ for (const [name, range] of [
     }
   })
 }
+
+// ===================================================================================== L1
+await part('L1 a state file with private entries but no private profile entry loses them when it is loaded', async () => {
+  const now = Date.now()
+  const PRIV = 'private_0123456789ab'
+  const theme = { colors: ['#222222', '#333333'], angle: 160, noise: 0, appearance: 'dark' }
+  const item = (id, profileId, over = {}) => ({
+    id, kind: 'tab', profileId, spaceId: 'space-' + profileId, parentId: null, section: 'pinned', order: 0, url: A('/' + id), title: 'title ' + id, customTitle: null, pinnedUrl: A('/' + id), favicon: null, createdAt: now - 1000, lastActiveAt: now - 1000, ...over
+  })
+  const entries = (id, profileId) => ({
+    items: [item(id + '-pin', profileId), item(id + '-favorite', profileId, { section: 'favorites', spaceId: null }), item(id + '-today', profileId, { section: 'today', pinnedUrl: null })],
+    archive: [{ id: 'arch-' + id, item: item(id + '-closed', profileId), archivedAt: now - 1000, reason: 'closed' }]
+  })
+  const [own, secret] = [entries('own', 'main'), entries('secret', PRIV)]
+  const main = { id: 'main', name: 'main', partition: 'persist:profile-main', createdAt: now }
+  const space = (id, over = {}) => ({ id: 'space-' + id, name: id, icon: 'home', profileId: id, order: 0, theme, ...over })
+  const base = { schemaVersion: 1, settings: {}, styles: [] }
+  const both = { items: [...own.items, ...secret.items], archive: [...own.archive, ...secret.archive] }
+  const files = {
+    'neither entry': { ...base, ...both, profiles: [main], spaces: [space('main')] },
+    'the space entry only': { ...base, ...both, profiles: [main], spaces: [space('main'), space(PRIV, { incognito: true })] },
+    'the space entry without its mark': { ...base, ...both, profiles: [main], spaces: [space('main'), space(PRIV)] },
+    'no profiles list': { ...base, ...both, spaces: [space('main'), space(PRIV)] },
+    'private entries only': { ...base, ...secret, profiles: [], spaces: [] }
+  }
+  for (const [name, state] of Object.entries(files)) {
+    const dir = tmpDir('swyr-priv74-l1-')
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state))
+    const t = await launch({ userData: dir })
+    try {
+      await firstWindow(t)
+      const s = await t.state()
+      const ordinary = state.items.some((i) => i.profileId === 'main')
+      const saved = ordinary ? own : { items: [], archive: [] }
+      const ids = (list) => list.map((i) => i.id).sort()
+      assert.ok(!/secret|private_/.test(JSON.stringify([s.profiles, s.spaces, s.items, s.archive])), name + ': a private entry was loaded')
+      for (const id of ids(saved.items)) assert.ok(ids(s.items).includes(id), `${name}: ${id} was lost`)
+      assert.deepEqual(ids(s.archive), ids(saved.archive), name)
+      if (ordinary) assert.deepEqual(ids(s.profiles), ['main'], name)
+      for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('state.json'))) assert.ok(!/secret|private_/.test(fs.readFileSync(path.join(dir, f), 'utf8')), `${name}: ${f} holds a private entry`)
+      if (ordinary) continue
+      // the ids swyr itself gives: the first profile's, a new one's and a private window's
+      const added = await t.dispatch('profile.new', { name: 'Second' })
+      await t.dispatch('window.newIncognito')
+      const { profiles } = await t.waitFor((x) => x.windows.length === 2, 'the private window')
+      assert.equal(profiles.length, 3)
+      assert.ok(profiles.some((p) => p.id === added), 'the new profile')
+      for (const p of profiles) assert.match(p.id, p.incognito ? /^private_[0-9a-f]{12}$/ : /^profile_[0-9a-f]{12}$/)
+    } finally {
+      await t.close()
+    }
+  }
+})
 
 server.close()
 if (failures.length) {
