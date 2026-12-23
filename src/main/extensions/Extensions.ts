@@ -969,7 +969,11 @@ export class Extensions {
       createTab: async (details) => host.createTab(details.url, details.active !== false, ses, (details as { swyrWindowId?: number }).swyrWindowId),
       selectTab: (wc) => {
         // ignore the echo of our own tabSelected call
-        if (!this.selecting) host.selectTab(wc)
+        if (this.selecting) return
+        // in a window the person is not in, without focusing the page: that can bring the window to the front
+        const w = host.api.windowOfTab(wc)
+        if (w && !personIn(w.win, host.test)) host.api.activateTab(wc)
+        else host.selectTab(wc)
       },
       // the library calls this for chrome.tabs.remove and also whenever swyr itself stops tracking a tab; only the
       // first is a request to close it (closing a window used to archive every tab that window had loaded)

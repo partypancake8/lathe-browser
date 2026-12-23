@@ -10,6 +10,7 @@
 //   P4  one the extension opens in a window the person is not in is not shown, and is closed
 //   W1  windows.update changes the state of no window without a user action on the extension
 //   W2  after one it changes the window the person is in, once, and no other window
+//   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
 // EXT64_ONLY=T1,T4 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
@@ -285,7 +286,7 @@ try {
       read(w)
       globalThis.__popups.push(w)
       // which of the two swyr or the library calls; what they do is not run
-      for (const how of ['show', 'showInactive']) Object.defineProperty(w, how, { get: () => () => globalThis.__shown.push(how), set: () => undefined })
+      for (const how of ['show', 'showInactive']) Object.defineProperty(w, how, { get: () => () => globalThis.__shown.push(how), set() {} })
     })
   })
   /** the window that reads as focused from here on (0: none); it hears of it as from the system */
@@ -383,6 +384,32 @@ try {
     assert.equal((await update(B, { state: 'minimized' })).refused, true, 'another window')
     assert.deepEqual(await update(A, { state: 'minimized' }), { refused: false, id: A, did: [`minimize ${A}`] })
     assert.equal((await update(A, { state: 'minimized' })).refused, true, 'a second change')
+  })
+
+  await part('F1', 'a tab an extension selects in another window is not focused', async () => {
+    await setFront(A)
+    const other = { [A]: 'https://ext64-a2.test/', [B]: 'https://ext64-b2.test/' }
+    for (const w of [A, B]) await openIn(w, other[w])
+    await ev(({ webContents }) => {
+      globalThis.__focused = []
+      const proto = Object.getPrototypeOf(webContents.getAllWebContents()[0])
+      proto.focus = function () {
+        globalThis.__focused.push(this.getURL())
+      }
+    })
+    const select = async (w, url) => {
+      // two windows can each hold a page of the same tab: the one in this window
+      const ids = (await call('tabs', 'query', { windowId: w })).ok.map((x) => x.id)
+      const tabId = await ev(({ webContents }, [ids, u]) => ids.find((id) => webContents.fromId(id)?.getURL() === u), [ids, url])
+      await ev(() => void globalThis.__focused.splice(0))
+      const r = await call('tabs', 'update', tabId, { active: true })
+      assert.equal(r.err, undefined, JSON.stringify(r))
+      await t.waitFor((s) => s.items.find((i) => i.id === s.windows.find((x) => x.id === w).activeItemId)?.url === url, 'selected ' + url)
+      await sleep(300)
+      return ev(() => globalThis.__focused.splice(0))
+    }
+    assert.deepEqual(await select(B, 'https://ext64-b.test/'), [], 'in the other window')
+    assert.deepEqual(await select(A, 'https://ext64-a.test/'), ['https://ext64-a.test/'], 'in the window in use')
   })
   await ev(() => globalThis.__driver.destroy())
 } finally {
