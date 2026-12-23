@@ -4,6 +4,7 @@
 // event itself and notes which contents swyr asks to focus.
 //   H1 outside test runs Allow is refused before the window got the focus, also when the window does not read as visible
 //   H2 Allow is refused from the moment the window gets the focus
+//   H3 Close Page of "Page not responding" is refused for a moment after the window got the focus, Wait is taken at once
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -178,6 +179,24 @@ try {
     await gone(B)
   })
   await forget()
+
+  const hang = (path) => ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).emit('unresponsive'), at(path))
+  const hung = async (path) => {
+    await hang(path)
+    return up(B, isDialog('pageHung'), 'not responding')
+  }
+  const answerHung = (p, close) => dispatchIn(B, 'page.hungRespond', { promptId: p.promptId, close })
+
+  await check('H3 Close Page is refused for a moment after the window got the focus, Wait is taken at once', async () => {
+    await open(B, '/h3')
+    await setFront(A)
+    const p = await hung('/h3')
+    await setFront(B)
+    await sleep(100)
+    assert.equal(await answerHung(p, true), false, 'refused right after')
+    assert.equal(await answerHung(p, false), true, 'Wait')
+    await gone(B)
+  })
 } finally {
   await t.close()
   server.close()

@@ -31,7 +31,7 @@ import { hasShownPage, noteSpareLoad } from '../views/spareMark'
 // a cycle (HttpsFirst.ts -> this file): safe, both sides are only called once swyr runs
 import { httpsFirstLoadUrl } from '../network/HttpsFirst'
 // a cycle too (PermissionPrompts.ts -> this file), called once swyr runs
-import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, waitsForPerson, type Handover } from '../sitesettings/PermissionPrompts'
+import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, type Handover } from '../sitesettings/PermissionPrompts'
 
 interface AuthPrompt extends Handover {
   id: string
@@ -1432,7 +1432,7 @@ export function respondJs(w: SwyrWindow | undefined, promptId: string | undefine
 export function respondHung(w: SwyrWindow | undefined, promptId: string | undefined, close: boolean): boolean {
   const p = w && queues.get(w)?.find((x) => x.hung && (!promptId || x.id === promptId))
   if (!w || !p) return false
-  if (close && waitsForPerson(w, p)) return false
+  if (close && tooEarlyForYes(w, p)) return false
   settle(w, p, { ok: close })
   return true
 }

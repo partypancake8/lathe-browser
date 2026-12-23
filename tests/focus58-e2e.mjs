@@ -7,7 +7,8 @@
 //   G3 a page's confirm: it comes up and goes away there without focus; OK is refused until the window got the focus and for
 //      a moment after, Cancel is taken at once
 //   G4 a sign-in question likewise
-//   G5 Close Page of "Page not responding" is refused until the window got the focus, Wait is taken at once
+//   G5 Close Page of "Page not responding" is refused until the window got the focus and for a
+//      moment after (focus62-e2e.mjs), Wait is taken at once
 //   G6 a page's alert in the focused window gets the focus as it comes up and gives it back
 //   G7 an alert that waited behind a permission question there comes up without focus too, and gets it with the window
 // Every failed check is listed at the end, not only the first.
@@ -240,6 +241,7 @@ try {
     await sleep(300)
     assert.ok(dialogIn(await t.state(), B)?.seq > q.seq, 'opened anew')
     assert.deepEqual(await focused(), [`${B} overlay`])
+    await sleep(400)
     assert.equal(await answer(q, true), true)
     await dialogGone(B)
   })
