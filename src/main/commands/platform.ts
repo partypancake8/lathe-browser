@@ -582,8 +582,9 @@ function plainAddress(url: string): string {
 
 /**
  * Puts a sidebar file's spaces, folders and tabs into one profile and returns what it added; what another profile has
- * from the file does not count as there. A tab with an importId (its id in the file) that is in the archive is not
- * added again to a space that is still there. What has no importId is looked for by name and address.
+ * from the file does not count as there. A tab with an importId (its id in the file) that is in the archive, or a folder
+ * whose importId is in a space's removedFolders, is not added again to a space that is still there. What has no importId
+ * is looked for by name and address.
  */
 function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): { spaceIds: string[]; added: ImportSummary } {
   const s = core.store.state
@@ -600,6 +601,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
     const homes = new Map(st.spaces.map((x) => [x.id, x.profileId]))
     const wasHere = (i: Item): boolean => ((i.spaceId && homes.get(i.spaceId)) || i.profileId) === profileId
     const archived = new Set(st.archive.flatMap((a) => [a.item, ...(a.children ?? [])]).flatMap((i) => (i.importId && wasHere(i) ? [i.importId] : [])))
+    const deleted = new Set(st.spaces.flatMap((x) => (x.profileId === profileId ? (x.removedFolders ?? []) : [])))
     const older = st.items.filter((i) => !i.importId && (i.kind === 'tab' || i.kind === 'folder'))
     const olderSpaces = st.spaces.filter((x) => !x.importId && !x.incognito && x.profileId === profileId)
     const plain = new Map<string, string>()
@@ -665,7 +667,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
         added.spaces++
       }
       const home = space
-      const closed = (n: ImportedNode): boolean => !isNew && n.id !== null && archived.has(n.id)
+      const closed = (n: ImportedNode): boolean => !isNew && n.id !== null && (n.kind === 'folder' ? deleted : archived).has(n.id)
       const isMissing = (n: ImportedNode): boolean =>
         n.kind === 'folder' && n.children.length ? n.children.some(isMissing) : !find(n, home) && !closed(n)
       const addNodes = (nodes: ImportedNode[], where: Where): void => {
