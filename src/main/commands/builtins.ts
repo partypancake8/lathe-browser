@@ -158,6 +158,15 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
   return go.map((i) => i.id)
 }
 
+/**
+ * whether every page of these tabs may go, for a close that takes all of them or none (a space or a profile deleted, a
+ * space moved to another profile): the pages are asked as in archiveAsking, and the first Stay ends it
+ */
+export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
+  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
+  return stays !== null && stays.size === 0
+}
+
 function openInternal(ctx: CommandContext, url: string): unknown {
   const { core, w } = ctx
   if (!w) return undefined

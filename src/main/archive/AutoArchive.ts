@@ -2,6 +2,7 @@
 import { powerMonitor } from 'electron'
 import type { ArchiveAfter, Item } from '@shared/types'
 import { archiveItems, pagesOf } from '../commands/builtins'
+import { mayObjectQuietly } from '../dialogs/PageDialogs'
 import type { Core } from '../windows/WindowManager'
 
 const HOUR = 3600_000
@@ -47,7 +48,9 @@ async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
   if (at !== undefined && now >= at && now - at < PROBE_AGAIN_MS) return true
   for (const w of core.windows) {
     for (const id of pagesOf(item)) {
-      if (await w.tabs.unsavedWorkOf(id)) {
+      // the first check sends an event of swyr's own and passes over swyr's pages; the second runs the page's handlers
+      // as a real close does
+      if ((await w.tabs.unsavedWorkOf(id)) || (await mayObjectQuietly(w.tabs.get(id)?.webContents))) {
         unsavedAt.set(item.id, now)
         return true
       }
