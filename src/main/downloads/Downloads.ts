@@ -386,6 +386,11 @@ export class Downloads {
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
+  /**
+   * the partial file of each stopped download without a save panel, by entry id, as it was when it stopped (fileStamp);
+   * '' when an older file is at its path: the engine then writes beside it, under a name it does not tell
+   */
+  private readonly parts = new Map<string, { path: string; stamp: string }>()
 
   constructor(private readonly host: DownloadsHost) {
     // at the quit, also one the quit watchdog ends
@@ -592,6 +597,11 @@ export class Downloads {
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
+      if (!q) {
+        const now = fileStamp(hidden)
+        if (state !== 'interrupted' || !now) this.parts.delete(entry.id)
+        else this.parts.set(entry.id, { path: hidden, stamp: now === before ? '' : now })
+      }
       // a part on disk has its final name already: it is marked too
       if (!marked && fs.existsSync(item.getSavePath())) {
         marked = true
@@ -837,10 +847,10 @@ export class Downloads {
 
   /**
    * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come), and so is
-   * the part of a download under a hidden name that stopped and could still be resumed (nothing resumes it after
-   * the quit)
+   * the part of a download that stopped and could still be resumed (nothing resumes it after the quit)
    */
   private dropWaitingFiles(): void {
+    this.dropParts()
     for (const queue of this.panels.values()) {
       for (const q of queue) {
         if (q.target !== undefined || q.item.getState() !== 'completed') continue
@@ -855,6 +865,19 @@ export class Downloads {
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
       else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
         this.placeNow(q)
+      }
+    }
+  }
+
+  /** the partial files of stopped downloads go; one whose name is known, while it is still the file the download left there */
+  private dropParts(): void {
+    for (const [id, part] of [...this.parts]) {
+      try {
+        // under a name of the engine's own: the engine removes it
+        if (!part.stamp) this.items.get(id)?.cancel()
+        else if (fileStamp(part.path) === part.stamp) fs.unlinkSync(part.path)
+      } catch {
+        /* the quit goes on */
       }
     }
   }
