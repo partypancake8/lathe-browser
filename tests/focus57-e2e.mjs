@@ -5,6 +5,7 @@
 //   F2 it asks for none as it goes away by itself either
 //   F3 when that window gets the focus, the question on screen in it gets the keyboard; after one that went away the page does
 //   F4 a question in the focused window gets the focus as it comes up, and its page gets it back
+//   F6 Allow is refused for a moment after that window got the focus, however long the question was up before
 //   F5 the same while a window that hangs on it (an extension's popup) is the focused one
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
@@ -70,6 +71,21 @@ async function ask(w, path) {
   await sleep(300)
   return promptIn(s, w)
 }
+/** a click on a button of the question on screen in this window */
+async function press(w, name) {
+  const spot = await ev(async ({ BaseWindow }, [i, n]) => {
+    const wc = BaseWindow.fromId(i).contentView.children.find((v) => v.webContents?.getURL().includes('/overlay')).webContents
+    return wc.executeJavaScript(`(() => { const r = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '${n}').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`)
+  }, [w, name])
+  await ev((_e, [i, p]) => globalThis.__swyr.sendInputIn(i, 'overlay', [
+    { type: 'mouseMove', ...p },
+    { type: 'mouseDown', ...p, button: 'left', clickCount: 1 },
+    { type: 'mouseUp', ...p, button: 'left', clickCount: 1 }
+  ]), [w, spot])
+  await sleep(100)
+}
+/** an answer is remembered for the site: the later checks ask anew */
+const forget = () => t.dispatch('siteSettings.setPermission', { origin: new URL(at('/')).origin, permission: 'camera', value: null })
 const gone = async (w) => {
   await t.waitFor((s) => !promptIn(s, w), 'the question gone')
   await sleep(300)
@@ -104,20 +120,11 @@ try {
     assert.deepEqual(await focused(), [], 'nothing was asked to focus')
     assert.equal(await overlayFocused(B), false, 'its overlay has no focus')
     assert.deepEqual(await front(), [A], 'the focused window is the same')
-    const spot = await ev(async ({ BaseWindow }, i) => {
-      const wc = BaseWindow.fromId(i).contentView.children.find((v) => v.webContents?.getURL().includes('/overlay')).webContents
-      return wc.executeJavaScript(`(() => { const r = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Block').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`)
-    }, B)
-    await ev((_e, [i, p]) => globalThis.__swyr.sendInputIn(i, 'overlay', [
-      { type: 'mouseMove', ...p },
-      { type: 'mouseDown', ...p, button: 'left', clickCount: 1 },
-      { type: 'mouseUp', ...p, button: 'left', clickCount: 1 }
-    ]), [B, spot])
+    await press(B, 'Block')
     await gone(B)
     assert.equal(await pageJs(at('/b'), 'r'), 'NotAllowedError', 'the click on Block answered it')
   })
-  // the answer is remembered for the site: the later checks ask anew
-  await t.dispatch('siteSettings.setPermission', { origin: new URL(at('/')).origin, permission: 'camera', value: null })
+  await forget()
 
   await check('F2 a question on the window behind that goes away by itself asks for no focus', async () => {
     await setFront(A)
@@ -146,6 +153,26 @@ try {
     await dispatchIn(B, 'permission.respond', { allow: false, promptId: p.promptId, remember: false })
     await gone(B)
   })
+
+  await check('F6 Allow waits anew once the window of a question that came up without focus gets it', async () => {
+    await setFront(A)
+    const p = await ask(B, '/b')
+    await sleep(900)
+    const allow = () => dispatchIn(B, 'permission.respond', { allow: true, promptId: p.promptId, remember: false })
+    await setFront(B)
+    await allow()
+    await sleep(100)
+    await press(B, 'Allow')
+    const again = promptIn(await t.state(), B)
+    assert.equal(again?.promptId, p.promptId, 'the question is still there')
+    assert.ok(again.seq > p.seq, 'opened anew: the guard in the overlay starts over')
+    assert.equal(await pageJs(at('/b'), 'r'), 'pending', 'and unanswered')
+    await sleep(700)
+    await press(B, 'Allow')
+    await gone(B)
+    assert.equal(await pageJs(at('/b'), 'r'), 'ok', 'Allow works after the wait')
+  })
+  await forget()
 
   await check('F4 a question on the focused window gets the focus and gives it back', async () => {
     await setFront(A)

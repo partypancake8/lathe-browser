@@ -223,6 +223,8 @@ interface Prompt {
   host?: string
   /** when the prompt last appeared on screen (0: not yet) */
   shownAt: number
+  /** when its window got the focus, for a prompt that came up without it: Allow and Share wait PICKER_ARM_MS from then */
+  handedAt?: number
   /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
   document?: number
   /** a local file asks: its path, shown in place of a site */
@@ -307,6 +309,12 @@ function personIn(w: SwyrWindow): boolean {
   return !w.gone() && (w.win.isFocused() || w.win.getChildWindows().some((c) => c.isFocused()))
 }
 
+/** the prompt on screen in this window */
+function onScreen(w: SwyrWindow): Prompt | undefined {
+  const o = w.overlayState
+  return o?.kind === 'permission' ? queues.get(w)?.find((p) => p.id === o.promptId) : undefined
+}
+
 /** windows whose prompt came or went while the person was elsewhere: the keyboard is handed over when they come */
 const awaitsPerson = new WeakSet<SwyrWindow>()
 
@@ -320,10 +328,16 @@ function focusLater(w: SwyrWindow): void {
   awaitsPerson.add(w)
   w.win.once('focus', () => {
     awaitsPerson.delete(w)
+    const waiting = onScreen(w)
+    if (waiting) waiting.handedAt = Date.now()
     setImmediate(() => {
       if (!personIn(w)) return
-      if (!w.overlayState) w.focusContent()
-      else if (w.overlayState.kind === 'permission' && !w.overlay.webContents.isDestroyed()) w.overlay.webContents.focus()
+      const prompt = onScreen(w)
+      if (prompt) {
+        // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
+        prompt.handedAt = Date.now()
+        w.openOverlay(overlayFor(prompt), true)
+      } else if (!w.overlayState) w.focusContent()
     })
   })
 }
@@ -417,6 +431,8 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
   const onScreen = w.overlayState?.kind === 'permission' ? w.overlayState.promptId : undefined
   const prompt = q?.find((p) => p.id === (promptId ?? onScreen))
   if (!prompt) return false
+  // its window got the focus a moment ago: the click may be the one that brought the person here
+  if (allow && prompt.handedAt && Date.now() - prompt.handedAt < PICKER_ARM_MS) return false
   if (allow && prompt.sources) {
     if (!prompt.sources.some((src) => src.id === choice)) return false
     // Share answers only the picker it names, while that picker is the one on screen and has been for a moment
