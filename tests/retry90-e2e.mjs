@@ -6,6 +6,9 @@
 //   T4  a cut download started over and answered with an error in plain text or JSON: not saved
 //   B1  a file cut before any of its bytes were seen, which the server sends again without calling it an attachment: saved
 //   B2  a text file that starts like a web page, started over with other first bytes: saved
+//   M1  while a Retry waits, another download of its address on the session gets its own answer, name and row
+//   M2  while a Retry waits, Save Link As of its address asks where to save, and the Retry does not
+//   M3  a Retry's row, and other listeners, see the address the download had, its #part included, also after a redirect
 // RETRY90_ONLY=T1,T2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -206,6 +209,82 @@ try {
     const d = await startedOver('/notes.txt')
     assert.equal(d.state, 'completed')
     assert.equal(read(d.filename), text(2))
+  })
+
+  const partition = await ev(() => {
+    const p = globalThis.__swyr.getState().profiles.find((x) => !x.incognito)
+    return p.partition || `persist:profile-${p.id}`
+  })
+  /** an answer that waits until it is let go */
+  const holds = (waiting, answer) => (req, res) => void waiting.push(() => answer(req, res))
+
+  await part('M1', 'another download of the address of a waiting Retry is not taken for it', async () => {
+    for (const asked of [true, false]) {
+      const p = asked ? '/both.bin' : '/both2.bin'
+      const waiting = []
+      script.set(p, [starts(OCTET, attached('both.bin')), holds(waiting, sends(OCTET, attached('both.bin'), 'for the Retry')), sends(OCTET, attached('both.bin'), 'for the other')])
+      const d = await retried(p)
+      await until(() => waiting.length, (n) => n === 1, 'the Retry waits')
+      await ev(
+        ({ session }, [part, url, asked]) => {
+          if (asked) globalThis.__swyr.requestDownload({ url, filename: 'ext-name.bin', partition: part })
+          session.fromPartition(part).downloadURL(url)
+        },
+        [partition, A(p), asked]
+      )
+      const one = (await until(list, (l) => l[0]?.state === 'completed', 'the other download'))[0]
+      assert.equal(read(one.filename), 'for the other')
+      if (asked) assert.equal(one.filename, 'ext-name.bin')
+      waiting[0]()
+      const l = await until(list, (l) => l.length === 2 && l.every((x) => x.state === 'completed'), 'the Retry')
+      assert.equal(read(l[0].filename), 'for the Retry')
+      assert.ok(!l.some((x) => x.id === d.id))
+      await t.dispatch('downloads.clear')
+    }
+  })
+
+  await part('M2', 'Save Link As of the address of a waiting Retry asks, the Retry does not', async () => {
+    const waiting = []
+    script.set('/link.bin', [starts(OCTET, ''), holds(waiting, sends(OCTET, '', 'for the Retry')), holds(waiting, sends(OCTET, '', 'for the link'))])
+    await retried('/link.bin')
+    await until(() => waiting.length, (n) => n === 1, 'the Retry waits')
+    await ev((_e, x) => globalThis.__swyr.savePanels(x), true)
+    try {
+      await ev(({ webContents }, [id, link]) => webContents.fromId(id).emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: '', linkURL: link, srcURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {} }), [wc, A('/link.bin')])
+      assert.equal(await t.dispatch('contextMenu.click', { label: 'Save Link As…' }), true)
+      await until(() => waiting.length, (n) => n === 2, 'Save Link As waits')
+      waiting[0]()
+      const first = (await until(list, (l) => l[0]?.receivedBytes > 0 || l[0]?.state === 'completed', 'the Retry'))[0]
+      assert.equal(first.saveAs, undefined, 'the Retry asked where to save')
+      await until(list, (l) => l[0].state === 'completed', 'the Retry saved')
+      waiting[1]()
+      const l = await until(list, (l) => l.length === 2, 'Save Link As')
+      assert.equal(l[0].saveAs, true, 'Save Link As did not ask')
+      await until(() => ev(() => globalThis.__swyr.answerSavePanel('save')), Boolean, 'the panel')
+      await until(list, (l) => l[0].state === 'completed', 'the link saved')
+    } finally {
+      await ev((_e, x) => globalThis.__swyr.savePanels(x), false)
+    }
+  })
+
+  await part('M3', 'the address of a Retry is the one the download had', async () => {
+    await ev(({ session }, part) => {
+      globalThis.__retry90 = []
+      session.fromPartition(part).on('will-download', (_e, item) => globalThis.__retry90.push([item.getURL(), ...item.getURLChain()]))
+    }, partition)
+    const moved = (_req, res) => (res.writeHead(302, { location: '/there.bin' }), res.end())
+    script.set('/moved.bin', [moved])
+    script.set('/there.bin', [starts(OCTET, ''), sends(OCTET, '', 'the file')])
+    await get('/moved.bin#part=1')
+    const d = (await until(list, (l) => l[0]?.state === 'progressing', 'running'))[0]
+    await t.dispatch('downloads.cancel', { id: d.id })
+    await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
+    assert.equal(await t.dispatch('downloads.retry', { id: d.id }), 'restarted')
+    const l = await until(list, (l) => l[0]?.state === 'completed', 'saved')
+    const seen = await ev(() => globalThis.__retry90)
+    assert.equal(l[0].url, d.url)
+    assert.deepEqual(seen, [seen[0], seen[0]])
+    assert.deepEqual(seen[0], [A('/there.bin#part=1'), A('/moved.bin#part=1'), A('/there.bin#part=1')])
   })
 } finally {
   if (t) await t.close().catch(() => undefined)

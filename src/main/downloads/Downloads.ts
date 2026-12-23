@@ -389,8 +389,30 @@ function testOtherDisk(): void {
   if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_OTHER_DISK === '1') throw Object.assign(new Error('another disk (test)'), { code: 'EXDEV' })
 }
 
+/**
+ * a Retry's own mark, asked for as the #part of its address: a #part is not sent to the server, and the engine keeps
+ * it on the download, also through redirects without one of their own. Random for each run.
+ */
+const RETRY_MARK = `#swyr-${newId('retry')}-`
+/** the Retry a download was started by ('' for none) */
+const retryIdOf = (item: DownloadItem): string => item.getURLChain()[0]?.split(RETRY_MARK)[1] ?? ''
+/** from here on the download gives its addresses with the #part the Retry's own address had in place of the mark */
+function hideRetryMark(item: DownloadItem, part: string): void {
+  const url = item.getURL.bind(item)
+  const chain = item.getURLChain.bind(item)
+  const plain = (u: string): string => (u.includes(RETRY_MARK) ? u.split(RETRY_MARK)[0] + part : u)
+  item.getURL = () => plain(url())
+  item.getURLChain = () => chain().map(plain)
+}
+/** an address in two: what comes before its #part, and the #part */
+function splitPart(url: string): [string, string] {
+  const i = url.indexOf('#')
+  return i < 0 ? [url, ''] : [url.slice(0, i), url.slice(i)]
+}
+
 /** a Retry waiting for its server's answer */
 interface Restart {
+  id: string
   source: Source
   entry: DownloadEntry
   /** its time ran out and its row is back in the list (or gone with its private window): a late answer is refused */
@@ -519,9 +541,12 @@ export class Downloads {
     } catch {
       /* setSavePath reports the failure through 'done' */
     }
+    // swyr's own Retry (a download on the session itself, like an extension's), known by its mark: never an extension's request
+    const retryId = page ? '' : retryIdOf(item)
+    const restart = retryId ? this.takeRestart(retryId) : undefined
+    const again = restart?.late ? undefined : restart
+    if (retryId) hideRetryMark(item, splitPart(restart?.source.url ?? '')[1])
     const first = item.getURLChain()[0] ?? item.getURL()
-    // swyr's own Retry (a download on the session itself, like an extension's): never an extension's request
-    const again = page ? undefined : this.takeRestart(ses, first, false)
     const answer = answerOf(item)
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
     if (again && otherAnswer(again.source.answer, answer)) {
@@ -531,20 +556,21 @@ export class Downloads {
       this.putBack(again)
       return
     }
-    // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
-    const ext = again ? undefined : takeRequested(first, ses, page)
     // the answer to a Retry that came after its time: its row is back already, nothing is saved
-    if (!page && !again && !ext && this.takeRestart(ses, first, true)) {
+    if (restart?.late) {
       event.preventDefault()
       return
     }
+    // an extension's download: its file name, conflict rule and save flow (and the dangerous-file rules below)
+    const ext = again ? undefined : takeRequested(first, ses, page)
     // an extension's download that was redirected anywhere not checked before it started: cancelled, nothing listed
     if (ext && leftCheckedChain(item, ext.chain)) {
       event.preventDefault()
       return
     }
-    const asked = this.askWhere.get(first)
-    this.askWhere.delete(first)
+    // Save Link As of this address: a Retry or an extension's download of it is not the one that asks
+    const asked = again || ext ? undefined : this.askWhere.get(first)
+    if (asked !== undefined) this.askWhere.delete(first)
     const saveAs = again?.entry.saveAs === true || (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
     // Save Link As, or every download with "Ask where to save each file" on: a save panel on the window, starting in
     // the downloads folder, one at a time per window (later ones wait, past SAVE_PANELS_WAITING they are refused);
@@ -724,9 +750,9 @@ export class Downloads {
     return startsAsPage(head) && !startsAsPage(began) && !isPageName(name) && !/html/i.test(first.mime)
   }
 
-  /** the Retry an answer belongs to, taken off the waiting ones: one still in time, or (late) one whose time ran out */
-  private takeRestart(ses: Session, url: string, late: boolean): Restart | undefined {
-    const i = this.restarting.findIndex((r) => r.late === late && r.source.ses === ses && r.source.url === url)
+  /** the Retry an answer belongs to, taken off the waiting ones */
+  private takeRestart(id: string): Restart | undefined {
+    const i = this.restarting.findIndex((r) => r.id === id)
     if (i < 0) return undefined
     const [r] = this.restarting.splice(i, 1)
     clearTimeout(r.timer)
@@ -1070,6 +1096,7 @@ export class Downloads {
     const i = this.list.indexOf(d)
     if (i >= 0) this.list.splice(i, 1)
     const waiting: Restart = {
+      id: newId('r'),
       source,
       entry: d,
       late: false,
@@ -1080,7 +1107,7 @@ export class Downloads {
     }
     waiting.timer.unref()
     this.restarting.push(waiting)
-    source.ses.downloadURL(source.url)
+    source.ses.downloadURL(splitPart(source.url)[0] + RETRY_MARK + waiting.id)
     this.changed()
     return 'restarted'
   }
