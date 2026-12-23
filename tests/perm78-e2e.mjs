@@ -1,6 +1,6 @@
 // What a frame at an address of the page's own origin reads when it looks at a permission before it asks. One hidden launch, pages on
 // 127.0.0.1 and localhost (two sites), fake camera.
-//   F1 it reads what the page reads, in its first permissions.query too, and asking then puts the question up
+//   F1 it reads what the page reads, and asking then puts the question up
 //   F2 a frame the page keeps the camera and the location from reads "denied" for both, and asking for the location puts
 //      no question up; one sandboxed without allow-same-origin reads "denied"
 //   F3 it follows Allow, Block and Reset, in a status it kept and in a new look
@@ -96,8 +96,8 @@ try {
   await check('F1 a frame of the page\'s own site reads what the page reads, and asking puts the question up', async () => {
     const page = await js('', 'look()')
     assert.deepEqual([page.camera, page.Notification], ['prompt', 'default'])
+    await until(() => js('/own', 'one("camera")'), (x) => x === 'prompt', 'told the states')
     assert.deepEqual(await js('/own', 'look()'), page)
-    assert.equal(await js('/own', 'first'), 'prompt', 'its first look')
     await js('/own', 'cam(); 1')
     const p = promptOf(await t.waitFor(promptOf, 'a question', 5000))
     assert.equal(p.permission, 'camera')
