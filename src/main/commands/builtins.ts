@@ -69,9 +69,10 @@ function neighbor(_core: Core, w: SwyrWindow, item: Item, exclude: Set<string>):
 
 /**
  * what tab.close would close, as routeSplitClose and the plain close see it: the id to close (a pane of a split is
- * named itself) and the pages that would end with it whose beforeunload handlers must run first
+ * named itself), the item whose pages end with it, the pages of this window whose beforeunload handlers must run
+ * first, and whether another window has a copy of one of them loaded
  */
-function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: string; pages: Electron.WebContents[] } | null {
+function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: string; target: Item; pages: Electron.WebContents[]; elsewhere: boolean } | null {
   const s = core.store.state
   const explicit = str(p.id) ?? str(p.itemId)
   const item = findItem(core, explicit, w)
@@ -80,8 +81,9 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   if (!target) return null
   const ids = isSplit(target) ? target.panes.itemIds : [target.id]
   const pages = ids.map((id) => w.tabs.get(id)?.webContents).filter(closesAsking)
+  const elsewhere = core.windows.some((x) => x !== w && !x.gone() && ids.some((id) => closesAsking(x.tabs.get(id)?.webContents)))
   // a pane is closed by its own id; anything else keeps the way it was named
-  return { id: parentSplit(s, target) ? target.id : item.id, pages }
+  return { id: parentSplit(s, target) ? target.id : item.id, target, pages, elsewhere }
 }
 
 function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
@@ -160,7 +162,7 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
 
 /**
  * whether every page of these tabs may go, for a close that takes all of them or none (a space or a profile deleted, a
- * space moved to another profile): the pages are asked as in archiveAsking, and the first Stay ends it
+ * space moved to another profile, a tab loaded in several windows closed): the pages are asked as in archiveAsking, and the first Stay ends it
  */
 export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
   const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
@@ -304,6 +306,11 @@ export function registerBuiltins(c: Commands): void {
     // every page the close ends (the tab, the focused pane of a split, or every pane of a split row) gets to run its
     // beforeunload handlers first, and one that asks to stay gets the Leave question; Stay keeps it open
     const closing = p.force === true || !w ? null : closedBy(core, w, p)
+    if (closing?.elsewhere) {
+      // the close ends the copies in other windows too: every copy is asked, each on its own window, before any is
+      // closed, and a Stay keeps them all
+      return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w))
+    }
     if (closing && closing.pages.length) {
       return closeAsking(closing.pages, () => core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w)).then((how) => how === 'closed')
     }
