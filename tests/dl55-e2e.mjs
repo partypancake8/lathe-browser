@@ -1,14 +1,18 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953 and 2120 to 2122). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953 and 2120 to 2123). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: works at once
-//   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
+//   A3  Cancel in the panel after the file finished: removeFile is refused and removes nothing
 //   A4  the mark tool of a finished download throws: the download ends as one that could not be marked
 //   A5  the same with a save panel: the file is still put in its place
 //   A6  removeFile on an earlier download leaves a newer file at the same path alone
 //   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
+//   S1  a finished download that waits for its panel, or is being marked, is in_progress in search and in its state
+//       filter, with no end time; it is complete, with an event, once its file is in its place
+//   S2  Cancel in the panel of a finished download: interrupted with USER_CANCELED, in search and in an event
+//   S3  a finished download that waits for its panel keeps its record when the list is at its cap
 //   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
@@ -87,6 +91,7 @@ async function reset() {
   letGo()
   await env('SWYR_TEST_QUARANTINE', null)
   await env('SWYR_TEST_OTHER_DISK', null)
+  await env('SWYR_TEST_EXT_DOWNLOAD_CAP', null)
   while ((await panels(false)).open.length) await answer(null)
   await t.dispatch('settings.set', { askDownloadLocation: false })
 }
@@ -113,6 +118,11 @@ try {
     },
     [partition, ext.id]
   )
+  // each download of the profile as the engine has it, newest first
+  await ev(({ session }, p) => {
+    globalThis.__dl55Items = []
+    session.fromPartition(p).on('will-download', (_e, item) => globalThis.__dl55Items.unshift({ url: item.getURL(), item }))
+  }, partition)
   const run = (step, args) => ev((_e, m) => globalThis.__dl55Driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), { type: 'run', step, args: args ?? {} })
   await until(() => run('hello').catch(() => false), (v) => v === true, 'the extension worker')
   const call = (fn, ...args) => run('call', { ns: 'downloads', fn, args })
@@ -127,7 +137,12 @@ try {
     await get(p)
     await until(() => panels(), (x) => x.open.length === 1, 'the panel')
   }
-  const engineDone = (p) => until(() => records(p), (r) => r[0]?.state === 'complete', 'the engine done with ' + p)
+  /** the engine is done with the newest download of that path; gives its records */
+  const engineDone = async (p) => {
+    const state = () => ev((_e, u) => globalThis.__dl55Items.find((d) => d.url === u)?.item.getState(), A(p))
+    await until(state, (s) => s === 'completed', 'the engine done with ' + p)
+    return records(p)
+  }
 
   await part('A1', 'removeFile leaves the older file alone until the new one is in its place', async () => {
     for (const otherDisk of [false, true]) {
@@ -164,14 +179,14 @@ try {
     await until(list, (l) => l[0].state === 'completed', 'the marking over')
   })
 
-  await part('A3', 'after Cancel in the panel of a finished download removeFile does nothing', async () => {
+  await part('A3', 'after Cancel in the panel of a finished download removeFile is refused', async () => {
     await ask('/as/cancelled.bin')
     const [rec] = await engineDone('/as/cancelled.bin')
     assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
     const before = fs.readdirSync(dir).filter((f) => !f.startsWith('.'))
     await answer(null)
     await until(list, (l) => l[0].state === 'cancelled', 'cancelled')
-    assert.equal((await call('removeFile', rec.id)).err, undefined)
+    assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
     assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith('.')), before)
   })
 
@@ -266,15 +281,70 @@ try {
       const [rec] = await engineDone(p)
       assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
       const before = await events(rec.id)
-      assert.ok(before.some((e) => e.state?.current === 'complete'), name + ': no complete event')
+      assert.ok(!before.some((e) => e.state), name + ': its state changed before its file was in its place')
       assert.equal((await list())[0].state, 'progressing', 'the test came too late')
       const seen = await until(() => events(rec.id), (l) => l.length > before.length, name + ': an event once it is there')
       console.log('A7', name, JSON.stringify(seen.at(-1)))
       assert.equal(seen.at(-1).exists?.current, true, name)
+      assert.deepEqual(seen.at(-1).state, { previous: 'in_progress', current: 'complete' }, name)
       assert.equal((await records(p))[0].filename, target)
       assert.equal((await call('removeFile', rec.id)).err, undefined, name)
       assert.equal(read(target), null)
     }
+  })
+
+  /** the states whose filter finds the download */
+  const foundAs = async (id) => {
+    const out = []
+    for (const state of ['in_progress', 'complete', 'interrupted']) if ((await call('search', { id, state })).ok.length) out.push(state)
+    return out
+  }
+
+  await part('S1', 'a finished download is in_progress until its file is in its place', async () => {
+    const target = path.join(tmpDir('swyr-dl55-state-'), 'state.bin')
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    await ask('/as/state.bin')
+    const [waiting] = await engineDone('/as/state.bin')
+    assert.equal(waiting.state, 'in_progress')
+    assert.equal(waiting.endTime, undefined)
+    assert.equal(waiting.filename, '')
+    assert.deepEqual(await foundAs(waiting.id), ['in_progress'])
+    await answer(target)
+    const [marking] = await records('/as/state.bin')
+    const filter = await foundAs(waiting.id)
+    assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+    assert.equal(marking.state, 'in_progress')
+    assert.deepEqual(filter, ['in_progress'])
+    const seen = await until(() => events(waiting.id), (l) => l.some((e) => e.state), 'the extension told')
+    assert.deepEqual(seen.filter((e) => e.state).map((e) => e.state), [{ previous: 'in_progress', current: 'complete' }])
+    assert.equal(read(target), 'new state.bin')
+    assert.ok(seen.at(-1).endTime?.current, 'no end time')
+    assert.deepEqual(await foundAs(waiting.id), ['complete'])
+  })
+
+  await part('S2', 'Cancel in the panel of a finished download is told as cancelled by the person', async () => {
+    await ask('/as/dropped.bin')
+    const [rec] = await engineDone('/as/dropped.bin')
+    await answer(null)
+    const seen = await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
+    console.log('S2', JSON.stringify(seen))
+    assert.deepEqual(seen.filter((e) => e.state).map((e) => e.state), [{ previous: 'in_progress', current: 'interrupted' }])
+    assert.equal(seen.at(-1).error?.current, 'USER_CANCELED')
+    const [now] = await records('/as/dropped.bin')
+    assert.deepEqual([now.state, now.error, now.filename, now.exists], ['interrupted', 'USER_CANCELED', '', false])
+    assert.deepEqual(await foundAs(rec.id), ['interrupted'])
+  })
+
+  await part('S3', 'a finished download that waits for its panel stays in the list at its cap', async () => {
+    await env('SWYR_TEST_EXT_DOWNLOAD_CAP', '1')
+    await ask('/as/held.bin')
+    const [rec] = await engineDone('/as/held.bin')
+    await t.dispatch('settings.set', { askDownloadLocation: false })
+    await get('/as/newer.bin')
+    await engineDone('/as/newer.bin')
+    assert.equal((await records('/as/held.bin'))[0]?.id, rec.id, 'its record was dropped')
+    await answer(null)
+    await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
   })
 
   await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {
@@ -322,7 +392,7 @@ try {
       const seen = await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
       const last = seen.at(-1)
       console.log('B1', JSON.stringify(last))
-      assert.equal(last.state.previous, 'complete')
+      assert.equal(last.state.previous, 'in_progress')
       assert.equal(last.error.current, 'FILE_FAILED')
       assert.equal((await records('/as/stuck.bin'))[0].error, 'FILE_FAILED')
     } finally {

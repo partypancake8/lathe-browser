@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { failureText, isRefusedRetry, isUnplaced, leftCheckedChain, onMisplaced, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
+import { failureText, isRefusedRetry, isReplaced, leftCheckedChain, onSettled, requestDownload, requestedFilenameRefusal, shownSavePath, stateForExtensions, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -580,7 +580,7 @@ export class MiscApis {
       asked?.resolve(rec.id)
       const changed = (): void => {
         // the time it ended, once (an interrupted download that resumes is running again)
-        const st = item.getState()
+        const st = stateForExtensions(item)
         if (st === 'progressing' && !item.isPaused()) delete rec.endTime
         else if (st !== 'progressing' && !rec.endTime) rec.endTime = new Date().toISOString()
         const now = this.downloadDetails(rec)
@@ -597,7 +597,11 @@ export class MiscApis {
       }
       item.on('updated', changed)
       // not for a record that has left the list (erased, or past the cap), nor for an item the engine has dropped
-      onMisplaced.set(item, () => void (list.get(rec.id) === rec && !this.isGone(rec) && changed()))
+      onSettled.set(item, () => {
+        if (list.get(rec.id) !== rec || this.isGone(rec)) return
+        changed()
+        this.evictDownloads(list)
+      })
       item.once('done', () => {
         changed()
         asked?.done?.()
@@ -619,7 +623,7 @@ export class MiscApis {
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
       const item = this.downloadItem(ses, id)
       // until swyr has put the file in its place, an older file the person chose to replace may be at its path
-      if (item.getState() !== 'completed' || wasRefused(item) || isUnplaced(item)) throw new Error('Download must be complete')
+      if (stateForExtensions(item) !== 'completed' || isReplaced(item)) throw new Error('Download must be complete')
       // where the file is now (a download saved through a save panel was moved from its hidden name)
       const file = shownSavePath(item)
       if (file) await fs.promises.unlink(file).catch(() => undefined)
@@ -639,7 +643,7 @@ export class MiscApis {
     const test = process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_EXT_DOWNLOAD_CAP) : NaN
     const cap = Number.isInteger(test) && test > 0 ? test : MAX_DOWNLOAD_RECORDS
     if (list.size <= cap) return
-    const finished = [...list.values()].filter((rec) => this.isGone(rec) || rec.item.getState() !== 'progressing').sort((a, b) => a.id - b.id)
+    const finished = [...list.values()].filter((rec) => this.isGone(rec) || stateForExtensions(rec.item) !== 'progressing').sort((a, b) => a.id - b.id)
     for (const rec of finished) {
       if (list.size <= cap) break
       list.delete(rec.id)
@@ -668,9 +672,8 @@ export class MiscApis {
     // what was known of it, as a cancelled download without a file: one such record must not break every search
     if (this.isGone(rec)) return { ...rec.last, state: 'interrupted', error: cancelText, filename: '', danger: 'safe', paused: false, canResume: false, fileSize: -1, exists: false }
     const it = rec.item
-    // finished for the engine, but not the file and not kept: a failed download, with no path
-    const refused = wasRefused(it)
-    const st = refused ? 'interrupted' : it.getState()
+    // not always the engine's: a finished download may still wait for its save panel, or not have been kept
+    const st = stateForExtensions(it)
     const state = st === 'completed' ? 'complete' : st === 'progressing' ? 'in_progress' : 'interrupted'
     // the path to report, '' while its save panel waits (see shownSavePath)
     const savePath = shownSavePath(it)

@@ -249,19 +249,22 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 /** the save question of each download that has one */
 const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
- * a download with a save panel whose row still says it is under way: it is downloading, waits for the panel's answer, or
- * is being marked or put in its place. The row says finished, cancelled or failed after that. A download without a
- * panel is written to its own place, so its file is there once the engine is done.
+ * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
+ * for the panel's answer or is being marked or moved: it is under way until the file is in its place, and cancelled
+ * after Cancel. A download without a panel is written to its own place, so its file is there once the engine is done.
  */
-const isUnderWay = (item: DownloadItem): boolean => questions.get(item)?.entry.state === 'progressing'
+export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
+  const state = item.getState()
+  if (state !== 'completed') return state
+  if (wasRefused(item)) return 'interrupted'
+  const q = questions.get(item)
+  if (!q || q.entry.state === 'completed') return 'completed'
+  return q.target === null ? 'cancelled' : 'progressing'
+}
 /** where each finished download's file was put, and which file that was (fileStamp) */
 const placed = new WeakMap<DownloadItem, { path: string; stamp: string }>()
-/**
- * an extension may not remove what is at the download's path: its file is not there yet, or the file there now is
- * another one, or was written to since
- */
-export function isUnplaced(item: DownloadItem): boolean {
-  if (isUnderWay(item)) return true
+/** the file now at a finished download's path is another one, or was written to since: an extension may not remove it */
+export function isReplaced(item: DownloadItem): boolean {
   const own = placed.get(item)
   const now = own ? fileStamp(own.path) : ''
   return now !== '' && now !== own?.stamp
@@ -274,8 +277,8 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download with a save panel was put in its place, or could not be: the engine has no event for that */
-export const onMisplaced = new WeakMap<DownloadItem, () => void>()
+/** told when the panel of a finished download got Cancel, or its file was put in its place or could not be: the engine has no event for that */
+export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
@@ -287,7 +290,7 @@ const answeredPaths = new WeakMap<DownloadItem, () => string>()
  */
 export function shownSavePath(item: DownloadItem): string {
   if (wasRefused(item)) return ''
-  if (questions.get(item)?.replaces && isUnderWay(item) && item.getState() === 'completed') return ''
+  if (questions.get(item)?.replaces && item.getState() === 'completed' && stateForExtensions(item) === 'progressing') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -727,6 +730,8 @@ export class Downloads {
       q.entry.path = ''
       q.release()
       this.changed()
+      // the engine tells of the cancel itself when the download was still running
+      if (q.item.getState() === 'completed') onSettled.get(q.item)?.()
       return
     }
     q.replaces = fs.existsSync(target)
@@ -779,7 +784,7 @@ export class Downloads {
     this.hiddenFiles.delete(q.entry.id)
     q.release()
     this.changed()
-    onMisplaced.get(q.item)?.()
+    onSettled.get(q.item)?.()
   }
 
   /**
