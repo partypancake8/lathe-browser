@@ -16,6 +16,7 @@
 //   S4  chrome.downloads.cancel on a finished download that waits for its panel: interrupted with USER_CANCELED, in search
 //       and in one event, its hidden file is gone; the panel's later answer saves nothing and the next panel comes
 //   S5  the same for one whose panel waits behind another: its panel is not shown
+//   S6  S4 and S5 with Cancel in swyr's own downloads list
 //   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
@@ -351,10 +352,12 @@ try {
   })
 
   const hiddenFiles = () => fs.readdirSync(dir).filter((f) => f.startsWith('.swyr-saving-'))
-  /** the extension cancels a finished download that waits; its record, its events and its row say so */
-  const cancelWaiting = async (p, id) => {
-    const r = await call('cancel', id)
-    assert.equal(r.err, undefined)
+  /** what the Cancel button of its row in swyr's downloads list sends */
+  const cancelInList = async (p) => t.dispatch('downloads.cancel', { id: (await list()).find((d) => d.url === A(p)).id })
+  /** a finished download is cancelled, by the extension or in swyr's list; its record, its events and its row say so */
+  const cancelWaiting = async (p, id, inList = false) => {
+    if (inList) assert.equal(await cancelInList(p), true, 'Cancel in the list did nothing')
+    else assert.equal((await call('cancel', id)).err, undefined)
     const seen = await until(() => events(id), (l) => l.some((e) => e.state), 'the extension told', 3000)
     assert.deepEqual(seen.at(-1).state, { previous: 'in_progress', current: 'interrupted' })
     assert.equal(seen.at(-1).error?.current, 'USER_CANCELED')
@@ -401,6 +404,29 @@ try {
     await until(() => panels(), (x) => x.open[0]?.suggested === path.join(dir, 'third.bin'), 'the third panel', 3000)
     assert.ok(!(await panels()).log.some((x) => x.suggested === path.join(dir, 'queued.bin') && x.answer !== undefined))
     await until(() => read(path.join(dir, 'front.bin')), (x) => x === 'new front.bin', 'the first one saved')
+  })
+
+  await part('S6', "Cancel in swyr's list on finished downloads that wait for their panels", async () => {
+    const target = path.join(tmpDir('swyr-dl55-list-'), 'late.bin')
+    await ask('/as/shown.bin')
+    const [shown] = await engineDone('/as/shown.bin')
+    await get('/as/hidden.bin')
+    const [queued] = await engineDone('/as/hidden.bin')
+    await get('/as/last.bin')
+    await engineDone('/as/last.bin')
+    assert.equal(hiddenFiles().length, 3)
+    await cancelWaiting('/as/hidden.bin', queued.id, true)
+    await cancelWaiting('/as/shown.bin', shown.id, true)
+    await until(hiddenFiles, (f) => f.length === 1, 'their hidden files removed', 3000)
+    assert.equal((await panels()).open[0].suggested, path.join(dir, 'shown.bin'), 'its panel was not left open')
+    await answer(target)
+    await until(() => panels(), (x) => x.open[0]?.suggested === path.join(dir, 'last.bin'), 'the last panel', 3000)
+    assert.equal(read(target), null, 'the late answer saved the file')
+    assert.equal((await list()).find((d) => d.url === A('/as/shown.bin')).state, 'cancelled')
+    assert.equal(await cancelInList('/as/shown.bin'), false, 'cancelled twice')
+    assert.equal((await events(shown.id)).filter((e) => e.state).length, 1)
+    await answer('save')
+    await until(() => read(path.join(dir, 'last.bin')), (x) => x === 'new last.bin', 'the last one saved')
   })
 
   await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {

@@ -921,7 +921,10 @@ export class Downloads {
     return 'restarted'
   }
 
+  /** Cancel in the list; for a finished download that waits for its save panel the engine's cancel would do nothing */
   cancel(id: string): boolean {
+    const q = this.hiddenFiles.get(id)
+    if (q && this.cancelWaiting(q)) return true
     const item = this.items.get(id)
     if (!item) return false
     item.cancel()
