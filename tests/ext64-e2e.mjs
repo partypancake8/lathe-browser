@@ -8,6 +8,8 @@
 //   P2  one whose window the person has left before it is ready is not shown, and is closed
 //   P3  one the extension opens itself is shown without the keyboard, and a press in the page closes it
 //   P4  one the extension opens in a window the person is not in is not shown, and is closed
+//   W1  windows.update changes the state of no window without a user action on the extension
+//   W2  after one it changes the window the person is in, once, and no other window
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
 // EXT64_ONLY=T1,T4 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
@@ -344,6 +346,44 @@ try {
     assert.deepEqual(await popup(), { shown: [], there: false })
   })
   await reset()
+
+  // what windows.update does to a window, noted and not run
+  await ev(({ BaseWindow }) => {
+    globalThis.__did = []
+    for (const w of BaseWindow.getAllWindows()) for (const how of ['minimize', 'maximize', 'restore', 'show', 'showInactive', 'focus', 'moveTop']) w[how] = () => void globalThis.__did.push(`${how} ${w.id}`)
+  })
+  const did = () => ev(() => globalThis.__did.splice(0))
+  const update = async (id, props) => {
+    const r = await call('windows', 'update', id, props)
+    return { refused: Boolean(r.err), id: r.ok?.id, did: await did() }
+  }
+  const minimizedIn = (id, on) => ev(({ BaseWindow }, [i, on]) => void (BaseWindow.fromId(i).isMinimized = () => on), [id, on])
+
+  await part('W1', 'windows.update changes no window without a user action', async () => {
+    await setFront(A)
+    // five seconds after the last action on the extension it no longer counts
+    await sleep(5200)
+    const refused = { refused: true, id: undefined, did: [] }
+    assert.deepEqual(await update(A, { state: 'minimized' }), refused, 'the window in use')
+    assert.deepEqual(await update(-2, { state: 'maximized' }), refused, 'the current window')
+    assert.deepEqual(await update(B, { state: 'minimized' }), refused, 'another window')
+    await minimizedIn(B, true)
+    assert.deepEqual(await update(B, { state: 'normal' }), refused, 'a minimized window')
+    await minimizedIn(B, false)
+    // what changes nothing is answered
+    assert.deepEqual(await update(B, { focused: true, state: 'normal' }), { refused: false, id: B, did: [] })
+  })
+
+  await part('W2', 'after one it changes the window in use, once, and no other', async () => {
+    await setFront(A)
+    // the button's popup is closed by the test: only the click counts
+    await dispatchIn(A, 'extensions.openPopup', { id: extId })
+    await popup(300)
+    await reset()
+    assert.equal((await update(B, { state: 'minimized' })).refused, true, 'another window')
+    assert.deepEqual(await update(A, { state: 'minimized' }), { refused: false, id: A, did: [`minimize ${A}`] })
+    assert.equal((await update(A, { state: 'minimized' })).refused, true, 'a second change')
+  })
   await ev(() => globalThis.__driver.destroy())
 } finally {
   await t.close().catch((e) => {
