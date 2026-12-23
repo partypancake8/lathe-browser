@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { isUnplaced, leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
+import { failureText, isUnplaced, leftCheckedChain, onMisplaced, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -596,6 +596,8 @@ export class MiscApis {
         if (any) r.broadcastEvent('downloads.onChanged', delta)
       }
       item.on('updated', changed)
+      // not for a record that was erased, nor for an item the engine has dropped
+      onMisplaced.set(item, () => void (list.get(rec.id) === rec && !this.isGone(rec) && changed()))
       item.once('done', () => {
         changed()
         asked?.done?.()
@@ -685,7 +687,7 @@ export class MiscApis {
       state,
       paused: it.isPaused(),
       canResume: it.canResume(),
-      ...(st === 'cancelled' ? { error: 'USER_CANCELED' } : st === 'interrupted' ? { error: refused ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED' } : {}),
+      ...(st === 'cancelled' ? { error: 'USER_CANCELED' } : st === 'interrupted' ? { error: failureText(it) } : {}),
       bytesReceived: it.getReceivedBytes(),
       totalBytes: it.getTotalBytes() || -1,
       fileSize: st === 'completed' ? it.getTotalBytes() || it.getReceivedBytes() : -1,

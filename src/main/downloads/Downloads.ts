@@ -249,6 +249,13 @@ const unplaced = new WeakSet<DownloadItem>()
 /** the engine may call it completed, but swyr is still marking it or putting it in its place: its path may hold an older file */
 export const isUnplaced = (item: DownloadItem): boolean => unplaced.has(item)
 
+/** downloads whose finished file could not be put in its place */
+const misplaced = new WeakSet<DownloadItem>()
+/** the error extensions get for a download that failed */
+export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
+/** told when a finished download could not be put in its place: the engine has no event for that */
+export const onMisplaced = new WeakMap<DownloadItem, () => void>()
+
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
@@ -741,11 +748,13 @@ export class Downloads {
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
       await fs.promises.unlink(q.hidden).catch(() => undefined)
       refusals.set(q.item, () => true)
+      misplaced.add(q.item)
       q.entry.state = 'interrupted'
     }
     this.hiddenFiles.delete(q.entry.id)
     q.release()
     this.changed()
+    if (misplaced.has(q.item)) onMisplaced.get(q.item)?.()
   }
 
   /**

@@ -1,9 +1,10 @@
-// What extensions are told about downloads, and removeFile (BUGS.md row 1950). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 and 1951). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
 //   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
+//   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
 // DL55_ONLY=A1,N1 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -107,6 +108,7 @@ try {
   const run = (step, args) => ev((_e, m) => globalThis.__dl55Driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), { type: 'run', step, args: args ?? {} })
   await until(() => run('hello').catch(() => false), (v) => v === true, 'the extension worker')
   const call = (fn, ...args) => run('call', { ns: 'downloads', fn, args })
+  const events = async (id) => (await run('events')).filter((e) => e.type === 'changed' && e.id === id)
   const records = async (p) => (await call('search', {})).ok.filter((d) => d.url.endsWith(p)).sort((a, b) => b.id - a.id)
   const refusal = /Download must be complete/
 
@@ -153,6 +155,26 @@ try {
     await until(list, (l) => l[0].state === 'completed', 'marked')
     assert.equal((await call('removeFile', rec.id)).err, undefined)
     assert.equal(read(path.join(dir, 'plain.bin')), null)
+  })
+
+  await part('B1', 'a finished download that cannot be moved to its place is interrupted to extensions', async () => {
+    const locked = tmpDir('swyr-dl55-locked-')
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    await ask('/as/stuck.bin')
+    const [rec] = await engineDone('/as/stuck.bin')
+    fs.chmodSync(locked, 0o555)
+    try {
+      await answer(path.join(locked, 'stuck.bin'))
+      await until(list, (l) => l[0].state === 'interrupted', 'the move failed')
+      const seen = await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
+      const last = seen.at(-1)
+      console.log('B1', JSON.stringify(last))
+      assert.equal(last.state.previous, 'complete')
+      assert.equal(last.error.current, 'FILE_FAILED')
+      assert.equal((await records('/as/stuck.bin'))[0].error, 'FILE_FAILED')
+    } finally {
+      fs.chmodSync(locked, 0o755)
+    }
   })
 
   await part('N1', 'the hidden saving name is in no event', async () => {
