@@ -392,8 +392,8 @@ export class Downloads {
   /** finished downloads whose file is in its place and is being marked, by entry id */
   private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
   /**
-   * the partial file of each stopped download without a save panel, by entry id, as it was when it stopped (fileStamp);
-   * '' when an older file is at its path: the engine then writes beside it, under a name it does not tell
+   * partial files of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
+   * '' when a file was at its path before it started: the engine then writes beside it, under a name it does not tell
    */
   private readonly parts = new Map<string, { path: string; stamp: string }>()
 
@@ -576,6 +576,8 @@ export class Downloads {
       queue.push(q)
       if (queue.length === 1) void this.nextPanel(key)
     }
+    // the first file seen at the path (its inode; '' when it stopped before one was seen): another one may be the person's
+    let own: string | undefined
     // the partial file marked last (its inode): a download started over goes on in a new file
     let marked = ''
     // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
@@ -606,8 +608,11 @@ export class Downloads {
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
       if (!q) {
         const now = fileStamp(hidden)
-        if (state !== 'interrupted' || !now) this.parts.delete(entry.id)
-        else this.parts.set(entry.id, { path: hidden, stamp: now === before ? '' : now })
+        const inode = now.split(' ')[0]
+        if (own === undefined && (inode || state === 'interrupted')) own = inode
+        if (state === 'interrupted' && before) this.parts.set(entry.id, { path: hidden, stamp: '' })
+        else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
+        else this.parts.delete(entry.id)
       }
       // a part on disk has its final name already: it is marked too, and so is the new one of a download started over
       const part = fileStamp(item.getSavePath()).split(' ')[0]
@@ -618,6 +623,7 @@ export class Downloads {
       this.changed()
     })
     item.once('done', (_e, ended) => {
+      this.parts.delete(entry.id)
       const refused = ended === 'completed' && wasRefused(item)
       const state = refused ? 'interrupted' : ended
       // its own file only: nothing beside it, and not what was there before when nothing was written
@@ -889,8 +895,8 @@ export class Downloads {
   }
 
   /**
-   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come), and so is
-   * the part of a download that stopped and could still be resumed (nothing resumes it after the quit)
+   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come); the
+   * parts of stopped downloads are seen to by dropParts
    */
   private dropWaitingFiles(): void {
     this.dropParts()
@@ -912,7 +918,7 @@ export class Downloads {
     }
   }
 
-  /** the partial files of stopped downloads go; one whose name is known, while it is still the file the download left there */
+  /** the partial files of stopped downloads go: one whose name is known when its stamp is still the one it stopped with */
   private dropParts(): void {
     for (const [id, part] of [...this.parts]) {
       try {

@@ -10,6 +10,8 @@
 //   Q1  a quit removes the partial files of a failed, a running and a private window's failed download, also of one
 //       that was to overwrite a file; that older file and a finished one stay
 //   Q2  a quit leaves a file that someone else put where the partial file of a failed download was
+//   Q3  a quit leaves an older file that the person changed while a download that was to overwrite it ran, and a file
+//       put in place of a running download's partial file before the download failed
 // DL80_ONLY=M1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -45,10 +47,12 @@ async function part(id, label, fn) {
 }
 
 // /as/NAME sends the file; /slow/NAME sends half, the rest when letGo() is called; /cut/NAME is cut each time but can be
-// continued; /over/NAME is cut once and then starts from the beginning, as /slow/NAME does
+// continued; /held/NAME is /cut/NAME, but its request number `tries` is cut when letGo() is called; /over/NAME is cut once and then starts from the beginning, as /slow/NAME does
 const FULL = 300 * 1024
 const HALF = Buffer.alloc(64 * 1024, 7)
 const hits = []
+/** how many requests the engine makes for a /cut/ download before it gives up (counted in Q3) */
+let tries = 0
 const slow = []
 const letGo = () => slow.splice(0).forEach((f) => f())
 const server = http.createServer((req, res) => {
@@ -68,10 +72,11 @@ const server = http.createServer((req, res) => {
     res.write(HALF)
     return cut(1200)
   }
-  if (kind === 'cut') {
+  if (kind === 'cut' || kind === 'held') {
     const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0)
     res.writeHead(from ? 206 : 200, { ...attached, 'accept-ranges': 'bytes', etag: '"dl80"', 'content-length': FULL - from, ...(from ? { 'content-range': `bytes ${from}-${FULL - 1}/${FULL}` } : {}) })
     res.write(Buffer.alloc(from ? 16 : HALF.length, 7))
+    if (kind === 'held' && hits.filter((h) => h === pathname).length === tries) return void slow.push(() => req.socket.destroy())
     return cut(50)
   }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -264,6 +269,36 @@ try {
     fs.renameSync(file + '.new', file)
     await quit()
     assert.equal(read(file), 'not swyr')
+  })
+
+  await part('Q3', 'a quit leaves files the person changed while the download ran', async () => {
+    const failed = (p) => until(list, (l) => l[0]?.url === A(p) && l[0].state === 'interrupted', p + ' failed', 30000)
+    await get('/cut/count.bin')
+    await failed('/cut/count.bin')
+    await sleep(1000)
+    tries = hits.filter((h) => h === '/cut/count.bin').length
+    const held = (p) => until(() => slow.length, (n) => n === 1, p + ' at its last request', 30000).then(() => sleep(700))
+    const older = path.join(dir, 'older.bin')
+    fs.writeFileSync(older, 'older')
+    await overwrite('/held/part.bin', 'older.bin')
+    await held('/held/part.bin')
+    assert.equal(read(older), 'older')
+    fs.appendFileSync(older, ' edited')
+    letGo()
+    await failed('/held/part.bin')
+    const fresh = path.join(dir, 'fresh.bin')
+    await get('/held/fresh.bin')
+    await held('/held/fresh.bin')
+    assert.equal((await list())[0].state, 'progressing')
+    fs.writeFileSync(fresh + '.new', 'not swyr')
+    fs.renameSync(fresh + '.new', fresh)
+    letGo()
+    await failed('/held/fresh.bin')
+    assert.equal(files().length, 4, 'two partial files and the two files of the person')
+    await quit()
+    assert.deepEqual(files(), ['fresh.bin', 'older.bin'])
+    assert.equal(read(older), 'older edited')
+    assert.equal(read(fresh), 'not swyr')
   })
 } finally {
   if (t) await t.close().catch(() => undefined)
