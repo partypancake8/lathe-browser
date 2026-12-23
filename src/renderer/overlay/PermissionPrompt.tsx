@@ -24,14 +24,14 @@ function askText(p: PermissionOverlay): string {
 function noteText(p: PermissionOverlay): string {
   if (p.lasts === 'once') return 'Your answer is for this link only.'
   if (p.app && p.embeddedIn) {
-    const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'swyr quits'}, only for this site in a frame on ${p.embeddedIn}.`
+    const allowed = p.lasts === 'page' ? 'Allow opens it this once.' : `Allow is kept until ${p.incognito ? 'the window closes' : 'lathe quits'}, only for this site in a frame on ${p.embeddedIn}.`
     return `${allowed} Block is remembered for this site.`
   }
-  if (p.incognito) return 'This is a private window: swyr forgets your answer when the window closes.'
-  if (p.file) return 'swyr asks again the next time this file opens.'
-  if (p.embeddedIn) return p.lasts === 'page' ? 'swyr asks again the next time this page opens.' : `swyr keeps your answer until it quits, only for this site in a frame on ${p.embeddedIn}.`
-  if (p.app) return 'swyr remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
-  return 'swyr remembers your answer for this site. You can change it in Site Settings.'
+  if (p.incognito) return 'This is a private window: lathe forgets your answer when the window closes.'
+  if (p.file) return 'lathe asks again the next time this file opens.'
+  if (p.embeddedIn) return p.lasts === 'page' ? 'lathe asks again the next time this page opens.' : `lathe keeps your answer until it quits, only for this site in a frame on ${p.embeddedIn}.`
+  if (p.app) return 'lathe remembers your answer for this site and this kind of link. Allowed links open after a click; you can change it in Site Settings.'
+  return 'lathe remembers your answer for this site. You can change it in Site Settings.'
 }
 
 const KIND_LABEL: Record<ScreenSource['kind'], string> = { screen: 'Entire screen', window: 'Window', tab: 'Tab' }
@@ -145,7 +145,7 @@ export function PermissionPrompt({ vs, prompt }: { vs: ViewState; prompt: Permis
         {ext?.asks
           ? 'The extension keeps what you allow until it gives it up or is removed.'
           : ext
-          ? 'This extension could then see and change everything in your tabs. swyr remembers your answer; you can change it in Extensions.'
+          ? 'This extension could then see and change everything in your tabs. lathe remembers your answer; you can change it in Extensions.'
           : noteText(prompt)}
       </div>
       <div className="flex justify-end gap-2 border-t border-[var(--card-border)] px-4 py-3">

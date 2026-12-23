@@ -115,7 +115,7 @@ export class SwyrWindow {
       minWidth: 600,
       minHeight: 400,
       show: false,
-      title: 'swyr',
+      title: 'lathe',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: TRAFFIC_LIGHTS,
       backgroundColor: bg,

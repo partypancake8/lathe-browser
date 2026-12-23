@@ -10,16 +10,16 @@ export function UpdateBar(): ReactNode {
   if (!u || !u.version || (u.status !== 'available' && u.status !== 'downloading' && u.status !== 'ready')) return null
   const ready = u.status === 'ready'
   const text = ready
-    ? `swyr ${u.version} is ready. Restart to update.`
+    ? `lathe ${u.version} is ready. Restart to update.`
     : u.status === 'downloading'
-      ? `Downloading swyr ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}`
-      : `swyr ${u.version} is available.`
+      ? `Downloading lathe ${u.version}${typeof u.percent === 'number' ? ` (${u.percent}%)` : ''}`
+      : `lathe ${u.version} is available.`
   return (
     <div className="mb-1 flex min-h-10 shrink-0 items-center gap-1.5 rounded-[10px] bg-[var(--field)] py-1 pl-2 pr-1" data-update={u.status}>
       <ArrowDownCircle size={16} strokeWidth={1.9} className="shrink-0" />
       <button
         className="min-w-0 flex-1 text-left text-[13px] font-medium leading-snug"
-        title={ready ? 'Restart swyr to install the update' : 'Open the release notes'}
+        title={ready ? 'Restart lathe to install the update' : 'Open the release notes'}
         onClick={() => invoke(ready ? 'update.install' : 'update.openReleaseNotes')}
       >
         {text}

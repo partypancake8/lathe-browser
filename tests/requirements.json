@@ -676,7 +676,7 @@
   "requirement": "Menu bar items",
   "priority": "P0",
   "status": "done",
-  "evidence": "application menu is swyr, File, Edit, View, Spaces, Archive, Tabs, Window, Help with Settings in the app menu",
+  "evidence": "application menu is lathe, File, Edit, View, Spaces, Archive, Tabs, Window, Help with Settings in the app menu",
   "check": "parity:76"
  },
  {
@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, moving a space to another profile, moving a tab, folder or split to a space of another profile, adding a tab of another profile to a split, and Import swyr Data (BUGS.md 30, 400, 2420 and 2520, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3, tests/close97-e2e.mjs C2 to C4, tests/import101-e2e.mjs D1 and D2); not done: the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
+  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, moving a space to another profile, moving a tab, folder or split to a space of another profile, adding a tab of another profile to a split, and Import lathe Data (BUGS.md 30, 400, 2420 and 2520, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3, tests/close97-e2e.mjs C2 to C4, tests/import101-e2e.mjs D1 and D2); not done: the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
  },
  {
   "id": "PAGE-19",
@@ -1787,7 +1787,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "an import adds what the profile it goes into does not have and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import swyr Data, are looked for by name and address, so some can be added again (BUGS.md 40)",
+  "evidence": "an import adds what the profile it goes into does not have and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40)",
   "check": "tests/sec77-e2e.mjs: the same sidebar file imported again"
  },
  {
@@ -2065,7 +2065,7 @@
   "requirement": "Clear Browsing Data clears history, cookies and site data, cache and the downloads list, for the last hour, day, week or all time.",
   "priority": "P1",
   "status": "done",
-  "evidence": "Clear Browsing Data… (swyr menu, command bar, Settings > Privacy) opens a sheet: Last hour, Last 24 hours, Last 7 days, Last 4 weeks or All time, and history, cookies and site data, cached files and the downloads list (privacy/BrowsingData.ts). All time keeps extensions' own storage. A shorter range clears the sites seen in it (history and the pages and frames of this run) and every cookie written in it this run; the cache has no time stamps to read, so it is emptied whole for any range. From a private window it clears that window's own session",
+  "evidence": "Clear Browsing Data… (lathe menu, command bar, Settings > Privacy) opens a sheet: Last hour, Last 24 hours, Last 7 days, Last 4 weeks or All time, and history, cookies and site data, cached files and the downloads list (privacy/BrowsingData.ts). All time keeps extensions' own storage. A shorter range clears the sites seen in it (history and the pages and frames of this run) and every cookie written in it this run; the cache has no time stamps to read, so it is emptied whole for any range. From a private window it clears that window's own session",
   "check": "tests/p1-safety.mjs: SEC-13 Clear Browsing Data clears history"
  },
  {
@@ -2205,10 +2205,10 @@
  {
   "id": "A11Y-03",
   "area": "Accessibility",
-  "requirement": "With Reduce Motion on, swyr's animations stop.",
+  "requirement": "With Reduce Motion on, swyr's animations stop, except the loading mark, which moves more calmly.",
   "priority": "P1",
   "status": "done",
-  "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading bar stays as a still bar. The check emulates Reduce Motion through CDP and reads the computed styles before and after",
+  "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading mark turns slower (tests/brand107-e2e.mjs). The check emulates Reduce Motion through CDP and reads the computed styles before and after",
   "check": "tests/p1-rows-c.mjs: A11Y-03 with Reduce Motion on, the sidebar and overlay animations stop"
  },
  {
@@ -2296,7 +2296,7 @@
   "requirement": "The whole profile (spaces, tabs, notes, canvases, settings) can be exported and restored from the export.",
   "priority": "P1",
   "status": "done",
-  "evidence": "Import swyr Data… (File menu, Settings > Advanced) restores a file from Export swyr Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, swyr's own partitions, site icons as inline images only)",
+  "evidence": "Import lathe Data… (File menu, Settings > Advanced) restores a file from Export lathe Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, swyr's own partitions, site icons as inline images only)",
   "check": "tests/p1-safety.mjs: DATA-01 a file from Export swyr Data restores"
  },
  {
@@ -2439,7 +2439,7 @@
   "requirement": "Settings shows the current version, when swyr last checked, and a Check for updates button that reports the result; the app menu has the same check.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/updater.mjs reads the Settings Updates row (data-setting=\"updates\"): \"swyr <version>\", the offered version's result and \"Last checked ...\"; its Check for updates button and the app menu's Check for Updates… each run a new check (checkedAt moves); the local-build text is qa/reliability.mjs",
+  "evidence": "tests/updater.mjs reads the Settings Updates row (data-setting=\"updates\"): \"lathe <version>\", the offered version's result and \"Last checked ...\"; its Check for updates button and the app menu's Check for Updates… each run a new check (checkedAt moves); the local-build text is qa/reliability.mjs",
   "check": "tests/updater.mjs: UPD-01 the app menu has the same check"
  },
  {
@@ -2458,7 +2458,7 @@
   "requirement": "A copy installed from a local build says plainly that it does not update itself, in Settings and in Check for Updates, and shows no error.",
   "priority": "P0",
   "status": "done",
-  "evidence": "a build without app-update.yml reports status local: Settings shows \"Installed locally\" with the reason and the menu check says \"Installed locally. This copy of swyr does not update itself.\"; this is the \"says plainly\" half of SEC-03, whose evidence predates commit a64b6d0 (updates stay quiet on locally installed builds)",
+  "evidence": "a build without app-update.yml reports status local: Settings shows \"Installed locally\" with the reason and the menu check says \"Installed locally. This copy of lathe does not update itself.\"; this is the \"says plainly\" half of SEC-03, whose evidence predates commit a64b6d0 (updates stay quiet on locally installed builds)",
   "check": "qa/reliability.mjs: local build: update check stays quiet"
  },
  {
@@ -2673,7 +2673,7 @@
   "requirement": "swyr can start at login, from a Settings toggle.",
   "priority": "P1",
   "status": "done",
-  "evidence": "Settings > Default browser > Open swyr when you log in (app.setOpenAtLogin, app.setLoginItemSettings), shown from app.getLoginItemSettings. Not proven: macOS registering the login item (hidden runs record the call; macOS 13 and later needs the signed app in /Applications)",
+  "evidence": "Settings > Default browser > Open lathe when you log in (app.setOpenAtLogin, app.setLoginItemSettings), shown from app.getLoginItemSettings. Not proven: macOS registering the login item (hidden runs record the call; macOS 13 and later needs the signed app in /Applications)",
   "check": "tests/p1-rows-c.mjs: LOGIN-01 swyr can start at login from a Settings switch"
  },
  {
@@ -2682,7 +2682,7 @@
   "requirement": "swyr keeps being the default browser, and Settings offers the button again if another app took it.",
   "priority": "P1",
   "status": "done",
-  "evidence": "the default browser is read again whenever swyr becomes active; once swyr has been the default, losing it shows a quiet sidebar row \"Make swyr the default browser again\" (with Not now) and Settings shows the button. Not proven: the real hand-over and macOS's own question (hidden runs record the call)",
+  "evidence": "the default browser is read again whenever swyr becomes active; once swyr has been the default, losing it shows a quiet sidebar row \"Make lathe the default browser again\" (with Not now) and Settings shows the button. Not proven: the real hand-over and macOS's own question (hidden runs record the call)",
   "check": "tests/p1-rows-c.mjs: LOGIN-02 after another app takes the default browser setting"
  },
  {

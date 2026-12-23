@@ -87,7 +87,7 @@ function NotSecurePage(): ReactNode {
         </div>
         <h1 className="mb-2 text-[26px] font-bold leading-tight tracking-tight">This site doesn&apos;t offer a secure connection</h1>
         <p className="mb-5 text-[15px] leading-relaxed">
-          swyr tried {host} over a secure connection (HTTPS) first, and {httpsFirstReason(code, name)}. If you continue, the page loads
+          lathe tried {host} over a secure connection (HTTPS) first, and {httpsFirstReason(code, name)}. If you continue, the page loads
           over plain HTTP: people on your network could see or change what you send and receive there.
         </p>
         <div className="mb-6 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3">

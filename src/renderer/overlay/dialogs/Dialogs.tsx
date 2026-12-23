@@ -227,7 +227,7 @@ const CLEAR_RANGE_LABELS: Array<[string, string]> = [
   ['all', 'All time']
 ]
 const CLEAR_KINDS: Array<[key: 'history' | 'cookies' | 'cache' | 'downloads', label: string, detail: string]> = [
-  ['history', 'Browsing history', 'Pages you visited. Web pages that went to the Archive in that time are removed from it too and cannot be restored (those swyr archived by itself, only if they were used in that time).'],
+  ['history', 'Browsing history', 'Pages you visited. Web pages that went to the Archive in that time are removed from it too and cannot be restored (those lathe archived by itself, only if they were used in that time).'],
   ['cookies', 'Cookies and other site data', 'Signs you out of most sites'],
   ['cache', 'Cached images and files', 'Some sites may load more slowly next time'],
   ['downloads', 'Download history', 'The list only; the files stay where they are']

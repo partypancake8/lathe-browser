@@ -1225,7 +1225,7 @@ try {
 
   await row(76, async () => {
     const menu = await ev(({ Menu }) => Menu.getApplicationMenu().items.map((m) => [m.label, m.submenu?.items.map((x) => x.label) ?? []]))
-    assert.deepEqual(menu.map((m) => m[0]), ['swyr', 'File', 'Edit', 'View', 'Spaces', 'Archive', 'Tabs', 'Window', 'Help'])
+    assert.deepEqual(menu.map((m) => m[0]), ['lathe', 'File', 'Edit', 'View', 'Spaces', 'Archive', 'Tabs', 'Window', 'Help'])
     assert.ok(menu[0][1].includes('Settings…'))
     assert.ok(menu[2][1].includes('Find and Replace…'))
   })

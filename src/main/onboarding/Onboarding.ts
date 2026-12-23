@@ -89,7 +89,7 @@ export function registerOnboardingCommands(c: Commands): void {
       w.activate(existing.id)
       return existing.id
     }
-    return core.commands.run('tab.new', { url: ONBOARDING_URL, title: 'Welcome to swyr' }, w)
+    return core.commands.run('tab.new', { url: ONBOARDING_URL, title: 'Welcome to lathe' }, w)
   })
 
   c.register('onboarding.complete', ({ core }, p) => {
@@ -192,7 +192,7 @@ export function registerOnboardingCommands(c: Commands): void {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code
         if (code === 'ENOENT') return { error: missing }
-        if (code === 'EPERM' || code === 'EACCES') return { error: `macOS blocked reading the ${name} bookmarks. Give swyr Full Disk Access in System Settings, Privacy & Security, then try again.` }
+        if (code === 'EPERM' || code === 'EACCES') return { error: `macOS blocked reading the ${name} bookmarks. Give lathe Full Disk Access in System Settings, Privacy & Security, then try again.` }
         return { error: `That file is not a ${name} bookmarks file.` }
       }
     }) satisfies Parameters<Commands['register']>[1]

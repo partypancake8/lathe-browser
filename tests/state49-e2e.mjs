@@ -394,7 +394,7 @@ await part('C5 a copy that cannot be cleaned is said so, and nothing is removed 
     await fail('backup', true)
     assert.equal((await clear()).failed, 1)
     assert.match(await toast(), /^Not everything was cleared/)
-    assert.match(await toast(), /visited pages; 1 damaged copy of swyr's saved data removed$/)
+    assert.match(await toast(), /visited pages; 1 damaged copy of lathe's saved data removed$/)
     assert.ok(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8').includes('/one'), 'the backup is as it was')
     assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes('/one'))
     await fail('backup', false)
@@ -553,7 +553,7 @@ await part('P3 no copy of a damaged state file holds private entries after the s
       // a time range: the two that do not parse and mark private entries go, and the message counts them
       const r = await clear(t, 'hour')
       assert.equal(r.copies, 2, JSON.stringify(r))
-      assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of swyr's saved data removed$/)
+      assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of lathe's saved data removed$/)
       assert.deepEqual(names(dir), [b, c])
       assert.equal(bytes(dir, b), regular)
       assert.equal((await clear(t, 'all')).copies, 2)

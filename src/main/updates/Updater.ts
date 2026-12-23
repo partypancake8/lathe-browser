@@ -35,7 +35,7 @@ function localBuild(): boolean {
   return app.isPackaged && !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))
 }
 
-const LOCAL_TEXT = 'Installed locally. This copy of swyr does not update itself.'
+const LOCAL_TEXT = 'Installed locally. This copy of lathe does not update itself.'
 
 let state: Omit<UpdateRuntime, 'current'> = { status: 'idle' }
 let changed: () => void = () => undefined
@@ -194,11 +194,11 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
       r.status === 'local'
         ? LOCAL_TEXT
         : r.status === 'upToDate'
-        ? `swyr ${r.current} is the newest version.`
+        ? `lathe ${r.current} is the newest version.`
         : r.status === 'ready'
-          ? `swyr ${r.version} is ready. Restart swyr to update.`
+          ? `lathe ${r.version} is ready. Restart lathe to update.`
           : r.status === 'downloading' || r.status === 'available'
-            ? `swyr ${r.version} is available${r.status === 'downloading' ? ' and downloading' : ''}.`
+            ? `lathe ${r.version} is available${r.status === 'downloading' ? ' and downloading' : ''}.`
             : r.error || 'The check did not finish.'
     const buttons = r.status === 'ready' ? ['Restart to Update', 'Later'] : r.version ? ['OK', 'Release Notes'] : ['OK']
     const opts = { type: 'info' as const, message: r.status === 'error' ? 'Could not check for updates' : 'Software update', detail, buttons }

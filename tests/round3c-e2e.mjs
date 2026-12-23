@@ -86,7 +86,7 @@ try {
 
   step('about panel')
   const about = await t.dispatch('app.about')
-  assert.equal(about.applicationName, 'swyr')
+  assert.equal(about.applicationName, 'lathe')
   assert.match(about.copyright, /Sawyer Smith/)
   assert.match(about.credits, /MIT/)
   assert.ok(about.iconPath && fs.existsSync(about.iconPath), 'icon ' + about.iconPath)

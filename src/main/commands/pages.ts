@@ -342,7 +342,7 @@ export function registerPageCommands(c: Commands): void {
   })
   c.register('style.import', async ({ core, w }, p) => {
     const text = (str(p.code) ?? str(p.text) ?? (await clipboard.readText())).trim()
-    if (!text.startsWith(STYLE_CODE_PREFIX)) return { error: 'That is not a swyr style code.' }
+    if (!text.startsWith(STYLE_CODE_PREFIX)) return { error: 'That is not a lathe style code.' }
     try {
       const data = JSON.parse(Buffer.from(text.slice(STYLE_CODE_PREFIX.length), 'base64url').toString('utf8')) as Record<string, unknown>
       const hostPattern = typeof data.hostPattern === 'string' ? data.hostPattern.trim() : ''
@@ -511,7 +511,7 @@ export function registerPageCommands(c: Commands): void {
     const toClipboard = p.toClipboard === true
     let file: string | null = null
     if (str(p.path) || !toClipboard) {
-      file = str(p.path) ? path.resolve(str(p.path)!.replace(/^~(?=$|\/)/, os.homedir())) : path.join(captureDir(core), `swyr Capture ${stamp()}.png`)
+      file = str(p.path) ? path.resolve(str(p.path)!.replace(/^~(?=$|\/)/, os.homedir())) : path.join(captureDir(core), `lathe Capture ${stamp()}.png`)
       fs.mkdirSync(path.dirname(file), { recursive: true })
       fs.writeFileSync(file, image.toPNG())
     }
@@ -613,7 +613,7 @@ export function registerPageCommands(c: Commands): void {
       return { browser, format, visits: visits.length, added, profileId }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
-      if (code === 'EPERM' || code === 'EACCES') return { error: 'macOS blocked reading that file. Give swyr Full Disk Access in System Settings, or choose a copy of the file.' }
+      if (code === 'EPERM' || code === 'EACCES') return { error: 'macOS blocked reading that file. Give lathe Full Disk Access in System Settings, or choose a copy of the file.' }
       return { error: code === 'ENOENT' ? 'No history file was found at that path.' : (err as Error).message }
     }
   })

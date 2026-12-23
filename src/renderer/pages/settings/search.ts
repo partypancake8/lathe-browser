@@ -30,8 +30,8 @@ const STATIC: SettingEntry[] = [
   { id: 'downloadDirectory', pane: 'general', label: 'Save downloads to', keywords: 'downloads folder location directory' },
   { id: 'askDownloadLocation', pane: 'general', label: 'Ask where to save each file', keywords: 'downloads save as location ask prompt dialog' },
   { id: 'updates', pane: 'general', label: 'Check for updates', detail: 'The current version and the last check.', keywords: 'update upgrade version release new software' },
-  { id: 'defaultBrowser', pane: 'general', label: 'Default browser', detail: 'Make swyr the default browser.', keywords: 'default browser links other apps' },
-  { id: 'openAtLogin', pane: 'general', label: 'Open swyr when you log in', detail: 'Start swyr with your Mac.', keywords: 'login item startup start at login launch boot' },
+  { id: 'defaultBrowser', pane: 'general', label: 'Default browser', detail: 'Make lathe the default browser.', keywords: 'default browser links other apps' },
+  { id: 'openAtLogin', pane: 'general', label: 'Open lathe when you log in', detail: 'Start lathe with your Mac.', keywords: 'login item startup start at login launch boot' },
   // Profiles
   { id: 'profiles', pane: 'profiles', label: 'Your profiles', detail: 'Each profile has its own cookies, logins, history, extensions and Favorites.', keywords: 'profile rename delete cookies logins accounts' },
   { id: 'profileNew', pane: 'profiles', label: 'New profile', keywords: 'add profile create' },
@@ -46,8 +46,8 @@ const STATIC: SettingEntry[] = [
   { id: 'extensionsStore', pane: 'extensions', label: 'Chrome Web Store', keywords: 'extensions store install add' },
   // Advanced
   { id: 'import', pane: 'advanced', label: IMPORT_FROM_LABEL, detail: 'Brings in your spaces, pinned tabs, folders and open tabs.', keywords: 'import sidebar migrate other browser' },
-  { id: 'export', pane: 'advanced', label: 'Export swyr data', detail: 'Saves your spaces, tabs, archive and settings as one JSON file.', keywords: 'export backup json data' },
-  { id: 'importData', pane: 'advanced', label: 'Import swyr data', detail: 'Restores everything from a file Export swyr data saved.', keywords: 'import restore backup json data' },
+  { id: 'export', pane: 'advanced', label: 'Export lathe data', detail: 'Saves your spaces, tabs, archive and settings as one JSON file.', keywords: 'export backup json data' },
+  { id: 'importData', pane: 'advanced', label: 'Import lathe data', detail: 'Restores everything from a file Export lathe data saved.', keywords: 'import restore backup json data' },
   { id: 'reset', pane: 'advanced', label: 'Reset settings', detail: 'Puts every setting and shortcut back to its default.', keywords: 'reset defaults restore factory' }
 ]
 

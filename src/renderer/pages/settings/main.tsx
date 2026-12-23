@@ -222,7 +222,7 @@ function SearchEngineRows({ engine, suggest }: { engine: string; suggest: string
         <Row
           setting="searchSuggest"
           label="Suggestions address"
-          detail={badSuggest ? SUGGEST_HINT : 'Optional. Where swyr asks for suggestions as you type (OpenSearch JSON), with %s for the words.'}
+          detail={badSuggest ? SUGGEST_HINT : 'Optional. Where lathe asks for suggestions as you type (OpenSearch JSON), with %s for the words.'}
         >
           <TemplateField
             label="Suggestions address"
@@ -362,14 +362,14 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
         <Row
           setting="doNotTrack"
           label="Send a Do Not Track request"
-          detail="swyr always tells sites not to sell or share your data (Global Privacy Control). Do Not Track adds the older request; most sites ignore it."
+          detail="lathe always tells sites not to sell or share your data (Global Privacy Control). Do Not Track adds the older request; most sites ignore it."
         >
           <Toggle label="Send a Do Not Track request" on={s.doNotTrack === true} onChange={(v) => set({ doNotTrack: v })} />
         </Row>
         <Row
           setting="appsReadPages"
           label="Let other apps read web pages"
-          detail="Turn this on for screen readers, dictation, launcher and text tools that did not come with macOS: with it they can always read web pages, the sidebar and this page. It makes every page slower. While it is off, swyr keeps them out except while a macOS feature that reads the screen, such as VoiceOver, is on. If one was on when swyr started, or swyr could not tell, they can get in until you quit swyr. The macOS features need no setting. This is also in the swyr menu."
+          detail="Turn this on for screen readers, dictation, launcher and text tools that did not come with macOS: with it they can always read web pages, the sidebar and this page. It makes every page slower. While it is off, lathe keeps them out except while a macOS feature that reads the screen, such as VoiceOver, is on. If one was on when lathe started, or lathe could not tell, they can get in until you quit lathe. The macOS features need no setting. This is also in the lathe menu."
         >
           <Toggle label="Let other apps read web pages" on={s.appsReadPages === true} onChange={(v) => set({ appsReadPages: v })} />
         </Row>
@@ -400,17 +400,17 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
       <Section title="Default browser">
         <Row
           setting="defaultBrowser"
-          label={p?.defaultBrowser ? 'swyr is your default browser' : 'swyr is not your default browser'}
-          detail="Links from other apps open in swyr and follow your Link Rules."
+          label={p?.defaultBrowser ? 'lathe is your default browser' : 'lathe is not your default browser'}
+          detail="Links from other apps open in lathe and follow your Link Rules."
         >
           {!p?.defaultBrowser && (
             <Button kind="primary" onClick={() => invoke('browser.makeDefault')}>
-              Make swyr the default browser
+              Make lathe the default browser
             </Button>
           )}
         </Row>
-        <Row setting="openAtLogin" label="Open swyr when you log in" detail="swyr starts with your Mac. It is listed under Login Items in System Settings.">
-          <Toggle label="Open swyr when you log in" on={p?.openAtLogin === true} onChange={(v) => void invoke('app.setOpenAtLogin', { open: v })} />
+        <Row setting="openAtLogin" label="Open lathe when you log in" detail="lathe starts with your Mac. It is listed under Login Items in System Settings.">
+          <Toggle label="Open lathe when you log in" on={p?.openAtLogin === true} onChange={(v) => void invoke('app.setOpenAtLogin', { open: v })} />
         </Row>
       </Section>
     </>
@@ -428,11 +428,11 @@ function updateDetail(u: UpdateRuntime): string {
       : u.status === 'upToDate'
         ? 'This is the newest version.'
         : u.status === 'available'
-          ? `swyr ${u.version} is available.${u.error ? ' ' + u.error : ''}`
+          ? `lathe ${u.version} is available.${u.error ? ' ' + u.error : ''}`
           : u.status === 'downloading'
-            ? `Downloading swyr ${u.version}${typeof u.percent === 'number' ? `, ${u.percent}%` : ''}.`
+            ? `Downloading lathe ${u.version}${typeof u.percent === 'number' ? `, ${u.percent}%` : ''}.`
             : u.status === 'ready'
-              ? `swyr ${u.version} is ready. Restart to update.`
+              ? `lathe ${u.version} is ready. Restart to update.`
               : u.status === 'error'
                 ? u.error || 'The last check failed.'
                 : ''
@@ -444,9 +444,9 @@ function UpdatesSection({ p }: { p: PlatformRuntime | null }): ReactNode {
   return (
     <Section
       title="Updates"
-      note={u?.status === 'local' ? 'This copy of swyr was installed locally.' : 'swyr checks for a new version 20 seconds after it starts and every 2 hours, downloads it, and installs it when you quit.'}
+      note={u?.status === 'local' ? 'This copy of lathe was installed locally.' : 'lathe checks for a new version 20 seconds after it starts and every 2 hours, downloads it, and installs it when you quit.'}
     >
-      <Row setting="updates" label={u ? `swyr ${u.current}` : 'swyr'} detail={u ? updateDetail(u) : ''}>
+      <Row setting="updates" label={u ? `lathe ${u.current}` : 'lathe'} detail={u ? updateDetail(u) : ''}>
         {u?.version && u.status !== 'ready' && <Button onClick={() => invoke('update.openReleaseNotes')}>Release notes</Button>}
         {u?.status === 'local' ? (
           <Button disabled>Installed locally</Button>
@@ -586,7 +586,7 @@ function LinkRulesPane({ vs }: { vs: ViewState }): ReactNode {
     <Section
       setting="linkRules"
       title="Rules"
-      note="Links you open from other apps go to the space that matches. Use a site like github.com (subdomains included), or a pattern like *.google.com or github.com/my-org/*. A rule can also name the app the link came from, like Slack or Mail; swyr takes the app that was in front when the link arrived as its source."
+      note="Links you open from other apps go to the space that matches. Use a site like github.com (subdomains included), or a pattern like *.google.com or github.com/my-org/*. A rule can also name the app the link came from, like Slack or Mail; lathe takes the app that was in front when the link arrived as its source."
     >
       {rules.length === 0 && <Row label="No rules yet" detail="Without a rule, links open in the space you are in." />}
       {rules.map((r) =>
@@ -663,13 +663,13 @@ function RuleEditor(props: { spaces: Space[]; initial: RuleFields; submitLabel: 
 function ExtensionsPane({ p }: { p: PlatformRuntime | null }): ReactNode {
   const list = p?.extensions ?? []
   return (
-    <Section title="Installed" note="swyr runs Chrome extensions. Install them from the Chrome Web Store or load an unpacked folder.">
+    <Section title="Installed" note="lathe runs Chrome extensions. Install them from the Chrome Web Store or load an unpacked folder.">
       <Row setting="extensionsInstalled" label="Installed extensions" detail={list.length ? `${list.length} installed, ${list.filter((e) => e.enabled).length} on` : 'None yet.'}>
         <Button kind="primary" onClick={() => invoke('extensions.open')}>
           Manage Extensions
         </Button>
       </Row>
-      <Row setting="extensionsStore" label="Chrome Web Store" detail="Open the store in a tab and click Add to swyr on any extension.">
+      <Row setting="extensionsStore" label="Chrome Web Store" detail="Open the store in a tab and click Add to lathe on any extension.">
         <Button onClick={() => invoke('extensions.openStore')}>Open Store</Button>
       </Row>
     </Section>
@@ -760,7 +760,7 @@ function SettingsPage(): ReactNode {
             </button>
           )
         })}
-        <p className="mt-6 px-2 text-[12px]">swyr is open source under the MIT license.</p>
+        <p className="mt-6 px-2 text-[12px]">lathe is open source under the MIT license.</p>
       </nav>
       {searching ? (
         <main className="min-w-0 flex-1 pt-1">

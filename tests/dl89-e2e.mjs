@@ -174,7 +174,7 @@ try {
     letGo()
     await done('/slow/new.bin')
     assert.equal(fs.statSync(older).size, HALF.length + 3)
-    assert.match(mark(older), /;swyr;/)
+    assert.match(mark(older), /;lathe;/)
   })
 
   await part('W2', "a download that overwrites a file is not judged by that file's first bytes", async () => {

@@ -168,17 +168,10 @@
     opacity: 0.45;
   }
 
-  @keyframes swyr-loading {
-    0% {
-      transform: translateX(-100%);
-    }
-    100% {
-      transform: translateX(250%);
-    }
-  }
-
-  .loading-bar {
-    animation: swyr-loading 1.1s ease-in-out infinite;
+  .lathe-logo svg {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
 
   /* space switch: the sidebar lists slide in from the side the new space sits on */
@@ -283,10 +276,10 @@
 }
 
 /* Reduce Motion (System Settings > Accessibility > Display): nothing in swyr's own views slides, spins or fades.
-   The loading bar stays as a still bar so a loading tab is still marked. Outside any layer and !important, so no
-   component rule (Tailwind's animate-spin, transitions) wins over it. */
+   The lathe mark is left out: its files hold a calmer form of their own, so a loading tab is still marked. Outside any
+   layer and !important, so no component rule (Tailwind's animate-spin, transitions) wins over it. */
 @media (prefers-reduced-motion: reduce) {
-  *,
+  *:not(.lathe-logo *),
   *::before,
   *::after {
     animation-duration: 0s !important;
@@ -297,15 +290,9 @@
     scroll-behavior: auto !important;
   }
 
-  .loading-bar,
   .space-in-next,
   .space-in-prev,
   .animate-spin {
     animation: none !important;
-  }
-
-  .loading-bar {
-    width: 100% !important;
-    opacity: 0.6;
   }
 }

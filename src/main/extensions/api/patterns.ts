@@ -486,7 +486,7 @@ export const DEBUGGER_ALLOW_LIST = { domains: [...ALLOWED_DOMAINS], network: [..
 export function debuggerCommandRefusal(method: unknown, params: unknown, extensionId: string): string | null {
   if (typeof method !== 'string' || !/^[A-Za-z]+\.[A-Za-z]+$/.test(method)) return 'Invalid method.'
   const p = params && typeof params === 'object' ? (params as Record<string, unknown>) : {}
-  const refused = `'${method}' is not allowed for extensions in swyr.`
+  const refused = `'${method}' is not allowed for extensions in lathe.`
   const domain = method.split('.')[0]
   if (domain === 'Network') return NETWORK_ALLOWED.has(method) ? null : refused
   if (domain === 'Target') {
@@ -503,11 +503,11 @@ export function debuggerCommandRefusal(method: unknown, params: unknown, extensi
     if (typeof url !== 'string' || !mayDebugUrl(url, extensionId)) return 'Navigating to that URL is not allowed.'
   }
   // results handed back as a stream need IO, which is refused
-  if (method === 'Page.printToPDF' && p.transferMode === 'ReturnAsStream') return 'Streams are not allowed for extensions in swyr.'
+  if (method === 'Page.printToPDF' && p.transferMode === 'ReturnAsStream') return 'Streams are not allowed for extensions in lathe.'
   // a drag that carries local files would hand them to the page
   if (method === 'Input.dispatchDragEvent') {
     const data = p.data && typeof p.data === 'object' ? (p.data as Record<string, unknown>) : null
-    if (data && data.files !== undefined && !(Array.isArray(data.files) && data.files.length === 0)) return 'Dragging files is not allowed for extensions in swyr.'
+    if (data && data.files !== undefined && !(Array.isArray(data.files) && data.files.length === 0)) return 'Dragging files is not allowed for extensions in lathe.'
   }
   return null
 }

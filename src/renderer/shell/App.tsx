@@ -1,5 +1,6 @@
 // The shell renders the sidebar, the toolbar above the page and the frame behind the tab views.
 import { SpaceIcon } from '../common/SpaceIcon'
+import { LatheMark } from '../common/brand/LatheMark'
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { Plus } from 'lucide-react'
 import { useView, invoke } from '../common/store'
@@ -70,8 +71,8 @@ export function App(): ReactNode {
         {!showsTab && (
           <div className="flex h-full flex-col items-center justify-center gap-3">
             <div className="flex items-center gap-1.5 text-[15px] font-semibold">
-              {space && <SpaceIcon name={space.icon} size={16} />}
-              {space ? space.name : 'swyr'}
+              {space ? <SpaceIcon name={space.icon} size={16} /> : <LatheMark kind="small" size={16} className="shrink-0" />}
+              {space ? space.name : 'lathe'}
             </div>
             <button
               className="flex items-center gap-2 rounded-lg bg-[var(--select)] px-3 py-1.5 text-[13px] font-medium hover:brightness-95"

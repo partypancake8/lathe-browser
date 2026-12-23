@@ -66,7 +66,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'tab.contextMenu', title: 'Tab Menu' },
   { name: 'space.contextMenu', title: 'Space Menu' },
   { name: 'settings.set', title: 'Change Setting' },
-  { name: 'app.quit', title: 'Quit swyr', palette: true },
+  { name: 'app.quit', title: 'Quit lathe', palette: true },
   // round 2b: sidebar, folders, archive, library
   { name: 'tab.unfavorite', title: 'Remove from Favorites', palette: true },
   { name: 'item.copyUrl', title: 'Copy Tab URL' },
@@ -126,8 +126,8 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'linkRules.remove', title: 'Remove Link Rule' },
   { name: 'link.openExternal', title: 'Open Link' },
   { name: 'import.arc', title: 'Import Sidebar From Another Browser…', palette: true },
-  { name: 'data.export', title: 'Export swyr Data…', palette: true },
-  { name: 'data.import', title: 'Import swyr Data…', palette: true },
+  { name: 'data.export', title: 'Export lathe Data…', palette: true },
+  { name: 'data.import', title: 'Import lathe Data…', palette: true },
   { name: 'extensions.openOptions', title: 'Extension Options' },
   { name: 'extensions.checkUpdates', title: 'Update Extensions', palette: true },
   { name: 'browsingData.open', title: 'Clear Browsing Data…', palette: true },
@@ -137,9 +137,9 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'profile.delete', title: 'Delete Profile' },
   { name: 'profile.switch', title: 'Switch Profile' },
   { name: 'window.newIncognito', title: 'New Private Window', palette: true },
-  { name: 'browser.makeDefault', title: 'Make swyr the Default Browser', palette: true },
+  { name: 'browser.makeDefault', title: 'Make lathe the Default Browser', palette: true },
   { name: 'browser.dismissDefault', title: 'Hide the Default Browser Reminder' },
-  { name: 'app.setOpenAtLogin', title: 'Open swyr at Login', palette: true },
+  { name: 'app.setOpenAtLogin', title: 'Open lathe at Login', palette: true },
   // round 3a: Styles, Site Settings, Reader, History, capture
   { name: 'style.save', title: 'Save Style' },
   { name: 'style.toggle', title: 'Turn Style On or Off' },
@@ -200,7 +200,7 @@ export const COMMANDS: CommandMeta[] = [
 
 // round 3c: commands behind the full shortcut table, menus, onboarding and packaging
 COMMANDS.push(
-  { name: 'onboarding.open', title: 'Welcome to swyr', palette: true },
+  { name: 'onboarding.open', title: 'Welcome to lathe', palette: true },
   { name: 'onboarding.complete', title: 'Finish Setup' },
   { name: 'import.chrome', title: 'Import Bookmarks from Chrome…', palette: true },
   { name: 'import.safari', title: 'Import Bookmarks from Safari…', palette: true },
@@ -212,9 +212,9 @@ COMMANDS.push(
   { name: 'window.newBlank', title: 'New Blank Window', palette: true },
   { name: 'window.fullscreen', title: 'Enter or Exit Full Screen', palette: true },
   { name: 'window.minimize', title: 'Minimize Window', palette: true },
-  { name: 'app.hide', title: 'Hide swyr' },
+  { name: 'app.hide', title: 'Hide lathe' },
   { name: 'app.hideOthers', title: 'Hide Other Apps' },
-  { name: 'app.about', title: 'About swyr', palette: true },
+  { name: 'app.about', title: 'About lathe', palette: true },
   { name: 'shortcuts.list', title: 'List Shortcuts' },
   { name: 'shortcuts.set', title: 'Change Shortcut' },
   { name: 'shortcuts.open', title: 'Keyboard Shortcuts', palette: true },

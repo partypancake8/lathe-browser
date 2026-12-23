@@ -178,7 +178,7 @@ export function LiveFolderEditor({ vs, itemId }: { vs: ViewState; itemId?: strin
                 aria-label="GitHub token"
                 autoComplete="off"
               />
-              <span className="mt-1 block text-[12px] leading-4">Stored on this Mac in swyr's settings and sent only to api.github.com.</span>
+              <span className="mt-1 block text-[12px] leading-4">Stored on this Mac in lathe's settings and sent only to api.github.com.</span>
             </label>
           </>
         )}

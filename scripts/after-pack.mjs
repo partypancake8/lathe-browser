@@ -5,6 +5,9 @@
 // 3. Electron fuses are flipped in the Electron Framework binary. They turn off the ways a signed swyr could be made
 //    to run other code (ELECTRON_RUN_AS_NODE, NODE_OPTIONS, --inspect, an app folder beside app.asar, an edited
 //    app.asar) and encrypt cookies at rest with a key in the login keychain. See SECURITY.md.
+// 4. the name the person sees (Dock, menu bar, Finder, macOS questions) is lathe, through the bundle's localized names.
+//    The bundle's file name, Info.plist names, executable and helpers keep swyr: Electron finds its helpers by
+//    CFBundleName, and macOS shows a localized name for a bundle whose CFBundleDisplayName is its file name.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,6 +25,20 @@ export const FUSES = {
   [FuseV1Options.GrantFileProtocolExtraPrivileges]: false
 }
 
+export const SHOWN_NAME = 'lathe'
+
+/** gives the bundle its shown name in every language it lists; a language without the file would show the file name */
+export function nameBundle(app) {
+  const resources = path.join(app, 'Contents', 'Resources')
+  const folders = new Set(fs.readdirSync(resources).filter((f) => f.endsWith('.lproj')))
+  folders.add('en.lproj')
+  for (const f of folders) {
+    fs.mkdirSync(path.join(resources, f), { recursive: true })
+    fs.writeFileSync(path.join(resources, f, 'InfoPlist.strings'), `CFBundleDisplayName = "${SHOWN_NAME}";\nCFBundleName = "${SHOWN_NAME}";\n`)
+  }
+  execFileSync('plutil', ['-replace', 'LSHasLocalizedDisplayName', '-bool', 'YES', path.join(app, 'Contents', 'Info.plist')])
+}
+
 export default async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin' && context.electronPlatformName !== 'mas') return
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
@@ -34,5 +51,6 @@ export default async function afterPack(context) {
   // the removed default_app.asar keeps no entry
   delete integrity['Resources/default_app.asar']
   execFileSync('plutil', ['-replace', 'ElectronAsarIntegrity', '-json', JSON.stringify(integrity), plist])
+  nameBundle(app)
   await flipFuses(app, FUSES)
 }
