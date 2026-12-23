@@ -3,16 +3,17 @@
 // window's profile. All time clears everything of those kinds except extensions' own storage. A shorter range clears
 // the sites seen in it: the pages and frames that loaded (from history and from this run), whose cookies, storage
 // and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
-// is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range
-// (and the same ones in the copies of the state swyr keeps), the list of what played in it, and the suggestions held in
-// memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
+// is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range,
+// those of a deleted profile included (and the same ones in the copies of the state swyr keeps), the list of what
+// played in it, and the suggestions held in memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
 // file, and whole the damaged copies of the state that cannot be read; a time range takes only those of them that do not
 // parse and mark a private window's entry. A private window clears its own session and closed tabs; its history choice
 // takes nothing out of any file.
-// Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live Folders stay, with the addresses in them. The
-// cookies and cache of swyr's own session (site icons) stay too.
+// swyr's own session, which loads site icons for the sidebar and is shared by every profile, loses all of its cookies
+// or its whole cache when a regular window clears that kind, whatever the range.
+// Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live Folders stay, with the addresses in them.
 // Also Site Settings' storage figures for one site (siteSettings.storage).
-import { app, type Session, type WebContents } from 'electron'
+import { app, session, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Profile } from '@shared/types'
@@ -190,14 +191,21 @@ export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, o
       clearRecentMedia(profile.id, opts.from)
       clearSuggestions()
     }
-    const closed = core.store.clearClosedPages({ profileId: profile.id, from: opts.from }, !profile.incognito)
+    // entries of a deleted profile have no window to clear them from: any regular window's Clear covers them
+    const existing = profile.incognito ? undefined : new Set(core.store.state.profiles.map((p) => p.id))
+    const closed = core.store.clearClosedPages({ profileId: profile.id, existing, from: opts.from }, !profile.incognito)
     out.archive = closed.removed
     out.copies = closed.copies
     out.failed += closed.failed
   }
-  if (opts.cookies) Object.assign(out, await clearSiteData(ses, opts.from, visited))
+  if (opts.cookies) {
+    Object.assign(out, await clearSiteData(ses, opts.from, visited))
+    // icon servers' cookies: nobody signs in through this session, so a range takes all of them
+    if (!profile.incognito) await session.defaultSession.clearStorageData({ storages: ['cookies'] })
+  }
   if (opts.cache) {
     await ses.clearCache()
+    if (!profile.incognito) await session.defaultSession.clearCache()
     await ses.clearCodeCaches({}).catch(() => undefined)
     out.cache = true
   }

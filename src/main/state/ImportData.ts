@@ -455,7 +455,8 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
     const entry: ArchiveEntry = {
       id: typeof a.id === 'string' && ITEM_ID.test(a.id) ? a.id : newId('arch'),
       item,
-      archivedAt: finite(a.archivedAt, Date.now()),
+      // no time: 0, as in a loaded state file (Store.ts migrate), so no Clear of a time range takes it for one just closed
+      archivedAt: finite(a.archivedAt, 0),
       reason: a.reason === 'auto' || a.reason === 'closed' ? a.reason : 'manual'
     }
     if (Array.isArray(a.children)) entry.children = a.children.map((c) => sanitizeItem(c, profileIds, spaceIds)).filter((c): c is Item => c !== null)
