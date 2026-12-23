@@ -13,7 +13,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ensureBuilt, launch, sleep } from '../lib.mjs'
+import { ensureBuilt, launch, repo, sleep } from '../lib.mjs'
 import { tmpDir } from '../tmp.mjs'
 import { startFocusGuard } from '../focus-guard.mjs'
 import { FIXTURE_PATHS, startFixtures } from './monkey-fixtures.mjs'
@@ -26,7 +26,7 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt
 }
 const flag = (name) => argv.includes('--' + name)
-const OUT = path.resolve(opt('out', path.join(process.cwd(), 'qa/out/find')))
+const OUT = path.resolve(opt('out', path.join(repo, 'qa/out/find')))
 const EVID = path.join(OUT, 'monkey')
 // profiles go where --profiles says, and stay there (the caller's folder); with none, in temp folders removed at exit
 const PROFILES = opt('profiles', null) === null ? null : path.resolve(opt('profiles', ''))
