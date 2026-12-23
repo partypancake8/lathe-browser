@@ -1191,6 +1191,31 @@ if (failedAsync) {
     assert.ok(logged.some((l) => /registered twice: x\.two/.test(l)), 'logged: ' + JSON.stringify(logged))
   })
 
+  await hunt('dl79 a long file name keeps its whole type, or has none', async () => {
+    const { fitName, uniquePath } = await import('../src/main/downloads/fileNames.ts')
+    const { extname } = pathMod
+    const size = (s) => Buffer.byteLength(s)
+    // the longest type that leaves eight bytes of name, and one byte more
+    const fits = '.' + 't'.repeat(221)
+    const over = fits + 't'
+    for (const type of ['.pdf', '.' + 'x'.repeat(32), '.' + 'x'.repeat(100), '.\u6587\u4ef6'.padEnd(60, 'y'), fits])
+      for (const start of ['n'.repeat(300), 'n'.repeat(222) + '.dmg', 'n'.repeat(4) + '.dmg' + 'n'.repeat(230)]) {
+        const got = fitName(start + type)
+        assert.equal(extname(got), type)
+        assert.ok(size(got) <= 230 && size(got) >= size(type) + 4, 'length ' + size(got))
+      }
+    for (const start of ['n'.repeat(225) + '.dmg', 'setup.dmg', 'n'.repeat(226) + '.sh', '\u6587.app.zip'])
+      for (const type of [over, '.' + 'x'.repeat(300), '.' + '\u6587'.repeat(100)]) {
+        const got = fitName(start + type)
+        assert.equal(extname(got), '', got)
+        assert.ok(size(got) <= 230 && size(got) > 200, 'length ' + size(got))
+        assert.equal(isDangerousDownload(got), isDangerousDownload(start + type), got)
+        assert.equal(extname(uniquePath('/none', start + type, (p) => !p.includes('(2)'))), '')
+      }
+    for (const type of ['.dmg', '.app', '.mobileconfig']) assert.equal(isDangerousDownload(fitName('n'.repeat(226) + '.txt' + type)), true, type)
+    assert.equal(fitName('short.name.tar.gz'), 'short.name.tar.gz')
+  })
+
   await hunt('cmd10 a page script carries its deadline and address', async () => {
     const { guardedScript } = await import('../src/main/commands/pageRun.ts')
     const run = (code, deadline, href, at) => vm.runInNewContext(guardedScript(code, deadline, href), { Date: { now: () => at }, location: { href: 'https://a.test/' } })

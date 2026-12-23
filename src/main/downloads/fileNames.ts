@@ -27,8 +27,8 @@ export function reservePath(p: string): () => void {
 
 /** the longest name given, in bytes: macOS takes 255, less room for " (999)" (or a random ending) and a partial file's ending */
 const MAX_NAME_BYTES = 230
-/** a longer "extension" is no file type: it is shortened with the rest of the name */
-const MAX_EXT_BYTES = 32
+/** room kept for the name before a long file type */
+const MIN_BASE_BYTES = 8
 
 /** the start of a text that fits in so many bytes, never cut inside a character */
 function firstBytes(text: string, max: number): string {
@@ -42,14 +42,18 @@ function firstBytes(text: string, max: number): string {
   return out
 }
 
-/** a file name macOS can take: a longer one loses the end of its base name and keeps its type */
+/**
+ * a file name macOS can take: a longer one loses the end of its base name and keeps its whole type. A type too long for
+ * that is cut, and the dots go, so that no earlier part of the name becomes the type. So the dangerous-file check says
+ * the same of the name that came in and of the one given.
+ */
 export function fitName(name: string): string {
   if (Buffer.byteLength(name) <= MAX_NAME_BYTES) return name
   const ext = path.extname(name)
-  const kept = Buffer.byteLength(ext) <= MAX_EXT_BYTES ? ext : ''
+  const room = MAX_NAME_BYTES - Buffer.byteLength(ext)
   // what the cut leaves at the end counts as the end of any name does (no spaces, dots or invisible characters)
-  const base = trimHiddenTail(firstBytes(name.slice(0, name.length - kept.length), MAX_NAME_BYTES - Buffer.byteLength(kept)))
-  return (base || 'download') + kept
+  if (room < MIN_BASE_BYTES) return trimHiddenTail(firstBytes(name, MAX_NAME_BYTES)).replace(/\./g, '_') || 'download'
+  return (trimHiddenTail(firstBytes(name.slice(0, name.length - ext.length), room)) || 'download') + ext
 }
 
 /**
