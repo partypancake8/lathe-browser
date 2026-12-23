@@ -7,7 +7,7 @@
 //   S1  a package folder in staging goes at launch when the record of it is cut off; other folders there stay
 //   S2  a profile's staging folder that is a link: nothing in the folder it points at is removed
 //   S3  the same when the folder that holds the staging folders is a link
-//   Q1  a worker's permissions.request asks in another window of the profile when the one in front has no tab
+//   Q1  a worker's permissions.request with no tab in the window in front is refused, and asks in no other window
 // EXT54_ONLY=L1,Q1 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -170,7 +170,7 @@ try {
     assert.equal(fs.existsSync(linked.file), true, "the link's target was emptied")
   })
 
-  await part('Q1', "a worker's permissions.request asks in a window that has a tab", async () => {
+  await part('Q1', "a worker's permissions.request asks in no window behind the one in front", async () => {
     const GATES = path.join(repo, 'tests/fixtures/ext-gates2/opt')
     const dir = path.join(work, 'ask')
     fs.mkdirSync(dir)
@@ -216,7 +216,7 @@ try {
     const up = await Promise.race([until(prompts, (p) => p.length > 0, 'a question', 6000).catch(() => []), asked.then(() => [])])
     for (const w of up) await dispatchIn(w.id, 'permission.respond', { allow: true, promptId: w.overlay.promptId })
     const r = await asked
-    assert.deepEqual([up.map((w) => w.id), r], [[W1], { ok: true }])
+    assert.deepEqual([up.map((w) => w.id), r], [[], { err: 'Could not find an active window.' }])
     await ev(() => globalThis.__e54.destroy())
   })
 } finally {

@@ -182,19 +182,16 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
     askOptionalPermissions(ses, ext, asks, from) {
       // the window of the extension page or popup that asked, and no other; a worker (no page) asks in the window the
       // person is in, or else another window of the profile. The window must show the extension's own profile (never
-      // a private window), be on screen and have a tab for the prompt; no window is brought to the front for the question.
+      // a private window) and be on screen. Showing the question focuses its overlay, which on macOS brings that window
+      // to the front: when the window picked has no tab for it, the request is refused and no other one is tried.
       const self = from && !from.isDestroyed() ? extensionApis()?.contexts.self(from) : undefined
       const onScreen = (x: SwyrWindow): boolean => !x.win.isDestroyed() && !x.win.isMinimized() && (core.test || x.win.isVisible())
       const fits = (x: SwyrWindow | undefined): x is SwyrWindow => Boolean(x) && !x!.closed && !x!.incognito && x!.space().profileId === profileOf(ses)?.id && onScreen(x!)
-      // the prompt hangs on the asking page's tab, or the window's tab in front
-      const tabIn = (x: SwyrWindow): WebContents | undefined => {
-        const tab = self?.type === 'tab' ? from : x.activeContents()
-        return tab && !tab.isDestroyed() && tab.session === ses ? tab : undefined
-      }
       const front = core.current()
-      const w = (self && self.windowId >= 0 ? [live().find((x) => x.id === self.windowId)] : [front, ...live()]).find((x): x is SwyrWindow => fits(x) && tabIn(x) !== undefined)
-      const tab = w ? tabIn(w) : undefined
-      if (!w || !tab) return Promise.reject(new Error('Could not find an active window.'))
+      const w = (self && self.windowId >= 0 ? [live().find((x) => x.id === self.windowId)] : [front, ...live()]).find(fits)
+      // the prompt hangs on the asking page's tab, or the window's tab in front
+      const tab = w ? (self?.type === 'tab' ? from : w.activeContents()) : undefined
+      if (!w || !tab || tab.isDestroyed() || tab.session !== ses) return Promise.reject(new Error('Could not find an active window.'))
       // the prompt kind is outside SitePermission: nothing about it is remembered per site, the extension keeps it
       // the prompt shows what it asks for (PermissionOverlay.extension.asks); unanswered, it is refused when its time
       // is up, counted from now (not from when it first shows)
