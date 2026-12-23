@@ -1,7 +1,9 @@
-// Finished downloads (BUGS.md row 2351). Hidden launch with a temporary profile and folder, the test
+// Finished downloads (BUGS.md rows 2351 and 2430). Hidden launch with a temporary profile and folder, the test
 // extension and a local server; a save panel is answered through the test hook.
 //   C1  Cancel in the list while a finished download without a save panel is being marked: search and onChanged say
 //       interrupted by the person, for a page's download and for the extension's own
+//   C2  the same Cancel for a file that has replaced an older one, by a save panel and by an extension's overwrite: the
+//       downloaded file is removed and the older one is not brought back
 // DL92_ONLY=C1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -120,6 +122,30 @@ try {
       assert.equal((await list())[0].state, 'cancelled')
       assert.equal((await record('/as/' + name)).state, 'interrupted')
       assert.equal((await events(id)).findLast((e) => e.state).state.current, 'interrupted')
+    }
+  })
+
+  await part('C2', 'the same Cancel for a file that has replaced an older one', async () => {
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    for (const panel of [true, false]) {
+      const name = panel ? 'asked.bin' : 'over.bin'
+      const file = at('older-' + name)
+      fs.writeFileSync(file, 'older')
+      if (panel) {
+        await t.dispatch('settings.set', { askDownloadLocation: true })
+        await panels(true)
+        await get('/as/' + name)
+        await until(() => panels(), (x) => x.open.length === 1, 'the panel')
+        await answer(file)
+      } else {
+        await t.dispatch('settings.set', { askDownloadLocation: false })
+        await panels(false)
+        assert.equal((await call('download', { url: A('/as/' + name), filename: path.basename(file), conflictAction: 'overwrite' })).err, undefined)
+      }
+      const d = await inPlace(name, file)
+      assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
+      assert.equal(read(file), null)
+      assert.equal((await list())[0].state, 'cancelled')
     }
   })
 } finally {
