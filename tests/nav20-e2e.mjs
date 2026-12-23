@@ -302,7 +302,7 @@ await part('N5 a lost load made again in a page that objects asks once, and Stay
         if (!rec.sentAt) console.log(`nav20: N5 attempt ${i}: the page had not drawn ${CLICK_MS} ms after it came in, so no click was sent; not counted`)
       }
       // an attempt is left out when nothing was lost, or when no click was sent (a page nobody clicked may not object).
-      // Once a click was sent it counts, whatever became of the page
+      // A lost load whose click was sent counts, whatever became of the page
       if (!raced || begunEarly || !rec.sentAt) {
         await t.dispatch('tab.stop', { itemId: id }).catch(() => undefined)
         continue
