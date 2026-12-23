@@ -18,7 +18,7 @@ import type { DialogOverlay, PermissionOverlay, ScreenSource, SiteInfo, SitePerm
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { classify, onSync } from '../security/IpcGuard'
+import { classify, onSync, type SenderRole } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
@@ -516,6 +516,13 @@ export function pendingPrompts(w: SwyrWindow): number {
   return queues.get(w)?.length ?? 0
 }
 
+/**
+ * a web site asks from a frame in an extension's page: its question names the site and the extension, and the answer is
+ * kept for the two together (SiteSettings.ts, setFrameDecision), so the extension's own page gains nothing from it
+ */
+const webFrameOfExtension = (role: SenderRole, wc: WebContents, origin: string): boolean =>
+  role === 'extensionPage' && /^https?:\/\//.test(origin) && topOf(wc).startsWith('chrome-extension://')
+
 function ask(
   wc: WebContents,
   ses: Session,
@@ -528,8 +535,9 @@ function ask(
   const { scope = origin, ...shows } = opts ?? {}
   const sender = classify(wc)
   const w = sender?.w
-  // only web pages in tabs ask; anything else (extension popups, hidden pages) is denied
-  if (!w || sender.role !== 'webPage' || !reachable(w, wc)) return callback(false, undefined, 'refused')
+  // only tabs ask, for a web page or for a web frame in an extension's page; anything else (extension popups, hidden
+  // pages) is denied
+  if (!w || !(sender.role === 'webPage' || webFrameOfExtension(sender.role, wc, origin)) || !reachable(w, wc)) return callback(false, undefined, 'refused')
   // a prompt for the same thing ran out its time a moment ago
   if (quieted(ses, scope, perms)) return callback(false, undefined, 'refused')
   const q = queues.get(w) ?? []

@@ -1,11 +1,19 @@
-// Permission questions that wait for a favorite in a blank window. One hidden launch, pages on 127.0.0.1, fake camera.
+// Permission questions that wait for a favorite in a blank window, and those of web frames in an extension's page. One
+// hidden launch, pages on 127.0.0.1 and localhost (two sites), a small extension made here, fake camera.
 //   B1 a favorite open in a blank window asks from the background: its question waits, the favorite is listed in that
 //      window's command bar, and picking it there shows the question
 //   B2 a question on screen in a blank window waits when the person leaves the favorite, and closing the favorite says no
+//   X1 a web frame in an extension's page that is in no tab is refused without a question
+//   X2 in a tab, it puts a question up that names the frame's site and the extension; closed, it is a no and nothing is kept
+//   X3 its Allow holds for that site in that page: the extension's page is still refused, and the site asks on its own page
+//   X4 its Block is kept for the frame, without a second question
+//   X5 a swyr page loads no web frame
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
-import { launch, sleep } from './harness.mjs'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('perm81-e2e', 4)
@@ -26,14 +34,24 @@ async function check(label, fn) {
 
 const CAM = `window.r = 'none'
 window.cam = () => { r = 'pending'; navigator.mediaDevices.getUserMedia({ video: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); r = 'ok' }, (e) => { r = e.name }) }`
+/** the paths the server was asked for */
+const seen = new Set()
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x')
+  seen.add(pathname)
   res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>${pathname.slice(1)}</title><body>page<script>${CAM}</script>`)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
 const A = (p) => `http://127.0.0.1:${port}${p}`
+const HOST_B = `localhost:${port}`
+const B = (p) => `http://${HOST_B}${p}`
+
+const extDir = fs.realpathSync(tmpDir('swyr-perm81-'))
+fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, version: '1.0', name: 'perm81 frames' }))
+fs.writeFileSync(path.join(extDir, 'page.js'), CAM)
+fs.writeFileSync(path.join(extDir, 'page.html'), `<!doctype html><title>frames</title><script src="page.js"></script><iframe allow="camera" src="${B('/framed')}"></iframe>`)
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
@@ -62,7 +80,7 @@ const settled = (url, frame) => until(() => js(url, 'r', frame), (x) => !['pendi
 const ready = (url, frame) => until(() => js(url, 'typeof cam', frame), (x) => x === 'function', 'loaded ' + (frame ?? url))
 
 try {
-  await t.waitFor((s) => s.windows?.length === 1, 'started')
+  const main = (await t.waitFor((s) => s.windows?.length === 1, 'started')).windows[0].id
 
   // ----- a favorite in a blank window
   const favorite = await t.dispatch('tab.new', { url: A('/fav') })
@@ -120,6 +138,80 @@ try {
   })
   await runIn(blank, 'window.close')
   await t.waitFor((s) => !windowOf(s, blank), 'closed')
+
+  // ----- a web frame in an extension's page
+  const ext = await t.dispatch('extensions.loadUnpacked', { path: extDir })
+  const page = `chrome-extension://${ext.id}/page.html`
+  const framed = B('/framed')
+  // the page in a hidden window of its own first, which then opens it in a tab as an extension does
+  const profile = (await t.state()).profiles.find((x) => !x.incognito)
+  await ev(async ({ session, BrowserWindow }, [part, url]) => {
+    globalThis.__p81 = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
+    await globalThis.__p81.loadURL(url)
+  }, [profile.partition || `persist:profile-${profile.id}`, page])
+  await ready(page, framed)
+  await check('X1 a web frame of an extension\'s page that is in no tab is refused without a question', async () => {
+    await js(page, 'cam(); 1', framed)
+    assert.equal(await settled(page, framed), 'NotAllowedError')
+    assert.equal(promptIn(await t.state(), main), null)
+  })
+  await js(page, `void chrome.tabs.create({ url: 'page.html' }).catch(() => undefined); 1`)
+  const tab = (await t.waitFor((s) => s.items.some((i) => i.url === page), 'the page in a tab')).items.find((i) => i.url === page).id
+  await ev(() => globalThis.__p81.destroy())
+  await t.dispatch('tab.activate', { id: tab })
+  await ready(page, framed)
+  const kept = async () => {
+    const all = (await t.state()).settings.sitePermissions ?? {}
+    return [B(''), `chrome-extension://${ext.id}`].map((o) => all[o]?.camera)
+  }
+
+  await check('X2 a web frame in an extension\'s page puts a question up that names its own site and the extension', async () => {
+    await js(page, 'cam(); 1', framed)
+    const p = await getPrompt(main)
+    assert.deepEqual([p.permission, p.origin, p.host, p.embeddedIn, p.lasts], ['camera', B(''), HOST_B, 'the extension "perm81 frames"', 'session'])
+    assert.equal(await js(page, 'r', framed), 'pending', 'nothing before the answer')
+    await t.dispatch('overlay.close', {})
+    assert.equal(await settled(page, framed), 'NotAllowedError')
+    assert.deepEqual(await kept(), [undefined, undefined])
+  })
+
+  await check('X3 its Allow is for that site in that page, not for the extension nor for the site on its own page', async () => {
+    await js(page, 'cam(); 1', framed)
+    await t.dispatch('permission.respond', { allow: true, promptId: (await getPrompt(main)).promptId })
+    assert.equal(await settled(page, framed), 'ok')
+    await js(page, 'cam(); 1')
+    assert.equal(await settled(page), 'NotAllowedError', 'the extension\'s page')
+    assert.equal(promptIn(await t.state(), main), null)
+    assert.deepEqual(await kept(), [undefined, undefined])
+    await t.dispatch('tab.new', { url: B('/alone') })
+    await ready(B('/alone'))
+    await js(B('/alone'), 'cam(); 1')
+    const p = await getPrompt(main)
+    assert.deepEqual([p.origin, p.embeddedIn], [B(''), undefined], 'the site on its own page asks')
+    await t.dispatch('overlay.close', {})
+    assert.equal(await settled(B('/alone')), 'NotAllowedError')
+  })
+
+  await check('X4 its Block is kept for the frame', async () => {
+    await t.dispatch('siteSettings.resetPermissions', { origin: B('') })
+    await t.dispatch('tab.activate', { id: tab })
+    await js(page, 'cam(); 1', framed)
+    await t.dispatch('permission.respond', { allow: false, promptId: (await getPrompt(main)).promptId })
+    assert.equal(await settled(page, framed), 'NotAllowedError')
+    await js(page, 'cam(); 1', framed)
+    assert.equal(await settled(page, framed), 'NotAllowedError')
+    assert.equal(promptIn(await t.state(), main), null, 'no second question')
+    await t.dispatch('siteSettings.resetPermissions', { origin: B('') })
+  })
+
+  await check('X5 a swyr page loads no web frame', async () => {
+    await t.dispatch('tab.new', { url: 'swyr://settings' })
+    const inPage = (code) => ev(({ webContents }, c) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://settings')).executeJavaScript(c), code)
+    await until(() => inPage('document.readyState'), (x) => x === 'complete', 'the page')
+    const loaded = `new Promise((done) => { document.addEventListener('securitypolicyviolation', (e) => done(e.effectiveDirective)); const f = document.createElement('iframe'); f.src = '${B('/inswyr')}'; document.body.append(f); setTimeout(() => done('none'), 3000) })`
+    assert.equal(await inPage(loaded), 'frame-src')
+    assert.deepEqual([seen.has('/framed'), seen.has('/inswyr')], [true, false], 'asked of the server')
+  })
 } finally {
   await t.close()
   server.close()
