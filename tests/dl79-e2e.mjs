@@ -1,7 +1,10 @@
-// Downloads (BUGS.md rows 1174, 1175, 1181 and 1185). Hidden launches with a temporary profile and folders and a local
+// Downloads (BUGS.md rows 1174, 1181 and 1185). Hidden launches with a temporary profile and folders and a local
 // server; a save panel is answered through the test hook.
 //   N1  a name too long for macOS with a type of 41 bytes keeps that type; with a type too long to keep it has none, and
 //       in both an earlier ".dmg" neither becomes the type nor brings the warning
+//   Q1  swyr quits while a finished file is being copied as to another disk: it has its chosen name in the downloads
+//       folder, beside a file of that name that was there, and the older file at the path answered stays
+//   Q2  swyr quits when the copy has its name and the hidden file is not removed yet: one file, in its place
 // DL79_ONLY=N1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -59,6 +62,21 @@ const list = async () => (await t.state()).downloads
 let wc = 0
 const get = (p) => ev(({ webContents }, [id, u]) => void webContents.fromId(id).downloadURL(u), [wc, A(p)])
 
+/** a finished download answered with a path "on another disk", its file being marked for a while */
+const toOtherDisk = async (name, target) => {
+  await ev(() => void Object.assign(process.env, { SWYR_TEST_QUARANTINE: 'slow', SWYR_TEST_OTHER_DISK: '1' }))
+  await t.dispatch('settings.set', { askDownloadLocation: true })
+  await ev(() => globalThis.__swyr.savePanels(true))
+  await get('/as/' + name)
+  await until(() => ev(() => globalThis.__swyr.savePanels().open.length), (n) => n === 1, 'the panel')
+  await until(files, (f) => f.some((x) => x.startsWith('.swyr-saving-') && fs.statSync(path.join(dir, x)).size === 8), 'the finished hidden file')
+  await ev((_e, p) => globalThis.__swyr.answerSavePanel(p), target)
+}
+const quit = async () => {
+  await t.close()
+  t = null
+}
+
 async function start() {
   t = await launch({ log: process.env.DL79_LOG === '1' })
   await t.waitFor((s) => s.windows?.length === 1, 'window')
@@ -83,6 +101,38 @@ try {
     const [d] = await until(list, (l) => l.length === 3 && l[0].state === 'completed', 'the third download')
     assert.equal(path.extname(d.filename), '.dmg')
     assert.equal(d.dangerous, true)
+  })
+
+  // these end with the quit
+  await part('Q1', 'a quit during the copy to another disk leaves the file under its chosen name', async () => {
+    const other = tmpDir('swyr-dl79-disk-')
+    fs.writeFileSync(path.join(other, 'chosen.bin'), 'older')
+    fs.writeFileSync(path.join(dir, 'chosen.bin'), 'not swyr')
+    await toOtherDisk('sent.bin', path.join(other, 'chosen.bin'))
+    await until(() => files(other), (f) => f.length === 2, 'the copy')
+    assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+    await quit()
+    assert.deepEqual(files(), ['chosen (1).bin', 'chosen.bin'])
+    assert.equal(fs.readFileSync(path.join(dir, 'chosen (1).bin'), 'utf8'), 'new file')
+    assert.equal(fs.readFileSync(path.join(dir, 'chosen.bin'), 'utf8'), 'not swyr')
+    assert.deepEqual(files(other), ['chosen.bin'])
+    assert.equal(fs.readFileSync(path.join(other, 'chosen.bin'), 'utf8'), 'older')
+  })
+
+  await part('Q2', 'a quit right after the copy has its name leaves one file', async () => {
+    const other = tmpDir('swyr-dl79-disk-')
+    // the hidden file's removal does not come before the quit
+    await ev(() => {
+      const { promises } = process.getBuiltinModule('node:fs')
+      const real = promises.unlink
+      promises.unlink = (p, ...rest) => (String(p).includes('.swyr-saving-') ? new Promise(() => undefined) : real(p, ...rest))
+    })
+    await toOtherDisk('sent.bin', path.join(other, 'chosen.bin'))
+    await until(() => files(other), (f) => f.join() === 'chosen.bin', 'the copy in its place')
+    assert.equal(files().length, 1, 'the test came too late')
+    await quit()
+    assert.deepEqual(files(), [])
+    assert.equal(fs.readFileSync(path.join(other, 'chosen.bin'), 'utf8'), 'new file')
   })
 } finally {
   if (t) await t.close().catch(() => undefined)
