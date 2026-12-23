@@ -244,9 +244,12 @@ const refusals = new WeakMap<DownloadItem, () => boolean>()
 /** the engine completed it, but swyr did not keep the file: to extensions it is an interrupted download without a file */
 export const wasRefused = (item: DownloadItem): boolean => item.getState() === 'completed' && refusals.get(item)?.() === true
 
-/** downloads swyr has not finished with: from their start until the file is in its place and its mark was tried (one cancelled or failed stays here) */
+/** the row of each download swyr took on */
 const rows = new WeakMap<DownloadItem, DownloadEntry>()
-/** the engine may call it completed, but swyr is still marking it or putting it in its place: its path may hold an older file */
+/**
+ * its row still says it is under way: it is downloading, waits for its save panel's answer, or is being marked or put in
+ * its place. The row says finished, cancelled or failed after that.
+ */
 export const isUnplaced = (item: DownloadItem): boolean => rows.get(item)?.state === 'progressing'
 
 /** downloads whose finished file could not be put in its place */
