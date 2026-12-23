@@ -1,6 +1,7 @@
 // Whether the person is in a window. In a window they are not in, swyr refuses an extension's change of the window's
 // state, selects a tab for chrome.tabs.update without focusing it, closes an extension's popup instead of showing it,
-// and opens a tab for chrome.tabs.create in the background when it has recorded no recent user action on the extension.
+// and opens a tab for chrome.tabs.create in the background in an already open one when it has recorded no recent user
+// action on the extension.
 // Closing a tab there is not held back (BUGS.md row 2280).
 import type { BaseWindow } from 'electron'
 
