@@ -570,7 +570,8 @@ export class Downloads {
       queue.push(q)
       if (queue.length === 1) void this.nextPanel(key)
     }
-    let marked = false
+    // the partial file marked last (its inode): a download started over goes on in a new file
+    let marked = ''
     // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
     // another size, once is enough
     let last = 0
@@ -602,9 +603,10 @@ export class Downloads {
         if (state !== 'interrupted' || !now) this.parts.delete(entry.id)
         else this.parts.set(entry.id, { path: hidden, stamp: now === before ? '' : now })
       }
-      // a part on disk has its final name already: it is marked too
-      if (!marked && fs.existsSync(item.getSavePath())) {
-        marked = true
+      // a part on disk has its final name already: it is marked too, and so is the new one of a download started over
+      const part = fileStamp(item.getSavePath()).split(' ')[0]
+      if (part && part !== marked) {
+        marked = part
         void quarantineFile(item.getSavePath())
       }
       this.changed()

@@ -1,5 +1,6 @@
-// Downloads (BUGS.md row 1176). Hidden launches with a temporary profile and folders and a local
+// Downloads (BUGS.md rows 1176 and 1183). Hidden launches with a temporary profile and folders and a local
 // server; a save panel is answered through the test hook.
+//   M1  a cut download that is started over: its new partial file carries the quarantine mark while it runs
 //   Q1  a quit removes the partial files of a failed, a running and a private window's failed download, also of one
 //       that was to overwrite a file; that older file and a finished one stay
 //   Q2  a quit leaves a file that someone else put where the partial file of a failed download was
@@ -132,6 +133,19 @@ async function start() {
 }
 
 try {
+  await part('M1', 'the new partial file of a download started over is marked', async () => {
+    await get('/over/again.bin')
+    const file = path.join(dir, 'again.bin')
+    await until(() => mark(file), (m) => m.includes(';swyr;'), 'the first partial file marked')
+    const first = fs.statSync(file).ino
+    await until(() => slow.length, (n) => n === 1, 'the second answer', 30000)
+    await until(() => fs.existsSync(file) && fs.statSync(file).ino !== first && fs.statSync(file).size, (n) => n === HALF.length, 'the new partial file')
+    await until(() => mark(file), (m) => m.includes(';swyr;'), 'its mark', 4000)
+    assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+    letGo()
+    await done('/over/again.bin')
+  })
+
   // these end with the quit
   await part('Q1', 'a quit removes the partial files of downloads that did not finish', async () => {
     await get('/as/whole.bin')
