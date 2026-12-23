@@ -237,7 +237,9 @@ async function start(env = {}) {
 }
 
 // ======================================================================= the first launch: the store
-let A = await start()
+// what the stand-in for the store does not answer (its page's icon) goes to this machine, not to the live store
+const STORE_HERE = [new URL(STORE_ORIGIN).hostname, DOWNLOAD_HOST].map((h) => `MAP ${h} 127.0.0.1`).join(',')
+let A = await start({ SWYR_TEST_HOST_RULES: STORE_HERE })
 let held = { staged: [], extDir: '' }
 try {
   const { t, ev, s0, profile, partition } = A
@@ -487,7 +489,7 @@ try {
 // time limit: here the store's names point at this machine, whose refusal ends that load at once.
 const B = await start({
   SWYR_PROMPT_TIMEOUT_MS: '2500',
-  SWYR_TEST_HOST_RULES: [new URL(STORE_ORIGIN).hostname, DOWNLOAD_HOST].map((h) => `MAP ${h} 127.0.0.1`).join(',')
+  SWYR_TEST_HOST_RULES: STORE_HERE
 })
 try {
   const { t, ev, dispatchIn, s0, partition } = B

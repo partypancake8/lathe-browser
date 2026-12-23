@@ -251,7 +251,8 @@ const at = (p, host = '127.0.0.1') => `http://${host}:${port}${p}`
 // pub.test and the N5 names are this machine for Chromium; the profile's lookups (patched below) say pub.test is public
 // and answer the N5 names with several documentation addresses each (never connected to in test runs, except
 // 192.0.2.50, which stands in for a server that answers and is reached on 127.0.0.1)
-process.env.SWYR_TEST_HOST_RULES = 'MAP pub.test 127.0.0.1,MAP multi.test 127.0.0.1,MAP many.test 127.0.0.1,MAP mixed.test 127.0.0.1'
+// (and the store's name: its page's icon is not answered by the stand-in below, and must not come from the live store)
+process.env.SWYR_TEST_HOST_RULES = 'MAP pub.test 127.0.0.1,MAP multi.test 127.0.0.1,MAP many.test 127.0.0.1,MAP mixed.test 127.0.0.1,MAP chromewebstore.google.com 127.0.0.1'
 const LOOKUPS = {
   'pub.test': ['192.0.2.20'],
   'multi.test': ['192.0.2.31', '192.0.2.50'],
