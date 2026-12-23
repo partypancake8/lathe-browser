@@ -12,11 +12,14 @@
 // or to a child session handed over this way (flat sessions only: Target.setAutoAttach needs flatten: true). Network
 // and Fetch events and results reach the extension without cookies or Authorization headers. A paused request or
 // response for a site the extension holds no permission for may only go on unchanged or fail (see credentialPolicy).
+// While a session is attached, no input to the tab is recorded as a user action (UserGesture.ts), an extension
+// keyboard command aside.
 // An attach answered after the extension was turned off, removed or updated is refused.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
 import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
+import { ignoreInputWhileDebugged } from '../../security/UserGesture'
 import { shownTitle, shownUrl } from '../../views/spareMark'
 
 const PROTOCOL_VERSION = '1.3'
@@ -35,6 +38,10 @@ interface Attachment {
   sessions: Map<string, string>
   /** paused requests (Fetch.requestPaused) by session and request id: their URL and the credential headers held back */
   paused: Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>
+  /** lets the tab's user actions be recorded again (UserGesture.ts) */
+  recordAgain: () => void
+  /** gestures the engine makes up over time (Input.synthesize...), sent and not known to be over */
+  gestures: number
   dispose(): void
 }
 
@@ -105,6 +112,7 @@ export class DebuggerApi {
     if (wc.isDestroyed() || !mayDebugUrl(wc.getURL(), e.extension.id)) throw new Error(`No tab with given id ${tabId}.`)
     if (this.attached.has(wc) || wc.debugger.isAttached()) throw new Error(`Another debugger is already attached to the tab with id: ${tabId}.`)
     wc.debugger.attach(PROTOCOL_VERSION)
+    const recordAgain = ignoreInputWhileDebugged(wc)
     const extensionId = e.extension.id
     const sessions = new Map<string, string>()
     const paused = new Map<string, { url: string; credentials: Array<{ name: string; value: string }> }>()
@@ -176,6 +184,8 @@ export class DebuggerApi {
       wc,
       sessions,
       paused,
+      recordAgain,
+      gestures: 0,
       dispose: () => {
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
@@ -197,6 +207,9 @@ export class DebuggerApi {
     if (this.attached.get(a.wc) !== a) return
     this.attached.delete(a.wc)
     a.dispose()
+    // a gesture the engine is still making up goes on after the session, and nothing tells swyr when it is over: no
+    // click or key press in the page is then its user action for as long as the tab's contents exist
+    const goesOn = a.gestures > 0
     if (detach && !a.wc.isDestroyed()) {
       try {
         if (a.wc.debugger.isAttached()) a.wc.debugger.detach()
@@ -204,6 +217,7 @@ export class DebuggerApi {
         /* already detached */
       }
     }
+    if (!goesOn) a.recordAgain()
     if (reason) a.ctx.router.sendEvent(a.extensionId, 'debugger.onDetach', { tabId: a.wc.id }, reason)
     this.showIndicator(a.wc)
   }
@@ -239,8 +253,24 @@ export class DebuggerApi {
     if (refusal) throw new Error(refusal)
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined
     if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
-    const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? params : {}, sessionId)
-    const result = await a.wc.debugger.sendCommand(method as string, sent, sessionId)
+    // answered and not sent on: the window a page is in is the person's to bring to the front
+    if (method === 'Page.bringToFront') return {}
+    const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? { ...params } : {}, sessionId)
+    // with a native key code the browser handles the key before the page does, like one from the keyboard: a swyr
+    // shortcut or an extension's keyboard command could run
+    if (method === 'Input.dispatchKeyEvent') delete sent.nativeVirtualKeyCode
+    const gesture = (method as string).startsWith('Input.synthesize')
+    if (gesture) a.gestures++
+    const over = (): void => void (gesture && a.gestures--)
+    let result: unknown
+    try {
+      result = await a.wc.debugger.sendCommand(method as string, sent, sessionId)
+      over()
+    } catch (err) {
+      // a child session that went away can fail its command while the gesture goes on
+      if (!sessionId) setImmediate(over)
+      throw err
+    }
     return debuggerPayloadWithoutCredentials(method as string, result ?? {})
   }
 

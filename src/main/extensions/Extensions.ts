@@ -11,6 +11,7 @@ import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
 import { ExtensionApis, setExtensionApis } from './api'
 import type { ApiWindow, ExtensionApiHost } from './api/host'
+import { personIn } from './api/personIn'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
 import { classify } from '../security/IpcGuard'
@@ -409,7 +410,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
 
 // ----- staging: a package downloaded for an install question waits outside the extensions folder (the launch loads
 // every store package in that folder), in a folder of its own that swyr made and recorded; it moves in only once the
-// person approved it. clearStaging takes away at launch what an install that a quit or a crash interrupted left there.
+// person approved it. clearStaging runs at launch for what an interrupted install left there.
 
 /** where a profile's packages wait for approval: <user data>/extension-staging/<profile id> (beside extensions/<id>) */
 export function stagingRoot(extensionsDir: string): string {
@@ -431,45 +432,76 @@ function readStagingRecord(root: string): string[] {
 }
 
 function writeStagingRecord(root: string, names: string[]): void {
-  fs.mkdirSync(root, { recursive: true })
   fs.writeFileSync(path.join(root, STAGING_RECORD), JSON.stringify(names))
 }
 
-/** a new, recorded staging folder (recorded before anything is written into it) */
+/**
+ * a path to the folder at `dir` that goes on naming that folder when something else takes its place: macOS finds
+ * /.vol/<device>/<inode> by number. null when `dir` is not a folder (a link is not one); `dir` itself on a disk
+ * without such paths
+ */
+function heldFolder(dir: string): string | null {
+  try {
+    const st = fs.lstatSync(dir, { bigint: true })
+    if (!st.isDirectory()) return null
+    const held = `/.vol/${st.dev}/${st.ino}`
+    try {
+      if (fs.lstatSync(held, { bigint: true }).ino === st.ino) return held
+    } catch {
+      /* no such paths here */
+    }
+    return dir
+  } catch {
+    return null
+  }
+}
+
+/** the staging folder `root`, held (heldFolder); null when it or the folder it is in is missing or a link */
+function heldStaging(root: string): string | null {
+  const parent = heldFolder(path.dirname(root))
+  return parent && heldFolder(path.join(parent, path.basename(root)))
+}
+
+/** a new, recorded staging folder (recorded before anything is written into it); throws when a link is in the way */
 function newStaging(extensionsDir: string): string {
   const root = stagingRoot(extensionsDir)
+  fs.mkdirSync(path.dirname(root), { recursive: true })
+  const parent = heldFolder(path.dirname(root))
+  if (parent) fs.mkdirSync(path.join(parent, path.basename(root)), { recursive: true })
+  const held = heldStaging(root)
+  if (!held) throw new Error('the staging folder is not a folder of its own')
   const name = crypto.randomUUID()
-  writeStagingRecord(root, [...readStagingRecord(root), name])
-  const dir = path.join(root, name)
-  fs.mkdirSync(dir)
-  return dir
+  writeStagingRecord(held, [...readStagingRecord(held), name])
+  fs.mkdirSync(path.join(held, name))
+  return path.join(root, name)
 }
 
 /** remove one staging folder swyr made, and its record (only a recorded name directly inside the staging root) */
 async function dropStaged(dir: string): Promise<void> {
-  const root = path.dirname(dir)
+  const root = heldStaging(path.dirname(dir))
   const name = path.basename(dir)
-  if (!STAGING_NAME.test(name) || !readStagingRecord(root).includes(name)) return
-  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined)
-  writeStagingRecord(
-    root,
-    readStagingRecord(root).filter((x) => x !== name)
-  )
+  if (!root || !STAGING_NAME.test(name) || !readStagingRecord(root).includes(name)) return
+  await fs.promises.rm(path.join(root, name), { recursive: true, force: true }).catch(() => undefined)
+  try {
+    writeStagingRecord(
+      root,
+      readStagingRecord(root).filter((x) => x !== name)
+    )
+  } catch {
+    /* the folder went meanwhile */
+  }
 }
 
 /**
  * at launch, before the profile's extensions load: removes from the profile's staging folder what the record names,
  * the folders there with a name of the form STAGING_NAME (the record can be cut off), and the record itself
- * (pending.json). Returns the paths of the folders it tried to remove.
+ * (pending.json); nothing when the staging folder or the one that holds it is a link. Returns the paths of the folders
+ * it tried to remove.
  */
 export function clearStaging(extensionsDir: string): string[] {
-  const root = stagingRoot(extensionsDir)
-  // a link in place of the staging folder or the one that holds it: nothing is removed through it
-  try {
-    if (![path.dirname(root), root].every((d) => fs.lstatSync(d).isDirectory())) return []
-  } catch {
-    return []
-  }
+  // a link in place of the staging folder or the one that holds it: nothing is removed
+  const root = heldStaging(stagingRoot(extensionsDir))
+  if (!root) return []
   const names = readStagingRecord(root)
   try {
     for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && STAGING_NAME.test(e.name) && !names.includes(e.name)) names.push(e.name)
@@ -490,7 +522,7 @@ export function clearStaging(extensionsDir: string): string[] {
       /* nothing recorded */
     }
   }
-  return names.map((n) => path.join(root, n))
+  return names.map((n) => path.join(stagingRoot(extensionsDir), n))
 }
 
 /**
@@ -602,6 +634,7 @@ interface PopupLike {
   updatePosition(): void
   show(): void
   isDestroyed(): boolean
+  destroy(): void
   hidden: boolean
 }
 
@@ -896,6 +929,9 @@ export class Extensions {
   private readonly turnedOff = new FileCache<Described>()
   /** true while swyr itself reports a selection, so the host callback does not echo it back */
   private selecting = false
+
+  /** a popup made now is one the person opened (openPopup), not one an extension asked for */
+  private personOpens = false
   /** the tab swyr last reported as focused */
   private lastSelected: WebContents | null = null
 
@@ -933,7 +969,11 @@ export class Extensions {
       createTab: async (details) => host.createTab(details.url, details.active !== false, ses, (details as { swyrWindowId?: number }).swyrWindowId),
       selectTab: (wc) => {
         // ignore the echo of our own tabSelected call
-        if (!this.selecting) host.selectTab(wc)
+        if (this.selecting) return
+        // in a window the person is not in, without focusing the page: that can bring the window to the front
+        const w = host.api.windowOfTab(wc)
+        if (w && !personIn(w.win, host.test)) host.api.activateTab(wc)
+        else host.selectTab(wc)
       },
       // the library calls this for chrome.tabs.remove and also whenever swyr itself stops tracking a tab; only the
       // first is a request to close it (closing a window used to archive every tab that window had loaded)
@@ -976,6 +1016,42 @@ export class Extensions {
     this.bySession.set(ses, { profile, ece, ready })
   }
 
+  /**
+   * Showing a popup gives it the keyboard and can bring its window to the front. So when its page is ready: in a window
+   * the person is not in (any more) it is closed instead, and one the extension opened itself (action.openPopup) comes
+   * up without the keyboard. Until the person clicks in it, that one gets no blur: a press in the page that was in
+   * front when it came up, or going straight from its window to another window of swyr, closes it.
+   */
+  private showQuietly(popup: PopupLike, win: Electron.BrowserWindow): void {
+    const parent = (popup as PopupLike & { parent?: BaseWindow }).parent
+    if (!parent) return
+    const byPerson = this.personOpens
+    const show = popup.show.bind(popup)
+    const close = (): void => void setImmediate(() => popup.destroy())
+    popup.show = () => {
+      if (popup.isDestroyed() || win.isDestroyed()) return
+      if (!personIn(parent, this.host.test)) return close()
+      if (byPerson) return show()
+      popup.hidden = false
+      win.showInactive()
+      const page = this.host.api.windowById(parent.id)?.activeContents()
+      const onMouse = (_e: unknown, mouse: { type: string }): void => {
+        if (mouse.type === 'mouseDown') close()
+      }
+      const onBlur = (): void => {
+        setImmediate(() => {
+          if (!win.isDestroyed() && !win.isFocused() && BaseWindow.getAllWindows().some((w) => w !== parent && w.isFocused())) popup.destroy()
+        })
+      }
+      page?.on('before-mouse-event', onMouse)
+      parent.on('blur', onBlur)
+      win.once('closed', () => {
+        if (page && !page.isDestroyed()) page.off('before-mouse-event', onMouse)
+        if (!parent.isDestroyed()) parent.off('blur', onBlur)
+      })
+    }
+  }
+
   /** sizes an action popup to its document like Chrome: preferred size from Chromium, the page's scroll size as a fallback */
   private popupCreated(popup: PopupLike): void {
     const win = popup.browserWindow
@@ -985,6 +1061,7 @@ export class Extensions {
       win.show = () => undefined
       win.showInactive = () => undefined
     }
+    this.showQuietly(popup, win)
     const wc = win.webContents
     // runtime.getContexts lists it as a POPUP context of the window it opened from
     this.apis.contexts.popupOpened(wc, (popup as PopupLike & { parent?: BaseWindow }).parent)
@@ -1014,8 +1091,7 @@ export class Extensions {
 
   private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
-    // a store install interrupted during its question (swyr quit or crashed) can leave its package in staging: it is
-    // cleared before the extensions load
+    // before the extensions load: what an interrupted store install left in staging
     clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
@@ -1388,12 +1464,15 @@ export class Extensions {
       return w ? this.apis.sidePanels.toggleForAction(w, tab, id) : false
     }
     const api = (e.ece as unknown as { api: { browserAction: BrowserActionInternals } }).api.browserAction
+    this.personOpens = true
     try {
       api.activateClick({ eventType: 'click', extensionId: id, tabId: tab.id, anchorRect: anchor, alignment: 'bottom left' })
       return true
     } catch (err) {
       console.warn('[swyr] extension popup failed', (err as Error).message)
       return false
+    } finally {
+      this.personOpens = false
     }
   }
 

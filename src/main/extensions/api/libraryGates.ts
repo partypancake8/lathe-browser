@@ -12,6 +12,8 @@
 //    extension may reach
 //  - tabs.create, tabs.update, windows.create: never to swyr's own pages (the new tab page aside), data: or
 //    javascript: URLs, local files without file access, or another extension's pages
+//  - windows.update: a state change needs a recent user action swyr recorded (userActions.ts), and only the window in
+//    use is changed
 //  - contextMenus.create, remove, removeAll: the "contextMenus" permission
 //  - browserAction.getState, activate: an extension reads and presses only its own toolbar button; swyr's own UI
 //    pages keep the whole list
@@ -46,6 +48,7 @@ import {
 } from './common'
 import type { ExtensionApiHost } from './host'
 import { cookieDomainMatches, cookieUrl, extensionMayReachPage, extensionNavigationRefusal, hostPatternMatches, isHostPermission, isNewTabUrl, matchesPattern, originPatternCovered } from './patterns'
+import { personIn } from './personIn'
 import type { UserActions } from './userActions'
 
 type Callback = (e: ApiEvent, ...a: unknown[]) => unknown
@@ -62,6 +65,7 @@ export const GATED_HANDLERS = [
   'tabs.create',
   'tabs.update',
   'windows.create',
+  'windows.update',
   'contextMenus.create',
   'contextMenus.remove',
   'contextMenus.removeAll',
@@ -307,6 +311,21 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
         else delete d.url
       }
       return create(e, d)
+    })
+  )
+
+  // ----- windows.update: the library acts on these three states and on nothing else in the call (it ignores focused)
+  gate('windows.update', (update) =>
+    apiHandler(router, 'windows.update', (e, windowId, props) => {
+      const d = isRecord(props) ? { ...props } : {}
+      const win = windowId === WINDOW_ID_CURRENT ? ctx.store.getLastFocusedWindow() : typeof windowId === 'number' ? ctx.store.getWindowById(windowId) : undefined
+      if (win && !win.isDestroyed() && (d.state === 'minimized' || d.state === 'maximized' || d.state === 'normal')) {
+        const now = win.isMinimized() ? 'minimized' : win.isMaximized() ? 'maximized' : 'normal'
+        if (d.state === now) delete d.state
+        // (the user action is used up only when the window is the right one)
+        else if (!personIn(win, host.test) || !deps.userActions.takeFor(e, ses)) throw new Error('The state of a window can only be changed in response to a user action, in the window in use.')
+      }
+      return update(e, windowId, d)
     })
   )
 

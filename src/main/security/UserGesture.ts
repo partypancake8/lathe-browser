@@ -12,6 +12,11 @@
 // key event; all three are input the browser itself received, never anything a page script made up. One action can be
 // reported twice (once by each event); the second report of the same action is ignored.
 //
+// An extension the person allowed to debug tabs can send input through its debugger session, which the browser receives
+// like the person's. So no click or key press in a page is taken as the page's user action while such a session is
+// attached to it, and for DEBUGGED_TAIL_MS after (ignoreInputWhileDebugged), whoever it comes from; an extension's
+// keyboard command, matched in Shortcuts.ts, still counts, and inputAt still tells of the input.
+//
 // Which frame it belongs to: Electron (45) does not say which frame an input event went to, nor which frame asks
 // for a window: the window.open handler gets the URL, the features and the referrer. So an activation is bound to
 // origins: a key belongs to the frame that has focus (webContents.focusedFrame, where the key goes); a click to the
@@ -94,6 +99,10 @@ const last = new WeakMap<WebContents, Activation>()
 /** when a person last clicked or pressed a key in the page, kept even once used up (see inputAt) */
 const lastInput = new WeakMap<WebContents, number>()
 const lastKeyDown = new WeakMap<WebContents, number>()
+/** pages an extension's debugger session is or was attached to: how many holds are not yet released, and the end of the tail */
+const debugged = new WeakMap<WebContents, { holds: number; until: number }>()
+/** how long after an extension's debugger session ends the page's input is still taken for it */
+const DEBUGGED_TAIL_MS = 2000
 /** when each kind of action was last armed, to drop the second report of the same action */
 const lastArmed = new WeakMap<WebContents, { pointer: number; key: number }>()
 const watched = new WeakSet<WebContents>()
@@ -264,6 +273,27 @@ async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoin
   }
 }
 
+/** an extension's debugger session is attached to the page from now on: call what this returns once it has ended */
+export function ignoreInputWhileDebugged(wc: WebContents): () => void {
+  let s = debugged.get(wc)
+  if (!s) debugged.set(wc, (s = { holds: 0, until: 0 }))
+  const held = s
+  held.holds++
+  let ended = false
+  return () => {
+    if (ended) return
+    ended = true
+    held.holds--
+    held.until = Date.now() + DEBUGGED_TAIL_MS
+  }
+}
+
+/** whether input that reaches the page now may come from an extension's debugger session: then it is no user action */
+function inputIgnored(wc: WebContents): boolean {
+  const s = debugged.get(wc)
+  return s !== undefined && (s.holds > 0 || Date.now() < s.until)
+}
+
 /** start recording user input in a web contents (idempotent) */
 export function watchGestures(wc: WebContents): void {
   if (watched.has(wc)) return
@@ -276,15 +306,21 @@ export function watchGestures(wc: WebContents): void {
     d.frames.set(frameKey(processId, routingId), ++d.seq)
     if (isMainFrame) last.delete(wc)
   })
-  /** the documents at the moment input arrives */
-  const snapshot = (): { mainOrigin: string | null; docSeq: number } => ({ mainOrigin: mainOriginOf(wc), docSeq: docsOf(wc).seq })
-  const arm = (kind: 'pointer' | 'key', at: { mainOrigin: string | null; docSeq: number } = snapshot(), point?: MousePoint): void => {
+  /** the documents at the moment input arrives, and whether it is no user action (inputIgnored) */
+  interface Arrival {
+    mainOrigin: string | null
+    docSeq: number
+    ignored: boolean
+  }
+  const snapshot = (): Arrival => ({ mainOrigin: mainOriginOf(wc), docSeq: docsOf(wc).seq, ignored: inputIgnored(wc) })
+  const arm = (kind: 'pointer' | 'key', at: Arrival = snapshot(), point?: MousePoint): void => {
     const now = Date.now()
     const armed = lastArmed.get(wc) ?? { pointer: 0, key: 0 }
     if (now - armed[kind] < SAME_ACTION_MS) {
       // the second report of the same click may be the one with its point
       const a = last.get(wc)
-      if (kind === 'pointer' && point && a?.pointer && !a.point) {
+      // (an ignored click made no action: the last one is then an older click's)
+      if (kind === 'pointer' && point && !at.ignored && a?.pointer && !a.point && a.at === armed.pointer) {
         a.point = true
         void findClickedFrame(wc, a, point)
       }
@@ -295,6 +331,7 @@ export function watchGestures(wc: WebContents): void {
     armed[kind] = now
     lastArmed.set(wc, armed)
     lastInput.set(wc, now)
+    if (at.ignored) return
     const a: Activation = { at: now, origins: null, top: true, mainOrigin: at.mainOrigin, docSeq: at.docSeq, ...(kind === 'pointer' ? { pointer: { frame: null } } : {}) }
     last.set(wc, a)
     // a key goes to the frame that has focus now; a click belongs to the frame under its point
@@ -305,7 +342,7 @@ export function watchGestures(wc: WebContents): void {
     }
   }
   // most input is no action at all (moves, wheel and scroll events, many a second): the documents are read only for one that is
-  const onKey = (input: KeyLike, at?: { mainOrigin: string | null; docSeq: number }): void => {
+  const onKey = (input: KeyLike, at?: Arrival): void => {
     const now = Date.now()
     const kind = startsAction(input, now - (lastKeyDown.get(wc) ?? 0))
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
@@ -313,14 +350,14 @@ export function watchGestures(wc: WebContents): void {
   }
   // the top document's widget: clicks, touches and keys there
   wc.on('input-event', (_e, input) => {
-    if (input.type === 'touchEnd') limiterInput(wc, true)
+    if (input.type === 'touchEnd' && !inputIgnored(wc)) limiterInput(wc, true)
     const m = input as { x?: unknown; y?: unknown }
     if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer', snapshot(), typeof m.x === 'number' && typeof m.y === 'number' ? { x: m.x, y: m.y } : undefined)
     else onKey(input as KeyLike)
   })
   // every mouse event routed into the page, frames from other sites included
   wc.on('before-mouse-event', (_e, mouse) => {
-    if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') limiterInput(wc, mouse.type === 'mouseUp')
+    if ((mouse.type === 'mouseDown' || mouse.type === 'mouseUp') && !inputIgnored(wc)) limiterInput(wc, mouse.type === 'mouseUp')
     if (mouse.type === 'mouseDown') arm('pointer', snapshot(), mouse)
   })
   // every key event sent to the page, whichever frame has focus
@@ -329,7 +366,7 @@ export function watchGestures(wc: WebContents): void {
     // Enter and Space, not repeats: the keys that activate a link or a button (Enter as it goes down, Space as it
     // comes up)
     const down = input.type === 'keyDown' || (input.type as string) === 'rawKeyDown'
-    if ((input.key === 'Enter' || input.key === ' ') && !input.isAutoRepeat && (down || input.type === 'keyUp')) limiterInput(wc, input.key === 'Enter' ? down : !down)
+    if ((input.key === 'Enter' || input.key === ' ') && !input.isAutoRepeat && (down || input.type === 'keyUp') && !inputIgnored(wc)) limiterInput(wc, input.key === 'Enter' ? down : !down)
     if (input.type !== 'keyDown' && input.type !== 'rawKeyDown' && input.type !== 'char') return
     const at = snapshot()
     setImmediate(() => {
