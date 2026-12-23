@@ -199,6 +199,51 @@ writeSymbols(ID)
   check('paths on other volumes and paths with spaces are scrubbed whole', rows.length === 10 && !/zebra|quokka|walrus/i.test(text), rows.map((g) => g.message).join(' | '))
   check('the text after a quoted path is kept', rows.filter((g) => g.message.endsWith("': no such file")).length === 5, rows.map((g) => g.message).join(' | '))
 }
+{
+  // hosts, short paths and lookups in one log line each: what a person browsed or named must not come out
+  const lines = [
+    ['ipv6', 'http://[2001:db8::7]:8080/zebra/quokka?walrus=1 refused'],
+    ['ipv6user', 'https://zebra:quokka@[2001:db8::7]/walrus refused'],
+    ['ending', 'no answer from zebra.quokka.map or www.walrus.js'],
+    ['lookup', 'getaddrinfo ENOTFOUND zebra'],
+    ['connect', 'connect ECONNREFUSED quokka.lan:8443'],
+    ['tilde', 'cannot open ~/Zebra Folder/quokka.txt'],
+    ['home', 'cannot open /home/zebra/walrus.txt'],
+    ['tmp', 'cannot open /tmp/quokka/walrus.txt'],
+    ['ptmp', 'cannot open /private/tmp/quokka/walrus.txt'],
+    ['long', 'x '.repeat(1000) + 'y'.repeat(300_000) + ' zebra ' + 'a.'.repeat(100_000)]
+  ]
+  fs.writeFileSync(path.join(logDir, 'paths.log'), lines.map(([k, l]) => `Uncaught Error: ${k} ${l}\n`).join('') + 'Uncaught Error: kept in src/home/list.ts and index.js\n')
+  const t0 = Date.now()
+  const r = run()
+  const ms = Date.now() - t0
+  const rows = r.groups.filter((g) => g.kind === 'log-error')
+  const text = JSON.stringify(r.groups) + r.tsv + r.stdout + r.stderr
+  check('IPv6 addresses, names with a file ending, failed lookups and ~/, /home and /tmp paths are scrubbed', rows.length === lines.length + 1 && !/zebra|quokka|walrus|db8/i.test(text), rows.map((g) => g.message.slice(0, 120)).join(' | '))
+  check('a file name and a path inside the project are kept', rows.some((g) => g.message.endsWith('kept in src/home/list.ts and index.js')), rows.at(-1)?.message)
+  check('a very long line takes no long time', ms < 20_000, `${ms} ms`)
+  fs.unlinkSync(path.join(logDir, 'paths.log'))
+}
+{
+  fs.appendFileSync(path.join(logDir, 'errors.jsonl'), JSON.stringify({ time: '2026-01-02T13:00:00.000Z', version: '1.0.0', kind: 'main-uncaught', name: 'URIError', message: 'm', stack: 'URIError: m', reason: 'IPC handler for tab:open' }) + '\n')
+  const g = run().groups.find((x) => x.kind === 'app-log' && x.summary.includes('URIError'))
+  check('a reason with a colon is kept', g?.summary.includes('reason IPC handler for tab:open'), g?.summary)
+}
+{
+  const old = path.join(crashDir, 'Electron_2020-01-02-100000_host.crash')
+  fs.writeFileSync(old, 'Process:               Electron [123]\nPath:                  /x/Electron\n')
+  const r = run()
+  check('a crash file in the old text format is counted, not an ERROR', r.summary.crashReports.oldFormatFiles === 1 && r.summary.crashReports.unreadableFiles === 0 && !/ERROR/.test(r.stderr) && r.stdout.includes('1 in the old text format not read'), r.stderr)
+  fs.unlinkSync(old)
+}
+{
+  const target = path.join(work, 'target.json')
+  fs.unlinkSync(path.join(out, 'errorlog.tsv'))
+  fs.symlinkSync(target, path.join(out, 'errorlog.tsv'))
+  const l = spawnSync(process.execPath, [path.join(here, 'errorlog.mjs'), '--out', out, '--crash-dirs', crashDir, '--no-unified-log'], { encoding: 'utf8', env: { ...process.env, HOME: home } })
+  check('the rows are not written through a symlink', l.status !== 0 && fs.readFileSync(target, 'utf8') === 'untouched', l.stderr)
+  fs.unlinkSync(path.join(out, 'errorlog.tsv'))
+}
 
 console.log(failed ? `${failed} check(s) failed` : 'all checks passed')
 process.exit(failed ? 1 : 0)
