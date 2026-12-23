@@ -350,14 +350,16 @@ function isErrorInPlace(was: Answer, now: Answer): boolean {
  * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
  * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
  * tells neither the method nor the form of a page's download, so the answers are compared. unseen: none of the first
- * answer's bytes are known, and a disposition that is gone then says nothing while the type is the same.
+ * answer's bytes are known, and a disposition that is gone then says nothing while the type is the same, unless a page
+ * or an error is commonly sent as that type: a real file can be refused so, which is better than an error saved as it.
  */
 function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   // no answer at all (the first or the second time, a lost connection) says nothing
   if (!(was.mime || was.disposition) || !(now.mime || now.disposition)) return false
   const isPage = (a: Answer): boolean => /^(text\/html|application\/xhtml\+xml)\b/i.test(a.mime)
   const isFile = (a: Answer): boolean => /^\s*attachment\b/i.test(a.disposition)
-  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now) && !(unseen && now.mime === was.mime)) || isErrorInPlace(was, now)
+  const goesOn = unseen && now.mime === was.mime && !isPage(now) && !JSON_TYPE.test(now.mime) && !ERROR_TYPE.test(now.mime)
+  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now) && !goesOn) || isErrorInPlace(was, now)
 }
 
 /** which file is at a path and when it was last written ('' for none) */

@@ -6,6 +6,7 @@
 //   T4  a cut download started over and answered with an error in plain text or JSON: not saved
 //   B1  a file cut before any of its bytes were seen, which the server sends again without calling it an attachment: saved
 //   B2  a text file that starts like a web page, started over with other first bytes: saved
+//   B3  a web page, JSON or text file cut before any of its bytes were seen, answered with a page or an error of its type: not saved
 //   M1  while a Retry waits, another download of its address on the session gets its own answer, name and row
 //   M2  while a Retry waits, Save Link As of its address asks where to save, and the Retry does not
 //   M3  a Retry's row, and other listeners, see the address the download had, its #part included, also after a redirect
@@ -184,13 +185,14 @@ try {
     assert.deepEqual(saved, [])
   })
 
+  /** the headers and none of the file, then the connection is cut */
+  const nothing = (name, type = OCTET) => (req, res) => {
+    head(res, type, attached(name), { 'content-length': FULL })
+    res.flushHeaders()
+    setTimeout(() => req.socket.destroy(), 100)
+  }
+
   await part('B1', 'a file cut before its bytes were seen and sent on without its disposition is saved', async () => {
-    // the headers and none of the file, then the connection is cut
-    const nothing = (name) => (req, res) => {
-      head(res, OCTET, attached(name), { 'content-length': FULL })
-      res.flushHeaders()
-      setTimeout(() => req.socket.destroy(), 100)
-    }
     for (const p of ['/early.bin', '/again.bin']) script.set(p, [nothing(p.slice(1)), sends(OCTET, '', Buffer.alloc(FULL, 7))])
     for (const p of ['/early.bin', '/again.bin']) {
       const d = await startedOver(p)
@@ -210,6 +212,21 @@ try {
     const d = await startedOver('/notes.txt')
     assert.equal(d.state, 'completed')
     assert.equal(read(d.filename), text(2))
+  })
+
+  await part('B3', 'a page or an error of the same type for a file cut before its bytes were seen is not saved', async () => {
+    const saved = []
+    for (const [p, type, body] of [
+      ['/report.html', 'text/html', '<!doctype html><title>Sign in</title>'],
+      ['/export.json', 'application/json', '{"error":"not signed in"}'],
+      ['/notes2.txt', 'text/plain', 'not signed in']
+    ]) {
+      script.set(p, [nothing(p.slice(1), type), sends(type, '', body.padEnd(FULL))])
+      const d = await startedOver(p)
+      if (files().length || d.state !== 'interrupted') saved.push([p, files(), d.state])
+      await t.dispatch('downloads.clear')
+    }
+    assert.deepEqual(saved, [])
   })
 
   const partition = await ev(() => {
