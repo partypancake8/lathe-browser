@@ -4,11 +4,11 @@
 //   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
 //   B1  a tab open at the last start, then closed and cleared, leaves the list of open tabs of the backup and of a
 //       damaged copy that can be read; tabs still open, and those of another profile, stay in it
-//   B2  a pinned tab or Favorite that only an older copy of the state still holds is not taken out of it by all time; an
-//       ordinary tab, a Live Folder's page and a pinned tab cleared from the Archive are
+//   B2  a pinned tab or Favorite of the window's own profile that only an older copy of the state still holds is not taken
+//       out of it by all time; an ordinary tab, a Live Folder's page and a pinned tab cleared from the Archive are
 //   B3  all time takes a private window's pinned tab and Favorite, and those of a profile that no longer exists, out of
 //       the older copies; the window's own profile's stay
-//   B4  the last hour takes the entries marked private out of the older copies that parse; the others stay
+//   B4  the last hour takes a private window's entries out of the older copies that still list its profile; the others stay
 // PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -186,7 +186,7 @@ await part('B1 a tab open at the last start, then closed and cleared, leaves the
 })
 
 // ===================================================================================== B2
-await part('B2 a pinned tab or Favorite that only an older copy of the state holds stays in it', async () => {
+await part('B2 a pinned tab or Favorite of the window\'s own profile that only an older copy of the state holds stays in it', async () => {
   const dir = tmpDir('swyr-priv74-b2-')
   const now = Date.now()
   const item = (id, over = {}) => ({
@@ -243,7 +243,7 @@ await part('B2 a pinned tab or Favorite that only an older copy of the state hol
 // ===================================================================================== B3, B4
 for (const [name, range] of [
   ['B3 all time takes a private window\'s pinned tab and Favorite out of the older copies', 'all'],
-  ['B4 the last hour takes the entries marked private out of the older copies', 'hour']
+  ['B4 the last hour takes a private window\'s entries out of the older copies that still list its profile', 'hour']
 ]) {
   await part(name, async () => {
     const dir = tmpDir('swyr-priv74-b34-')
@@ -274,7 +274,7 @@ for (const [name, range] of [
     const write = (f, state) => fs.writeFileSync(path.join(dir, f), JSON.stringify(state))
     write(backup, marked)
     write(copy, marked)
-    // the damage took the profiles' own entries: nothing there marks them private
+    // the damage took the profile and space entries: only the ids tell that these were private
     write(noProfile, { ...base, items: [...ordinary, ...pair('secret', PRIV), ...pair('deleted', 'gone')] })
     // it parses, and its archive is no list
     write(noArchive, { ...marked, archive: 'damaged' })
