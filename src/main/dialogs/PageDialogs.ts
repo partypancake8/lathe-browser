@@ -1108,7 +1108,7 @@ let archiveQuestion: { abort: AbortController; forQuit: boolean } | null = null
 let quitDecision: Promise<boolean> | null = null
 
 /**
- * before tabs are archived by hand (Archive All Today Tabs, deleting a space): every page among them the person
+ * before a command of the person takes several tabs away: every page among them the person
  * clicked or typed in since it loaded is asked whether it may go, the way a window close asks, and none is closed
  * here; a page that asks to stay gets the Leave question on its own tab, one tab after the other (a test run with no
  * queued answer: Stay). items: each tab's id and the ids of the pages it shows (a split's panes), in the order they
