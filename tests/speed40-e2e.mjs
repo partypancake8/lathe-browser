@@ -23,10 +23,12 @@
 //   S13 a class html shares with another element: the general rule hides both, and so the page
 //   S14 the record of rules a document has is never the one of the document before it, also where the frame keeps its id
 //       (a javascript: address does, a reload does not). A document the blocker was off for, or whose site was allowed,
-//       gets its rules once that ends and its address changes
+//       gets the general rules for its names once that ends and its address changes
 //   S16 names a page sent while main refused them (its address was too long, or the blocker was off or its site allowed)
 //       are sent again without a reload: when the address changes, when the page changes, and when it is shown again.
 //       A name that first comes after a page without names shortened its long hash is hidden too
+//   S17 a page that makes many focus events while its names are refused causes few questions, a question after a refusal
+//       carries a part of the names, and all of them are sent once main takes them
 // The scores themselves are measured by qa/find/speed.mjs, which is too slow and too load-sensitive for npm test.
 // SPEED40_ONLY=S1,S2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -379,6 +381,51 @@ try {
         await until(hidden('.ad-late'), label)
       }
     }
+  })
+  await part('S17', 'a page cannot make the script ask main without a limit', async () => {
+    await t.app.evaluate(({ ipcMain }) => {
+      globalThis.__msgs = []
+      for (const channel of ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled']) {
+        const fn = ipcMain._invokeHandlers.get(channel)
+        ipcMain._invokeHandlers.set(channel, (...a) => (globalThis.__msgs.push(a[2]?.classes?.length ?? 0), fn(...a)))
+      }
+    })
+    const msgs = () => t.app.evaluate(() => globalThis.__msgs.splice(0))
+    // 100 events at once, then 100 more in half a second
+    const burst = () => page(`new Promise((done) => {
+      const fire = () => { dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')) }
+      for (let i = 0; i < 50; i++) fire()
+      let n = 0
+      const more = setInterval(() => { fire(); if (++n === 50) { clearInterval(more); done(true) } }, 10)
+    })`)
+    // names refused for a long address, 3000 classes with the one that has a rule last
+    await open(`http://127.0.0.1:${port}/again`, 'again')
+    await page(`(() => { history.replaceState(1, '', '/again?' + 'x'.repeat(9000)); let h = ''; for (let i = 0; i < 3000; i++) h += '<i class="part-' + i + '"></i>'; document.getElementById('host').innerHTML = h + '<b class="ad-late">x</b>'; return true })()`)
+    await sleep(2500)
+    assert.ok((await msgs()).includes(3001), 'the names were sent, and refused')
+    await burst()
+    await sleep(2500)
+    const long = await msgs()
+    console.log(`   long address: ${long.length} messages, classes in each: ${long.slice(0, 8)}`)
+    assert.ok(long.length >= 2 && long.length <= 6, `${long.length} messages for 200 events`)
+    assert.ok(Math.max(...long) <= 1000, `${Math.max(...long)} classes in one message`)
+    assert.equal(await page(hidden('.ad-late')), false, 'refused')
+    await page(`(() => { history.replaceState(1, '', '/again'); return true })()`)
+    await until(hidden('.ad-late'), 'every part is sent once the address is short')
+    // the blocker turned on right after a question: the event inside the limit still counts
+    await open(`http://127.0.0.1:${port}/refused`, 'refused')
+    await until(hidden('.ad-first'), 'the page is watched')
+    await t.dispatch('settings.set', { adblock: false })
+    await page(`(() => { const d = document.createElement('p'); d.className = 'ad-late'; document.body.append(d); return true })()`)
+    await sleep(2500)
+    await msgs()
+    await burst()
+    await t.dispatch('settings.set', { adblock: true })
+    await page(`(() => { dispatchEvent(new Event('focus')); return true })()`)
+    await until(hidden('.ad-late'), 'the names after the burst')
+    const off = await msgs()
+    console.log(`   blocker off, then on: ${off.length} messages`)
+    assert.ok(off.length <= 6, `${off.length} messages for 201 events`)
   })
 } catch (err) {
   failed.push('run')
