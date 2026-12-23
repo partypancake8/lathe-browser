@@ -335,17 +335,19 @@ export function registerBuiltins(c: Commands): void {
     if (item.section === 'favorites' && p.remove !== true) {
       // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
       // archive like a closed Today tab, so Reopen Closed Tab brings it back
-      if (w.activeItemId === item.id) {
-        const next = neighbor(core, w, item, new Set([item.id]))
-        w.activeItemId = null
-        w.lastActiveBySpace.delete(w.activeSpaceId)
-        if (next) w.activate(next.id, { focus: focus(w) })
+      // its page goes in every window, so each window that shows it moves on
+      for (const x of core.windows) {
+        if (x.activeItemId !== item.id) continue
+        const next = neighbor(core, x, item, new Set([item.id]))
+        x.activeItemId = null
+        x.lastActiveBySpace.delete(x.activeSpaceId)
+        if (next) x.activate(next.id, { focus: focus(x) })
       }
       core.destroyItemViews(item.id)
       core.store.update(() => {
         if (item.pinnedUrl) item.url = item.pinnedUrl
       })
-      w.layout()
+      for (const x of core.windows) x.layout()
       return true
     }
     archiveItems(core, [item], p.remove === true ? 'manual' : 'closed', focus)

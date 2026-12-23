@@ -4,6 +4,8 @@
 //   D2  the same for a pane of a split, by Close Split Pane and by closing the tab, and for a whole split row
 //   D3  a tab loaded in one window, not the one the command runs in, asks its page there
 //   D4  closing a tab that two windows show focuses a page in the window the person is in, not in the other
+//   D5  closing a favorite that two windows show: both go on to the same tab, the favorite stays in the grid
+//   D6  a Leave for a favorite the other window was not showing: that window goes on to a tab too
 // CLOSE100_ONLY=D1[,D2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -140,9 +142,11 @@ await part('D3', 'closing a tab loaded in another window asks its page there', a
   await leaves(tab, 'tab.close', { id })
 })
 
-await part('D4', 'closing a tab two windows show focuses the window the person is in', async () => {
-  await dispatchIn(A, 'tab.new', { url: at('/next') })
-  // the hidden windows read as on screen, and the one named as focused
+/** from now on the hidden windows read as on screen, the one named as focused, and page focus calls are noted */
+let noting = false
+async function noteFocus() {
+  if (noting) return
+  noting = true
   await ev(({ BaseWindow, webContents }) => {
     globalThis.__focused = []
     for (const w of BaseWindow.getAllWindows()) {
@@ -156,6 +160,20 @@ await part('D4', 'closing a tab two windows show focuses the window the person i
       return focus.call(this)
     }
   })
+}
+/** the person is in this window; the notes start again */
+const personAt = (front) => ev((_e, i) => {
+  globalThis.__front = i
+  globalThis.__focused = []
+}, front)
+const focusedIn = async () => {
+  await sleep(300)
+  return [...new Set(await ev(() => globalThis.__focused))]
+}
+
+await part('D4', 'closing a tab two windows show focuses the window the person is in', async () => {
+  await dispatchIn(A, 'tab.new', { url: at('/next') })
+  await noteFocus()
   const focusedBy = async (front, url, answers) => {
     const id = await dispatchIn(A, 'tab.new', { url })
     const [first] = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
@@ -168,19 +186,72 @@ await part('D4', 'closing a tab two windows show focuses the window the person i
     }
     await sleep(300)
     await answer(...answers)
-    await ev((_e, i) => {
-      globalThis.__front = i
-      globalThis.__focused = []
-    }, front)
+    await personAt(front)
     assert.equal(await dispatchIn(A, 'tab.close', { id }), true)
     const s = await t.state()
     for (const w of s.windows) assert.ok(w.activeItemId && w.activeItemId !== id, 'a window shows no tab')
-    await sleep(300)
-    return [...new Set(await ev(() => globalThis.__focused))]
+    return focusedIn()
   }
   assert.deepEqual(await focusedBy(A, at('/plain'), []), [A], 'closed without a question')
   assert.deepEqual(await focusedBy(A, at('/draft?d4a'), ['leave', 'leave']), [A], 'closed after the questions')
   assert.deepEqual(await focusedBy(B, at('/draft?d4b'), ['leave', 'leave']), [B], 'the person went to the other window to answer')
+})
+
+const activeIn = async (w) => (await t.state()).windows.find((x) => x.id === w).activeItemId
+/** the favorite was closed: it is still in the grid, and both windows show the same other tab, each on its own page */
+async function bothMovedOn(tab) {
+  const [a, b] = [await activeIn(A), await activeIn(B)]
+  assert.ok(a && a !== tab.id, 'the window of the command shows no other tab')
+  assert.equal(b, a, 'the other window did not go on to the same tab')
+  assert.equal((await item(tab.id))?.section, 'favorites', 'the favorite left the grid')
+  await until(async () => !(await contentsOf(tab.url)).length, 'the pages of the favorite to go')
+  const { url } = await item(a)
+  await until(async () => (await contentsOf(url)).length === 2, 'the next page in each window')
+}
+
+await part('D5', 'closing a favorite two windows show moves both on', async () => {
+  await dispatchIn(A, 'tab.new', { url: at('/after5') })
+  await noteFocus()
+  for (const [front, url, answers] of [[A, at('/fav5'), []], [A, at('/draft?d5a'), ['leave', 'leave']], [B, at('/draft?d5b'), ['leave', 'leave']]]) {
+    const id = await dispatchIn(A, 'tab.new', { url, section: 'favorites' })
+    const pages = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
+    const tab = { id, url, pages }
+    if (answers.length) {
+      await touch(A, pages[0])
+      await alsoInB(tab)
+    } else {
+      await dispatchIn(B, 'tab.activate', { id })
+      await until(async () => (await contentsOf(url)).length === 2, 'a page in each window')
+    }
+    await sleep(300)
+    await answer(...answers)
+    await personAt(front)
+    assert.equal(await dispatchIn(A, 'tab.close', { id }), true)
+    assert.deepEqual(await focusedIn(), [front], 'the window whose page was focused')
+    await bothMovedOn(tab)
+  }
+})
+
+await part('D6', 'a Leave for a favorite the other window was not showing', async () => {
+  const other = await dispatchIn(A, 'tab.new', { url: at('/after6') })
+  await noteFocus()
+  const url = at('/draft?d6')
+  const id = await dispatchIn(A, 'tab.new', { url, section: 'favorites' })
+  const pages = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
+  await touch(A, pages[0])
+  const tab = await alsoInB({ id, url, pages })
+  await dispatchIn(B, 'tab.activate', { id: other })
+  await sleep(300)
+  // the question brings the favorite up in the other window, where it is answered
+  await answer('leave', 'stay')
+  assert.equal(await dispatchIn(A, 'tab.close', { id }), false)
+  assert.equal(await activeIn(B), id, 'the question did not switch the other window to the favorite')
+  await dispatchIn(B, 'tab.activate', { id: other })
+  await sleep(300)
+  await answer('leave', 'leave')
+  await personAt(A)
+  assert.equal(await dispatchIn(A, 'tab.close', { id }), true)
+  await bothMovedOn(tab)
 })
 
 await t.close()
