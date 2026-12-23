@@ -378,6 +378,8 @@ export interface Profile {
 export interface Space {
   /** the space of a private window, removed when that window closes */
   incognito?: boolean
+  /** the space's own id in the sidebar file it was imported from: another import of the file finds it by this */
+  importId?: string
 }
 
 export interface ExtensionSetting {
@@ -760,6 +762,8 @@ export interface OnboardingCompletePayload {
 export interface Item {
   /** a Today tab owned by a blank window (Ctrl+Cmd+N); only that window lists it, and it goes when the window closes */
   blankWindow?: number
+  /** the tab's or folder's own id in the sidebar file it was imported from (see Space.importId) */
+  importId?: string
 }
 
 export interface WindowRuntime {

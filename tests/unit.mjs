@@ -13,6 +13,7 @@ import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
 import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlets.ts'
 import { newRules } from '../src/main/adblock/newRules.ts'
 import { hostMatches as styleHostMatches } from '../src/main/styles/match.ts'
+import { limitTestSwitches } from '../src/main/test/testSwitches.ts'
 import vm from 'node:vm'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,6 +26,59 @@ const test = (name, fn) => {
   n++
   console.log('ok', name)
 }
+
+test('test switches: a packaged app drops them, and has test mode only on an empty data folder', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-unit-switches-')))
+  const own = { HOME: '/h', PATH: '/bin', SWYR_NATIVE_DEBUG: '1', SWYR_SCREEN_PICKER: 'swyr' }
+  const packagedTest = { SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_NATIVE_HOST_DIRS: '/n' }
+  const rest = { SWYR_TEST_FAVICON_DNS: '{}', SWYR_UPDATE_FEED: 'http://127.0.0.1/', SWYR_SITECHECK: '/x', SWYR_DEBUG: '1', SWYR_NOT_WRITTEN_YET: '1', ELECTRON_RENDERER_URL: 'http://127.0.0.1/' }
+  const after = (env, packaged) => {
+    const e = { ...env }
+    limitTestSwitches(e, packaged)
+    return e
+  }
+  try {
+    const all = { ...own, ...packagedTest, ...rest, SWYR_USER_DATA: dir }
+    assert.deepEqual(after(all, false), all, 'a development run keeps every switch')
+    assert.deepEqual(after(all, true), { ...own, ...packagedTest, SWYR_USER_DATA: dir }, 'the packaged tests')
+    assert.deepEqual(after({ ...all, SWYR_TEST: '0' }, true), own, 'no test mode asked for')
+    fs.writeFileSync(path.join(dir, 'state.json'), '{}')
+    for (const SWYR_USER_DATA of [undefined, '', dir, path.join(dir, 'none'), path.join(dir, 'state.json')]) {
+      assert.deepEqual(after({ ...all, SWYR_USER_DATA }, true), own, String(SWYR_USER_DATA))
+    }
+  } finally {
+    fs.rmSync(path.join(dir, 'state.json'), { force: true })
+    fs.rmdirSync(dir)
+  }
+})
+
+test('test switches: the data folder that is checked is the one swyr opens, links and .. included', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-unit-links-')))
+  const at = (...p) => path.join(dir, ...p)
+  // home/data is in use; elsewhere/data is empty; home/link leads to elsewhere/sub
+  const folders = ['home', 'home/data', 'elsewhere', 'elsewhere/data', 'elsewhere/sub'].map((p) => at(p))
+  const after = (SWYR_USER_DATA) => {
+    const e = { SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_USER_DATA }
+    limitTestSwitches(e, true)
+    return e
+  }
+  try {
+    for (const f of folders) fs.mkdirSync(f)
+    fs.writeFileSync(at('home/data/state.json'), '{}')
+    fs.symlinkSync(at('elsewhere/sub'), at('home/link'))
+    fs.symlinkSync(at('home/data'), at('used'))
+    const tricky = at('home/link') + '/../data'
+    assert.deepEqual(fs.readdirSync(tricky), [], 'the system follows the link first')
+    assert.equal(path.resolve(tricky), at('home/data'))
+    assert.deepEqual(after(tricky), {}, 'a link followed by ..')
+    assert.deepEqual(after(at('used')), {}, 'a link to a folder in use')
+    assert.deepEqual(after(at('home/link')), { SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_USER_DATA: at('elsewhere/sub') }, 'a link to an empty folder')
+  } finally {
+    for (const f of ['home/data/state.json', 'home/link', 'used']) fs.rmSync(at(f), { force: true })
+    for (const f of folders.reverse()) fs.rmdirSync(f)
+    fs.rmdirSync(dir)
+  }
+})
 
 test('ops: a private space is listed only in its own window', () => {
   const sp = (id, order, incognito) => ({ id, name: id, icon: 'home', profileId: 'p', order, theme: { colors: ['#fff'], angle: 0, noise: 0, appearance: 'light' }, ...(incognito ? { incognito: true } : {}) })

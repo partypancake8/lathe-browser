@@ -5,8 +5,8 @@ import { app, dialog, shell, webContents, type Session, type WebContents } from 
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { ExtensionSetting, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
-import { sortedSpaces, spaceById, favoritesFor } from '@shared/ops'
+import type { ExtensionSetting, ImportSummary, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
+import { sortedSpaces, spaceById, favoritesFor, nextOrder, siblingsOf } from '@shared/ops'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
@@ -539,56 +539,134 @@ export function acceleratorFromInput(input: Electron.Input): string | null {
 
 // ----- importer
 
-function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): string[] {
+/** an address in one form, so a saved address and the one a page loaded under compare equal */
+function plainAddress(url: string): string {
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Puts a sidebar file's spaces, folders and tabs into the state and returns what it added. A tab with an importId (its
+ * id in the file) that is in the archive is not added again to a space that is still there. What has no importId is
+ * looked for by name and address.
+ */
+function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): { spaceIds: string[]; added: ImportSummary } {
   const s = core.store.state
   const profile = windowProfile(core, w)
   const profileId = profile.incognito ? (regularProfiles(s)[0] ?? s.profiles[0]).id : profile.id
   const now = Date.now()
   const created: string[] = []
+  const added: ImportSummary = { spaces: 0, folders: 0, pinned: 0, today: 0, favorites: 0 }
   core.store.update((st) => {
     let order = st.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
-    const base = (p: Partial<Item> & Pick<Item, 'section' | 'kind' | 'order' | 'url' | 'title'>): Item => ({
-      id: newId(p.kind === 'folder' ? 'folder' : 'tab'),
-      spaceId: null,
-      profileId,
-      parentId: null,
-      customTitle: null,
-      pinnedUrl: null,
-      favicon: null,
-      createdAt: now,
-      lastActiveAt: now,
-      ...p
-    })
-    for (const sp of sidebar.spaces) {
-      const space = makeSpace(sp.title, profileId, order, iconFromEmoji(sp.icon))
-      if (sp.theme?.colors.length) space.theme.colors = [...sp.theme.colors]
-      if (sp.theme?.appearance) space.theme.appearance = sp.theme.appearance
-      order++
-      st.spaces.push(space)
-      created.push(space.id)
-      const addNodes = (nodes: ImportedNode[], parentId: string | null): void => {
-        nodes.forEach((n, i) => {
-          if (n.kind === 'folder') {
-            const folder = base({ kind: 'folder', section: 'pinned', order: i, url: '', title: n.title, spaceId: space.id, parentId, collapsed: false })
-            st.items.push(folder)
-            addNodes(n.children, folder.id)
-          } else {
-            st.items.push(base({ kind: 'tab', section: 'pinned', order: i, url: n.url, pinnedUrl: n.url, title: n.title, customTitle: n.customTitle, spaceId: space.id, parentId }))
-          }
-        })
+    // as the state was before this import
+    const known = new Map(st.items.flatMap((i) => (i.importId ? [[i.importId, i] as const] : [])))
+    const archived = new Set(st.archive.flatMap((a) => [a.item, ...(a.children ?? [])]).flatMap((i) => (i.importId ? [i.importId] : [])))
+    const older = st.items.filter((i) => !i.importId && (i.kind === 'tab' || i.kind === 'folder'))
+    const olderSpaces = st.spaces.filter((x) => !x.importId && !x.incognito && x.profileId === profileId)
+    const plain = new Map<string, string>()
+    const address = (url: string): string => plain.get(url) ?? plain.set(url, plainAddress(url)).get(url)!
+    const isAt = (i: Item, url: string): boolean => i.kind === 'tab' && address(i.pinnedUrl ?? i.url) === address(url)
+
+    type Where = Pick<Item, 'section' | 'spaceId' | 'profileId' | 'parentId'>
+    const add = (n: ImportedNode, where: Where): Item => {
+      const item: Item = {
+        id: newId(n.kind),
+        ...where,
+        kind: n.kind,
+        order: nextOrder(siblingsOf(st, where)),
+        customTitle: n.kind === 'tab' ? n.customTitle : null,
+        pinnedUrl: n.kind === 'tab' && where.section !== 'today' ? n.url : null,
+        url: n.kind === 'tab' ? n.url : '',
+        title: n.title,
+        favicon: null,
+        createdAt: now,
+        lastActiveAt: now,
+        ...(n.kind === 'folder' ? { collapsed: false } : {}),
+        ...(n.id ? { importId: n.id } : {})
       }
-      addNodes(sp.pinned, null)
-      sp.today.forEach((t, i) => st.items.push(base({ kind: 'tab', section: 'today', order: i, url: t.url, title: t.title, customTitle: t.customTitle, spaceId: space.id })))
+      st.items.push(item)
+      if (n.kind === 'folder') added.folders++
+      else added[where.section]++
+      return item
     }
-    const haveFav = new Set(favoritesFor(st, profileId).map((f) => f.pinnedUrl ?? f.url))
-    let favOrder = favoritesFor(st, profileId).length
+    const find = (n: ImportedNode, space: Space): Item | undefined =>
+      (n.id ? known.get(n.id) : undefined) ??
+      older.find((i) => i.spaceId === space.id && (n.kind === 'folder' ? i.kind === 'folder' && i.title === n.title : isAt(i, n.url)))
+    /** an item found by name or address stands for one entry of the file */
+    const claim = (item: Item, n: ImportedNode): void => {
+      const at = older.indexOf(item)
+      if (at < 0) return
+      older.splice(at, 1)
+      if (n.id) item.importId = n.id
+    }
+    const spaceTabs = (nodes: ImportedNode[]): string[] => nodes.flatMap((n) => (n.kind === 'tab' ? [n.url] : spaceTabs(n.children)))
+
+    for (const sp of sidebar.spaces) {
+      let space = sp.id ? st.spaces.find((x) => x.importId === sp.id) : undefined
+      if (!space) {
+        const urls = [...spaceTabs(sp.pinned), ...sp.today.map((t) => t.url)]
+        const at = olderSpaces.findIndex((x) => {
+          if (x.name !== sp.title) return false
+          const own = older.filter((i) => i.spaceId === x.id)
+          return urls.length ? own.some((i) => urls.some((u) => isAt(i, u))) : !own.length
+        })
+        if (at >= 0) {
+          space = olderSpaces.splice(at, 1)[0]
+          if (sp.id) space.importId = sp.id
+        }
+      }
+      const isNew = !space
+      if (!space) {
+        space = makeSpace(sp.title, profileId, order++, iconFromEmoji(sp.icon))
+        if (sp.theme?.colors.length) space.theme.colors = [...sp.theme.colors]
+        if (sp.theme?.appearance) space.theme.appearance = sp.theme.appearance
+        if (sp.id) space.importId = sp.id
+        st.spaces.push(space)
+        created.push(space.id)
+        added.spaces++
+      }
+      const home = space
+      const closed = (n: ImportedNode): boolean => !isNew && n.id !== null && archived.has(n.id)
+      const isMissing = (n: ImportedNode): boolean =>
+        n.kind === 'folder' && n.children.length ? n.children.some(isMissing) : !find(n, home) && !closed(n)
+      const addNodes = (nodes: ImportedNode[], where: Where): void => {
+        for (const n of nodes) {
+          let item = find(n, home)
+          if (item) claim(item, n)
+          else if (!isNew && !isMissing(n)) continue
+          else if (!closed(n)) item = add(n, where)
+          if (n.kind !== 'folder') continue
+          const inside = item?.kind === 'folder' ? { section: item.section, spaceId: item.spaceId, profileId: item.profileId, parentId: item.id } : where
+          addNodes(n.children, inside)
+        }
+      }
+      const top = { spaceId: home.id, profileId: home.profileId, parentId: null }
+      addNodes(sp.pinned, { ...top, section: 'pinned' })
+      addNodes(sp.today, { ...top, section: 'today' })
+    }
     for (const f of sidebar.favorites) {
-      if (haveFav.has(f.url)) continue
-      haveFav.add(f.url)
-      st.items.push(base({ kind: 'tab', section: 'favorites', order: favOrder++, url: f.url, pinnedUrl: f.url, title: f.title, customTitle: f.customTitle }))
+      if (f.id && (known.has(f.id) || archived.has(f.id))) continue
+      const same = favoritesFor(st, profileId).find((i) => isAt(i, f.url))
+      if (same) {
+        if (f.id) same.importId ??= f.id
+        continue
+      }
+      add(f, { section: 'favorites', spaceId: null, profileId, parentId: null })
     }
   })
-  return created
+  return { spaceIds: created, added }
+}
+
+/** what an import did, for the toast */
+function importToast(added: ImportSummary, skipped = 0): string {
+  const count = (n: number, one: string): string => `${n} ${n === 1 ? one : one + 's'}`
+  const tabs = added.pinned + added.today + added.favorites
+  const did = added.spaces ? `Imported ${count(added.spaces, 'space')}` : tabs ? `Imported ${count(tabs, 'tab')}` : added.folders ? `Imported ${count(added.folders, 'folder')}` : 'Nothing new to import'
+  return skipped ? `${did}; ${count(skipped, 'link')} could not be imported` : did
 }
 
 // ----- commands
@@ -933,9 +1011,9 @@ export function registerPlatformCommands(c: Commands): void {
       const sidebar = readSidebarFile(file)
       const summary = summarize(sidebar)
       if (p.dryRun === true) return { ...summary, dryRun: true }
-      const spaces = applyImport(core, w, sidebar)
-      if (!core.test) w?.toast(`Imported ${summary.spaces} spaces${summary.skipped ? `; ${summary.skipped} ${summary.skipped === 1 ? 'link' : 'links'} could not be imported` : ''}`)
-      return { ...summary, spaceIds: spaces }
+      const { spaceIds, added } = applyImport(core, w, sidebar)
+      if (!core.test) w?.toast(importToast(added, summary.skipped))
+      return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       return { error: code === 'ENOENT' ? 'No sidebar file was found at that path.' : (err as Error).message }

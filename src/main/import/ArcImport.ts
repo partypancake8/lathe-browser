@@ -18,6 +18,8 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v.leng
 
 export interface ImportedTab {
   kind: 'tab'
+  /** its id in the file */
+  id: string | null
   url: string
   title: string
   customTitle: string | null
@@ -25,6 +27,7 @@ export interface ImportedTab {
 
 export interface ImportedFolder {
   kind: 'folder'
+  id: string | null
   title: string
   children: ImportedNode[]
 }
@@ -32,6 +35,7 @@ export interface ImportedFolder {
 export type ImportedNode = ImportedTab | ImportedFolder
 
 export interface ImportedSpace {
+  id: string | null
   title: string
   /** the exported space emoji or icon name as found; the import command maps it to a Lucide icon name (iconFromEmoji) */
   icon: string | null
@@ -179,7 +183,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     if (!tab || !url) return null
     const saved = str(tab.savedTitle) ?? ''
     const custom = str(it.title)
-    return { kind: 'tab', url, title: saved || custom || url, customTitle: custom && custom !== saved ? custom : null }
+    return { kind: 'tab', id: str(it.id) ?? null, url, title: saved || custom || url, customTitle: custom && custom !== saved ? custom : null }
   }
   const walk = (parentId: string, depth: number, seen: Set<string>): ImportedNode[] => {
     if (depth > 12) return []
@@ -195,7 +199,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
       }
       const data = isDict(it.data) ? it.data : undefined
       const kids = walk(id, depth + 1, seen)
-      if (data && isDict(data.list)) out.push({ kind: 'folder', title: str(it.title) ?? 'Folder', children: kids })
+      if (data && isDict(data.list)) out.push({ kind: 'folder', id, title: str(it.title) ?? 'Folder', children: kids })
       else out.push(...kids) // split views and other groupings: keep their tabs
     }
     return out
@@ -209,6 +213,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     const unpinnedId = marks.find((m) => m.marker === 'unpinned')?.id
     const seen = new Set<string>()
     spaces.push({
+      id: str(sp.id) ?? null,
       title: str(sp.title) ?? `Imported space ${spaces.length + 1}`,
       icon: importedIcon(sp),
       theme: importedTheme(sp),
