@@ -1,6 +1,6 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
 import { app, clipboard } from 'electron'
-import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section } from '@shared/types'
+import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Space } from '@shared/types'
 import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
@@ -212,6 +212,36 @@ const REPLACE_IN_PAGE = String.raw`(query, replacement, all, deadline, href) => 
   return count
 }`
 
+/**
+ * a new tab in `w`, made with `url` as it stands: the address-field rules and checks of tab.new are not applied here, so
+ * the caller checks that the address may open. For main's own code: a renderer can send tab.new, so it takes no such
+ * address. p: background, section and title as in tab.new
+ */
+export function openTabAt(core: Core, w: SwyrWindow, url: string, p: Record<string, unknown> = {}, space: Space = w.space()): string {
+  const s = core.store.state
+  // round 5: a blank window only has Today tabs, owned by that window
+  // a section no list shows falls back to Today (an item there would be listed nowhere, and saved for good)
+  const section: Section = w.blank || !isSection(p.section) ? 'today' : p.section
+  const item = makeItem(s, {
+    url,
+    section,
+    profileId: space.profileId,
+    spaceId: section === 'favorites' ? null : space.id,
+    title: str(p.title) ?? ''
+  })
+  if (w.blank) item.blankWindow = w.id
+  if (section !== 'today') item.pinnedUrl = url
+  core.store.update((st) => st.items.push(item))
+  if (p.background === true) {
+    w.tabs.ensure(item)
+    core.scheduleBroadcast()
+  } else {
+    if (space.id !== w.activeSpaceId) w.activeSpaceId = space.id
+    w.activate(item.id)
+  }
+  return item.id
+}
+
 /** windows whose keyboard focus F6 moved into the sidebar */
 const sidebarKeyboard = new WeakSet<SwyrWindow>()
 
@@ -229,27 +259,7 @@ export function registerBuiltins(c: Commands): void {
     if (isCodeUrl(url)) return undefined
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
     noteTyped(str(p.typed) ?? input, url)
-    // round 5: a blank window only has Today tabs, owned by that window
-    // a section no list shows falls back to Today (an item there would be listed nowhere, and saved for good)
-    const section: Section = w.blank || !isSection(p.section) ? 'today' : p.section
-    const item = makeItem(s, {
-      url,
-      section,
-      profileId: space.profileId,
-      spaceId: section === 'favorites' ? null : space.id,
-      title: str(p.title) ?? ''
-    })
-    if (w.blank) item.blankWindow = w.id
-    if (section !== 'today') item.pinnedUrl = url
-    core.store.update((st) => st.items.push(item))
-    if (p.background === true) {
-      w.tabs.ensure(item)
-      core.scheduleBroadcast()
-    } else {
-      if (space.id !== w.activeSpaceId) w.activeSpaceId = space.id
-      w.activate(item.id)
-    }
-    return item.id
+    return openTabAt(core, w, url, p, space)
   })
 
   c.register('tab.activate', ({ core, w }, p) => {

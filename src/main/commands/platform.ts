@@ -30,6 +30,7 @@ import {
   profileSession,
   regularProfiles
 } from '../profiles/Profiles'
+import { openTabAt } from './builtins'
 import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
@@ -40,10 +41,9 @@ import { applySettingsInput } from '../state/settingsInput'
 import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
 import { updateRuntime } from '../updates/Updater' // round 7
 import { externalOpenKind, isDangerousDownload } from '../security/urlPolicy'
-import { startLoad } from '../dialogs/PageDialogs'
 import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
-import { httpsFirstLoadUrl, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
+import { setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
 import { handOffAppLink } from './appLinks'
@@ -348,15 +348,15 @@ export function initPlatform(core: Core): void {
     saveSettings: (list: ExtensionSetting[]) => core.store.update((s) => (s.settings.extensions = list)),
     createTab: async (url, active, ses, windowId) => {
       const w = extensionWindow(core, ses, windowId)
-      const external = url && /^chrome-extension:/i.test(url)
-      const id = (await core.commands.run('tab.new', { url: external ? 'about:blank' : url, background: !active }, w)) as string
+      // an extension page is no address for the address field, and its tab starts on it: a blank page first, replaced
+      // while its process was still starting, crashed that process under the test tool (bug 2200)
+      const id =
+        url && /^chrome-extension:/i.test(url)
+          ? openTabAt(core, w, url, { background: !active })
+          : ((await core.commands.run('tab.new', { url, background: !active }, w)) as string)
       const item = core.store.state.items.find((i) => i.id === id)
       const view = w.tabs.get(id) ?? (item ? w.tabs.ensure(item) : undefined)
       if (!view) throw new Error('tab not created')
-      if (external && url) {
-        if (item) core.store.update(() => (item.url = url))
-        startLoad(view.webContents, httpsFirstLoadUrl(view.webContents, url))
-      }
       return [view.webContents, w.win]
     },
     selectTab: (wc) => {
@@ -684,13 +684,7 @@ export function registerPlatformCommands(c: Commands): void {
       const switched = await core.commands.run('profile.switch', { id: profile.id }, w)
       if (switched === false || w.gone() || w.incognito || w.space().profileId !== profile.id) return false
     }
-    const itemId = (await core.commands.run('tab.new', { url: 'about:blank' }, w)) as string
-    const item = core.store.state.items.find((i) => i.id === itemId)
-    const view = w.tabs.get(itemId) ?? (item ? w.tabs.ensure(item) : undefined)
-    if (!view || !item) return false
-    core.store.update(() => (item.url = url))
-    startLoad(view.webContents, url)
-    return itemId
+    return openTabAt(core, w, url)
   })
   /** check the store extensions for updates now (they also check on their own) */
   c.register('extensions.checkUpdates', async ({ w }) => {
