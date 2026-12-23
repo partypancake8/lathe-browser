@@ -23,6 +23,7 @@ import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
 import { runAsGesture } from '../security/UserGesture'
+import { personIn } from '../extensions/api/personIn'
 import { hasShownPage } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
@@ -69,9 +70,10 @@ function neighbor(_core: Core, w: SwyrWindow, item: Item, exclude: Set<string>):
 
 /**
  * what tab.close would close, as routeSplitClose and the plain close see it: the id to close (a pane of a split is
- * named itself) and the pages that would end with it whose beforeunload handlers must run first
+ * named itself), the item whose pages end with it, the pages of this window whose beforeunload handlers must run
+ * first, and whether another window has a copy of one of them loaded
  */
-function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: string; pages: Electron.WebContents[] } | null {
+function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: string; target: Item; pages: Electron.WebContents[]; elsewhere: boolean } | null {
   const s = core.store.state
   const explicit = str(p.id) ?? str(p.itemId)
   const item = findItem(core, explicit, w)
@@ -80,11 +82,13 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   if (!target) return null
   const ids = isSplit(target) ? target.panes.itemIds : [target.id]
   const pages = ids.map((id) => w.tabs.get(id)?.webContents).filter(closesAsking)
+  const elsewhere = core.windows.some((x) => x !== w && !x.gone() && ids.some((id) => closesAsking(x.tabs.get(id)?.webContents)))
   // a pane is closed by its own id; anything else keeps the way it was named
-  return { id: parentSplit(s, target) ? target.id : item.id, pages }
+  return { id: parentSplit(s, target) ? target.id : item.id, target, pages, elsewhere }
 }
 
-function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
+/** focus: whether a window that moves on to another tab may give that tab's page the keyboard */
+function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (w: SwyrWindow) => boolean = () => true): void {
   if (!items.length) return
   const state = core.store.state
   const asked = new Set(items.map((i) => i.id))
@@ -111,7 +115,7 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
       const next = current ? neighbor(core, w, current, ids) : undefined
       w.activeItemId = null
       w.lastActiveBySpace.delete(w.activeSpaceId)
-      if (next) w.activate(next.id)
+      if (next) w.activate(next.id, { focus: focus(w) })
     }
   }
   core.store.update((s) => {
@@ -160,8 +164,8 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
 
 /**
  * whether every page of these tabs may go, for a close that takes all of them or none (a space, a profile or a Live
- * Folder deleted, a space or an item moved to another profile, a tab of another profile added to a split): the pages
- * are asked as in archiveAsking, and the first Stay ends it
+ * Folder deleted, a space or an item moved to another profile, a tab of another profile added to a split, a tab loaded
+ * in another window closed): the pages are asked as in archiveAsking, and the first Stay ends it
  */
 export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
   const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
@@ -305,6 +309,11 @@ export function registerBuiltins(c: Commands): void {
     // every page the close ends (the tab, the focused pane of a split, or every pane of a split row) gets to run its
     // beforeunload handlers first, and one that asks to stay gets the Leave question; Stay keeps it open
     const closing = p.force === true || !w ? null : closedBy(core, w, p)
+    if (closing?.elsewhere) {
+      // the close ends the copies in other windows too: every copy that can object is asked, each on its own window,
+      // before any is closed, and a Stay keeps them all
+      return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true, asked: true }, w))
+    }
     if (closing && closing.pages.length) {
       return closeAsking(closing.pages, () => core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w)).then((how) => how === 'closed')
     }
@@ -321,23 +330,28 @@ export function registerBuiltins(c: Commands): void {
     // goes and its tabs stay, moved up to where it was; a Live Folder goes with the pages its feed lists)
     if (item.kind === 'folder') return core.commands.run('folder.delete', { itemId: item.id }, w)
     if (item.kind === 'liveFolder') return core.commands.run('liveFolder.delete', { itemId: item.id }, w)
+    // focusing a page can bring its window forward: another window that moves on from the tab does so without that
+    // unless the person is in it, and so does this one after copies in other windows were asked (asked)
+    const focus = (x: SwyrWindow): boolean => (x === w && p.asked !== true) || personIn(x.win, core.test)
     if (item.section === 'favorites' && p.remove !== true) {
       // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
       // archive like a closed Today tab, so Reopen Closed Tab brings it back
-      if (w.activeItemId === item.id) {
-        const next = neighbor(core, w, item, new Set([item.id]))
-        w.activeItemId = null
-        w.lastActiveBySpace.delete(w.activeSpaceId)
-        if (next) w.activate(next.id)
+      // its page goes in every window, so each window that shows it moves on
+      for (const x of core.windows) {
+        if (x.activeItemId !== item.id) continue
+        const next = neighbor(core, x, item, new Set([item.id]))
+        x.activeItemId = null
+        x.lastActiveBySpace.delete(x.activeSpaceId)
+        if (next) x.activate(next.id, { focus: focus(x) })
       }
       core.destroyItemViews(item.id)
       core.store.update(() => {
         if (item.pinnedUrl) item.url = item.pinnedUrl
       })
-      w.layout()
+      for (const x of core.windows) x.layout()
       return true
     }
-    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed')
+    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed', focus)
     return true
   })
 
