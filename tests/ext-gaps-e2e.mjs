@@ -400,7 +400,8 @@ try {
 
   // ----- 11
   // more profile sessions with extensions: the favicon reader's app listener is still the only one
-  const faviconListeners = () => t.app.evaluate(({ app }) => app.listeners('web-contents-created').filter((f) => /page-favicon-updated|^\(_e, wc\) => watch\(wc\)$/.test(String(f))).length)
+  // (found by the event it listens for: another feature's app listener reads "(_e, wc) => watch(wc)")
+  const faviconListeners = () => t.app.evaluate(({ app }) => app.listeners('web-contents-created').filter((f) => String(f).includes('page-favicon-updated')).length)
   const n0 = await faviconListeners()
   for (const name of ['Second', 'Third']) {
     const profileId = await t.dispatch('profile.new', { name })
