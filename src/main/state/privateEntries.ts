@@ -2,7 +2,7 @@
 // flagged incognito, or one whose storage partition has the exact form swyr gives private profiles
 // (profiles/Profiles.ts makeIncognitoProfile: "incognito-<n>"), a space flagged incognito, what belongs to them, and
 // what carries a profile id of the private form, also when that profile is not listed (a damaged file can have lost it).
-// Anything else (an empty, missing or unknown partition) is a regular profile and is kept. No electron import here, so
+// An empty, missing or unknown partition does not mark a profile private. No electron import here, so
 // the rule can be checked on its own (tests/safe3-e2e.mjs).
 
 type Rec = Record<string, unknown>
@@ -13,8 +13,8 @@ const isRec = (v: unknown): v is Rec => Boolean(v) && typeof v === 'object' && !
 export const PRIVATE_PARTITION = /^incognito-\d+$/
 
 /**
- * the id makeIncognitoProfile gives a private profile. An ordinary profile's id starts with "profile_" (makeProfile and
- * defaults.ts defaultState make it so, and ImportData.ts takes no other from a file)
+ * the id makeIncognitoProfile gives a private profile. swyr gives an ordinary profile an id that starts with "profile_"
+ * (makeProfile and defaults.ts defaultState), and ImportData.ts takes no other from a file
  */
 const PRIVATE_ID = /^private_[A-Za-z0-9]+$/
 

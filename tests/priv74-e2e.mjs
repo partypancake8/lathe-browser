@@ -302,7 +302,7 @@ for (const [name, range] of [
       const checked = [backup, copy, noProfile, spaceOnly, ...(range === 'all' ? [] : [noArchive])]
       for (const f of checked) {
         const left = JSON.parse(text(f))
-        // a profile that no longer exists and is not marked private loses its pages for all time only
+        // a profile that no longer exists and is not marked private loses its listed tabs here for all time only
         assert.deepEqual(left.items, f === noProfile && range !== 'all' ? [...ordinary, ...pair('deleted', 'gone')] : ordinary, f)
         assert.deepEqual([left.profiles, left.spaces], [base.profiles, base.spaces], f)
         if (f === noProfile || f === spaceOnly) assert.deepEqual(left.archive, [kept, folder], f)
