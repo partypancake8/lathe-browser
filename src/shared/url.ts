@@ -47,16 +47,22 @@ const SEARCH_OPERATOR_RE = /^-?(site|filetype|ext|intitle|inurl|intext|define|be
 const TIME_OR_RATIO_RE = /^\d{1,3}:\d{1,3}(:\d{2})?$/
 /** an ordinary word with a colon after it, as in a title (Star Wars: Andor); a host name or an IP address is none */
 const WORD_COLON_RE = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}'\u2019&+-]*["'\u2019\u201d)\]]*:$/u
-/** text that ends in the start of an address (ftp: before its //) */
-const ENDS_IN_SCHEME_RE = /(^|\s)["'(]*(https?|wss?|s?ftps?|ssh|smb|cifs|afp|nfs|vnc|rdp|telnet|ldaps?|file|data|blob|javascript|vbscript|view-source|mailto|tel|sms):$/i
+/** the start of an address (ftp: before its //) at the end of the text or with a space after it */
+const SCHEME_WORD_RE = /(^|\s)["'(]*(https?|wss?|s?ftps?|ssh|smb|cifs|afp|nfs|vnc|rdp|telnet|ldaps?|file|data|blob|javascript|vbscript|view-source|mailto|tel|sms):(\s|$)/i
 /** two plain words with one slash (and/or, TCP/IP, 24/7), or a date */
 const PLAIN_SLASH_RE = /^([\p{L}\p{N}]+\/[\p{L}\p{N}]+|\d{1,4}\/\d{1,2}\/\d{1,4})$/u
 
 /** quotes, brackets and punctuation around a word, in any script */
 const OPENING_RE = /^["'([{<\p{Ps}\p{Pi}\u201a\u201e]+/u
 const CLOSING_RE = /["')\]}>,;\p{Pe}\p{Pf}\u201c\u2026\u3001\u3002\uff0c\uff1b]+$/u
-/** 13 digits or more, as in a card number: together, or with a space of any kind, a dot or a dash between them */
-const CARD_RE = /\d(?:[\s.\u2010-\u2015\u2212-]?\d){12,}/
+/** 13 digits or more, as in a card number: together, or with up to three spaces, dots, commas, underscores or dashes between two of them */
+const CARD_RE = /\d(?:[\s.,_\u2010-\u2015\u2212-]{0,3}\d){12,}/
+/** a word, one equals sign and something after it, with or without spaces around the sign (password = ...) */
+const NAME_VALUE_RE = /[\p{L}_][^\s=]*\s*=(?!=)\s*[^\s=]/u
+/** an English word that names a sign-in or a secret, a colon and something after it (password: ...) */
+const SECRET_LABEL_RE = /(?<![\p{L}\p{N}])(password|passwd|passphrase|passcode|pass|pwd|pin|secret|token|key|cvv|cvc|ssn|otp|login|username|user)["'\u2019\u201d)\]]*\s*:\s*\S/iu
+/** an IPv4 address anywhere in the text (four numbers with dots between them) */
+const IPV4_RE = /(^|[^\d.])\d{1,3}(\.\d{1,3}){3}(?!\.?\d)/
 
 /** one word of a search phrase: not part of an address, a local path, a sign-in or a key */
 function plainWord(typed: string): boolean {
@@ -75,14 +81,16 @@ function plainWord(typed: string): boolean {
  * whether typed text is plainly words to search for, the only text that may go to a suggestion service while it is
  * being typed. Text shaped like an address, a local path, a user name with a password, a name=value, a long key or a
  * card number is not, which costs only the suggestions; searching for it with Enter still works. It judges the shape
- * of the text as it stands: a bare password, a single host name, word/word, and the first characters of a key typed
- * by hand look like words and pass.
+ * of the text as it stands. Some private text looks like words and passes, such as a bare password, one after a word
+ * with no sign between them (password hunter2) or after a label in another language, a single host name, word/word, and
+ * the first characters of a key typed by hand.
  */
 export function isPlainSearchPhrase(input: string): boolean {
   const t = input.trim()
   // eslint-disable-next-line no-control-regex
   if (!t || t.length > 200 || /[\x00-\x1f\x7f\u2028\u2029]/.test(t)) return false
-  if (looksLikeUrl(t) || ENDS_IN_SCHEME_RE.test(t) || CARD_RE.test(t)) return false
+  if (looksLikeUrl(t) || SCHEME_WORD_RE.test(t) || CARD_RE.test(t)) return false
+  if (NAME_VALUE_RE.test(t) || SECRET_LABEL_RE.test(t) || IPV4_RE.test(t)) return false
   return t.split(/\s+/).every(plainWord)
 }
 
