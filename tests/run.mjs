@@ -42,4 +42,5 @@ for (const file of ['unit.mjs', 'swipe-unit.mjs', 'platform-unit.mjs', 'unit-3a.
   }
 }
 reportTemp()
+if (!process.env.SWYR_EXT_PROBE_DIR) console.log('not tested: ext-probe-e2e.mjs (SWYR_EXT_PROBE_DIR is not set)')
 console.log('all tests passed')
