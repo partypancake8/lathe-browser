@@ -652,5 +652,5 @@ committed.
 | 2291 | 2026-12-23 | review | import from the old sidebar file | Importing a sidebar file again can add back an empty folder the person removed: swyr keeps no record of a removed folder (applyImport in src/main/commands/platform.ts). | open |  |
 | 2300 | 2026-12-23 | review | site permissions, frames | A frame whose allow attribute keeps the camera from it can still put up the camera question; after a yes the engine refuses the frame anyway. The question should not come up. | open |  |
 | 2310 | 2026-12-23 | review | downloads | A quit during the copy of a finished file to another disk can last until the copy ends. Found by reading. | open |  |
-| 2330 | 2026-12-23 | review | permission prompts | A pinned tab of a space, picked in a blank window's command bar, has its question refused when it asks there from the background, as a favorite's was (row 1711). | open |  |
+| 2330 | 2026-12-23 | review | permission prompts | A pinned or Today tab of a space, picked in a blank window's command bar, has its question refused when it asks there from the background, as a favorite's was (row 1711). | open |  |
 | 2331 | 2026-12-23 | review | site permissions, frames | A web frame in an extension's page open in a tab is refused screen sharing and app links without a question. Found by reading. | open |  |
