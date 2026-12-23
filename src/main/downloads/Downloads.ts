@@ -285,7 +285,7 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download was cancelled before its file was being moved to its place, or its file was put in its place or could not be: the engine has no event for that */
+/** told when a finished download was cancelled, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
@@ -389,6 +389,8 @@ export class Downloads {
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
+  /** finished downloads whose file is in its place and is being marked, by entry id */
+  private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
   /**
    * the partial file of each stopped download without a save panel, by entry id, as it was when it stopped (fileStamp);
    * '' when an older file is at its path: the engine then writes beside it, under a name it does not tell
@@ -639,7 +641,10 @@ export class Downloads {
           placed.set(item, { path: entry.path, stamp: fileStamp(entry.path) })
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
+          this.marking.set(entry.id, { item })
           void quarantineFile(entry.path).then((mark) => {
+            // cancelled meanwhile
+            if (!this.marking.delete(entry.id)) return
             this.finish(entry, mark)
             this.changed()
           })
@@ -802,6 +807,33 @@ export class Downloads {
   }
 
   /**
+   * cancels a finished download whose file is in its place and is being marked: the file is removed. False when there is
+   * none, or when the file there is not the one that was put there.
+   */
+  private cancelMarking(id: string): boolean {
+    const m = this.marking.get(id)
+    const own = m && placed.get(m.item)
+    const d = this.list.find((x) => x.id === id)
+    if (!own || !d || fileStamp(own.path) !== own.stamp) return false
+    try {
+      fs.unlinkSync(own.path)
+    } catch {
+      return false
+    }
+    this.marking.delete(id)
+    if (m.q) {
+      m.q.target = null
+      m.q.release()
+      this.hiddenFiles.delete(id)
+    }
+    d.state = 'cancelled'
+    d.path = ''
+    this.changed()
+    onSettled.get(m.item)?.()
+    return true
+  }
+
+  /**
    * the finished file goes where the panel's answer says, marked before it has its name there. On another disk it is
    * copied under a hidden name first, and marked again: a copy does not keep the mark.
    */
@@ -834,7 +866,11 @@ export class Downloads {
       }
       placed.set(q.item, { path: target, stamp: fileStamp(target) })
       // whatever way it came, the file in its place is the one that has to be marked
-      this.finish(q.entry, await quarantineFile(target))
+      this.marking.set(q.entry.id, { item: q.item, q })
+      const mark = await quarantineFile(target)
+      // cancelled meanwhile: cancelMarking has done the rest
+      if (!this.marking.delete(q.entry.id)) return
+      this.finish(q.entry, mark)
     } catch {
       q.stoppable = false
       // cancelled, or it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
@@ -1019,7 +1055,7 @@ export class Downloads {
   /** Cancel in the list; for one the engine has finished its own cancel does nothing, swyr may still stop it */
   cancel(id: string): boolean {
     const q = this.hiddenFiles.get(id)
-    if (q && this.cancelWaiting(q)) return true
+    if ((q && this.cancelWaiting(q)) || this.cancelMarking(id)) return true
     const item = this.items.get(id)
     if (!item) return false
     item.cancel()

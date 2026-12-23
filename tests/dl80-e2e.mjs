@@ -1,10 +1,12 @@
-// Downloads (BUGS.md rows 1176, 1183 and 1184). Hidden launches with a temporary profile and folders and a local
+// Downloads (BUGS.md rows 1176, 1183, 1184 and 2243). Hidden launches with a temporary profile and folders and a local
 // server; a save panel is answered through the test hook.
 //   O1  Open and Show on a finished row are refused once an extension's new download has overwritten its file, and while
 //       one is being written to its path after the file was removed; the new row opens
 //   O2  Open and Show still work on a file the person changed
 //   O3  O1 for a file replaced by way of a save panel
 //   M1  a cut download that is started over: its new partial file carries the quarantine mark while it runs
+//   F1  Cancel in the list while a finished file in its place is being marked removes it, with and without a save panel
+//   F2  F1 when another file is at the path by then: that file stays
 //   Q1  a quit removes the partial files of a failed, a running and a private window's failed download, also of one
 //       that was to overwrite a file; that older file and a finished one stay
 //   Q2  a quit leaves a file that someone else put where the partial file of a failed download was
@@ -190,6 +192,44 @@ try {
     assert.equal((await list())[0].state, 'progressing', 'the test came too late')
     letGo()
     await done('/over/again.bin')
+  })
+
+  await part('F1', 'Cancel while a finished file in its place is being marked removes it', async () => {
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    await get('/as/plain.bin')
+    await until(files, (f) => f.join() === 'plain.bin' && fs.statSync(path.join(dir, 'plain.bin')).size === 13, 'the file in its place')
+    await sleep(300)
+    let [d] = await list()
+    assert.equal(d.state, 'progressing', 'the test came too late')
+    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
+    assert.deepEqual(files(), [])
+    assert.equal((await list())[0].state, 'cancelled')
+    await saveTo('/as/asked.bin', path.join(dir, 'chosen.bin'))
+    await until(files, (f) => f.join() === 'chosen.bin', 'the file at the path answered')
+    await sleep(300)
+    ;[d] = await list()
+    assert.equal(d.state, 'progressing', 'the test came too late')
+    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
+    assert.deepEqual(files(), [])
+    // the marking ends after the cancel
+    await sleep(2500)
+    assert.deepEqual((await list()).map((x) => x.state), ['cancelled', 'cancelled'])
+    assert.deepEqual(files(), [])
+  })
+
+  await part('F2', 'Cancel while a finished file is being marked leaves another file at its path', async () => {
+    await env('SWYR_TEST_QUARANTINE', 'slow')
+    await get('/as/plain.bin')
+    const file = path.join(dir, 'plain.bin')
+    await until(files, (f) => f.join() === 'plain.bin' && fs.statSync(file).size === 13, 'the file in its place')
+    await sleep(300)
+    fs.writeFileSync(file + '.new', 'not swyr')
+    fs.renameSync(file + '.new', file)
+    const [d] = await list()
+    assert.equal(d.state, 'progressing', 'the test came too late')
+    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), false)
+    assert.equal(read(file), 'not swyr')
+    await done('/as/plain.bin')
   })
 
   // these end with the quit
