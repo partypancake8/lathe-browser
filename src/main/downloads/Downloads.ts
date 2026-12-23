@@ -315,7 +315,10 @@ function windowFor(page: WebContents | null | undefined): BaseWindow | null {
 interface Answer {
   mime: string
   disposition: string
+  /** the file name the engine made of it */
+  name: string
 }
+const answerOf = (item: DownloadItem): Answer => ({ mime: item.getMimeType(), disposition: item.getContentDisposition(), name: item.getFilename() })
 /** a download's source: its session, the full address it started from and the answer it got */
 interface Source {
   ses: Session
@@ -323,8 +326,28 @@ interface Source {
   answer: Answer
 }
 
+const JSON_TYPE = /^(application\/([\w.-]+\+)?|text\/)json$/i
+/** types an error is commonly sent as, web pages aside */
+const ERROR_TYPE = /^(text\/plain|(text|application)\/xml|application\/problem\+xml)$/i
+const TEXT_TYPE = /^text\/|[/+](x-)?(json|ndjson|xml|yaml|toml|javascript|ecmascript|typescript|sql|csv|sh|csh|perl|python|ruby|php|httpd-php|tex|latex|subrip|pem-file|mpegurl|bibtex|patch|diff)$/i
+const TEXT_NAME =
+  /\.(txt|text|log|md|markdown|rst|csv|tsv|tab|json|jsonl|ndjson|geojson|topojson|ipynb|har|map|webmanifest|xml|xsd|xsl|xslt|gpx|kml|tcx|rss|atom|opml|svg|plist|x?html?|css|scss|less|m?[jt]sx?|cjs|vue|ya?ml|toml|ini|cfg|conf|env|properties|srt|vtt|ass|lrc|sql|sh|bash|zsh|fish|command|bat|ps1|py|rb|pl|php|lua|r|c|h|cc|cpp|hpp|m|mm|java|kt|swift|go|rs|cs|scala|dart|tex|bib|ris|ics|vcf|eml|pem|crt|key|pub|asc|sig|diff|patch|m3u8?|pls|cue|torrc|obj|stl|step|stp|gcode|dxf|scad|ps|eps)$/i
+
 /**
- * a download started again got something else than the file: a page, or an answer not sent as a file any more. A form
+ * an error in plain text, JSON or XML in place of the file, by the change of type: the first answer was no text, by
+ * its type and its name, or it was another kind of text than JSON. A file sent with the same disposition as before is the file.
+ */
+function isErrorInPlace(was: Answer, now: Answer): boolean {
+  const json = JSON_TYPE.test(now.mime)
+  if (!was.mime || (!json && !ERROR_TYPE.test(now.mime))) return false
+  if (now.disposition && now.disposition === was.disposition) return false
+  if (!TEXT_TYPE.test(was.mime) && !TEXT_NAME.test(was.name)) return true
+  return json && /^text\/(?!plain$|json$)/i.test(was.mime) && !/json$/i.test(was.name)
+}
+
+/**
+ * a download started again got something else than the file: a page, an answer not sent as a file any more, or an error
+ * by its type. An answer with an error status needs no look here: the engine fails that download by itself. A form
  * post's address asked again without the form, or a sign-in that ran out, answers so (with status 200); the engine
  * tells neither the method nor the form of a page's download, so the answers are compared.
  */
@@ -333,7 +356,7 @@ function otherAnswer(was: Answer, now: Answer): boolean {
   if (!(was.mime || was.disposition) || !(now.mime || now.disposition)) return false
   const isPage = (a: Answer): boolean => /^(text\/html|application\/xhtml\+xml)\b/i.test(a.mime)
   const isFile = (a: Answer): boolean => /^\s*attachment\b/i.test(a.disposition)
-  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now))
+  return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now)) || isErrorInPlace(was, now)
 }
 
 /** which file is at a path and when it was last written ('' for none) */
@@ -498,7 +521,7 @@ export class Downloads {
     const first = item.getURLChain()[0] ?? item.getURL()
     // swyr's own Retry (a download on the session itself, like an extension's): never an extension's request
     const again = page ? undefined : this.takeRestart(ses, first, false)
-    const answer: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
+    const answer = answerOf(item)
     // started again, but the server sends something else now: nothing is saved, and the failed row comes back
     if (again && otherAnswer(again.source.answer, answer)) {
       event.preventDefault()
@@ -690,7 +713,7 @@ export class Downloads {
    * once a download was started over), and a page sent under a file's type is told by its own first bytes.
    */
   private isSwapped(item: DownloadItem, first: Answer, began: Buffer, name: string): boolean {
-    const now: Answer = { mime: item.getMimeType(), disposition: item.getContentDisposition() }
+    const now = answerOf(item)
     const restarted = this.restarted.has(item) || now.disposition !== first.disposition || now.mime !== first.mime
     if (!restarted && !began.length) return false
     const head = fileHead(item.getSavePath())
