@@ -198,7 +198,8 @@ function logPageLoads(current: () => Core | null): void {
     wc.on('did-start-navigation', (d) => {
       if (!d.isSameDocument) print(`start ${about(d.isMainFrame, d.url)}`)
     })
-    // sent for every failed load, a cancelled one too (did-fail-load leaves those out)
+    // sent when a failed load shows an error page, an aborted one too (did-fail-load leaves those out); a load cancelled
+    // before that sends neither
     wc.on('did-fail-provisional-load', (_ev, code, _text, url, mainFrame) => print(`failed ${about(mainFrame, url)} code ${code}`))
   })
 }
