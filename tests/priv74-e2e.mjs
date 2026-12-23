@@ -1,9 +1,12 @@
-// What Clear Browsing Data left behind (BUGS.md row 1614), in hidden launches with temporary
+// What Clear Browsing Data left behind (BUGS.md rows 1614 and 1617), in hidden launches with temporary
 // profiles and local pages only.
 //   K1  the cookies and cached icons of swyr's own session go with the cookies and cache choices, for a time range too
-// PRIV74_ONLY=K1[,A1] runs only those parts; every part runs even when an earlier one failed.
+//   I1  an imported archive entry without a time is not taken for one just closed; all time takes it
+// PRIV74_ONLY=K1[,I1] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
@@ -78,6 +81,43 @@ await part('K1 the cookies and cached icons of swyr\'s own session go with the c
       await clear(t, range, { cache: true })
       assert.ok((await cached()) < 100_000, range + ': the cache choice left the icon')
     }
+  } finally {
+    await t.close()
+  }
+})
+
+// ===================================================================================== I1
+await part('I1 an imported archive entry without a time is not taken for one just closed', async () => {
+  const file = path.join(tmpDir('swyr-priv74-i1-'), 'export.json')
+  const now = Date.now()
+  const [profileId, spaceId] = ['profile_0123456789ab', 'space_0123456789ab']
+  const entry = (n, over) => {
+    const id = 'tab_00000000000' + n
+    const item = { id, kind: 'tab', profileId, spaceId, parentId: null, section: 'today', order: 0, url: A('/' + id), title: id, createdAt: now, lastActiveAt: now }
+    return { id: 'arch_00000000000' + n, item, reason: 'closed', ...over }
+  }
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      schemaVersion: 1,
+      profiles: [{ id: profileId, name: 'Personal', createdAt: now }],
+      spaces: [{ id: spaceId, name: 'Personal', icon: 'home', profileId, order: 0, theme: { colors: ['#222222'] } }],
+      items: [],
+      archive: [entry(1, {}), entry(2, { archivedAt: 'yesterday' }), entry(3, { archivedAt: now - 60_000 })],
+      settings: {}
+    })
+  )
+  const t = await launch({ userData: tmpDir('swyr-priv74-i1-') })
+  try {
+    await firstWindow(t)
+    const ids = async () => (await t.state()).archive.map((a) => a.id.slice(-1)).sort()
+    const r = await t.dispatch('data.import', { path: file })
+    assert.equal(r.error, undefined, JSON.stringify(r))
+    assert.deepEqual(await ids(), ['1', '2', '3'], 'the import')
+    await clear(t, 'hour', { history: true })
+    assert.deepEqual(await ids(), ['1', '2'], 'the last hour')
+    await clear(t, 'all', { history: true })
+    assert.deepEqual(await ids(), [], 'all time')
   } finally {
     await t.close()
   }
