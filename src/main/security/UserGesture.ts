@@ -12,6 +12,10 @@
 // key event; all three are input the browser itself received, never anything a page script made up. One action can be
 // reported twice (once by each event); the second report of the same action is ignored.
 //
+// An extension the person allowed to debug tabs can send input through its debugger session, which the browser receives
+// like the person's. While such a command runs, and EXTENSION_INPUT_TAIL_MS longer, no input to that page is recorded
+// (holdForExtensionInput); a click of the person's own in that time is not recorded either.
+//
 // Which frame it belongs to: Electron (45) does not say which frame an input event went to, nor which frame asks
 // for a window: the window.open handler gets the URL, the features and the referrer. So an activation is bound to
 // origins: a key belongs to the frame that has focus (webContents.focusedFrame, where the key goes); a click to the
@@ -94,6 +98,10 @@ const last = new WeakMap<WebContents, Activation>()
 /** when a person last clicked or pressed a key in the page, kept even once used up (see inputAt) */
 const lastInput = new WeakMap<WebContents, number>()
 const lastKeyDown = new WeakMap<WebContents, number>()
+/** pages an extension's debugger session sends input to: how many of its commands still run, and the end of the tail */
+const extensionInput = new WeakMap<WebContents, { running: number; until: number }>()
+/** how long after an extension's input command ends the page's input is still taken for it */
+const EXTENSION_INPUT_TAIL_MS = 500
 /** when each kind of action was last armed, to drop the second report of the same action */
 const lastArmed = new WeakMap<WebContents, { pointer: number; key: number }>()
 const watched = new WeakSet<WebContents>()
@@ -264,6 +272,27 @@ async function findClickedFrame(wc: WebContents, a: Activation, mouse: MousePoin
   }
 }
 
+/** an extension's debugger session is about to send input to the page: call what this returns once that input has ended */
+export function holdForExtensionInput(wc: WebContents): () => void {
+  let s = extensionInput.get(wc)
+  if (!s) extensionInput.set(wc, (s = { running: 0, until: 0 }))
+  const held = s
+  held.running++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    held.running--
+    held.until = Date.now() + EXTENSION_INPUT_TAIL_MS
+  }
+}
+
+/** whether input that reaches the page now may come from an extension's debugger session */
+function extensionInputNow(wc: WebContents): boolean {
+  const s = extensionInput.get(wc)
+  return s !== undefined && (s.running > 0 || Date.now() < s.until)
+}
+
 /** start recording user input in a web contents (idempotent) */
 export function watchGestures(wc: WebContents): void {
   if (watched.has(wc)) return
@@ -313,6 +342,7 @@ export function watchGestures(wc: WebContents): void {
   }
   // the top document's widget: clicks, touches and keys there
   wc.on('input-event', (_e, input) => {
+    if (extensionInputNow(wc)) return
     if (input.type === 'touchEnd') limiterInput(wc, true)
     const m = input as { x?: unknown; y?: unknown }
     if (input.type === 'mouseDown' || input.type === 'touchEnd') arm('pointer', snapshot(), typeof m.x === 'number' && typeof m.y === 'number' ? { x: m.x, y: m.y } : undefined)
@@ -320,12 +350,14 @@ export function watchGestures(wc: WebContents): void {
   })
   // every mouse event routed into the page, frames from other sites included
   wc.on('before-mouse-event', (_e, mouse) => {
+    if (extensionInputNow(wc)) return
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') limiterInput(wc, mouse.type === 'mouseUp')
     if (mouse.type === 'mouseDown') arm('pointer', snapshot(), mouse)
   })
   // every key event sent to the page, whichever frame has focus
   // (a key swyr keeps for itself, a shortcut, is no action in the page: decided once every listener has run)
   wc.on('before-input-event', (e, input) => {
+    if (extensionInputNow(wc)) return
     // Enter and Space, not repeats: the keys that activate a link or a button (Enter as it goes down, Space as it
     // comes up)
     const down = input.type === 'keyDown' || (input.type as string) === 'rawKeyDown'

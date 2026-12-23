@@ -10,6 +10,9 @@
 //   P4  one the extension opens in a window the person is not in is not shown, and is closed
 //   W1  windows.update changes the state of no window when swyr has recorded no user action on the extension
 //   W2  after one it changes the window the person is in, once, and no other window
+//   D1  a click an extension sends to its own page through the debugger is no user action; the person's click there is
+//   D2  nor is a key it sends that way, the one of its keyboard command here; the person's press of it is
+//   D4  a tap an extension started through the debugger before it detached is no user action either
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
@@ -384,6 +387,123 @@ try {
     assert.equal((await update(B, { state: 'minimized' })).refused, true, 'another window')
     assert.deepEqual(await update(A, { state: 'minimized' }), { refused: false, id: A, did: [`minimize ${A}`] })
     assert.equal((await update(A, { state: 'minimized' })).refused, true, 'a second change')
+  })
+
+  // an extension the person allowed to debug tabs, with a page of its own in the tab in front of A
+  const dbgDir = path.join(work, 'debugging')
+  fs.mkdirSync(dbgDir)
+  for (const f of ['driver.html', 'sw.js']) fs.copyFileSync(path.join(GATES, f), path.join(dbgDir, f))
+  fs.writeFileSync(
+    path.join(dbgDir, 'manifest.json'),
+    JSON.stringify({
+      manifest_version: 3,
+      name: 'ext64 debugging',
+      version: '1.0',
+      permissions: ['debugger'],
+      commands: { note: { suggested_key: { default: 'MacCtrl+Shift+Y' }, description: 'note' } },
+      background: { service_worker: 'sw.js' }
+    })
+  )
+  const own = { page: '', tabId: 0 }
+  /** one chrome.* call made by the extension's page itself, with no engine activation handed to it */
+  const pageCall = (ns, fn, ...args) =>
+    Promise.race([
+      ev(
+        ({ webContents }, [i, ns, fn, args]) =>
+          webContents.fromId(i).executeJavaScript(`chrome.${ns}.${fn}(...${JSON.stringify(args)}).then((r) => (r?.__swyrApiError ? { err: r.__swyrApiError } : { ok: r ?? null }), (e) => ({ err: String(e?.message ?? e) }))`),
+        [own.tabId, ns, fn, args]
+      ),
+      sleep(15000).then(() => ({ pending: true }))
+    ])
+  const send = (method, params) => pageCall('debugger', 'sendCommand', { tabId: own.tabId }, method, params ?? {})
+  const attach = async () => {
+    const asked = pageCall('debugger', 'attach', { tabId: own.tabId }, '1.3')
+    const prompt = () => t.state().then((s) => s.windows.find((w) => w.id === A)?.overlay)
+    const r = await Promise.race([asked, until(prompt, (o) => o?.kind === 'permission', 'the question').then((o) => ({ ask: o.promptId }), () => ({ pending: true }))])
+    if (r.ask) await dispatchIn(A, 'permission.respond', { allow: true, promptId: r.ask })
+    assert.deepEqual(await asked, { ok: null }, 'attach')
+  }
+  /** what a change of A's state by the extension's page comes to */
+  const change = async () => {
+    const r = await pageCall('windows', 'update', A, { state: 'minimized' })
+    return { refused: Boolean(r.err), did: await did() }
+  }
+  const REFUSED = { refused: true, did: [] }
+  const CHANGED = { refused: false, did: [`minimize ${A}`] }
+  /** how many events of this type the page's document got */
+  const heard = (type) => ev(({ webContents }, [i, k]) => webContents.fromId(i).executeJavaScript(`window.heard?.[${JSON.stringify(k)}] ?? 0`), [own.tabId, type])
+  const debugging = async (fn) => {
+    await setFront(A)
+    if (!own.page) {
+      const { id } = await t.dispatch('extensions.loadUnpacked', { path: dbgDir })
+      own.page = `chrome-extension://${id}/driver.html`
+      await openIn(A, 'https://ext64-own.test/')
+      own.tabId = await ev(async ({ webContents }, u) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === 'https://ext64-own.test/')
+        await wc.loadURL(u)
+        return wc.id
+      }, own.page)
+      await ev(
+        ({ webContents }, i) =>
+          webContents.fromId(i).executeJavaScript(`window.heard = {}; for (const k of ['mousedown', 'keydown', 'touchend']) addEventListener(k, () => (heard[k] = (heard[k] ?? 0) + 1), true); 0`),
+        own.tabId
+      )
+      await sleep(500)
+    }
+    await attach()
+    try {
+      await fn()
+    } finally {
+      await pageCall('debugger', 'detach', { tabId: own.tabId })
+    }
+  }
+  const personClicks = () =>
+    ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [
+      { type: 'mouseDown', x: 300, y: 300, button: 'left', clickCount: 1 },
+      { type: 'mouseUp', x: 300, y: 300, button: 'left', clickCount: 1 }
+    ]), A)
+
+  await part('D1', 'a click an extension sends through the debugger is no user action', () =>
+    debugging(async () => {
+      const before = await heard('mousedown')
+      for (const type of ['mousePressed', 'mouseReleased']) assert.equal((await send('Input.dispatchMouseEvent', { type, x: 300, y: 300, button: 'left', clickCount: 1 })).err, undefined)
+      await until(() => heard('mousedown'), (n) => n > before, 'precondition: the click reached the page')
+      assert.deepEqual(await change(), REFUSED, 'after the click it sent')
+      // still attached: the person's own click counts
+      await sleep(1000)
+      await personClicks()
+      await sleep(200)
+      assert.deepEqual(await change(), CHANGED, "after the person's click")
+    })
+  )
+
+  await part('D2', 'nor is a key it sends that way', () =>
+    debugging(async () => {
+      const key = { type: 'rawKeyDown', key: 'Y', code: 'KeyY', windowsVirtualKeyCode: 89, modifiers: 2 | 8 }
+      const r = await send('Input.dispatchKeyEvent', key)
+      assert.equal(r.err, undefined, JSON.stringify(r))
+      await send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+      await sleep(200)
+      assert.deepEqual(await change(), REFUSED, 'after the key it sent')
+      await sleep(1000)
+      await ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'keyDown', keyCode: 'Y', modifiers: ['control', 'shift'] }]), A)
+      await sleep(200)
+      assert.deepEqual(await change(), CHANGED, "after the person's key press")
+    })
+  )
+
+  // last on this page: swyr records no input there from now on
+  await part('D4', 'nor is a tap still going on when the extension detaches', async () => {
+    let tap
+    let before
+    await debugging(async () => {
+      before = await heard('touchend')
+      tap = send('Input.synthesizeTapGesture', { x: 300, y: 300, duration: 2000, gestureSourceType: 'touch' })
+      await sleep(300)
+    })
+    assert.match((await tap).err ?? 'done', /closed/, 'precondition: the session ended before the tap')
+    await until(() => heard('touchend'), (n) => n > before, 'precondition: the tap reached the page')
+    assert.deepEqual(await change(), REFUSED)
   })
 
   await part('F1', 'a tab an extension selects in another window is not focused', async () => {

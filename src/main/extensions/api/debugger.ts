@@ -12,11 +12,13 @@
 // or to a child session handed over this way (flat sessions only: Target.setAutoAttach needs flatten: true). Network
 // and Fetch events and results reach the extension without cookies or Authorization headers. A paused request or
 // response for a site the extension holds no permission for may only go on unchanged or fail (see credentialPolicy).
+// Input sent with the Input commands is not recorded as the person's (sendInput).
 // An attach answered after the extension was turned off, removed or updated is refused.
 import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
 import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
+import { holdForExtensionInput } from '../../security/UserGesture'
 import { shownTitle, shownUrl } from '../../views/spareMark'
 
 const PROTOCOL_VERSION = '1.3'
@@ -240,8 +242,29 @@ export class DebuggerApi {
     const sessionId = isRecord(target) && typeof target.sessionId === 'string' ? target.sessionId : undefined
     if (isRecord(target) && target.sessionId !== undefined && (!sessionId || !a.sessions.has(sessionId))) throw new Error(`No session with given id: ${String(target.sessionId)}.`)
     const sent = this.credentialPolicy(e.extension, a, method as string, isRecord(params) ? params : {}, sessionId)
-    const result = await a.wc.debugger.sendCommand(method as string, sent, sessionId)
+    const send = (): Promise<unknown> => a.wc.debugger.sendCommand(method as string, sent, sessionId)
+    const result = await ((method as string).startsWith('Input.') ? this.sendInput(a, method as string, send) : send())
     return debuggerPayloadWithoutCredentials(method as string, result ?? {})
+  }
+
+  /**
+   * send an Input command with the page's record of user actions held (UserGesture.ts). A gesture the engine makes up
+   * over time (Input.synthesize...) goes on when the session ends before it does, and nothing tells swyr when it is
+   * over: the record of that page then stays held for as long as the page's contents exist.
+   */
+  private async sendInput(a: Attachment, method: string, send: () => Promise<unknown>): Promise<unknown> {
+    const release = holdForExtensionInput(a.wc)
+    try {
+      const r = await send()
+      release()
+      return r
+    } catch (err) {
+      // the command failed, or the session ended under it: told apart once the end of the session is known here
+      setImmediate(() => {
+        if (this.attached.get(a.wc) === a || !method.startsWith('Input.synthesize')) release()
+      })
+      throw err
+    }
   }
 
   /**

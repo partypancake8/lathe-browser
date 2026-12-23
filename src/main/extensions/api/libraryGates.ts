@@ -13,8 +13,7 @@
 //  - tabs.create, tabs.update, windows.create: never to swyr's own pages (the new tab page aside), data: or
 //    javascript: URLs, local files without file access, or another extension's pages
 //  - windows.update: a state change only with a user action swyr recorded in the last five seconds (userActions.ts), and
-//    only of the window the person is in; an extension allowed to debug tabs can make such an action itself (BUGS.md
-//    row 2147)
+//    only of the window the person is in
 //  - contextMenus.create, remove, removeAll: the "contextMenus" permission
 //  - browserAction.getState, activate: an extension reads and presses only its own toolbar button; swyr's own UI
 //    pages keep the whole list

@@ -2,7 +2,8 @@
 // swyr records the actions it hands an extension itself: a click on its toolbar button, one of its items in the
 // page's right-click menu, one of its keyboard commands. Each one lets the extension make one such call within
 // USER_ACTION_MS, from its service worker or any of its pages. A page of the extension (its popup, its side panel)
-// may also use a click or key press of its own (UserGesture.ts). Nothing an extension or a page can make up counts.
+// may also use a click or key press of its own (UserGesture.ts). Input an extension sends
+// through its debugger session does not count (debugger.ts).
 import type { Session, WebContents } from 'electron'
 import { takeGesture } from '../../security/UserGesture'
 import { callerUrl, type ApiEvent } from './common'
