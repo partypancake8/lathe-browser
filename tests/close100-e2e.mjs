@@ -3,6 +3,7 @@
 //   D1  a tab: both pages are asked; a Stay in either window keeps the tab and both pages, Leave twice closes it
 //   D2  the same for a pane of a split, by Close Split Pane and by closing the tab, and for a whole split row
 //   D3  a tab loaded in one window, not the one the command runs in, asks its page there
+//   D4  closing a tab that two windows show focuses a page in the window the person is in, not in the other
 // CLOSE100_ONLY=D1[,D2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -137,6 +138,49 @@ await part('D3', 'closing a tab loaded in another window asks its page there', a
   const tab = { id, url, pages }
   await stays(tab, ['stay'], 'tab.close', { id })
   await leaves(tab, 'tab.close', { id })
+})
+
+await part('D4', 'closing a tab two windows show focuses the window the person is in', async () => {
+  await dispatchIn(A, 'tab.new', { url: at('/next') })
+  // the hidden windows read as on screen, and the one named as focused
+  await ev(({ BaseWindow, webContents }) => {
+    globalThis.__focused = []
+    for (const w of BaseWindow.getAllWindows()) {
+      w.isFocused = () => globalThis.__front === w.id
+      w.isVisible = () => true
+    }
+    const proto = Object.getPrototypeOf(webContents.getAllWebContents()[0])
+    const focus = proto.focus
+    proto.focus = function () {
+      globalThis.__focused.push(BaseWindow.getAllWindows().find((x) => x.contentView.children.some((v) => v.webContents === this))?.id ?? 0)
+      return focus.call(this)
+    }
+  })
+  const focusedBy = async (front, url, answers) => {
+    const id = await dispatchIn(A, 'tab.new', { url })
+    const [first] = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
+    if (answers.length) await touch(A, first)
+    const tab = { id, url, pages: [first] }
+    if (answers.length) await alsoInB(tab)
+    else {
+      await dispatchIn(B, 'tab.activate', { id })
+      await until(async () => (await contentsOf(url)).length === 2, 'a page in each window')
+    }
+    await sleep(300)
+    await answer(...answers)
+    await ev((_e, i) => {
+      globalThis.__front = i
+      globalThis.__focused = []
+    }, front)
+    assert.equal(await dispatchIn(A, 'tab.close', { id }), true)
+    const s = await t.state()
+    for (const w of s.windows) assert.ok(w.activeItemId && w.activeItemId !== id, 'a window shows no tab')
+    await sleep(300)
+    return [...new Set(await ev(() => globalThis.__focused))]
+  }
+  assert.deepEqual(await focusedBy(A, at('/plain'), []), [A], 'closed without a question')
+  assert.deepEqual(await focusedBy(A, at('/draft?d4a'), ['leave', 'leave']), [A], 'closed after the questions')
+  assert.deepEqual(await focusedBy(B, at('/draft?d4b'), ['leave', 'leave']), [B], 'the person went to the other window to answer')
 })
 
 await t.close()

@@ -23,6 +23,7 @@ import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
 import { runAsGesture } from '../security/UserGesture'
+import { personIn } from '../extensions/api/personIn'
 import { hasShownPage } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
@@ -86,7 +87,8 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   return { id: parentSplit(s, target) ? target.id : item.id, target, pages, elsewhere }
 }
 
-function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
+/** focus: whether a window that moves on to another tab may give that tab's page the keyboard */
+function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (w: SwyrWindow) => boolean = () => true): void {
   if (!items.length) return
   const state = core.store.state
   const asked = new Set(items.map((i) => i.id))
@@ -113,7 +115,7 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
       const next = current ? neighbor(core, w, current, ids) : undefined
       w.activeItemId = null
       w.lastActiveBySpace.delete(w.activeSpaceId)
-      if (next) w.activate(next.id)
+      if (next) w.activate(next.id, { focus: focus(w) })
     }
   }
   core.store.update((s) => {
@@ -309,7 +311,7 @@ export function registerBuiltins(c: Commands): void {
     if (closing?.elsewhere) {
       // the close ends the copies in other windows too: every copy is asked, each on its own window, before any is
       // closed, and a Stay keeps them all
-      return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w))
+      return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true, asked: true }, w))
     }
     if (closing && closing.pages.length) {
       return closeAsking(closing.pages, () => core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w)).then((how) => how === 'closed')
@@ -327,6 +329,9 @@ export function registerBuiltins(c: Commands): void {
     // goes and its tabs stay, moved up to where it was; a Live Folder goes with the pages its feed lists)
     if (item.kind === 'folder') return core.commands.run('folder.delete', { itemId: item.id }, w)
     if (item.kind === 'liveFolder') return core.commands.run('liveFolder.delete', { itemId: item.id }, w)
+    // focusing a page can bring its window forward: another window that showed the tab moves on without that, and so
+    // does this one when the person has gone elsewhere to answer a question about a copy (asked)
+    const focus = (x: SwyrWindow): boolean => (x === w && p.asked !== true) || personIn(x.win, core.test)
     if (item.section === 'favorites' && p.remove !== true) {
       // favorites stay in the grid; closing unloads them. A closed pinned tab leaves the pinned list and goes to the
       // archive like a closed Today tab, so Reopen Closed Tab brings it back
@@ -334,7 +339,7 @@ export function registerBuiltins(c: Commands): void {
         const next = neighbor(core, w, item, new Set([item.id]))
         w.activeItemId = null
         w.lastActiveBySpace.delete(w.activeSpaceId)
-        if (next) w.activate(next.id)
+        if (next) w.activate(next.id, { focus: focus(w) })
       }
       core.destroyItemViews(item.id)
       core.store.update(() => {
@@ -343,7 +348,7 @@ export function registerBuiltins(c: Commands): void {
       w.layout()
       return true
     }
-    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed')
+    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed', focus)
     return true
   })
 
