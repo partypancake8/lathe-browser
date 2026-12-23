@@ -240,6 +240,10 @@ writeSymbols(ID)
   fs.appendFileSync(path.join(logDir, 'errors.jsonl'), JSON.stringify({ time: '2026-01-02T13:00:00.000Z', version: '1.0.0', kind: 'main-uncaught', name: 'URIError', message: 'm', stack: 'URIError: m', reason: 'IPC handler for tab:open' }) + '\n')
   const g = run().groups.find((x) => x.kind === 'app-log' && x.summary.includes('URIError'))
   check('a reason with a colon is kept', g?.summary.includes('reason IPC handler for tab:open'), g?.summary)
+  fs.appendFileSync(path.join(logDir, 'errors.jsonl'), JSON.stringify({ time: '2026-01-02T13:01:00.000Z', version: '1.0.0', kind: 'main-uncaught', name: 'HostError', message: 'm', stack: 'HostError: m', reason: 'no answer from zebra:8080/quokka in time' }) + '\n')
+  const r = run()
+  const h = r.groups.find((x) => x.kind === 'app-log' && x.summary.includes('HostError'))
+  check('a host with a port in a reason is scrubbed', h?.summary.includes('reason no answer from <host> in time') && !/zebra|quokka/.test(JSON.stringify(r.groups) + r.tsv + r.stdout), h?.summary)
 }
 {
   const old = path.join(crashDir, 'Electron_2020-01-02-100000_host.crash')

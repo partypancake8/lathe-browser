@@ -320,12 +320,14 @@ function jsFrames(stack, message) {
   return frames
 }
 const APP_LOG_SEVERITY = { 'main-uncaught': 2, 'main-rejection': 2, 'renderer-gone': 2, 'child-gone': 2, unresponsive: 3, 'renderer-console': 3, 'extension-gate': 4 }
+// a reason is free text of a few words: a name with a port in it is a host, whatever the name looks like
+const REASON_HOSTS = /(?<![\w.:-])[\w.-]+:\d+\b\S*/g
 /** one entry of the app's error log: kind, error name, process, reason and stack frames; never the message */
 function addAppLogEntry(d, when, file, lines) {
   const kind = shape(d.kind).slice(0, 40)
   const name = d.name ? shape(d.name).slice(0, 60) : ''
   const proc = d.process ? shape(d.process).slice(0, 60) : ''
-  const reason = typeof d.reason === 'string' && /^[\w ./:-]{1,60}$/.test(d.reason) ? shape(d.reason) : ''
+  const reason = typeof d.reason === 'string' && /^[\w ./:-]{1,60}$/.test(d.reason) ? shape(d.reason.replace(REASON_HOSTS, '<host>')) : ''
   const frames = d.private ? [] : jsFrames(d.stack, d.message)
   add({
     key: `applog|${kind}|${name}|${proc}|${reason}|${frames.slice(0, 2).join('/').replace(/:\d+\)/g, ')')}`,
