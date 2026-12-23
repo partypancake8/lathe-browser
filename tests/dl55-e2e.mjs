@@ -17,6 +17,8 @@
 //       and in one event, its hidden file is gone; the panel's later answer saves nothing and the next panel comes
 //   S5  the same for one whose panel waits behind another: its panel is not shown
 //   S6  S4 and S5 with Cancel in swyr's own downloads list
+//   S7  a cancel after the panel's answer, while the file is being marked or copied as to another disk, by the extension and
+//       in the list: cancelled, the older file at the path answered stays and no hidden file is left
 //   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
@@ -427,6 +429,37 @@ try {
     assert.equal((await events(shown.id)).filter((e) => e.state).length, 1)
     await answer('save')
     await until(() => read(path.join(dir, 'last.bin')), (x) => x === 'new last.bin', 'the last one saved')
+  })
+
+  await part('S7', 'a cancel while an answered download is being marked or copied', async () => {
+    for (const [inList, otherDisk] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const name = `after-${inList ? 'list' : 'ext'}-${otherDisk ? 'copy' : 'mark'}.bin`
+      const folder = tmpDir('swyr-dl55-after-')
+      const target = path.join(folder, name)
+      fs.writeFileSync(target, 'older')
+      await env('SWYR_TEST_QUARANTINE', 'slow')
+      await env('SWYR_TEST_OTHER_DISK', otherDisk ? '1' : null)
+      await ask('/as/' + name)
+      const [rec] = await engineDone('/as/' + name)
+      await answer(target)
+      if (otherDisk) await until(() => fs.readdirSync(folder), (f) => f.length === 2, 'the copy')
+      assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+      await cancelWaiting('/as/' + name, rec.id, inList)
+      // longer than the marking and the copy still take
+      await sleep(3500)
+      assert.equal(read(target), 'older', name + ': the older file was replaced')
+      assert.deepEqual(fs.readdirSync(folder), [name], name + ': a hidden copy was left')
+      assert.deepEqual(hiddenFiles(), [], name + ': its hidden file was left')
+      assert.equal((await list())[0].state, 'cancelled', name)
+      assert.equal((await events(rec.id)).filter((e) => e.state).length, 1, name)
+      // the path answered is free again
+      await env('SWYR_TEST_QUARANTINE', null)
+      await ask('/as/' + name)
+      await answer(target)
+      await until(list, (l) => l[0].state === 'completed', name + ' saved again')
+      assert.equal(read(target), 'new ' + name)
+      await env('SWYR_TEST_OTHER_DISK', null)
+    }
   })
 
   await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {
