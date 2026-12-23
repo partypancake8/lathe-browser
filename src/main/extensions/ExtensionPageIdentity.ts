@@ -132,6 +132,8 @@ const workerViewsBySession = new WeakMap<Session, Map<string, WebContentsView>>(
 const workerViews = new WeakSet<WebContents>()
 /** every such view alive now, in any session */
 const liveWorkerViews = new Set<WebContentsView>()
+/** whether this page is one of those hidden views */
+export const isWorkerView = (wc: WebContents): boolean => workerViews.has(wc)
 
 /**
  * The views end before swyr does: one still open, its DevTools client on the extension's worker, when the app shut
