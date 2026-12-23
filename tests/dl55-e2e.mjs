@@ -1,11 +1,12 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1952 and 2120). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
 //       the older file the person chose to replace stays; once the new file is in its place removeFile removes it
-//   A2  removeFile while a download saved straight into the folder is being marked: refused, then it works
+//   A2  removeFile while a download saved straight into the folder is being marked: works at once
 //   A3  Cancel in the panel after the file finished: removeFile succeeds and does nothing
 //   A4  the marking of a finished download throws: removeFile is not refused afterwards
+//   A7  a download with a save panel: once its file is in its place an onChanged event comes, and removeFile works
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
 //   N1  no onChanged event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving
@@ -148,17 +149,16 @@ try {
     }
   })
 
-  await part('A2', 'removeFile is refused while a download without a panel is being marked', async () => {
+  await part('A2', 'removeFile works while a download without a panel is being marked', async () => {
     await env('SWYR_TEST_QUARANTINE', 'slow')
     await get('/as/plain.bin')
     const [rec] = await engineDone('/as/plain.bin')
+    assert.equal(read(path.join(dir, 'plain.bin')), 'new plain.bin')
     const r = await call('removeFile', rec.id)
     assert.equal((await list())[0].state, 'progressing', 'the test came too late')
-    assert.match(r.err ?? '', refusal)
-    assert.equal(read(path.join(dir, 'plain.bin')), 'new plain.bin')
-    await until(list, (l) => l[0].state === 'completed', 'marked')
-    assert.equal((await call('removeFile', rec.id)).err, undefined)
+    assert.equal(r.err, undefined)
     assert.equal(read(path.join(dir, 'plain.bin')), null)
+    await until(list, (l) => l[0].state === 'completed', 'the marking over')
   })
 
   await part('A3', 'after Cancel in the panel of a finished download removeFile does nothing', async () => {
@@ -190,6 +190,31 @@ try {
       assert.equal(read(path.join(dir, 'thrown.bin')), null)
     } finally {
       await ev(() => globalThis.__dl55Back())
+    }
+  })
+
+  await part('A7', 'an onChanged event says that the file of a save panel is in its place', async () => {
+    for (const [early, older] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const name = `told-${early ? 'early' : 'late'}-${older ? 'over' : 'new'}.bin`
+      const p = (early ? '/slow/' : '/as/') + name
+      const target = path.join(tmpDir('swyr-dl55-told-'), name)
+      if (older) fs.writeFileSync(target, 'older')
+      await env('SWYR_TEST_QUARANTINE', 'slow')
+      await ask(p)
+      if (!early) await engineDone(p)
+      await answer(target)
+      letGo()
+      const [rec] = await engineDone(p)
+      assert.match((await call('removeFile', rec.id)).err ?? '', refusal)
+      const before = await events(rec.id)
+      assert.ok(before.some((e) => e.state?.current === 'complete'), name + ': no complete event')
+      assert.equal((await list())[0].state, 'progressing', 'the test came too late')
+      const seen = await until(() => events(rec.id), (l) => l.length > before.length, name + ': an event once it is there')
+      console.log('A7', name, JSON.stringify(seen.at(-1)))
+      assert.equal(seen.at(-1).exists?.current, true, name)
+      assert.equal((await records(p))[0].filename, target)
+      assert.equal((await call('removeFile', rec.id)).err, undefined, name)
+      assert.equal(read(target), null)
     }
   })
 
