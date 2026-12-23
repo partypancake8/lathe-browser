@@ -25,6 +25,8 @@ const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
+/** how many copies of damaged state files are kept when one more is made, that one included */
+const CORRUPT_KEPT = 5
 /** the storage partition a regular profile's session may have: on disk, in a folder of its own */
 const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
@@ -312,6 +314,8 @@ export class Store {
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
+    // before load: a copy that goes here takes no place among those a new one leaves
+    this.cleanCorruptCopies()
     this.state = this.load()
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
     this.heldSecrets = adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
@@ -324,8 +328,8 @@ export class Store {
   }
 
   /**
-   * state.json, checked entry by entry. A file that loads only after bad entries were dropped, or not at all, is
-   * copied to state.json.corrupt-<time> first (keepCorrupt). A file that cannot be used at all is replaced by the temp file a write left
+   * state.json, checked entry by entry. Of a file that loads only after bad entries were dropped, or not at all,
+   * a copy is kept as state.json.corrupt-<time> first, by the rule of keepCorrupt. A file that cannot be used at all is replaced by the temp file a write left
    * behind, or else the backup of the last good file; only with neither is the state a new one.
    */
   private load(): PersistedState {
@@ -350,7 +354,7 @@ export class Store {
       this.keepBackup(main.purged ? main.state : undefined)
       return main.state
     }
-    // repaired or unusable: a copy is kept before anything overwrites the file
+    // repaired or unusable: a copy is kept, by keepCorrupt's rule, before anything overwrites the file
     this.keepCorrupt(text)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
@@ -408,37 +412,80 @@ export class Store {
   }
 
   /**
-   * the damaged file is kept as a copy, and never overwritten before it is. A file that parses is copied without a
-   * private window's entries; one that does not parse is copied byte for byte, whatever it holds. Only Clear Browsing
-   * Data ever removes a copy (clearClosedPages)
+   * the damaged file is kept as a copy for recovery, without the private window's entries found in it; when they
+   * cannot be taken out (the file does not parse, say) no copy is kept
    */
   private keepCorrupt(text = ''): void {
     this.writeBlocked = false
     this.damaged = text
-    const copy = this.file + '.corrupt-' + Date.now()
     const clean = withoutPrivateText(text, withoutSecrets)
-    if (clean !== null) {
-      try {
-        fs.writeFileSync(copy, clean)
-      } catch (err) {
-        // never kept with the private entries in it: the file stays as it is until the copy can be written
-        this.writeBlocked = true
-        console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
-      }
+    if (marksPrivate(clean ?? text)) {
+      console.warn('[swyr] no copy of the damaged state.json is kept: it holds private entries that cannot be taken out')
       return
     }
+    const copy = this.file + '.corrupt-' + Date.now()
+    try {
+      if (clean !== null) fs.writeFileSync(copy, clean)
+      else this.copyOrMove(copy)
+    } catch (err) {
+      // the file stays as it is until the copy can be made
+      if (clean !== null || (err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
+      console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
+      // a copy cut off half way (a full disk) must not count as one of the newest
+      this.removeCopy(copy)
+      return
+    }
+    this.removeOlderCopies(copy)
+  }
+
+  private copyOrMove(copy: string): void {
     try {
       fs.copyFileSync(this.file, copy)
-      return
     } catch {
-      /* try moving it instead */
-    }
-    try {
       fs.renameSync(this.file, copy)
+    }
+  }
+
+  private removeCopy(file: string): void {
+    try {
+      fs.rmSync(file, { force: true })
     } catch (err) {
-      // no copy could be kept: the only copy of the file is never overwritten
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
-      console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
+      console.error(`[swyr] could not remove ${path.basename(file)}`, err instanceof Error ? err.message : err)
+    }
+  }
+
+  /** after a copy was made: it and the newest others stay, CORRUPT_KEPT in all (also when the clock was ahead before) */
+  private removeOlderCopies(made: string): void {
+    const others = this.corruptCopies().filter((f) => f !== made)
+    for (const file of others.slice(0, Math.max(0, others.length - (CORRUPT_KEPT - 1)))) this.removeCopy(file)
+  }
+
+  /**
+   * the copies of damaged state files already on disk (an earlier version kept them whole) lose a private window's
+   * entries by the rule of keepCorrupt: a copy they cannot be taken out of is removed. One that cannot be read or
+   * written now is tried again at the next start
+   */
+  private cleanCorruptCopies(): void {
+    for (const file of this.corruptCopies()) {
+      const tmp = file + '.tmp'
+      try {
+        const text = fs.readFileSync(file, 'utf8')
+        if (!marksPrivate(text)) continue
+        const clean = withoutPrivateText(text, withoutSecrets)
+        if (clean === null || marksPrivate(clean)) {
+          fs.rmSync(file)
+          continue
+        }
+        fs.writeFileSync(tmp, clean)
+        fs.renameSync(tmp, file)
+      } catch (err) {
+        console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
+        try {
+          fs.rmSync(tmp, { force: true })
+        } catch {
+          /* the folder takes no changes */
+        }
+      }
     }
   }
 
