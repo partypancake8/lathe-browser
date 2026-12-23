@@ -1014,8 +1014,8 @@ export class Extensions {
 
   private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
-    // a store install interrupted during its question (swyr quit or crashed) left its package in staging: it goes
-    // before anything loads, and the package never loads
+    // a store install interrupted during its question (swyr quit or crashed) can leave its package in staging: it is
+    // cleared before the extensions load
     clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
@@ -1070,7 +1070,7 @@ export class Extensions {
       exts.loadExtension = load
     }
     if (profile.incognito) return
-    // turned off until the person approves what they add, as an update that asks for more
+    // the held copies: turned off, with what they add to be approved, as runUpdateCheck does
     for (const h of held) this.updateSettings((list) => list.map((x) => (x.id === h.id && x.profileId === profile.id ? { ...x, path: h.path, enabled: false, needsApproval: h.added } : x)))
     // unpacked extensions from settings, and store installs the user turned off
     for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
