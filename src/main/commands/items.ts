@@ -9,7 +9,7 @@ import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { isCodeUrl } from '../security/urlPolicy'
-import { dropWaitingReload, startLoad } from '../dialogs/PageDialogs'
+import { dropWaitingReload, noteAddressWaiting, startLoad } from '../dialogs/PageDialogs'
 import { httpsFirstLoadUrl, noteTyped } from '../network/HttpsFirst'
 // a cycle (ipc.ts -> documents.ts -> builtins.ts -> this file): safe, runAsSender is only called when an entry is clicked
 import { runAsSender } from '../ipc'
@@ -28,9 +28,11 @@ function loadAfterFirstCommit(wc: Electron.WebContents, url: string): void {
   const load = (): void => startLoad(wc, httpsFirstLoadUrl(wc, url))
   if (shownUrl(wc) !== '' || !wc.isLoading()) return load()
   let done = false
+  noteAddressWaiting(wc, true)
   const go = (): void => {
     if (done) return
     done = true
+    noteAddressWaiting(wc, false)
     clearTimeout(timer)
     wc.off('did-navigate', go)
     wc.off('did-fail-load', go)

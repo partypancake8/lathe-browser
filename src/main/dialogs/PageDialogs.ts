@@ -403,6 +403,8 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
   watchFirstCommit(wc)
   const s = firstCommits.get(wc)
   if (!s || s.committed) return reloadNow(wc, hard, byPerson)
+  // the person sent the tab to another address, which loads in a moment: that load is the fresh one
+  if (addressWaiting.has(wc)) return
   // no first load on its way: safe as it is (a pop-up's blank page), or the first load ended without a page
   if (!wc.isLoading()) {
     if (hasShownPage(wc)) return reloadNow(wc, hard, byPerson)
@@ -437,6 +439,13 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
 export function dropWaitingReload(wc: WebContents): void {
   const s = firstCommits.get(wc)
   if (s) clearWait(s)
+}
+
+/** pages with a typed address about to be loaded (items.ts loadAfterFirstCommit): a reload would load the old one again */
+const addressWaiting = new WeakSet<WebContents>()
+export function noteAddressWaiting(wc: WebContents, waiting: boolean): void {
+  if (waiting) addressWaiting.add(wc)
+  else addressWaiting.delete(wc)
 }
 
 /** how long a reload asked for before a page's first commit waits for that first load at most */
