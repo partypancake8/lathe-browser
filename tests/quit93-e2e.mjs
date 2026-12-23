@@ -1,4 +1,4 @@
-// An update restart and pages that ask to stay (BUGS.md row 2421). Hidden launches with temporary profiles, a local
+// Urgent quits and pages that ask to stay (BUGS.md rows 2421 and 2530). Hidden launches with temporary profiles, a local
 // feed and local pages. No update is downloaded or installed: the test tells electron-updater that one is there.
 //   R1  the restart goes on with a page that would answer Stay
 //   R2  the same with that page's Leave question already on screen, just asked by a window close
@@ -7,6 +7,7 @@
 //   R5  a note's last edit is saved by the restart
 //   R6  the main windows open at the restart are back at the next launch, a private one is not (row 2440)
 //   R7  one of two windows, closed during a restart that then failed, does not come back after an ordinary quit
+//   R8  a window closed after a system shutdown was announced asks its page (row 2530)
 // QUIT93_ONLY=R1[,R2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -236,6 +237,18 @@ await appPart(
   },
   failedInstall
 )
+
+await appPart('R8', 'a window closed after a system shutdown was announced asks its page', async (h) => {
+  await h.draft()
+  await h.answers('stay')
+  const n0 = await h.asked()
+  // the announcement alone: no quit follows it
+  await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+  await h.closeWindow()
+  await until(async () => (await h.asked()) === n0 + 1, 'the page to be asked')
+  await sleep(500)
+  assert.equal((await h.t.state()).windows.length, 1, 'the window closed after Stay')
+})
 
 server.close()
 server.closeAllConnections()

@@ -6,7 +6,7 @@
 
 // A quit the system makes (log out, restart, shut down) or an update restart is urgent: the pages are not asked, and a
 // quit's question already on screen when it comes holds it at most URGENT_ASK_MS longer, whatever its answer. An update
-// restart on macOS closes the windows before before-quit: their close handler reads the mark (urgentQuitMarked). A quit
+// restart on macOS closes the windows before before-quit: their close handler reads the mark (urgentQuitReason). A quit
 // asked for again within STAY_REQUIT_MS of a Stay goes ahead without asking a second time.
 
 export const QUIT_WATCHDOG_MS = 4000
@@ -118,8 +118,8 @@ export function onUrgentMark(fn: () => void): void {
 
 /**
  * the quit that follows is urgent (why: 'shutdown' for a system log out, restart or shut down, 'update' for an update
- * restart): it is not held up by the pages' questions, nor are the windows closing while the mark holds. A quit's round
- * of questions under way is cut short.
+ * restart): it is not held up by the pages' questions, and a quit's round of questions under way is cut short. What a
+ * window closing while the mark holds does: see its close handler in SwyrWindow.ts.
  */
 export function quitUrgently(why: string, now = Date.now()): void {
   urgentUntil = now + (why === 'update' ? URGENT_UPDATE_MARK_MS : URGENT_MARK_MS)
@@ -134,8 +134,10 @@ export function clearUrgentQuit(): void {
   urgentWhy = ''
 }
 
-/** an urgent quit is marked: a window closing now is taken to close as part of it, and its pages are not asked */
+/** an urgent quit is marked */
 export const urgentQuitMarked = (now = Date.now()): boolean => now < urgentUntil
+/** why the urgent quit marked now was marked (see quitUrgently), '' with no mark */
+export const urgentQuitReason = (now = Date.now()): string => (urgentQuitMarked(now) ? urgentWhy : '')
 
 let quittingNow = false
 /** true once the app has started quitting: crashed views are not revived then (a reload would hold up the quit) */
