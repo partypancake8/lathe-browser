@@ -203,7 +203,7 @@
   "requirement": "Split focus / close",
   "priority": "P2",
   "status": "done",
-  "evidence": "Ctrl+Shift+1, Ctrl+Shift+] and [ keys move pane focus; Ctrl+Shift+- closes the focused pane; split.remove dissolves",
+  "evidence": "Ctrl+Shift+1, Ctrl+Shift+] and [ keys move pane focus; Ctrl+Shift+- closes the focused pane, and a page that asks to stay gets the Leave question first (BUGS.md 2480); split.remove dissolves",
   "check": "parity:23"
  },
  {
@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, and moving a space to another profile (BUGS.md 30 and 400, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3); not done: moving a tab, folder or split to a space of another profile, adding a tab of another profile to a split, and Import swyr Data can close pages without asking (BUGS.md 2420), and the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
+  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, moving a space to another profile, moving a tab, folder or split to a space of another profile, and adding a tab of another profile to a split (BUGS.md 30, 400 and 2420, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3, tests/close97-e2e.mjs C2 to C4); not done: Import swyr Data can close pages without asking (BUGS.md 2420), and the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
  },
  {
   "id": "PAGE-19",
@@ -1638,7 +1638,7 @@
   "requirement": "Every open window comes back after a restart, each with its own size and position.",
   "priority": "P1",
   "status": "done",
-  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (see BUGS.md 2440); a window saved on a display that is gone comes back on a connected one (validBounds)",
+  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (BUGS.md 2440 for the update restart, 2472 for how long the shutdown's mark holds); a window saved on a display that is gone comes back on a connected one (validBounds)",
   "check": "tests/p1-rows.mjs: TAB-08 every open window comes back after a restart with its own size, place and space"
  },
  {

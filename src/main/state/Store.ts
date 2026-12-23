@@ -332,7 +332,10 @@ export class Store {
     this.scheduleWrite()
   }
 
-  /** the copy of the last state.json that loaded cleanly, refreshed once per launch */
+  /**
+   * the copy of the last state.json that loaded cleanly, refreshed once per launch. At every start a private window's
+   * entries are taken out of it, and one that marks them and does not parse is removed (cleanAtStart)
+   */
   get backupFile(): string {
     return this.file + '.backup'
   }

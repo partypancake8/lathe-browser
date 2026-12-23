@@ -898,11 +898,13 @@ const SUBFRAME_CHECK = `(() => { try { const e = document.createEvent('BeforeUnl
 /**
  * whether a page would ask to stay if it were closed now, found without closing it or unloading anything (Chrome
  * asks every tab before it quits the same way, and closes none until all agreed). The main frame's real beforeunload
- * handlers run through a navigation that is always held back; frames inside it are asked on an event of swyr's own.
- * The engine itself refuses navigations, windows and dialogs from inside beforeunload; a navigation the page starts
- * by itself just after (a timer set in its handler) is refused until the person acts in it again, for 500 ms when it
- * does not object. A page that does not answer within waitMs does not hold anything up.
- * unanswered: what a page that does not answer in time counts as.
+ * handlers run through a navigation that is always held back; frames inside it are asked on an event of swyr's own, and
+ * so is the main frame when the engine ran no handlers there.
+ * The engine itself refuses navigations, windows and dialogs from inside a real beforeunload; a navigation the page
+ * starts by itself just after (a timer set in its handler) is refused until the person acts in it again, for at most
+ * ACTED_MS from the start of the check, and for at most 500 ms after the check when it does not object.
+ * unanswered: whether a page that does not answer in time (waitMs for each step, never past the deadline) counts as one
+ * that objects.
  */
 async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = Infinity, unanswered = false): Promise<boolean> {
   if (wc.isDestroyed()) return false
@@ -1098,8 +1100,8 @@ export function closeAgain(w: SwyrWindow): boolean {
 }
 
 /**
- * askPagesBeforeArchive is asking pages (an archive by hand, a space, profile or Live Folder being deleted, a space
- * moving to another profile): a second one meanwhile is refused
+ * askPagesBeforeArchive is asking pages (an archive by hand, a space, profile or Live Folder being deleted, a space or
+ * an item moving to another profile, a tab of another profile being added to a split): a second one meanwhile is refused
  */
 let archiveAskBusy = false
 
