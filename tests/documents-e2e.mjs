@@ -21,8 +21,18 @@ try {
   assert.match(note.url, /^swyr:\/\/note\/note_/)
   const docId = note.url.split('/').pop()
   await t.dispatch('note.setContent', { itemId: noteItem, markdown: '- [ ] task one\n- [x] done' })
-  await sleep(700)
-  const onDisk = JSON.parse(fs.readFileSync(path.join(docsDir, docId + '.json'), 'utf8'))
+  // the note's file is written a moment after a change (300 ms, 2 s at most while changes keep coming: DocumentStore.ts);
+  // the third second is margin for a loaded machine
+  const read = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(docsDir, docId + '.json'), 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  for (const end = Date.now() + 3000; !/task one/.test(read()?.markdown ?? '') && Date.now() < end; ) await sleep(50)
+  const onDisk = read()
+  assert.ok(onDisk, 'the note has a file')
   assert.equal(onDisk.kind, 'note')
   assert.equal(onDisk.title, 'Untitled note')
   assert.match(onDisk.markdown, /task one/)

@@ -55,6 +55,15 @@ const verdict = (loads) => stability(site, loads).find((k) => k.kind === 'page-e
   check('an error in every swyr load, blocker off too, and no stock load stands', k?.verdict === 'main' && k.swyr[0] === 3 && k.stock[0] === 0, k && `${k.verdict}, swyr ${k.swyr.join('/')}, stock ${k.stock.join('/')}`)
 }
 {
+  // swyr's console line names the error's type, a plain Error included; the stock engine's page error does not
+  const kinds = ['Error', 'TypeError'].map((n) => {
+    const l = swyrLoad('x')
+    Object.assign(l.s, { uncaught: 2, firstUncaught: `Uncaught ${n}: same fault @ https://site.test/app.js:1` })
+    return verdict({ swyr: [l], stock: [stockLoad('same fault')] })
+  })
+  check('an error both browsers show is no difference, whatever type swyr names before it', kinds.every((k) => k === undefined), kinds.map((k) => k?.verdict ?? 'no difference').join(', '))
+}
+{
   const k = verdict({ swyr: [swyrLoad('real fault')], stock: [stockLoad('')] })
   check('with one load of each (--no-recheck) the first comparison stands', k?.verdict === 'main', k?.verdict)
 }

@@ -43,6 +43,7 @@ await part('H1 a crash is named from how the main process ended', async () => {
   assert.equal(crashOf({ code: 1, signal: null }), 'exit code 1')
   assert.equal(crashOf({ code: 0, signal: null }), null, 'a clean quit')
   assert.equal(crashOf({ code: null, signal: 'SIGKILL' }, { sent: ['SIGKILL'] }), null, 'a kill the test sent')
+  assert.equal(crashOf({ code: null, signal: 'SIGSEGV' }, { sent: ['SIGTERM'] }), 'signal SIGSEGV', 'a crash after another signal the test sent')
   assert.equal(crashOf({ code: null, signal: 'SIGABRT' }, { expected: true }), null, 'an end the test declared')
   assert.equal(crashOf(null), null, 'still running')
 })

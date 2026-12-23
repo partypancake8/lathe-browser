@@ -4,8 +4,10 @@
 // state), macOS crash reports for swyr and for the Electron test builds, the engine update logs, and the unified
 // log's errors and faults for swyr processes (format strings only).
 //
-//   node qa/find/errorlog.mjs [--out DIR] [--days N] [--symbols DIR] [--crash-dirs DIR[:DIR...]] [--no-unified-log]
+//   node qa/find/errorlog.mjs [--out DIR] [--since DIR] [--days N] [--symbols DIR] [--crash-dirs DIR[:DIR...]] [--no-unified-log]
 //
+//   --since DIR     the --out folder of an earlier run: what is new is counted from that run instead of the last one into
+//                   this --out folder (read only; for runs that each get a folder of their own)
 //   --symbols DIR   engine symbol files (.sym, laid out as DIR[/<version>]/<module>/<id>/<module>.sym; default
 //                   $SWYR_SYMBOLS). Crash frames in the app bundle's own binaries are named from the symbol file whose id
 //                   matches the binary's uuid in the report; the names a crash report prints for them are the nearest
@@ -44,14 +46,17 @@ const SYMBOLS = opt('symbols', process.env.SWYR_SYMBOLS || '') ? path.resolve(op
 const CRASH_DIRS = opt('crash-dirs', null)?.split(':').filter(Boolean).map((d) => path.resolve(d)) ?? null
 const NO_ULOG = argv.includes('--no-unified-log')
 const STATE = path.join(OUT, 'errorlog-state.json')
+const SINCE = opt('since', null) === null ? null : path.join(path.resolve(opt('since', '')), 'errorlog-state.json')
 const tilde = (p) => (p.startsWith(HOME + path.sep) ? '~' + p.slice(HOME.length) : p)
 
 // ---------- freshness: what the last run saw (counts, times and positions only)
 let prev = null
+let prevError = 'it is a symlink'
 try {
-  if (!fs.lstatSync(STATE).isSymbolicLink()) prev = JSON.parse(fs.readFileSync(STATE, 'utf8'))
-} catch {
-  /* first run, or no state yet */
+  const from = SINCE ?? STATE
+  if (!fs.lstatSync(from).isSymbolicLink()) prev = JSON.parse(fs.readFileSync(from, 'utf8'))
+} catch (e) {
+  prevError = e.code ?? e.message // a first run has no state yet
 }
 const problems = []
 /** a source that could not be read: printed loudly, and kept in errorlog-summary.json */
@@ -59,8 +64,9 @@ const blind = (source, msg) => {
   problems.push({ source, error: msg })
   console.error(`errorlog: ERROR ${source}: ${msg}`)
 }
+if (SINCE && !prev) blind('--since', `cannot read the state of that run (${prevError}), so everything counts as new`)
 const fresh = {
-  crashReports: { readable: true, total: 0, new: 0, newest: null, unreadableFiles: 0, skippedOtherApps: 0, folders: [] },
+  crashReports: { readable: true, total: 0, new: 0, newest: null, unreadableFiles: 0, oldFormatFiles: 0, skippedOtherApps: 0, folders: [] },
   logEntries: { readable: true, total: 0, new: 0, newest: null, appErrorLog: 'absent', files: 0 },
   unifiedLog: { readable: true, total: 0, new: 0, newest: null, skipped: NO_ULOG }
 }
@@ -74,18 +80,35 @@ const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 1
 const PATH_REST = `(?:[^'":\\n\\r]|'(?=\\w)|:(?=[^\\s\\d'"]))*`
 const FILE_URLS = new RegExp('\\bfile://' + PATH_REST, 'gi')
 const HOME_PATHS = new RegExp(HOME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + PATH_REST, 'g')
-const OTHER_PATHS = new RegExp('/(?:Users|Volumes|private/var|var/folders)/' + PATH_REST, 'g')
+const OTHER_PATHS = new RegExp('/(?:Users|Volumes|private/var|private/tmp|var/folders)/' + PATH_REST, 'g')
+// short ones that can also be the middle of another path (src/home/...): only where a path starts
+const START_PATHS = new RegExp('(?<![\\w.<>~/-])(?:~|/home|/tmp)/' + PATH_REST, 'g')
+// a host whose last part is one of these reads as a file name (index.js); with three parts or more it goes too
+const FILE_ENDINGS = 'js|ts|mjs|cjs|tsx|jsx|json|html|css|map|txt|log|ips|node|dylib|plist|asar'
+const HOSTS = new RegExp(`\\b(?:(?:[a-z0-9-]+\\.)+(?!(?:${FILE_ENDINGS})\\b)|(?:[a-z0-9-]+\\.){2,})[a-z]{2,}\\b`, 'gi')
+// an IPv6 address on its own: hex groups with :: among them, or eight of them (a time such as 10:00:00 is neither)
+const IPV6 = /(?<!\w)(?=[\da-f:.]*(?:::|(?::[\da-f]{1,4}){7}))(?=[:.]*[\da-f])[\da-f:.]+(?:%[\w.-]+)?(?![\w:])/gi
+// a longer text is cut before it is matched: the time some of these patterns take grows with the square of its length
+const MAX_TEXT = 4000
+/** the start of a long text, without the word the cut falls in (half a token would not look like one) */
+const capped = (s) => (s.length <= MAX_TEXT ? s : s.slice(0, Math.max(0, s.slice(0, MAX_TEXT).search(/\s\S*$/))).trimEnd() || '<long text>')
+/** words that make a line of a text log an error */
+const ERROR_WORD = /\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/
 export function scrub(text) {
-  return String(text ?? '')
+  return capped(String(text ?? ''))
     .replace(FILE_URLS, 'file://<path>')
+    .replace(START_PATHS, '<path>')
     .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<email>')
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>)\]]*/gi, (m) => (/^(swyr|chrome|devtools|file):/i.test(m) ? m.split(/[?#]/)[0].replace(/^file:\/\/.*/, 'file://<path>') : '<url>'))
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s'"<>)\]/@]*@)?(?:\[[^\s\]]*\])?[^\s'"<>)\]]*/gi, (m) => (/^(swyr|chrome|devtools|file):/i.test(m) ? m.split(/[?#]/)[0].replace(/^file:\/\/.*/, 'file://<path>') : '<url>'))
+    // the name a lookup or connection failed for, whatever it looks like (intranet, printer.lan)
+    .replace(/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH) [^\s'",;)]+/g, '$1 <host>')
+    .replace(IPV6, '<ip>')
     .replace(HOME_PATHS, '~/<path>')
     .replace(OTHER_PATHS, '<path>')
     .replace(/\?[^\s'"]*/g, '?<query>')
     .replace(/\b(?=[A-Za-z0-9_-]{24,}\b)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{24,}\b/g, '<token>')
     .replace(/\b[0-9a-f]{16,}\b/gi, '<hex>')
-    .replace(/\b(?:[a-z0-9-]+\.)+(?!(?:js|ts|mjs|cjs|tsx|jsx|json|html|css|map|txt|log|ips|node|dylib|plist|asar)\b)[a-z]{2,}\b/gi, '<host>')
+    .replace(HOSTS, '<host>')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(:\d+)?\b/g, '<ip>')
     .replace(/:\d{2,5}\b/g, ':<port>')
 }
@@ -243,8 +266,10 @@ function scanLogFiles() {
       const at = offset
       offset += Buffer.byteLength(line) + 1
       const stamp = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s/.exec(line)?.[1] ?? null
+      // looked for in the whole line; what is kept of it is cut and scrubbed (shape)
+      const word = ERROR_WORD.exec(line)?.[1]
       let m
-      if (/^\s*FAIL(?:ED)?:?\s+/.test(line) || /\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/.test(line)) entry(f, at, stamp)
+      if (/^\s*FAIL(?:ED)?:?\s+/.test(line) || word) entry(f, at, stamp)
       if ((m = /^\s*FAIL(?:ED)?:?\s+(.+?)(?::\s+(.*))?$/.exec(line))) {
         const name = shape(m[1])
         add({
@@ -260,8 +285,10 @@ function scanLogFiles() {
           when,
           version
         })
-      } else if (/\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/.test(line)) {
-        const msg = shape(line.replace(/^\S+Z\s+/, ''))
+      } else if (word) {
+        const start = capped(line)
+        // a word past the cut is named without the text around it: cut out of the middle, that text may not be scrubbed whole
+        const msg = ERROR_WORD.test(start) ? shape(start.replace(/^\S+Z\s+/, '')) : `${word} (far into a long line)`
         add({ key: 'log-error|' + msg.slice(0, 120), severity: 2, surface: engine ? 'engine update test runs' : 'app log', summary: `error line in ${engine ? 'engine update' : 'app'} logs: ${msg.slice(0, 150)}`, evidence: `${engine ? 'engine update' : 'app'} text logs`, kind: 'log-error', message: msg, when, version, file: f.p, lines: lines.length })
       }
     }
@@ -296,12 +323,14 @@ function jsFrames(stack, message) {
   return frames
 }
 const APP_LOG_SEVERITY = { 'main-uncaught': 2, 'main-rejection': 2, 'renderer-gone': 2, 'child-gone': 2, unresponsive: 3, 'renderer-console': 3, 'extension-gate': 4 }
+// a reason is free text of a few words: a name with a port in it is a host, whatever the name looks like
+const REASON_HOSTS = /(?<![\w.:-])[\w.-]+:\d+\b\S*/g
 /** one entry of the app's error log: kind, error name, process, reason and stack frames; never the message */
 function addAppLogEntry(d, when, file, lines) {
   const kind = shape(d.kind).slice(0, 40)
   const name = d.name ? shape(d.name).slice(0, 60) : ''
   const proc = d.process ? shape(d.process).slice(0, 60) : ''
-  const reason = typeof d.reason === 'string' && /^[\w ./-]{1,60}$/.test(d.reason) ? shape(d.reason) : ''
+  const reason = typeof d.reason === 'string' && /^[\w ./:-]{1,60}$/.test(d.reason) ? shape(d.reason.replace(REASON_HOSTS, '<host>')) : ''
   const frames = d.private ? [] : jsFrames(d.stack, d.message)
   add({
     key: `applog|${kind}|${name}|${proc}|${reason}|${frames.slice(0, 2).join('/').replace(/:\d+\)/g, ')')}`,
@@ -321,6 +350,8 @@ function addAppLogEntry(d, when, file, lines) {
 // ---------- 3. macOS crash reports
 function readIps(file) {
   const text = fs.readFileSync(file, 'utf8')
+  // the text format of older systems (.crash) starts with the process, not with a line of JSON; it is not read here
+  if (/^Process:\s/.test(text)) return null
   const nl = text.indexOf('\n')
   const head = JSON.parse(text.slice(0, nl))
   let body = null
@@ -427,6 +458,10 @@ async function scanCrashReports() {
         r = readIps(file)
       } catch {
         fc.unreadableFiles++
+        continue
+      }
+      if (!r) {
+        fc.oldFormatFiles++
         continue
       }
       const { head, body } = r
@@ -609,7 +644,19 @@ if (!writesErrors) {
   groups.get('err-' + hash('no-error-log')).id = 'err-no-error-log'
 }
 
-fs.mkdirSync(path.join(OUT, 'errorlog'), { recursive: true })
+/** writes one output file; O_NOFOLLOW: not through a symlink of that name */
+function writeOut(file, text, mode = 0o644) {
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants
+  const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, mode)
+  try {
+    fs.writeFileSync(fd, text)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+const detailDir = path.join(OUT, 'errorlog')
+fs.mkdirSync(detailDir, { recursive: true })
+if (fs.lstatSync(detailDir).isSymbolicLink()) throw new Error(`${tilde(detailDir)} is a symlink; nothing is written through it`)
 const list = [...groups.values()].sort((a, b) => a.severity - b.severity || b.count - a.count)
 const clean = (x) => String(x).replace(/[\t\n\r]+/g, ' ')
 const rows = ['id\tseverity\tsurface\tsummary\tevidence']
@@ -617,9 +664,9 @@ for (const g of list) {
   const seen = g.firstSeen ? `; ${g.count}x, first ${g.firstSeen.slice(0, 10)}, last ${g.lastSeen.slice(0, 10)}${g.versions.length ? ', version ' + g.versions.join('/') : ''}` : g.count > 1 ? `; ${g.count}x` : ''
   rows.push([g.id, g.severity, g.surface, g.summary + seen, g.files.length ? `${g.evidence}: ${g.files.length} file(s), ${g.lines} lines` : g.evidence].map(clean).join('\t'))
 }
-fs.writeFileSync(path.join(OUT, 'errorlog.tsv'), rows.join('\n') + '\n')
-fs.writeFileSync(
-  path.join(OUT, 'errorlog', 'summary.json'),
+writeOut(path.join(OUT, 'errorlog.tsv'), rows.join('\n') + '\n')
+writeOut(
+  path.join(detailDir, 'summary.json'),
   JSON.stringify({ generated: new Date().toISOString(), appVersion: readInstalledVersion(), sourceHooks: Object.fromEntries(Object.entries(code).map(([k, v]) => [k, v.length])), sources, groups: list.map(({ files, ...g }) => ({ ...g, files: files.length })) }, null, 2) + '\n'
 )
 // freshness summary and the state the next run compares with
@@ -635,16 +682,9 @@ const summary = {
   unifiedLog: fresh.unifiedLog,
   problems
 }
-fs.writeFileSync(path.join(OUT, 'errorlog-summary.json'), JSON.stringify(summary, null, 2) + '\n')
+writeOut(path.join(OUT, 'errorlog-summary.json'), JSON.stringify(summary, null, 2) + '\n')
 try {
-  // never through a symlink (O_NOFOLLOW): the state stays inside the --out folder
-  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants
-  const fd = fs.openSync(STATE, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
-  try {
-    fs.writeFileSync(fd, JSON.stringify({ ...nextState, updated: summary.generated }) + '\n')
-  } finally {
-    fs.closeSync(fd)
-  }
+  writeOut(STATE, JSON.stringify({ ...nextState, updated: summary.generated }) + '\n', 0o600)
 } catch (e) {
   blind('state file', `cannot write ${tilde(STATE)}: ${e.code ?? e.message}; the next run cannot tell what is new`)
 }
@@ -654,8 +694,8 @@ const fls = fresh.logEntries
 const fus = fresh.unifiedLog
 console.log(`errorlog: ${list.length} rows; log files ${logs.files} (${logs.lines} lines), crash reports ${crashes.files} (installed ${crashes.installed}, test builds ${crashes.testRuns}), unified log entries ${ulog.entries}; ${path.join(OUT, 'errorlog.tsv')}`)
 console.log(
-  `errorlog: since the last run${prev ? ' (' + when(prev.updated) + ')' : ' (none: first run, everything counts as new)'}: ` +
-    `crash reports ${fcs.readable ? `${fcs.new} new of ${fcs.total}, newest ${when(fcs.newest)}, ${crashes.symbolized} symbolized, ${crashes.unsymbolized} unsymbolized, ${fcs.skippedOtherApps} skipped as other apps` : 'UNREADABLE'}; ` +
+  `errorlog: since ${SINCE ? 'the run given' : 'the last run'}${prev ? ' (' + when(prev.updated) + ')' : ' (none: everything counts as new)'}: ` +
+    `crash reports ${fcs.readable ? `${fcs.new} new of ${fcs.total}, newest ${when(fcs.newest)}, ${crashes.symbolized} symbolized, ${crashes.unsymbolized} unsymbolized, ${fcs.skippedOtherApps} skipped as other apps${fcs.oldFormatFiles ? `, ${fcs.oldFormatFiles} in the old text format not read` : ''}` : 'UNREADABLE'}; ` +
     `log entries ${fls.readable ? `${fls.new} new of ${fls.total}, newest ${when(fls.newest)}, app error log ${fls.appErrorLog}` : 'UNREADABLE'}; ` +
     `unified log ${fus.skipped ? 'skipped' : fus.readable ? `${fus.new} new of ${fus.total}, newest ${when(fus.newest)}` : 'UNREADABLE'}` +
     (problems.length ? `; ${problems.length} source problem(s), see ERROR lines` : '')

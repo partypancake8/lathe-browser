@@ -205,7 +205,8 @@ const proxyPort = proxy.address().port
 
 // own.test, rebind.test and pub.test are this machine for Chromium; the icon readers' scripted lookup gives own.test
 // this machine too
-process.env.SWYR_TEST_HOST_RULES = 'MAP own.test 127.0.0.1,MAP rebind.test 127.0.0.1,MAP pub.test 127.0.0.1'
+// (and the store's name: its page's icon is not answered by the stand-in below, and must not come from the live store)
+process.env.SWYR_TEST_HOST_RULES = 'MAP own.test 127.0.0.1,MAP rebind.test 127.0.0.1,MAP pub.test 127.0.0.1,MAP chromewebstore.google.com 127.0.0.1'
 process.env.SWYR_TEST_FAVICON_DNS = JSON.stringify({ 'own.test': ['127.0.0.1'] })
 process.env.SWYR_TEST_ICON_TIMEOUT_MS = '2000'
 process.env.SWYR_FAVICON_RETRY_MS = '500'

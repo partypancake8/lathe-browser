@@ -333,7 +333,8 @@ try {
     assert.deepEqual(r, { code: 0, signal: null }, 'swyr ended with ' + JSON.stringify(r))
   })
 } finally {
-  if (t.app.process().exitCode === null && t.app.process().signalCode === null) await t.close()
+  // t.exit, not t.app.process(): the test tool can have dropped its record of an app that ended, and then throws
+  if (!t.exit) await t.close()
 }
 
 // ----- C1 last (before the fix it ended the main process): every kind of extension surface open, the extension asks

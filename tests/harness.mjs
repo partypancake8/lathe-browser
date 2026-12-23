@@ -106,16 +106,18 @@ process.kill = (pid, signal) => {
 }
 function noteSent(pid, signal) {
   if (!sentSignals.has(pid)) sentSignals.set(pid, new Set())
-  sentSignals.get(pid).add(String(signal))
+  // by name, as the process 'exit' event gives it: process.kill also takes a number
+  const name = typeof signal === 'number' ? Object.entries(os.constants.signals).find(([, n]) => n === signal)?.[0] : signal
+  sentSignals.get(pid).add(String(name ?? signal))
 }
 
 /**
  * Why an app's main process end is a crash, or null when it is not. end: { code, signal } as the process 'exit'
- * event gives them; sent: the signals this test process sent it; expected: the test declared an end of its own.
+ * event gives them; sent: the signals this test process sent it (an end by another signal is still a crash); expected: the test declared an end of its own.
  */
 export function crashOf(end, { sent = [], expected = false } = {}) {
   if (!end || expected) return null
-  if (end.signal) return [...sent].length ? null : `signal ${end.signal}`
+  if (end.signal) return [...sent].includes(end.signal) ? null : `signal ${end.signal}`
   if (typeof end.code === 'number' && end.code !== 0) return `exit code ${end.code}`
   return null
 }
@@ -220,8 +222,11 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
       if (!watch.end) {
-        await Promise.race([app.close(), sleep(QUIT_LIMIT_MS).then(() => Promise.reject(new Error('timeout: close')))]).catch(async () => {
-          if (watch.end) return
+        const limit = sleep(QUIT_LIMIT_MS).then(() => 'limit')
+        // a close the test tool gives up on early (its connection to the app is gone) says nothing about the quit: the
+        // app has the rest of the limit to end
+        const how = await Promise.race([app.close().then(() => 'closed', () => Promise.race([ended, limit])), limit])
+        if (how === 'limit' && !watch.end) {
           // the harness's own stop of an app whose quit did not finish: not a crash, but a failure unless declared
           if (watch.slowQuit) {
             console.log(`[harness] app (pid ${pid}) quit slowly as the test declared; stopping it`)
@@ -231,7 +236,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
             slowQuitLines.push(watch.stuck)
           }
           proc.kill('SIGKILL')
-        })
+        }
         // the process 'exit' event can come after the app reports closed: its end is what is judged
         await Promise.race([ended, sleep(5000)])
       }

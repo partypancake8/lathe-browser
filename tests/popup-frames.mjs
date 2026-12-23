@@ -248,10 +248,15 @@ try {
   await check('the menu names each blocked pop-up, takes no click for a moment after it opens or changes, and opens one once', async () => {
     const id = await autoId()
     assert.ok(firstId)
-    assert.equal(await t.dispatch('popup.menu'), true)
+    // too soon after it opened: nothing. Both are asked in one call to the main process, so a slow test tool cannot
+    // use up that moment (MENU_ARM_MS in src/main/commands/popups.ts) between them
+    const early = await ev(async (_e, id) => {
+      const opened = await globalThis.__swyr.dispatch('popup.menu')
+      return { opened, took: await globalThis.__swyr.dispatch('popup.openBlocked', { id }) }
+    }, firstId)
+    assert.equal(early.opened, true)
     assert.equal((await overlay())?.kind, 'popupMenu')
-    // too soon after it opened: nothing
-    assert.equal(await t.dispatch('popup.openBlocked', { id: firstId }), false, 'the first moment takes no click')
+    assert.equal(early.took, false, 'the first moment takes no click')
     let rows = await menuRows()
     for (let i = 0; i < 10 && !rows?.length; i++) {
       await sleep(100)
@@ -264,8 +269,11 @@ try {
     assert.ok(rows[0].text.includes('/p/' + N(0)), 'shows the address: ' + rows[0].text)
     const allowText = await overlayJs("document.querySelector('[data-testid=popup-allow]')?.textContent")
     assert.equal(allowText, `Always allow pop-ups on 127.0.0.1:${pA}`)
-    await sleep(750)
-    assert.equal(await overlayJs("document.querySelector('[data-testid=popup-menu]')?.dataset.armed"), 'yes')
+    // the menu marks itself 650 ms after its list last changed (ARM_MS in PopupMenu.tsx); the rest of the 3 s is margin
+    // for a loaded machine
+    const armed = () => overlayJs("document.querySelector('[data-testid=popup-menu]')?.dataset.armed")
+    for (const end = Date.now() + 3000; (await armed()) !== 'yes' && Date.now() < end; ) await sleep(50)
+    assert.equal(await armed(), 'yes')
     assert.ok(await t.dispatch('popup.openBlocked', { id: firstId }), 'opened')
     await t.waitFor((s) => popups(s, N(0)).length === 1, 'the blocked pop-up opened', 8000)
     // the tab that opened comes to the front: the menu belongs to the other tab and acts no more
@@ -279,13 +287,20 @@ try {
     assert.equal(rtOf(s, id).blockedPopups.length, 4)
     // a new blocked pop-up while the menu is open: added at the end, the first row keeps its target, and the menu
     // waits again before it takes a click
-    await autoOpen(A('/auto'), 'Late')
-    await t.waitFor((s) => rtOf(s, id).blockedPopups?.length === 5, 'the new one queued', 5000)
+    // (blocked, listed and clicked in one call to the main process, for the same reason as above)
+    const late = await ev(async ({ webContents }, [url, id, blocked]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url)
+      await wc.executeJavaScript("window.__auto('Late')", false)
+      const listed = () => globalThis.__swyr.getState().windows[0].tabs[id]?.blockedPopups?.length === 5
+      for (const end = Date.now() + 5000; !listed() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5))
+      return { listed: listed(), took: await globalThis.__swyr.dispatch('popup.openBlocked', { id: blocked }) }
+    }, [A('/auto'), id, second.id])
+    assert.equal(late.listed, true, 'the new one queued')
     const after = rtOf(await t.state(), id).blockedPopups
     assert.equal(after[0].id, second.id)
     assert.equal(after[0].url, second.url)
     assert.equal(after[4].url, A('/p/Late'))
-    assert.equal(await t.dispatch('popup.openBlocked', { id: second.id }), false, 'the menu changed a moment ago')
+    assert.equal(late.took, false, 'the menu changed a moment ago')
     await sleep(750)
     assert.ok(await t.dispatch('popup.openBlocked', { id: second.id }))
     await t.waitFor((s) => popups(s, N(1)).length === 1, 'the second one opened', 8000)
