@@ -106,16 +106,18 @@ process.kill = (pid, signal) => {
 }
 function noteSent(pid, signal) {
   if (!sentSignals.has(pid)) sentSignals.set(pid, new Set())
-  sentSignals.get(pid).add(String(signal))
+  // by name, as the process 'exit' event gives it: process.kill also takes a number
+  const name = typeof signal === 'number' ? Object.entries(os.constants.signals).find(([, n]) => n === signal)?.[0] : signal
+  sentSignals.get(pid).add(String(name ?? signal))
 }
 
 /**
  * Why an app's main process end is a crash, or null when it is not. end: { code, signal } as the process 'exit'
- * event gives them; sent: the signals this test process sent it; expected: the test declared an end of its own.
+ * event gives them; sent: the signals this test process sent it (an end by another signal is still a crash); expected: the test declared an end of its own.
  */
 export function crashOf(end, { sent = [], expected = false } = {}) {
   if (!end || expected) return null
-  if (end.signal) return [...sent].length ? null : `signal ${end.signal}`
+  if (end.signal) return [...sent].includes(end.signal) ? null : `signal ${end.signal}`
   if (typeof end.code === 'number' && end.code !== 0) return `exit code ${end.code}`
   return null
 }
