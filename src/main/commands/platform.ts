@@ -332,8 +332,8 @@ export function extensionWindow(core: Core, ses: Session, windowId?: number, qui
 }
 
 /**
- * a new window for an extension. quiet: it is shown without the focus and behind the window the person is in, which
- * swyr goes on taking for the one in front
+ * a new window for an extension. quiet: it is shown without the focus and behind the window of swyr the person is in,
+ * which swyr goes on taking for the one in front
  */
 function windowForExtension(core: Core, spaceId: string, quiet: boolean): SwyrWindow {
   const before = core.current()
@@ -381,7 +381,7 @@ export function initPlatform(core: Core): void {
       const quiet = openingQuietly()
       const open = core.windows
       const w = extensionWindow(core, ses, windowId, quiet)
-      // in a window made for it the tab is selected, without focus
+      // quietly, a tab asked for in front is selected without focus in a window made for it
       const fresh = !open.includes(w)
       const id = await openForExtension(core, w, url, { background: !active || (quiet && !fresh && !personIn(w.win, core.test)), focus: !(quiet && fresh) })
       const item = core.store.state.items.find((i) => i.id === id)
