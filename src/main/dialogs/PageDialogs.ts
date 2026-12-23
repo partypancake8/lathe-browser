@@ -339,7 +339,8 @@ function watch(wc: WebContents): void {
  * and split panes alike. Until it begins, the page's own navigations cannot take its place (see will-navigate below).
  * byPerson: the person asked for it (a command, a shortcut, the address field), so a page that objects gets the
  * Leave question even out of sight, and a cancelled sign-in may ask again. false: swyr started it by itself (an error
- * page, a reload after a crash or a style change). 'button': the mouse Back or Forward button in the page; its click
+ * page, a reload after a crash or a style change). 'button': the mouse Back or Forward button in the page (a trackpad
+ * swipe passes true); its click
  * already counts as the person acting in the page, and the page is the one on screen.
  */
 export function startNavigation(wc: WebContents, run: () => void, byPerson: boolean | 'button' = true, load?: AddressLoad): void {
@@ -1522,8 +1523,8 @@ const jsBursts = new WeakMap<WebContents, { since: number; count: number }>()
 const jsAsked = new WeakMap<WebContents, number>()
 /**
  * tabs whose page the person stopped from showing dialogs, with the site it was stopped for. It holds for that tab
- * and site until the tab shows a page of another site, or the person navigates the tab through swyr (Reload, the
- * address field, Back): a page reloading itself or going elsewhere on its own site keeps it. Closing the tab ends it.
+ * and site until the tab shows a page of another site, or the person navigates the tab through swyr (byPerson in
+ * lastCommit below): a page reloading itself or going elsewhere on its own site keeps it. Closing the tab ends it.
  */
 const jsSuppressed = new WeakMap<WebContents, string>()
 /** tabs whose main-frame navigation under way was started by the person through swyr (not by the page) */
@@ -1533,7 +1534,9 @@ const lastCommit = new WeakMap<WebContents, { byPerson: boolean; site: string }>
 
 /**
  * the main-frame navigation a tab committed last (read in a did-navigate listener added after this module's): whether
- * the person started it through swyr (Reload, the address field, Back) rather than the page, and the page's site
+ * the person started it through swyr (for example Reload, the address field, the Back and Forward commands, a trackpad
+ * swipe between pages) rather than the page, and the page's site. The mouse Back and Forward buttons in the page do not
+ * count as the person here.
  */
 export function committedNavigation(wc: WebContents): { byPerson: boolean; site: string } | undefined {
   return lastCommit.get(wc)

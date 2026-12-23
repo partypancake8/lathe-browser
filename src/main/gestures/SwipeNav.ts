@@ -4,8 +4,8 @@
 //     state machine in src/shared/swipe.ts decides. This file is its main-process half: it only listens while real
 //     wheel input reaches that page (input-event), commits only when the page let the scroll through (the browser
 //     turns a wheel event a page cancels into no scroll at all), and navigates through startNavigation, so a page
-//     that asks to stay still gets the Leave question. The model is the mouse Back and Forward buttons: the page
-//     reports, main checks that a person is really at the trackpad.
+//     that asks to stay still gets the Leave question. The page's preload reports, main checks that a person is really
+//     at the trackpad, and the navigation then counts as the person's, as with the Back and Forward commands.
 //   - three fingers: the window's 'swipe' event, when the trackpad is set to swipe between pages with three fingers.
 // macOS settings honoured: "Swipe between pages" (AppleEnableSwipeNavigateWithScrolls, off turns the two-finger
 // swipe off) and natural scrolling (com.apple.swipescrolldirection, which flips which way is Back).
@@ -75,7 +75,7 @@ function canGo(wc: WebContents, nav: 'back' | 'forward'): boolean {
 function go(wc: WebContents, nav: 'back' | 'forward'): boolean {
   if (wc.isDestroyed() || !canGo(wc, nav)) return false
   const h = wc.navigationHistory
-  startNavigation(wc, () => (nav === 'back' ? h.goBack() : h.goForward()), 'button')
+  startNavigation(wc, () => (nav === 'back' ? h.goBack() : h.goForward()))
   return true
 }
 
