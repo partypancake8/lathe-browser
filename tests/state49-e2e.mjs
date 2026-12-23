@@ -18,8 +18,8 @@
 //   D2  only the page that was asked can answer that its last edit is saved; a page that dies meanwhile holds nothing up
 //   I1  each internal page runs its own commands and no other page's; every command in the pages' code is listed
 //   I2  an internal file asked for by nobody the engine names is refused; every internal page still loads
-//   S1  keeping one more copy of a damaged state file removes none of the older ones
-//   S2  a damaged state.json that could not be copied at the start is copied later, and saving goes on
+//   S1  keeping one more copy of a damaged state file leaves five: the new one and the newest others
+//   S2  a damaged state.json that could not be copied at the start is copied later, no part of a copy is left, and saving goes on
 //   S3  a partition no version of swyr wrote is the profile's own default; a deleted profile's cookie copy goes
 //   T1  Function.prototype.toString's own error has the engine's stack
 // STATE49_ONLY=C1[,P1] runs only those parts; every part runs even when an earlier one failed.
@@ -142,7 +142,13 @@ fs.writeFileSync(
 globalThis.__fail = { docs: false, corrupt: process.env.STATE49_FAIL_CORRUPT === '1', backup: false, state: false }
 const bad = (f) => (globalThis.__fail.docs && String(f).includes('/documents/')) || (globalThis.__fail.corrupt && String(f).includes('.corrupt-')) || (globalThis.__fail.backup && String(f).includes('.json.backup')) || (globalThis.__fail.state && /state\\.json(\\.tmp)?$/.test(String(f)))
 const wrap = (name, at) => { const own = fs[name]; fs[name] = (...a) => { if (bad(a[at])) throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' }); return own(...a) } }
+const { copyFileSync, rmSync } = fs
 wrap('writeFileSync', 0); wrap('copyFileSync', 1); wrap('renameSync', 1); wrap('rmSync', 0)
+// a full disk: the copy of the damaged file is cut off half way and a part of it is left, and files can still be removed
+const isCopy = (f) => globalThis.__fail.corrupt && String(f).includes('.corrupt-')
+const [copy, rm] = [fs.copyFileSync, fs.rmSync]
+fs.copyFileSync = (...a) => { if (isCopy(a[1])) copyFileSync('/dev/null', a[1]); return copy(...a) }
+fs.rmSync = (...a) => (isCopy(a[0]) ? rmSync : rm)(...a)
 `
 )
 
@@ -921,19 +927,28 @@ await part('I2 an internal file asked for by nobody is refused, and every intern
 })
 
 // ===================================================================================== S1, S2, S3
-await part('S1 keeping one more copy of a damaged state file removes none of the older ones', async () => {
+await part('S1 keeping one more copy of a damaged state file leaves five, the new one and the newest others', async () => {
   const dir = tmpDir('swyr-state49-s1-')
-  write(dir, 'state.json', JSON.stringify(baseState()).slice(0, -9))
+  const damaged = JSON.stringify(baseState()).slice(0, -9)
+  write(dir, 'state.json', damaged)
   write(dir, 'state.json.backup', baseState())
   for (let i = 1; i <= 8; i++) write(dir, `state.json.corrupt-170000000000${i}`, 'copy ' + i)
-  write(dir, 'state.json.corrupt-mine', 'not swyr\'s')
+  // it holds private entries and goes at the start: it takes no other copy's place
+  write(dir, 'state.json.corrupt-1700000000009', '{"profiles":[{"id":"private_0123456789ab"')
+  // made while the clock was ahead: its name is newer than the new copy's
+  write(dir, 'state.json.corrupt-9900000000000', 'copy ahead')
+  const others = ['state.json.corrupt-mine', 'state.json.corrupt-1700000000001.old', 'history/main.json.corrupt-1700000000001']
+  for (const f of others) write(dir, f, 'not one of them')
   const t = await launch({ userData: dir })
   try {
     await firstWindow(t)
     const copies = fs.readdirSync(dir).filter((f) => /^state\.json\.corrupt-\d+$/.test(f)).sort()
-    assert.equal(copies.length, 9, copies.join(' '))
-    assert.deepEqual(copies.slice(0, 8), [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `state.json.corrupt-170000000000${i}`))
-    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-mine')), 'a file swyr did not make stays')
+    const text = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
+    assert.deepEqual(copies.map(text), ['copy 6', 'copy 7', 'copy 8', damaged, 'copy ahead'], copies.join(' '))
+    for (const f of others) assert.equal(text(f), 'not one of them', f)
+    assert.deepEqual(readState(dir, 'state.json.backup'), baseState(), 'the backup was changed')
+    assert.ok((await t.state()).items.some((i) => i.id === 'open-tab'), 'the state was not restored')
+    await until(() => fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), (x) => x !== damaged && Boolean(JSON.parse(x)), 'state.json written again')
   } finally {
     await t.close()
   }
@@ -948,6 +963,7 @@ await part('S2 a damaged state.json that could not be copied at first is copied 
     await firstWindow(t)
     await sleep(1500)
     assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), damaged, 'the only copy was overwritten')
+    check(() => assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-')), [], 'a copy cut off half way was left'))
     await ev(t, () => (globalThis.__fail.corrupt = false))
     await t.dispatch('space.new', { name: 'Made later' })
     await until(() => fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), (x) => x.includes('Made later'), 'the state is saved', 20000)

@@ -25,6 +25,8 @@ const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
+/** how many copies of damaged state files are kept when one more is made, that one included */
+const CORRUPT_KEPT = 5
 /** the storage partition a regular profile's session may have: on disk, in a folder of its own */
 const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
@@ -312,8 +314,9 @@ export class Store {
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
-    this.state = this.load()
+    // before load: a copy that goes here takes no place among those a new one leaves
     this.cleanCorruptCopies()
+    this.state = this.load()
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
     this.heldSecrets = adoptLegacySecrets(this.state.settings as unknown as Record<string, unknown>)
     this.scheduleWrite()
@@ -421,29 +424,41 @@ export class Store {
       return
     }
     const copy = this.file + '.corrupt-' + Date.now()
-    if (clean !== null) {
-      try {
-        fs.writeFileSync(copy, clean)
-      } catch (err) {
-        // never kept with the private entries in it: the file stays as it is until the copy can be written
-        this.writeBlocked = true
-        console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
-      }
+    try {
+      if (clean !== null) fs.writeFileSync(copy, clean)
+      else this.copyOrMove(copy)
+    } catch (err) {
+      // never kept with the private entries in it, and the only copy of the file is never overwritten: the file stays
+      // as it is until the copy can be made
+      if (clean !== null || (err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
+      console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
+      // a copy cut off half way (a full disk) must not count as one of the newest
+      this.removeCopy(copy)
       return
     }
+    this.removeOlderCopies(copy)
+  }
+
+  private copyOrMove(copy: string): void {
     try {
       fs.copyFileSync(this.file, copy)
-      return
     } catch {
-      /* try moving it instead */
-    }
-    try {
       fs.renameSync(this.file, copy)
-    } catch (err) {
-      // no copy could be kept: the only copy of the file is never overwritten
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
-      console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
     }
+  }
+
+  private removeCopy(file: string): void {
+    try {
+      fs.rmSync(file, { force: true })
+    } catch (err) {
+      console.error(`[swyr] could not remove ${path.basename(file)}`, err instanceof Error ? err.message : err)
+    }
+  }
+
+  /** after a copy was made: it and the newest others stay, CORRUPT_KEPT in all (also when the clock was ahead before) */
+  private removeOlderCopies(made: string): void {
+    const others = this.corruptCopies().filter((f) => f !== made)
+    for (const file of others.slice(0, Math.max(0, others.length - (CORRUPT_KEPT - 1)))) this.removeCopy(file)
   }
 
   /**
