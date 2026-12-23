@@ -59,6 +59,8 @@ const CSP_HEADER = 'content-security-policy'
 /** how long the answer whether a worker's site is shown by allowed pages only is kept at most (see workerPage) */
 const WORKER_PAGE_MS = 1000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
+/** the blocker answers no question of a page whose address is longer than this */
+const URL_LIMIT = 8192
 /** the page's scriptlets, asked for synchronously by the page script before the page's own scripts run (preload/adblockEarly.ts) */
 export const EARLY_SCRIPTLETS_CHANNEL = 'swyr:adblock-early-scriptlets'
 /** the page script's report of the early scriptlets it was given that failed (the later answer skips the others) */
@@ -686,8 +688,9 @@ export class Adblock {
       COSMETIC_CHANNELS[0],
       roles,
       async (event, sender, url, msg) => {
+        // true: the question was taken. The page script sends the names of a refused one again later (preload/adblockWatch.ts)
         if (sender.role !== 'webPage') return undefined
-        if (typeof url !== 'string' || url.length > 8192 || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
+        if (typeof url !== 'string' || url.length > URL_LIMIT || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
         const first = !msg || typeof msg !== 'object'
@@ -719,7 +722,8 @@ export class Adblock {
           }
         }
         const scoped = Object.create(event, { sender: { value: scopedSender } }) as typeof event
-        return this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
+        await this.engine.onInjectCosmeticFilters(scoped, url, (msg && typeof msg === 'object' ? msg : undefined) as never)
+        return true
       },
       { subframes: true }
     )
@@ -735,10 +739,10 @@ export class Adblock {
 
   /**
    * whether what a page contains (its ids, classes and links) can bring in more hiding rules: not while the blocker is
-   * off or the site is allowed, nor where the lists switch their general rules off. Such a page is not watched at all.
+   * off, the site is allowed or the address is too long, nor where the lists switch their general rules off. Such a page is not watched at all.
    */
   private hidesByContent(url: string | undefined): boolean {
-    if (!url || !this.active(url) || !this.engine.config.enableMutationObserver) return false
+    if (!url || url.length > URL_LIMIT || !this.active(url) || !this.engine.config.enableMutationObserver) return false
     const { hostname, domain } = parse(url)
     const none = { getRulesFromDOM: false, getRulesFromHostname: false, getInjectionRules: false, getExtendedRules: false }
     return this.engine.matchCosmeticFilters({ url, hostname: hostname ?? '', domain: domain ?? '', classes: [], hrefs: [], ids: [], callerContext: undefined, ...none }).allowGenericHides
@@ -759,7 +763,7 @@ export class Adblock {
     } catch {
       return []
     }
-    if (!/^https?:/i.test(url) || url.length > 8192 || !this.sessions.has(wc.session) || !this.active(url)) return []
+    if (!/^https?:/i.test(url) || url.length > URL_LIMIT || !this.sessions.has(wc.session) || !this.active(url)) return []
     const scripts: string[] = []
     const collect = {
       insertCSS: async () => undefined,

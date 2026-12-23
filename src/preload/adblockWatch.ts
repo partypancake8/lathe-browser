@@ -21,9 +21,9 @@ interface Mutation {
 interface Page {
   top: unknown
   location: { href: string }
-  document: { documentElement: El | null }
-  addEventListener(type: string, fn: () => void, opts: { once: boolean; passive: boolean }): void
-  navigation?: { addEventListener(type: 'currententrychange', fn: () => void, opts: { once: boolean }): void }
+  document: { documentElement: El | null; addEventListener(type: 'visibilitychange', fn: () => void): void }
+  addEventListener(type: string, fn: () => void, opts: { once?: boolean; passive: boolean }): void
+  navigation?: { addEventListener(type: 'currententrychange', fn: () => void): void }
   requestIdleCallback(fn: (d: { didTimeout: boolean; timeRemaining(): number }) => void, opts: { timeout: number }): number
   MutationObserver: new (fn: (m: Mutation[]) => void) => { observe(el: El, opts: object): void; disconnect(): void }
 }
@@ -52,7 +52,12 @@ const GONE_BUSY = 50
  */
 const CLASS_LISTS = 5000
 
-const ask = (features?: object): void => void ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).catch(() => undefined)
+/** asks main for rules; whether main took the question (it refuses while the blocker is off for the page, for one) */
+const ask = (features?: object): Promise<boolean> =>
+  ipcRenderer.invoke('@ghostery/adblocker/inject-cosmetic-filters', page.location.href, features).then(
+    (taken) => taken === true,
+    () => false
+  )
 
 function watch(): void {
   /** tells main which document asks: this script runs once in each */
@@ -62,6 +67,9 @@ function watch(): void {
   const classLists = new Set<string>()
   const none = (): typeof known => ({ ids: new Set(), classes: new Set(), hrefs: new Set() })
   let fresh = none()
+  /** what main refused, to be sent again once it takes questions of this page; up to KNOWN of each */
+  let refused = none()
+  const some = (f: typeof known): boolean => f.ids.size + f.classes.size + f.hrefs.size > 0
   const add = (kind: keyof typeof known, v: string): void => {
     if (known[kind].has(v)) return
     if (known[kind].size < KNOWN) known[kind].add(v)
@@ -86,9 +94,21 @@ function watch(): void {
   }
   const send = (): void => {
     const f = fresh
-    if (!f.ids.size && !f.classes.size && !f.hrefs.size) return
+    if (!some(f)) return
     fresh = none()
-    ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] })
+    const { href } = page.location
+    void ask({ type: 'features', doc, ids: [...f.ids], classes: [...f.classes], hrefs: [...f.hrefs] }).then((taken) => {
+      if (taken) return sendRefused()
+      for (const kind of ['ids', 'classes', 'hrefs'] as const) for (const v of f[kind]) if (refused[kind].size < KNOWN) refused[kind].add(v)
+      // the address it was refused for may be gone by now
+      if (page.location.href !== href) decide()
+    })
+  }
+  const sendRefused = (): void => {
+    if (!some(refused)) return
+    for (const kind of ['ids', 'classes', 'hrefs'] as const) for (const v of refused[kind]) fresh[kind].add(v)
+    refused = none()
+    send()
   }
 
   const whole = (): void => {
@@ -141,6 +161,7 @@ function watch(): void {
           readTree(el)
         }
         send()
+        if (some(refused) && performance.now() - askedAt >= LATEST_MS) decide()
         if (!added.size && !changed.size) since = 0
         if (added.size || changed.size || gone.size) later()
       },
@@ -168,33 +189,46 @@ function watch(): void {
     later()
   }
   const path = (): string => page.location.href.split('#')[0]
-  /** whether changes can bring in rules depends on the address, which a page can change without a new document */
-  const decide = (again: boolean): void => {
-    const asked = path()
+  let watched = false
+  /** the address and the time of the last question whether changes can bring in rules */
+  let asked = path()
+  let askedAt = 0
+  /**
+   * Whether changes can bring in rules depends on the blocker's settings and on the address, which a page can change
+   * without a new document. Once they can, the page is watched and what main refused before is sent again.
+   */
+  const decide = (): void => {
+    const again = askedAt > 0
+    asked = path()
+    askedAt = performance.now()
     void ipcRenderer.invoke('@ghostery/adblocker/is-mutation-observer-enabled').then(
       (on) => {
         const root = page.document.documentElement
-        if (on === true && root) {
-          if (again) {
-            // what was sent for the old address got no general rules
-            for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
-          }
+        if (on !== true || !root) return
+        if (!watched) {
+          watched = true
+          // what was sent for the old address got no general rules
+          if (again) for (const seen of [known.ids, known.classes, known.hrefs, classLists]) seen.clear()
           start(root)
-          return
         }
-        const moved = (): void => {
-          if (path() !== asked) decide(true)
-          else page.navigation?.addEventListener('currententrychange', moved, { once: true })
-        }
-        moved()
+        sendRefused()
       },
       () => undefined
     )
   }
-  decide(false)
+  page.navigation?.addEventListener('currententrychange', () => {
+    if (some(refused) || (!watched && path() !== asked)) decide()
+  })
+  // the person may have turned the blocker on elsewhere and come back
+  const back = (): void => {
+    if (some(refused)) decide()
+  }
+  page.document.addEventListener('visibilitychange', back)
+  page.addEventListener('focus', back, { passive: true })
+  decide()
 }
 
 if ((globalThis as unknown) === page.top && !page.location.href.startsWith('devtools://')) {
-  ask()
+  void ask()
   page.addEventListener('DOMContentLoaded', watch, { once: true, passive: true })
 }
