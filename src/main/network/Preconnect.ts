@@ -1,8 +1,6 @@
 // A connection opened ahead of the page: the lookup, TCP and TLS steps for the site of the row Enter would open in the
 // command bar are started before Enter, so the page's own request need not wait for all of them. The rules below have to
-// allow it, and they are not the whole story: the bar (CommandBar.tsx) asks only for a row chosen by typing or with
-// the arrow keys, never for a tab's row or the address it opened with, and waits 50 ms before it asks. The
-// connection is made whether or not Enter is then pressed, and the row need not be an address being typed. A connection
+// allow it, and the command bar has conditions of its own; see CommandBar.tsx. The connection is made whether or not Enter is then pressed, and the row need not be an address being typed. A connection
 // and nothing else: no request, no cookie and no path, and of what was typed at most the site's name, leave with it.
 // Only the command bar asks for one, never anything in a page (a link pointed at, focused or pressed included): a page
 // chooses its links, and a connection made only to places in the person's history or favorites would show whoever
