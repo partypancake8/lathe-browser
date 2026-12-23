@@ -1052,7 +1052,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
-    /** before a frame's question for the camera or the microphone: refused where the engine would refuse it after a yes */
+    /** before a frame's question for the camera or the microphone: refused where keptFromFrame says so */
     const checkFrame = (tab: WebContents): void => {
       void keptFromFrame(tab, details.requestingUrl, perms).then((kept) => {
         // the page may have gone meanwhile, and an answer may have been given
