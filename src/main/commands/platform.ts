@@ -704,6 +704,17 @@ function importToast(added: ImportSummary, skipped = 0): string {
   return skipped ? `${did}; ${count(skipped, 'link')} could not be imported` : did
 }
 
+/**
+ * the items whose pages Import swyr Data closes: open private windows and blank windows keep their tabs as they are, and
+ * the other tabs are replaced by the file's. A blank window's tab of a profile the file does not have is among them: it
+ * moves to the file's first profile and loads again in it.
+ */
+function replacedItems(s: PersistedState, next: ImportedData): Item[] {
+  const priv = privateIds(s)
+  const profiles = new Set(next.profiles.map((x) => x.id))
+  return s.items.filter((x) => !priv.has(x.profileId) && (x.blankWindow === undefined || !profiles.has(x.profileId)))
+}
+
 // ----- commands
 
 export function registerPlatformCommands(c: Commands): void {
@@ -1102,26 +1113,25 @@ export function registerPlatformCommands(c: Commands): void {
       const opts = { type: 'warning' as const, buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1, ...question }
       const r = w && !w.closed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
       if (r.response !== 0) return null
-      // what stays from this Mac is read again: settings may have changed while the question was open
-      try {
-        next = sanitizeImport(raw, core.store.state)
-      } catch (err) {
-        if (err instanceof ImportRejected) return { error: err.message }
-        throw err
-      }
+    }
+    // the pages the import closes or loads again are asked first; when one stays, nothing is imported
+    if (!(await allMayClose(core, replacedItems(core.store.state, next)))) return { error: 'Nothing was imported: a page with unsaved work is still open.' }
+    // what stays from this Mac is read again: settings may have changed while the questions were open
+    try {
+      next = sanitizeImport(raw, core.store.state)
+    } catch (err) {
+      if (err instanceof ImportRejected) return { error: err.message }
+      throw err
     }
     const docList = next.documents
     const cur = core.store.state
     const priv = privateIds(cur)
     // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
     const settings = next.settings as unknown as Record<string, unknown>
-    // open private windows and blank windows keep their tabs as they are (their pages stay loaded); every other tab is
-    // replaced by the file's, so only those pages close
-    // (a blank window's tab of a profile the file does not have moves to the file's first profile, and reloads in it)
-    const nextProfiles = new Set(next.profiles.map((x) => x.id))
-    const moved = cur.items.filter((x) => x.blankWindow !== undefined && !priv.has(x.profileId) && !nextProfiles.has(x.profileId))
     const kept = (x: Item): boolean => priv.has(x.profileId) || x.blankWindow !== undefined
-    for (const it of cur.items) if (!kept(it) || moved.includes(it)) core.destroyItemViews(it.id)
+    const replaced = replacedItems(cur, next)
+    const moved = replaced.filter(kept)
+    for (const it of replaced) core.destroyItemViews(it.id)
     core.store.update((st) => {
       st.profiles = [...next.profiles, ...cur.profiles.filter((x) => priv.has(x.id))]
       st.spaces = [...next.spaces, ...cur.spaces.filter((x) => priv.has(x.profileId) || x.incognito)]
