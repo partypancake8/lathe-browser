@@ -13,7 +13,7 @@
 // exact file only.
 // A frame of another site is never answered for by what its site was allowed as a page of its own (SiteSettings.ts,
 // decisionsAt): it asks, and its prompt names both its own site and the page it is embedded in.
-import { app as electronApp, webContents as allWebContents, type Session, type WebContents } from 'electron'
+import { app as electronApp, webContents as allWebContents, webFrameMain, type Session, type WebContents, type WebFrameMain } from 'electron'
 import type { DialogOverlay, PermissionOverlay, ScreenSource, SiteInfo, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
@@ -50,6 +50,7 @@ import {
   type Place
 } from './SiteSettings'
 import { attachWebShare } from './WebShare'
+import { tellFrame } from './FrameStates'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
@@ -102,7 +103,7 @@ export type PageState = 'granted' | 'denied' | 'prompt'
 /**
  * the permission names a page can query (navigator.permissions, Notification.permission) that swyr answers itself,
  * with the Electron permission each stands for. Electron's check handler can only say yes or no, and no reads as
- * "denied" in the page; the page preload (src/preload/page.ts) shows these states instead.
+ * "denied" in the page; the page preload (src/preload/page.ts) and FrameStates.ts show these states instead.
  */
 const PAGE_NAMES: Record<string, { permission: string; media?: string }> = {
   notifications: { permission: 'notifications' },
@@ -140,18 +141,41 @@ export function pageState(core: Core, ses: Session, origin: string): Record<stri
   return out
 }
 
-/** a site's decisions changed: every open page of that origin gets its new state (main frames only) */
+/** a site's decisions changed: every open page of that origin gets its new state, and so do frames of that origin in it */
 function sendPageState(origin: string): void {
   const core = coreRef
   if (!core || !origin) return
   for (const wc of allWebContents.getAllWebContents()) {
     if (wc.isDestroyed() || originOf(wc.getURL()) !== origin || classify(wc)?.role !== 'webPage') continue
     try {
-      wc.mainFrame.send('swyr:permState', pageState(core, wc.session, origin))
+      const states = pageState(core, wc.session, origin)
+      wc.mainFrame.send('swyr:permState', states)
+      for (const f of wc.mainFrame.framesInSubtree) if (f !== wc.mainFrame && ofSite(f, origin)) tellFrame(f, states)
     } catch {
       /* the page is going away */
     }
   }
+}
+
+/** the frame's document has this web origin itself (a sandboxed one has none) */
+const ofSite = (f: WebFrameMain, origin: string): boolean => /^https?:/.test(origin) && f.origin === origin
+
+/** a new document in a frame of the page's own site is told the page's states */
+function watchFrameStates(core: Core): void {
+  const watch = (wc: WebContents): void => {
+    wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (isMainFrame) return
+      try {
+        const frame = webFrameMain.fromId(processId, routingId)
+        const origin = originOf(wc.getURL())
+        if (frame && ofSite(frame, origin) && classify(wc)?.role === 'webPage') tellFrame(frame, pageState(core, wc.session, origin))
+      } catch {
+        /* the frame went away */
+      }
+    })
+  }
+  electronApp.on('web-contents-created', (_e, wc) => watch(wc))
+  allWebContents.getAllWebContents().forEach(watch)
 }
 
 let pageStateWired = false
@@ -164,6 +188,7 @@ function wirePageState(core: Core): void {
     return origin ? pageState(core, sender.wc.session, origin) : null
   })
   onDecisionChange((origin) => sendPageState(origin))
+  watchFrameStates(core)
 }
 
 const LABELS: Record<SitePermission, string> = {
