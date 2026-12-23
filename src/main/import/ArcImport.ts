@@ -35,7 +35,8 @@ export interface ImportedFolder {
 export type ImportedNode = ImportedTab | ImportedFolder
 
 export interface ImportedSpace {
-  id: string | null
+  /** its id in the file, or a key made from what the file gives (spaceKey) */
+  id: string
   title: string
   /** the exported space emoji or icon name as found; the import command maps it to a Lucide icon name (iconFromEmoji) */
   icon: string | null
@@ -206,15 +207,26 @@ export function parseSidebar(root: unknown): ImportedSidebar {
   }
   const flatTabs = (nodes: ImportedNode[]): ImportedTab[] => nodes.flatMap((n) => (n.kind === 'tab' ? [n] : flatTabs(n.children)))
 
+  // a space without an id gets a key that is the same each time the file is read: the id of its tab list, else its name;
+  // a second space with the same key gets a number, so two spaces stay two
+  const keys = new Map<string, number>()
+  const spaceKey = (list: string | undefined, title: string): string => {
+    const key = list ? `container:${list}` : `name:${title}`
+    const n = (keys.get(key) ?? 0) + 1
+    keys.set(key, n)
+    return JSON.stringify([key, n])
+  }
+
   const spaces: ImportedSpace[] = []
   for (const sp of dicts(c.spaces)) {
     const marks = markedIds(sp.newContainerIDs ?? sp.containerIDs)
     const pinnedId = marks.find((m) => m.marker === 'pinned')?.id
     const unpinnedId = marks.find((m) => m.marker === 'unpinned')?.id
     const seen = new Set<string>()
+    const title = str(sp.title) ?? `Imported space ${spaces.length + 1}`
     spaces.push({
-      id: str(sp.id) ?? null,
-      title: str(sp.title) ?? `Imported space ${spaces.length + 1}`,
+      id: str(sp.id) ?? spaceKey(pinnedId ?? unpinnedId, title),
+      title,
       icon: importedIcon(sp),
       theme: importedTheme(sp),
       pinned: pinnedId ? walk(pinnedId, 0, seen) : [],
