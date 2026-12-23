@@ -175,9 +175,9 @@ declare global {
 const LOAD_LINES = 5000
 
 /**
- * The start and the failure of page loads, one line each on the app's output (tests/harness.mjs shows it with
- * SWYR_TEST_LOG=1), so a crash inside a load can be put to a page: the page's id, what it is, the address without its
- * query string and the error code.
+ * The start of page loads, and the failure of those that show an error page, one line each on the app's output (shown by
+ * the tests that launch with log, as tests/parity.mjs does with SWYR_TEST_LOG=1), so a crash inside a load can be put to
+ * a page: the page's id, what it is and the address without its query string.
  */
 function logPageLoads(current: () => Core | null): void {
   let lines = 0
