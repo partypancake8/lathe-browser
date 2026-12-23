@@ -1,4 +1,4 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953, 2120 to 2123 and 2240). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953, 2120 to 2123 and 2240 to 2242). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
