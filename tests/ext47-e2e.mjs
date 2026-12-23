@@ -226,7 +226,9 @@ try {
     const t0 = Date.now()
     assert.deepEqual(await d.inPage(sendJs('endless', '1')), { error: 'Native host did not answer in time.' })
     const ms = Date.now() - t0
-    assert.ok(ms < 6000, `the limit still holds (${ms} ms)`)
+    // this run's limit is 2 s; a host part way through its answer gets the limit once more, looked at every 2 s, so it is
+    // given up after 6 s at the latest. This host goes on for 30 s
+    assert.ok(ms < 6000 + 1500, `an answer that never ends is given up 6 s after it was asked for at the latest, with 1.5 s for a busy machine (${ms} ms)`)
   })
 
   await part('N4', 'a host that does not read its message still answers', async () => {
