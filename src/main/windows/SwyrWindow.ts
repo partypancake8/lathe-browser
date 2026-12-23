@@ -84,8 +84,8 @@ export class SwyrWindow {
   /**
    * an extension closes the window (chrome.windows.remove): its pages are asked as for Close Window. While they are
    * being asked it only waits for the outcome: the extension's call does not count as the second close that goes on
-   * without the answer (closeAgain). A close or a quit by the person does, also for a question an extension raised.
-   * Resolves true once the window closed, false when it stays open.
+   * without the answer (closeAgain). When the person closes the window or quits more than 3 s into a question an
+   * extension raised, the window goes without an answer. Resolves true once the window closed, false when it stays open.
    */
   closeForExtension(): Promise<boolean> {
     return new Promise((resolve) => {
