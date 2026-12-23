@@ -1,9 +1,10 @@
-// What a frame of the page's own site is told about its permissions. The check handler can only answer yes or no, and
-// no reads as "denied" in the page. A tab's own document gets swyr's states from the page preload (src/preload/page.ts),
-// which does not run in frames, so a frame of the same origin is told the page's states by a script from here once a document loaded in it. That is
-// no secret from it: it can read them in the page itself. The script goes no further in a document that cannot reach the
-// page, and leaves out what the page's permissions policy (the frame's allow attribute) keeps from the frame. Frames of
-// other sites are told nothing: BUGS.md row 736. Only a report, as for the page: nothing is granted from it.
+// What a frame at an address of the page's own origin is told about its permissions. The check handler can only answer
+// yes or no, and no reads as "denied" in the page. A tab's own document gets swyr's states from the page preload
+// (src/preload/page.ts), which does not run in frames, so such a frame is told the page's states by a script from here
+// once a document loaded in it. That is no secret from it: it can read them in the page itself. The script goes no
+// further in a document that cannot reach the page, and leaves out what the page's permissions policy (the frame's
+// allow attribute) keeps from the frame. Frames of other sites are told nothing: BUGS.md row 736. Only a report, as for
+// the page: nothing is granted from it.
 import type { WebFrameMain } from 'electron'
 
 /** what PermissionStatus.name says in this engine where it is not the name the page asked with */
