@@ -315,32 +315,39 @@ function onScreen(w: SwyrWindow): Prompt | undefined {
   return o?.kind === 'permission' ? queues.get(w)?.find((p) => p.id === o.promptId) : undefined
 }
 
-/** windows whose prompt came or went while the person was elsewhere: the keyboard is handed over when they come */
-const awaitsPerson = new WeakSet<SwyrWindow>()
+/** windows whose prompt came up while the person was elsewhere, each with its listener that hands over the keyboard */
+const awaitsPerson = new WeakMap<SwyrWindow, () => void>()
 
 /**
  * focusing a window's contents can also bring the window to the front, so a prompt that comes up or goes away in a
  * window the person is not in leaves the focus alone. When that window gets the focus, the prompt on screen in it
- * takes the keyboard, or its page does if nothing is on screen over it
+ * takes the keyboard
  */
 function focusLater(w: SwyrWindow): void {
   if (w.gone() || awaitsPerson.has(w)) return
-  awaitsPerson.add(w)
-  w.win.once('focus', () => {
+  const onFocus = (): void => {
     awaitsPerson.delete(w)
     const waiting = onScreen(w)
     if (waiting) waiting.handedAt = Date.now()
     setImmediate(() => {
       const prompt = onScreen(w)
+      if (!prompt) return
       // the focus has moved on already: the next time counts
-      if (!personIn(w)) return prompt ? focusLater(w) : undefined
-      if (prompt) {
-        // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
-        prompt.handedAt = Date.now()
-        w.openOverlay(overlayFor(prompt), true)
-      } else if (!w.overlayState) w.focusContent()
+      if (!personIn(w)) return focusLater(w)
+      // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
+      prompt.handedAt = Date.now()
+      w.openOverlay(overlayFor(prompt), true)
     })
-  })
+  }
+  awaitsPerson.set(w, onFocus)
+  w.win.once('focus', onFocus)
+}
+
+/** the prompt left the screen: there is nothing to hand the keyboard to */
+function stopWaiting(w: SwyrWindow): void {
+  const onFocus = awaitsPerson.get(w)
+  awaitsPerson.delete(w)
+  if (onFocus && !w.gone()) w.win.off('focus', onFocus)
 }
 
 /** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
@@ -358,11 +365,9 @@ function show(w: SwyrWindow): void {
   if (!here) focusLater(w)
 }
 
-/** take the answered or refused prompt off screen; the page gets the keyboard back */
+/** take the answered or refused prompt off screen; the page gets the keyboard back if the person is in the window */
 function hide(w: SwyrWindow): void {
-  const here = personIn(w)
-  w.closeOverlay(here)
-  if (!here) focusLater(w)
+  w.closeOverlay(personIn(w))
 }
 
 /** a prompt taken off screen because its tab went to the background: it waits, unanswered */
@@ -446,6 +451,7 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
 
 /** the window's overlay closed: a dismissed prompt denies once; a prompt hidden behind another overlay comes back */
 export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?: string } | null): void {
+  if (closed?.kind === 'permission') stopWaiting(w)
   const q = queues.get(w)
   if (!q?.length) return
   if (closed?.kind === 'permission' && closed.promptId !== parking) {

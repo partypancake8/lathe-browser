@@ -3,7 +3,7 @@
 // the window objects) and notes which contents swyr asks to focus.
 //   F1 a question of a page in the window behind comes up there and asks for no focus
 //   F2 it asks for none as it goes away by itself either
-//   F3 when that window gets the focus, the question on screen in it gets the keyboard; after one that went away the page does
+//   F3 when that window gets the focus, the question on screen in it gets the keyboard; after one that went away nothing does
 //   F4 a question in the focused window gets the focus as it comes up, and its page gets it back
 //   F6 Allow is refused for a moment after that window got the focus, however long the question was up before
 //   F5 the same while a window that hangs on it (an extension's popup) is the focused one
@@ -135,11 +135,11 @@ try {
     assert.deepEqual(await focused(), [])
   })
 
-  await check('F3 the window gets the focus: the question on screen gets the keyboard, or the page once it is gone', async () => {
+  await check('F3 the window gets the focus: the question on screen gets the keyboard, and nothing does once it is gone', async () => {
     await focused()
     await setFront(B)
     await sleep(300)
-    assert.deepEqual(await focused(), [`${B} page`], 'after the question that went away')
+    assert.deepEqual(await focused(), [], 'after the question that went away')
     await setFront(0)
     const p = await ask(B, '/b')
     assert.deepEqual(await focused(), [], 'none while no window of swyr is focused')
