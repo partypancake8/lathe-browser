@@ -20,6 +20,13 @@ import { registerPopupCommands } from '../commands/popups'
 import { registerFileCommands } from '../commands/files'
 import { registerBookmarkCommands } from '../commands/bookmarks'
 
+/** what a window showed, and whether it was the one in front (Core.shownNow) */
+interface ShownWindow {
+  spaceId: string
+  activeItemId: string | null
+  front: boolean
+}
+
 export class Core {
   readonly store: Store
   readonly commands: Commands
@@ -105,21 +112,25 @@ export class Core {
     return out
   }
 
-  /** each open window's space and tab, as the person left them (taken before a quit asks pages, see rememberWindows) */
-  shownNow(): Map<SwyrWindow, { spaceId: string; activeItemId: string | null }> {
-    return new Map(this.windows.filter((w) => !w.closed).map((w) => [w, { spaceId: w.activeSpaceId, activeItemId: w.activeItemId }]))
+  /**
+   * each open window's space and tab, and which window is in front, as the person left them (taken before a quit asks
+   * pages, see rememberWindows)
+   */
+  shownNow(): Map<SwyrWindow, ShownWindow> {
+    return new Map(this.windows.filter((w) => !w.closed).map((w) => [w, { spaceId: w.activeSpaceId, activeItemId: w.activeItemId, front: w === this.focused }]))
   }
 
   /**
    * keep the list of open main windows for the next launch (not while quitting: windows closing then still count).
-   * shown: what each window showed before a quit asked its pages; a page asking to stay is shown on its own tab for
-   * the question, and that switch is not the tab the person left the window on
+   * shown: what each window showed before a quit asked its pages; a page asking to stay is shown on its own tab, in
+   * its own window, for the question, and that is not the tab or the window the person had in front
    */
-  rememberWindows(shown?: Map<SwyrWindow, { spaceId: string; activeItemId: string | null }>): void {
+  rememberWindows(shown?: Map<SwyrWindow, ShownWindow>): void {
     const { items, spaces } = this.store.state
+    const front = shown ? [...shown].find(([, x]) => x.front)?.[0] : this.focused
     const list: SavedWindow[] = this.windows
       .filter((w) => !w.closed && !w.incognito && !w.blank && !w.win.isDestroyed())
-      .sort((a, b) => (a === this.focused ? -1 : b === this.focused ? 1 : 0))
+      .sort((a, b) => (a === front ? -1 : b === front ? 1 : 0))
       .map((w) => {
         const b = w.win.getNormalBounds()
         const before = shown?.get(w)
