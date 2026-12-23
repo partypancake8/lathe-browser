@@ -1,5 +1,8 @@
 // Commands that close or reload pages, and pages that ask to stay (beforeunload); hidden launch, local pages:
 //   C1  Close Split Pane asks the pane's page; Stay keeps the pane and its page, Leave closes it
+//   C2  moving a tab to a space of another profile asks its page; Stay leaves the tab where it was, Leave moves it
+//   C3  the same for a folder and for a split
+//   C4  adding a tab of another profile to a split asks its page; after Leave the split is in front
 // CLOSE97_ONLY=C1[,C2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -27,7 +30,6 @@ const alive = (wc) => ev(({ webContents }, id) => Boolean(webContents.fromId(id)
 const asked = async () => (await ev(() => globalThis.__swyr.leaveLog())).filter((x) => x.asked).length
 const answer = (...a) => ev((_e, list) => globalThis.__swyr.leaveAnswers(list), a)
 const item = async (id) => (await t.state()).items.find((i) => i.id === id)
-const active = async () => (await t.state()).windows[0].activeItemId
 
 async function until(fn, label, ms = 15000) {
   const t0 = Date.now()
@@ -73,7 +75,7 @@ async function leaves(page, command, payload) {
   const result = await t.dispatch(command, payload)
   assert.ok(result, `${command} did nothing after Leave`)
   assert.equal((await asked()) - n0, 1, 'the page was not asked once')
-  assert.equal(await alive(page.wc), false, 'the old page is still there after Leave')
+  await until(async () => !(await alive(page.wc)), 'the old page to go')
   return result
 }
 
@@ -89,7 +91,18 @@ async function part(id, name, fn) {
   }
 }
 
-await t.waitFor((s) => s.windows?.length === 1, 'window')
+const home = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].activeSpaceId
+const other = await t.dispatch('profile.new', { name: 'Other' })
+const away = await t.dispatch('space.new', { name: 'Away', profileId: other, activate: false })
+/** where an item is listed */
+const place = async (id) => {
+  const i = await item(id)
+  return { spaceId: i.spaceId, profileId: i.profileId, section: i.section, parentId: i.parentId ?? null, order: i.order, pinnedUrl: i.pinnedUrl ?? null }
+}
+const isAway = async (id) => {
+  const p = await place(id)
+  assert.deepEqual([p.spaceId, p.profileId], [away, other], 'the item did not move after Leave')
+}
 
 await part('C1', 'Close Split Pane asks the page of the pane', async () => {
   const page = await draft(A('/draft?c1'))
@@ -102,6 +115,51 @@ await part('C1', 'Close Split Pane asks the page of the pane', async () => {
   const s = await t.state()
   assert.ok(!s.items.some((i) => i.id === page.id || i.id === split), 'the pane or its split is still listed')
   assert.ok(s.items.some((i) => i.url === A('/side')), 'the other pane went too')
+})
+
+await part('C2', 'moving a tab to a space of another profile asks its page', async () => {
+  const page = await draft(A('/draft?c2'))
+  const move = { itemId: page.id, section: 'today', parentId: null, spaceId: away }
+  await stays(page, 'tab.move', move, () => place(page.id))
+  await leaves(page, 'tab.move', move)
+  await isAway(page.id)
+  assert.equal((await t.state()).windows[0].activeSpaceId, home, 'the window went to the other space')
+})
+
+await part('C3', 'moving a folder or a split to a space of another profile asks the pages in it', async () => {
+  const inFolder = await draft(A('/draft?c3folder'))
+  const folder = await t.dispatch('folder.new', { name: 'Work', itemIds: [inFolder.id] })
+  const moveFolder = { itemId: folder, section: 'pinned', parentId: null, spaceId: away }
+  await stays(inFolder, 'tab.move', moveFolder, async () => [await place(folder), await place(inFolder.id)])
+  await leaves(inFolder, 'tab.move', moveFolder)
+  await isAway(folder)
+  await isAway(inFolder.id)
+  const inSplit = await draft(A('/draft?c3split'))
+  const split = await t.dispatch('split.add', { url: A('/beside') })
+  const moveSplit = { itemId: split, section: 'today', parentId: null, spaceId: away }
+  await stays(inSplit, 'tab.move', moveSplit, async () => [await place(split), await place(inSplit.id)])
+  await leaves(inSplit, 'tab.move', moveSplit)
+  await isAway(split)
+  await isAway(inSplit.id)
+})
+
+await part('C4', 'adding a tab of another profile to a split asks its page', async () => {
+  await t.dispatch('space.switch', { id: away })
+  const page = await draft(A('/draft?c4'))
+  assert.equal((await item(page.id)).profileId, other)
+  await t.dispatch('space.switch', { id: home })
+  const base = await t.dispatch('tab.new', { url: A('/base') })
+  await t.waitFor((s) => s.items.find((i) => i.id === base)?.title === 'base', 'the tab in front')
+  await stays(page, 'split.add', { itemId: page.id }, () => place(page.id))
+  assert.equal((await item(base)).parentId ?? null, null, 'a split was made after Stay')
+  await t.dispatch('tab.activate', { id: base })
+  await stays(page, 'split.drop', { itemId: page.id, edge: 'right' }, () => place(page.id))
+  await t.dispatch('tab.activate', { id: base })
+  const split = await leaves(page, 'split.drop', { itemId: page.id, edge: 'right' })
+  assert.deepEqual((await item(split)).panes.itemIds, [base, page.id])
+  const w = (await t.state()).windows[0]
+  assert.deepEqual([w.activeItemId, w.activeSpaceId], [split, home], 'the split is not in front')
+  assert.equal((await item(page.id)).profileId, (await item(split)).profileId)
 })
 
 await t.close()

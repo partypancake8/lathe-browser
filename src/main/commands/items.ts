@@ -1,10 +1,11 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
-import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section } from '@shared/types'
+import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section, Space } from '@shared/types'
 import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
+import { allMayClose } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -87,20 +88,50 @@ export interface MoveTarget {
   index?: number
 }
 
+/** the space a move puts an item in, or null when the move is refused */
+function moveSpace(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): Space | null {
+  const s = core.store.state
+  if (!SECTIONS.includes(target.section)) return null
+  if ((item.kind === 'folder' || item.kind === 'liveFolder') && target.section !== 'pinned') return null
+  const space = spaceById(s, target.spaceId ?? undefined) ?? spaceById(s, item.spaceId) ?? w?.space() ?? sortedSpaces(s)[0]
+  // never across the private line: a private window's items stay in its space, regular items never go into one
+  if (isPrivateItem(s, item) !== Boolean(space.incognito || s.profiles.some((x) => x.id === space.profileId && x.incognito))) return null
+  if (w && !w.mayShow(space)) return null
+  return space
+}
+
+/** the tabs a move to this space loads again in its profile: the item's own, its panes', a folder's */
+function reloadedBy(core: Core, item: Item, space: Space): Item[] {
+  return [item, ...descendantsOf(core.store.state, item.id)].filter((i) => i.kind === 'tab' && i.profileId !== space.profileId)
+}
+
+/**
+ * move an item for the person: pages the move loads again in another profile are asked first, as when a whole space
+ * changes profile, and a Stay leaves the item where it was (false)
+ */
+async function moveAsking(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): Promise<boolean> {
+  const space = moveSpace(core, w, item, target)
+  if (!space) return false
+  const asked = reloadedBy(core, item, space)
+  if (!asked.length) return moveItem(core, w, item, target)
+  if (!(await allMayClose(core, asked))) return false
+  // the item as it is now: the space may have gone meanwhile, or a tab that was not asked come into the folder
+  const now = core.store.state.items.find((i) => i.id === item.id)
+  if (!now || !core.store.state.spaces.includes(space)) return false
+  if (reloadedBy(core, now, space).some((i) => !asked.some((a) => a.id === i.id))) return false
+  return moveItem(core, w, now, { ...target, spaceId: space.id })
+}
+
 /**
  * Move an item to a section, folder, position and space.
  * pinned: pinnedUrl defaults to the current url. today: pinnedUrl and parentId cleared.
  * favorites: spaceId null, profileId from the space, pinnedUrl kept or set.
  */
-export function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): boolean {
+function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): boolean {
   const s = core.store.state
   const section = target.section
-  if (!SECTIONS.includes(section)) return false
-  if ((item.kind === 'folder' || item.kind === 'liveFolder') && section !== 'pinned') return false
-  const space = spaceById(s, target.spaceId ?? undefined) ?? spaceById(s, item.spaceId) ?? w?.space() ?? sortedSpaces(s)[0]
-  // never across the private line: a private window's items stay in its space, regular items never go into one
-  if (isPrivateItem(s, item) !== Boolean(space.incognito || s.profiles.some((x) => x.id === space.profileId && x.incognito))) return false
-  if (w && !w.mayShow(space)) return false
+  const space = moveSpace(core, w, item, target)
+  if (!space) return false
   let parentId: string | null = null
   if (section === 'pinned' && target.parentId) {
     const parent = s.items.find((i) => i.id === target.parentId)
@@ -267,21 +298,21 @@ export function registerItemCommands(c: Commands): void {
     if (!item) return false
     const section = isSection(p.section) ? p.section : item.section
     const parentId = p.parentId === null ? null : str(p.parentId)
-    return moveItem(core, w, item, { section, spaceId: str(p.spaceId), parentId, index: num(p.index) })
+    return moveAsking(core, w, item, { section, spaceId: str(p.spaceId), parentId, index: num(p.index) })
   })
 
   c.register('tab.pin', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item) return false
-    if (item.section !== 'pinned') moveItem(core, w, item, { section: 'pinned', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
-    return true
+    if (item.section === 'pinned') return true
+    return moveAsking(core, w, item, { section: 'pinned', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
   })
 
   c.register('tab.unpin', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item || item.kind === 'folder') return false
-    if (item.section !== 'today') moveItem(core, w, item, { section: 'today', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
-    return true
+    if (item.section === 'today') return true
+    return moveAsking(core, w, item, { section: 'today', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
   })
 
   c.register('tab.togglePin', ({ core, w }, p) => {
@@ -295,17 +326,17 @@ export function registerItemCommands(c: Commands): void {
     if (!item || item.kind === 'folder') return false
     if (item.section === 'favorites') {
       // already a favorite: only an explicit toggle removes it
-      if (p.toggle === true) moveItem(core, w, item, { section: 'today', spaceId: w?.activeSpaceId })
-      else if (num(p.index) !== undefined) moveItem(core, w, item, { section: 'favorites', index: num(p.index) })
+      if (p.toggle === true) return moveAsking(core, w, item, { section: 'today', spaceId: w?.activeSpaceId })
+      if (num(p.index) !== undefined) return moveAsking(core, w, item, { section: 'favorites', index: num(p.index) })
       return true
     }
-    return moveItem(core, w, item, { section: 'favorites', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
+    return moveAsking(core, w, item, { section: 'favorites', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
   })
 
   c.register('tab.unfavorite', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item || item.section !== 'favorites') return false
-    return moveItem(core, w, item, { section: str(p.section) === 'pinned' ? 'pinned' : 'today', spaceId: str(p.spaceId) ?? w?.activeSpaceId, index: num(p.index) })
+    return moveAsking(core, w, item, { section: str(p.section) === 'pinned' ? 'pinned' : 'today', spaceId: str(p.spaceId) ?? w?.activeSpaceId, index: num(p.index) })
   })
 
   // ----- rename and pinned url
@@ -349,7 +380,7 @@ export function registerItemCommands(c: Commands): void {
   })
 
   // ----- folders
-  c.register('folder.new', ({ core, w }, p) => {
+  c.register('folder.new', async ({ core, w }, p) => {
     const s = core.store.state
     const space = w ? w.spaceFor(str(p.spaceId)) : (spaceById(s, str(p.spaceId)) ?? sortedSpaces(s)[0])
     const parent = folderIn(core, str(p.parentId), space.id)
@@ -376,13 +407,14 @@ export function registerItemCommands(c: Commands): void {
       st.items.push(folder)
       if (parent) parent.collapsed = false
     })
+    // the name field takes the focus before a page can be asked, not after the answer
+    if (p.rename === true && w) startRename(core, w, folder)
     if (Array.isArray(p.itemIds)) {
       for (const id of p.itemIds) {
         const it = core.store.state.items.find((i) => i.id === id)
-        if (it && it.id !== folder.id) moveItem(core, w, it, { section: 'pinned', spaceId: space.id, parentId: folder.id })
+        if (it && it.id !== folder.id) await moveAsking(core, w, it, { section: 'pinned', spaceId: space.id, parentId: folder.id })
       }
     }
-    if (p.rename === true && w) startRename(core, w, folder)
     core.scheduleBroadcast()
     return folder.id
   })
