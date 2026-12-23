@@ -1019,9 +1019,8 @@ export class Extensions {
   /**
    * Showing a popup gives it the keyboard and can bring its window to the front. So when its page is ready: in a window
    * the person is not in (any more) it is closed instead, and one the extension opened itself (action.openPopup) comes
-   * up without the keyboard. That one gets no blur when the person goes on elsewhere, so a press in the page that
-   * was in front when it came up, or going straight from its window to another window of swyr, closes it. A change of
-   * tab, a press in the other pane of a split view, or going to another window by way of another app does not.
+   * up without the keyboard. Until the person clicks in it, that one gets no blur: a press in the page that was in
+   * front when it came up, or going straight from its window to another window of swyr, closes it.
    */
   private showQuietly(popup: PopupLike, win: Electron.BrowserWindow): void {
     const parent = (popup as PopupLike & { parent?: BaseWindow }).parent
