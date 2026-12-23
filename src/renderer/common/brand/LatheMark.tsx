@@ -1,4 +1,4 @@
-// The lathe mark, still or moving. The files beside this one are the artwork as it was made; their own styles move the
+// The lathe mark, still or moving. The files beside this one are the artwork as it was made; the moving ones' own styles move the
 // parts and hold a calmer form for Reduce Motion (base.css leaves .lathe-logo out of its rule). Colour is the text's.
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import mark from './lathe-mark.svg?raw'

@@ -1,5 +1,5 @@
 // The name and the logo the person sees (BUGS.md row 2570), in hidden launches with temporary data folders only.
-//   N1  the packaged app is shown as lathe while its file, bundle identifier and internal names stay as they were
+//   N1  the naming step of the packaging gives a bundle the shown name lathe and leaves its internal names as they were
 //   N2  a launch under another app name opens the data folder in use before and finds what is in it; the window title
 //       and the About panel say lathe
 //   L1  a loading tab shows the turning mark in its row, the address field the turning screw, then the mark at a stop
@@ -28,7 +28,7 @@ async function part(name, fn) {
   }
 }
 
-await part('N1 the packaged app is shown as lathe and keeps its file name and identifiers', async () => {
+await part('N1 the naming step gives a bundle the shown name lathe and keeps its internal names', async () => {
   const { build } = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'))
   assert.equal(build.appId, 'com.swyr.browser')
   assert.equal(build.productName, 'swyr', 'the app file, its helpers and the update files are named by this')
