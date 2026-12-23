@@ -1,8 +1,8 @@
-// A page load that fails while its tab is closed, headless, with the ext-hello fixture and local addresses (bug 2540).
+// A tab closed on an address that fails, headless, with the ext-hello fixture and local addresses (bug 2540).
 // The crash of that row was seen once; R1 passing does not show that it is gone.
 //   R1 40 starts, each on a fresh profile: the extension loads, a tab opens on an address that fails and is closed, and
 //      the app is still there and quits cleanly
-//   C1 the hidden view of an extension's service worker closes on a later turn than its client's detach callback
+//   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
 // SWYR_CRASH104_ROUNDS sets another number of starts for R1.
@@ -50,7 +50,7 @@ const until = async (fn, label, ms = 10000) => {
   throw new Error('timeout waiting for ' + label)
 }
 
-await check(`R1 the app survives ${ROUNDS} starts with a tab closed as its load fails`, async () => {
+await check(`R1 the app survives ${ROUNDS} starts with a tab closed on an address that fails`, async () => {
   const failed = []
   for (let i = 0; i < ROUNDS; i++) {
     const t = await launch({ log: LOG })
@@ -93,12 +93,12 @@ try {
   const manifest = manifestOf(ext.id)
   await until(async () => (await pagesAt(t, manifest)) === 1, 'the hidden view')
 
-  await check('C1 the hidden view closes on a later turn than the detach callback, and is gone', async () => {
+  await check('C1 the detach callback closes the hidden view on a later turn, and the view is gone', async () => {
     const r = await t.app.evaluate(async ({ webContents }, u) => {
       const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
       const seen = { attached: wc.debugger.isAttached(), inside: 0, later: 0 }
-      // on a turn of its own: code sent into the app can run in the middle of an engine call swyr is making, and a client
-      // that lets go inside its own command ends the app
+      // on a turn of its own: code sent into the app can apparently run in the middle of an engine call swyr is making, and
+      // a client that lets go inside its own command can end the app
       await new Promise((done) => setTimeout(done, 0))
       let inside = true
       const close = wc.close
