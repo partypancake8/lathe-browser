@@ -53,3 +53,27 @@ export function tellFrame(frame: WebFrameMain, states: Record<string, string>): 
   // never as a user gesture: that would let the frame act as if it had been clicked
   void frame.executeJavaScript(`${REPORT}(${JSON.stringify(states)}, ${JSON.stringify(ENGINE_NAMES)})`, false).catch(() => undefined)
 }
+
+/** how long the frames have to answer policyRefuses, and how many of them are asked at most */
+const POLICY_ANSWER_MS = 1000
+const POLICY_FRAMES = 20
+
+/**
+ * whether every one of these frames says that its document's permissions policy lets it use none of these features.
+ * Read in the frame's own page, which can answer falsely, so a yes may be used to refuse a request and for nothing
+ * else. No answer in time, an error, no frame at all or too many of them is a no.
+ */
+export async function policyRefuses(frames: WebFrameMain[], features: string[]): Promise<boolean> {
+  if (!frames.length || frames.length > POLICY_FRAMES) return false
+  const code = `${JSON.stringify(features)}.some((f) => document.featurePolicy.allowsFeature(f))`
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), POLICY_ANSWER_MS)))
+  try {
+    const refused = Promise.all(frames.map(async (f) => (await f.executeJavaScript(code, false)) === false))
+    return await Promise.race([refused.then((all) => all.every(Boolean)), late])
+  } catch {
+    return false // a frame went away, or has no such thing
+  } finally {
+    clearTimeout(timer)
+  }
+}
