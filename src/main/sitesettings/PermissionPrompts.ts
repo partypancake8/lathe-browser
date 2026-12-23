@@ -50,7 +50,7 @@ import {
   type Place
 } from './SiteSettings'
 import { attachWebShare } from './WebShare'
-import { tellFrame } from './FrameStates'
+import { policyRefuses, tellFrame } from './FrameStates'
 import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } from '../media/CaptureGrants'
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
@@ -890,6 +890,20 @@ function placeOf(wc: WebContents | null | undefined, origin: string, isMainFrame
 }
 
 /**
+ * the camera or the microphone asked for from a frame at this address: whether the permissions policy (the allow
+ * attribute) keeps all that is asked for from the frames of the page at that address. The engine refuses such a frame
+ * after a yes, so the question is not worth asking
+ */
+async function keptFromFrame(wc: WebContents, url: string, perms: SitePermission[]): Promise<boolean> {
+  try {
+    const main = wc.mainFrame
+    return await policyRefuses(main.framesInSubtree.filter((f) => f !== main && f.url === url), perms)
+  } catch {
+    return false // the tab or a frame went away while it was read
+  }
+}
+
+/**
  * whether nothing but frames of the page's own origin or the asking one is between the page and each frame of this
  * origin. The engine names the origin that asks, not the frame, so one that a third site holds is enough for a no; so
  * is an origin found in no frame
@@ -1038,40 +1052,54 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
       return callback(screenGate(core, wc, ses, origin, details.requestingUrl, false))
     }
     const perms = permissionsFor(permission, mediaTypes)
-    if (at.framed) {
-      // a frame of another site: the page around it answers for it where it may, or an answer given for this very
-      // site in a frame on this very page; else it asks, naming both
-      if (!wc || wc.isDestroyed() || extensionFrameOutsideTabs(wc, origin, at.top)) return callback(false)
-      const kept = keepsFrameAnswers(at.top)
-      const known = remembered(decisionsAt(core, at, permission, ses), perms) ?? (kept ? null : remembered(fileDecisions(wc, scopeOf(at)), perms))
-      if (known !== null) return callback(known)
-      return ask(wc, ses, origin, perms, callback, undefined, {
-        ...framedAsk(wc, at),
-        remember: (allow) => {
-          const value = allow ? 'allow' : 'deny'
-          if (kept) for (const p of perms) setFrameDecision(at, p, value, ses)
-          else setFileDecisions(wc, scopeOf(at), perms, value)
-        }
+    /** before a frame's question for the camera or the microphone: refused where the engine would refuse it after a yes */
+    const checkFrame = (tab: WebContents): void => {
+      void keptFromFrame(tab, details.requestingUrl, perms).then((kept) => {
+        // the page may have gone meanwhile, and an answer may have been given
+        if (kept || tab.isDestroyed() || documentOf(tab) !== document) return callback(false)
+        decide(false)
       })
     }
-    if (origin === 'file://') {
-      // a local file: only this tab's answer for this document of this exact file, never one for every file
+    const decide = (first: boolean): void => {
+      if (at.framed) {
+        // a frame of another site: the page around it answers for it where it may, or an answer given for this very
+        // site in a frame on this very page; else it asks, naming both
+        if (!wc || wc.isDestroyed() || extensionFrameOutsideTabs(wc, origin, at.top)) return callback(false)
+        const kept = keepsFrameAnswers(at.top)
+        const known = remembered(decisionsAt(core, at, permission, ses), perms) ?? (kept ? null : remembered(fileDecisions(wc, scopeOf(at)), perms))
+        if (known !== null) return callback(known)
+        if (first) return checkFrame(wc)
+        return ask(wc, ses, origin, perms, callback, undefined, {
+          ...framedAsk(wc, at),
+          remember: (allow) => {
+            const value = allow ? 'allow' : 'deny'
+            if (kept) for (const p of perms) setFrameDecision(at, p, value, ses)
+            else setFileDecisions(wc, scopeOf(at), perms, value)
+          }
+        })
+      }
+      if (origin === 'file://') {
+        // a local file: only this tab's answer for this document of this exact file, never one for every file
+        if (!wc || wc.isDestroyed()) return callback(false)
+        const file = filePathOf(details.requestingUrl || wc.getURL())
+        if (!file) return callback(false)
+        const known = remembered(fileDecisions(wc, file), perms)
+        if (known !== null) return callback(known)
+        const page = filePathOf(wc.mainFrame.url)
+        if (first) return checkFrame(wc)
+        return ask(wc, ses, origin, perms, callback, undefined, {
+          file,
+          ...(page !== file ? { embeddedIn: pageLabel(wc, origin) } : {}),
+          remember: (allow) => setFileDecisions(wc, file, perms, allow ? 'allow' : 'deny')
+        })
+      }
+      const known = remembered(decisions(core, origin, ses), perms)
+      if (known !== null) return callback(known)
       if (!wc || wc.isDestroyed()) return callback(false)
-      const file = filePathOf(details.requestingUrl || wc.getURL())
-      if (!file) return callback(false)
-      const known = remembered(fileDecisions(wc, file), perms)
-      if (known !== null) return callback(known)
-      const page = filePathOf(wc.mainFrame.url)
-      return ask(wc, ses, origin, perms, callback, undefined, {
-        file,
-        ...(page !== file ? { embeddedIn: pageLabel(wc, origin) } : {}),
-        remember: (allow) => setFileDecisions(wc, file, perms, allow ? 'allow' : 'deny')
-      })
+      if (first) return checkFrame(wc)
+      ask(wc, ses, origin, perms, callback)
     }
-    const known = remembered(decisions(core, origin, ses), perms)
-    if (known !== null) return callback(known)
-    if (!wc || wc.isDestroyed()) return callback(false)
-    ask(wc, ses, origin, perms, callback)
+    decide(permission === 'media' && details.isMainFrame !== true)
   })
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const mediaType = (details as { mediaType?: string }).mediaType
