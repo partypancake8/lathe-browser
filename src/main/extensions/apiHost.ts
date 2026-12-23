@@ -182,7 +182,8 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
     askOptionalPermissions(ses, ext, asks, from) {
       // the window of the extension page or popup that asked, and no other; a worker (no page) asks in the window the
       // person is in, or else another window of the profile. The window must show the extension's own profile (never
-      // a private window) and be on screen; no window is brought to the front for the question.
+      // a private window) and be on screen. Showing the question focuses its overlay, which on macOS brings that window
+      // to the front: when the window picked has no tab for it, the request is refused and no other one is tried.
       const self = from && !from.isDestroyed() ? extensionApis()?.contexts.self(from) : undefined
       const onScreen = (x: SwyrWindow): boolean => !x.win.isDestroyed() && !x.win.isMinimized() && (core.test || x.win.isVisible())
       const fits = (x: SwyrWindow | undefined): x is SwyrWindow => Boolean(x) && !x!.closed && !x!.incognito && x!.space().profileId === profileOf(ses)?.id && onScreen(x!)

@@ -376,17 +376,19 @@ function packageNames(dir: string, manifest: Record<string, unknown>): string[] 
   return names.length ? names : [raw]
 }
 
-/** the newest store package of `id` already in `extensionsDir` (the one the store library would load), or null */
+/** whether version a is newer than version b, number by number */
+function newerVersion(a: unknown, b: unknown): boolean {
+  const parts = (v: unknown): number[] => String(v ?? '').split('.').map((x) => Number(x) || 0)
+  const [x, y] = [parts(a), parts(b)]
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
+  return false
+}
+
+/** the store package of `id` already in `extensionsDir` with the highest version by newerVersion, or null */
 function existingPackage(id: string, extensionsDir: string): StorePackage | null {
   if (!STORE_EXTENSION_ID.test(id)) return null
   const root = path.join(extensionsDir, id)
   let best: StorePackage | null = null
-  let bestVersion: number[] = []
-  const parts = (v: unknown): number[] => String(v ?? '').split('.').map((x) => Number(x) || 0)
-  const newer = (a: number[], b: number[]): boolean => {
-    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
-    return false
-  }
   try {
     for (const e of fs.readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory()) continue
@@ -394,11 +396,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
       try {
         const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>
         if (!manifest.key) continue
-        const v = parts(manifest.version)
-        if (!best || newer(v, bestVersion)) {
-          best = { manifest, names: packageNames(dir, manifest), dir, staged: null }
-          bestVersion = v
-        }
+        if (!best || newerVersion(manifest.version, best.manifest.version)) best = { manifest, names: packageNames(dir, manifest), dir, staged: null }
       } catch {
         /* not a package */
       }
@@ -411,7 +409,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
 
 // ----- staging: a package downloaded for an install question waits outside the extensions folder (the launch loads
 // every store package in that folder), in a folder of its own that swyr made and recorded; it moves in only once the
-// person approved it. A launch removes every recorded staging folder: an install a quit or a crash interrupted is gone.
+// person approved it. clearStaging takes away at launch what an install that a quit or a crash interrupted left there.
 
 /** where a profile's packages wait for approval: <user data>/extension-staging/<profile id> (beside extensions/<id>) */
 export function stagingRoot(extensionsDir: string): string {
@@ -420,7 +418,7 @@ export function stagingRoot(extensionsDir: string): string {
 }
 
 const STAGING_RECORD = 'pending.json'
-/** a staging folder's name: a UUID swyr made (the record never names anything else) */
+/** the form of the names newStaging makes (a UUID); readStagingRecord and clearStaging skip other names */
 const STAGING_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function readStagingRecord(root: string): string[] {
@@ -460,12 +458,24 @@ async function dropStaged(dir: string): Promise<void> {
 }
 
 /**
- * at launch, before the profile's extensions load: every staging folder still recorded belonged to an install that never
- * finished (swyr quit or crashed during its question); each goes, by its recorded name, and the record with them
+ * at launch, before the profile's extensions load: removes from the profile's staging folder what the record names,
+ * the folders there with a name of the form STAGING_NAME (the record can be cut off), and the record itself
+ * (pending.json). Returns the paths of the folders it tried to remove.
  */
 export function clearStaging(extensionsDir: string): string[] {
   const root = stagingRoot(extensionsDir)
+  // a link in place of the staging folder or the one that holds it: nothing is removed through it
+  try {
+    if (![path.dirname(root), root].every((d) => fs.lstatSync(d).isDirectory())) return []
+  } catch {
+    return []
+  }
   const names = readStagingRecord(root)
+  try {
+    for (const e of fs.readdirSync(root, { withFileTypes: true })) if (e.isDirectory() && STAGING_NAME.test(e.name) && !names.includes(e.name)) names.push(e.name)
+  } catch {
+    /* no staging folder */
+  }
   for (const name of names) {
     try {
       fs.rmSync(path.join(root, name), { recursive: true, force: true })
@@ -712,6 +722,25 @@ function readManifest(dir: string): Manifest | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Which copy of an installed store extension a launch loads, asked for the copy the store library picked in the
+ * extension's folder (found). When that is another one than swyr loaded last (own, its saved path), found is loaded if
+ * newerVersion says it is newer and it asks for nothing more, held for approval if it is newer and asks for more, and
+ * passed over for own if it is not newer. When own is not beside found, or its manifest cannot be read or has another
+ * extension's key, found is loaded.
+ */
+function launchCopy(id: string, own: string | undefined, found: string): { dir: string } | { added: string[] } {
+  const saved = own ? path.resolve(own) : found
+  if (saved === found || path.dirname(saved) !== path.dirname(found)) return { dir: found }
+  const was = readManifest(saved) as (Manifest & { key?: unknown }) | undefined
+  if (!was || extensionIdFromKey(was.key) !== id) return { dir: found }
+  const next = readManifest(found)
+  if (!newerVersion(next?.version, was.version)) return { dir: saved }
+  const asked = asksFor(was)
+  const added = asksFor(next).filter((a) => !asked.includes(a))
+  return added.length ? { added } : { dir: found }
 }
 
 /** the folder as the engine names it (links resolved) */
@@ -985,20 +1014,29 @@ export class Extensions {
 
   private async initLoads(ses: Session, profile: Profile): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
-    // a store install interrupted during its question (swyr quit or crashed) left its package in staging: it goes
-    // before anything loads, and the package never loads
+    // a store install interrupted during its question (swyr quit or crashed) can leave its package in staging: it is
+    // cleared before the extensions load
     clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
-    const off = new Set(this.host.settings().filter((x) => x.profileId === profile.id && !x.enabled && x.source === 'store').map((x) => x.id))
+    const store = this.host.settings().filter((x) => x.profileId === profile.id && x.source === 'store')
+    const off = new Set(store.filter((x) => !x.enabled).map((x) => x.id))
+    /** the copy of each one swyr loaded last, and the newer copies that wait for approval */
+    const own = new Map(store.map((x) => [x.id, x.path]))
+    const held: Array<{ id: string; path: string; added: string[] }> = []
     const exts = ses.extensions
     const load = exts.loadExtension
     const storeRoot = path.resolve(dir)
-    if (off.size) {
+    if (store.length) {
       exts.loadExtension = async function (this: Electron.Extensions, p: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
         const resolved = path.resolve(p)
-        if (resolved.startsWith(storeRoot + path.sep) && off.has(path.basename(path.dirname(resolved)))) return undefined as unknown as Electron.Extension
-        return load.call(exts, p, opts)
+        const id = path.basename(path.dirname(resolved))
+        if (!resolved.startsWith(storeRoot + path.sep) || !own.has(id)) return load.call(exts, p, opts)
+        if (off.has(id)) return undefined as unknown as Electron.Extension
+        const copy = launchCopy(id, own.get(id), resolved)
+        if ('dir' in copy) return load.call(exts, copy.dir, opts)
+        held.push({ id, path: resolved, added: copy.added })
+        return undefined as unknown as Electron.Extension
       } as typeof exts.loadExtension
     }
     try {
@@ -1032,6 +1070,8 @@ export class Extensions {
       exts.loadExtension = load
     }
     if (profile.incognito) return
+    // the held copies: turned off, with what they add to be approved, as runUpdateCheck does
+    for (const h of held) this.updateSettings((list) => list.map((x) => (x.id === h.id && x.profileId === profile.id ? { ...x, path: h.path, enabled: false, needsApproval: h.added } : x)))
     // unpacked extensions from settings, and store installs the user turned off
     for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
       const loaded = ses.extensions.getExtension(s.id)
