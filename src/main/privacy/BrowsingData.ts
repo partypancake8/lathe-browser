@@ -7,7 +7,8 @@
 // (and the same ones in the copies of the state swyr keeps), the list of what played in it, and the suggestions held in
 // memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
 // file, and whole the damaged copies of the state that cannot be read; a time range takes only those of them that do not
-// parse and mark a private window's entry. A private window clears its own session and closed tabs, and no file.
+// parse and mark a private window's entry. A private window clears its own session and closed tabs; its history choice
+// takes nothing out of any file.
 // Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live Folders stay, with the addresses in them. The
 // cookies and cache of swyr's own session (site icons) stay too.
 // Also Site Settings' storage figures for one site (siteSettings.storage).
