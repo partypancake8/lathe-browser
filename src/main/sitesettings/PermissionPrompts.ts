@@ -311,17 +311,18 @@ function personIn(w: SwyrWindow): boolean {
 export interface Handover {
   /** it came up without the focus and its window has not got it since */
   waits?: boolean
-  /** when its window got the focus, for a question that came up without it */
+  /** when its window last got the focus while it was open */
   handedAt?: number
 }
 
-/** windows whose question came up while the person was elsewhere, each with its listener that hands over the keyboard */
-const awaitsPerson = new WeakMap<SwyrWindow, () => void>()
+/** windows with a question put up by openQuestion, each with its listener for the window's focus */
+const focusListeners = new WeakMap<SwyrWindow, () => void>()
 
 /**
  * put a question on screen. Focusing a window's contents can also bring the window to the front, so in a window the
  * person is not in the question leaves the focus alone. When that window gets the focus, the question takes the
- * keyboard if it is still on screen
+ * keyboard if it is still on screen. Each time the window gets the focus while the question is open, a yes is refused
+ * for a moment (tooEarlyForYes)
  */
 export function openQuestion(w: SwyrWindow, q: Handover, overlay: () => Omit<PermissionOverlay, 'seq'> | Omit<DialogOverlay, 'seq'>): void {
   stopWaiting(w)
@@ -329,43 +330,39 @@ export function openQuestion(w: SwyrWindow, q: Handover, overlay: () => Omit<Per
   q.waits = !here
   const shown = overlay()
   w.openOverlay(shown, here)
-  if (here || w.gone()) return
-  const onScreen = (): boolean => {
-    const o = w.overlayState
-    return (o?.kind === 'permission' || o?.kind === 'dialog') && o.promptId === shown.promptId
-  }
-  const listen = (): void => {
-    awaitsPerson.set(w, onFocus)
-    w.win.once('focus', onFocus)
-  }
+  if (w.gone()) return
   const onFocus = (): void => {
-    awaitsPerson.delete(w)
     q.handedAt = Date.now()
+    // it has had the keyboard: it stays as it is, with what was typed in it
+    if (!q.waits) return
     setImmediate(() => {
-      // gone meanwhile, or put up again (which waits for the focus itself)
-      if (w.gone() || !onScreen() || awaitsPerson.has(w)) return
+      // gone meanwhile, or put up again (which has a listener of its own)
+      if (w.gone() || !q.waits || focusListeners.get(w) !== onFocus) return
+      const o = w.overlayState
+      if ((o?.kind !== 'permission' && o?.kind !== 'dialog') || o.promptId !== shown.promptId) return
       // the focus has moved on already: the next time counts
-      if (!personIn(w)) return listen()
+      if (!personIn(w)) return
       // opened anew (a new seq), so the overlay's guard against a click meant for something else starts over too
       q.waits = false
       q.handedAt = Date.now()
       w.openOverlay(overlay(), true)
     })
   }
-  listen()
+  focusListeners.set(w, onFocus)
+  w.win.on('focus', onFocus)
 }
 
-/** the question left the screen: there is nothing to hand the keyboard to */
+/** the question left the screen: its window's focus no longer concerns it */
 export function stopWaiting(w: SwyrWindow): void {
-  const onFocus = awaitsPerson.get(w)
-  awaitsPerson.delete(w)
+  const onFocus = focusListeners.get(w)
+  focusListeners.delete(w)
   if (onFocus && !w.gone()) w.win.off('focus', onFocus)
 }
 
 /** the question has not been handed the keyboard since it came up without it: a yes is refused. Test runs leave out hidden windows */
 const waitsForPerson = (w: SwyrWindow, q: Handover): boolean => q.waits === true && (!w.core.test || w.win.isVisible())
 
-/** a yes is refused: the window has not had the focus yet, or got it a moment ago (the click may be the one that brought the person here) */
+/** a yes is refused: the question still waits for the keyboard, or its window got the focus a moment ago (the click may be the one that brought the person here) */
 export function tooEarlyForYes(w: SwyrWindow, q: Handover): boolean {
   return waitsForPerson(w, q) || Boolean(q.handedAt && Date.now() - q.handedAt < PICKER_ARM_MS)
 }

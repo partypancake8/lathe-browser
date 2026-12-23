@@ -5,6 +5,8 @@
 //   H1 outside test runs Allow is refused before the window got the focus, also when the window does not read as visible
 //   H2 Allow is refused from the moment the window gets the focus
 //   H3 Close Page of "Page not responding" is refused for a moment after the window got the focus, Wait is taken at once
+//   H4 each time the window gets the focus again, Allow, OK, Sign In and Close Page are refused for a moment, and the
+//      question stays as it is (what was typed in it too)
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -180,6 +182,58 @@ try {
   })
   await forget()
 
+  await check('H4a Allow waits anew each time', async () => {
+    const p = await handedOver(A, B, () => ask(B, '/b'))
+    const allow = () => dispatchIn(B, 'permission.respond', { allow: true, promptId: p.promptId, remember: false })
+    await waitsAgain(B, allow)
+    await sleep(600)
+    await setFront(A)
+    await waitsAgain(B, allow)
+    await sleep(600)
+    assert.equal(await allow(), true, 'taken after the wait')
+    await gone(B)
+  })
+  await forget()
+
+  await check('H4b so does Allow on a question that came up with the focus', async () => {
+    await setFront(B)
+    const p = await ask(B, '/b')
+    await setFront(A)
+    await focused()
+    const allow = () => dispatchIn(B, 'permission.respond', { allow: true, promptId: p.promptId, remember: false })
+    await waitsAgain(B, allow)
+    await sleep(600)
+    assert.equal(await allow(), true, 'taken after the wait')
+    await gone(B)
+  })
+  await forget()
+
+  await check('H4c so does OK, and the text typed for a prompt stays', async () => {
+    const p = await handedOver(A, B, async () => {
+      await pageJs(at('/b'), "r = 'pending'; setTimeout(() => { r = String(prompt('name')) }, 50); 1")
+      return up(B, isDialog('jsDialog'), 'a prompt')
+    })
+    await overlayJs(B, "document.querySelector('input[aria-label=\"Answer\"]').select(); document.execCommand('insertText', false, 'typed')")
+    const ok = () => dispatchIn(B, 'page.dialogRespond', { promptId: p.promptId, ok: true, text: 'typed' })
+    await waitsAgain(B, ok)
+    assert.equal(await overlayJs(B, "document.querySelector('input[aria-label=\"Answer\"]').value"), 'typed')
+    await sleep(600)
+    assert.equal(await ok(), true, 'taken after the wait')
+    await gone(B)
+  })
+
+  await check('H4e so does Sign In', async () => {
+    const p = await handedOver(A, B, async () => {
+      await dispatchIn(B, 'tab.new', { url: at('/private') })
+      return up(B, isDialog('httpAuth'), 'a sign-in')
+    })
+    const signIn = () => dispatchIn(B, 'auth.respond', { promptId: p.promptId, username: 'u', password: 'p' })
+    await waitsAgain(B, signIn)
+    await sleep(600)
+    assert.equal(await signIn(), true, 'taken after the wait')
+    await gone(B)
+  })
+
   const hang = (path) => ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).emit('unresponsive'), at(path))
   const hung = async (path) => {
     await hang(path)
@@ -195,6 +249,14 @@ try {
     await sleep(100)
     assert.equal(await answerHung(p, true), false, 'refused right after')
     assert.equal(await answerHung(p, false), true, 'Wait')
+    await gone(B)
+  })
+
+  await check('H4d so does Close Page', async () => {
+    await open(B, '/h4')
+    const p = await handedOver(A, B, () => hung('/h4'))
+    await waitsAgain(B, () => answerHung(p, true))
+    assert.equal(await answerHung(p, false), true, 'Wait is taken at once')
     await gone(B)
   })
 } finally {
