@@ -59,7 +59,7 @@ const CLOSING_RE = /["')\]}>,;\p{Pe}\p{Pf}\u201c\u2026\u3001\u3002\uff0c\uff1b]+
 const CARD_RE = /\d(?:[\s.,_\u2010-\u2015\u2212-]{0,3}\d){12,}/
 /** a word, one equals sign and something after it, with or without spaces around the sign (password = ...) */
 const NAME_VALUE_RE = /[\p{L}_][^\s=]*\s*=(?!=)\s*[^\s=]/u
-/** an English word that names a sign-in or a secret, a colon and something after it (password: ...) */
+/** one of a fixed list of words, a colon and something after it (password: ...) */
 const SECRET_LABEL_RE = /(?<![\p{L}\p{N}])(password|passwd|passphrase|passcode|pass|pwd|pin|secret|token|key|cvv|cvc|ssn|otp|login|username|user)["'\u2019\u201d)\]]*\s*:\s*\S/iu
 /** an IPv4 address anywhere in the text (four numbers with dots between them) */
 const IPV4_RE = /(^|[^\d.])\d{1,3}(\.\d{1,3}){3}(?!\.?\d)/
