@@ -637,7 +637,6 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
         for (const n of nodes) {
           let item = find(n, home)
           if (item) claim(item, n)
-          // a folder the person removed comes back only for something new in it
           else if (!isNew && !isMissing(n)) continue
           else if (!closed(n)) item = add(n, where)
           if (n.kind !== 'folder') continue
@@ -666,7 +665,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
 function importToast(added: ImportSummary, skipped = 0): string {
   const count = (n: number, one: string): string => `${n} ${n === 1 ? one : one + 's'}`
   const tabs = added.pinned + added.today + added.favorites
-  const did = added.spaces ? `Imported ${count(added.spaces, 'space')}` : tabs || added.folders ? `Imported ${count(tabs, 'tab')}` : 'Nothing new to import'
+  const did = added.spaces ? `Imported ${count(added.spaces, 'space')}` : tabs ? `Imported ${count(tabs, 'tab')}` : added.folders ? `Imported ${count(added.folders, 'folder')}` : 'Nothing new to import'
   return skipped ? `${did}; ${count(skipped, 'link')} could not be imported` : did
 }
 
