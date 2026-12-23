@@ -82,6 +82,8 @@ const B = (p) => `http://localhost:${PORT}${p}`
 // ----- the app
 // a small warm cache keeps the renderer process count low (some machines cap helper processes per app)
 process.env.SWYR_WARM_TABS ??= '2'
+// the extension store is opened to check the address of its tab: its load goes to this machine, not to the live site
+process.env.SWYR_TEST_HOST_RULES = 'MAP chromewebstore.google.com 127.0.0.1'
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const failed = []
