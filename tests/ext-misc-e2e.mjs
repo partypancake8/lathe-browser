@@ -63,11 +63,14 @@ const hostScript = (label, body) => {
     file,
     `#!${process.execPath}
 import fs from 'node:fs'
+if (process.argv[2] === 'warm') process.exit(0)
 fs.writeFileSync(${JSON.stringify(pidDir)} + '/' + process.pid + '.${label}', process.argv[2] || '')
 ${body}
 `,
     { mode: 0o755 }
   )
+  // the system checks a new program the first time it starts, which can take longer than the 2 s a message gets here
+  execFileSync(file, ['warm'])
   return file
 }
 const echoHost = hostScript(

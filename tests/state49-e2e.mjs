@@ -8,9 +8,10 @@
 //   C5  a copy that cannot be cleaned is said so; nothing else is removed when state.json itself cannot be written
 //   P1  a private window's canvas is never named to another window's Library, nor its playing tabs, nor its find words
 //   P2  a link rule or bookmark of a private window's profile never reaches state.json
-//   P3  a state file that does not parse is copied byte for byte at the start; a Clear removes such a copy that marks
-//       private entries
+//   P3  a state file that does not parse is copied byte for byte at the start; a regular window's Clear removes such a
+//       copy that marks private entries, a private window's Clear removes none
 //   P4  an error in a private window's own sidebar gives the log the kind of event only
+//   P5  a private profile or space with a damaged id goes by its own mark; one that only looks like it stays
 //   D1  a note that changes all the time is saved meanwhile; one not on disk yet is written when the watchdog ends a quit
 //   D3  real typing and drawing in the pages that never pauses is on disk within 3 s when swyr is killed
 //   D4  a canvas save still waiting for its picture never replaces a newer one
@@ -499,7 +500,7 @@ await part('P2 a link rule or bookmark of a private profile never reaches state.
 })
 
 // ===================================================================================== P3
-await part('P3 a state file that does not parse is kept at the start whatever it holds; a Clear removes one that marks private entries', async () => {
+await part('P3 a state file that does not parse is kept at the start whatever it holds; a regular window\'s Clear removes one that marks private entries', async () => {
   const st = baseState({ archive: [closed('kept-archive', 60_000), closed('secret-archive', 60_000, { profileId: 'priv', spaceId: 'space-priv' }, { id: 'arch-2' })] })
   const clean = JSON.parse(JSON.stringify({ ...st, archive: st.archive.slice(0, 1) }))
   st.profiles.push({ id: 'priv', name: 'Private', partition: 'incognito-2', incognito: true })
@@ -550,6 +551,10 @@ await part('P3 a state file that does not parse is kept at the start whatever it
   // what marks an entry private, each on its own, in text that does not parse
   for (const mark of ['"incognito":true', '"partition":"incognito-3"', '"id":"private_0123456789ab"', '"profileId":"private_0123456789ab"']) assert.equal(entries.marksPrivate(`{"items":[{${mark}`), true, mark)
   for (const text of [regular, '{"items":[{"id":"private","profileId":"main","incognito":false,"title":"\\"incognito\\":true"']) assert.equal(entries.marksPrivate(text), false, text.slice(0, 80))
+  // the damage joined a regular profile and a private one: the text is marked private, and is not edited
+  const joined = '{"profiles":[{"id":"main","name":"main","id":private_ab","partition":"incognito-1","incognito":true}],"items":[{"id":"a","profileId":"main"}]}'
+  assert.equal(entries.marksPrivate(joined), true)
+  assert.equal(entries.withoutPrivateText(joined), null)
   // text that parses loses its private entries and nothing else; text that does not is never edited
   assert.deepEqual(JSON.parse(entries.withoutPrivateText(whole)), clean)
   assert.equal(entries.withoutPrivateText(JSON.stringify(clean)), null)
@@ -607,6 +612,24 @@ await part('P4 an error in a private window\'s own sidebar is logged without its
   } finally {
     await t.close()
   }
+})
+
+// ===================================================================================== P5
+await part('P5 a private profile or space whose id is damaged is taken out by its own mark, a regular look-alike stays', () => {
+  const st = baseState()
+  const clean = JSON.parse(JSON.stringify(st))
+  // regular ones with damaged ids, and values that are close to a private mark
+  const profiles = [{ id: 7, partition: 'persist:profile-7' }, { partition: 'incognito-x' }, { id: null, partition: 'incognito-3-old', incognito: false }, { id: 8, partition: '', incognito: 'true' }]
+  const spaces = [{ id: 7, profileId: 'main' }, { profileId: 'main', incognito: 'true' }, { id: null, profileId: 7, incognito: false }]
+  clean.profiles.push(...profiles)
+  clean.spaces.push(...spaces)
+  st.profiles.push({ id: 9, partition: 'persist:profile-9', incognito: true }, ...profiles, { partition: 'incognito-4' }, { id: ['priv'], partition: 'incognito-5', incognito: true })
+  st.spaces.push({ id: 9, profileId: 'main', incognito: true }, ...spaces, { profileId: 'main', incognito: true }, { id: 'space-priv', profileId: 'main', incognito: true })
+  const text = JSON.stringify(st)
+  assert.deepEqual(JSON.parse(entries.withoutPrivateText(text)), clean)
+  assert.deepEqual(entries.withoutPrivateEntries(st), clean)
+  assert.equal(JSON.stringify(st), text, 'the state given was changed')
+  assert.equal(entries.withoutPrivateText(JSON.stringify(clean)), null)
 })
 
 // ===================================================================================== D1

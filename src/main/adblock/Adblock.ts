@@ -30,6 +30,8 @@ const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWY
 const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_CHECK_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_CHECK_MS) : 3600 * 1000
 /** a refresh is started again at the earliest this long after the last one: a day */
 const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
+/** a file of the lists that has not come whole after this long, all tries for it together, counts as failed */
+const FILE_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_FILE_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_FILE_MS) : 60_000
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -114,6 +116,24 @@ function hostOfUrl(url: string | undefined): string {
   }
 }
 
+/**
+ * ms from now `signal` aborts, and what `within` waits for then fails, whether or not it listens to the signal; not
+ * after `lift`
+ */
+function timeLimit(ms: number): { signal: AbortSignal; within: <T>(p: Promise<T>) => Promise<T>; lift: () => void } {
+  const stop = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('no whole answer in time'))
+      stop.abort()
+    }, ms)
+    timer.unref()
+  })
+  late.catch(() => undefined)
+  return { signal: stop.signal, within: (p) => Promise.race([p, late]), lift: () => clearTimeout(timer) }
+}
+
 /** the fields of a request the blocker reads, in Electron's session.webRequest shape */
 interface BlockDetails {
   id: number
@@ -156,6 +176,8 @@ export class Adblock {
   lists: 'bundled' | 'full' = 'bundled'
   /** the lists are being read or fetched */
   private fetching = false
+  /** the first fetch of this run lacked a list and no refresh worked since: due, whatever the date of the cache says */
+  private partial = false
   /** when the last refresh started */
   private refreshedAt = 0
   private refreshTimer: NodeJS.Timeout | null = null
@@ -245,18 +267,27 @@ export class Adblock {
 
   /**
    * the cached engine, or one made from the lists and written to the cache. A file answered with an error status is not
-   * read as a list, and there is no new engine then. The first fetch (`first`) is different: there is no readable cache
-   * to keep, so the bundled list stands in for a missing one and the cache is marked as due for a refresh.
+   * read as a list or as the scriptlet file, and there is no new engine then. The first fetch (`first`) is different for
+   * the lists: there is no readable cache to keep, so the bundled list stands in for one answered with an error status, as
+   * long as another came, and the cache is marked as due for a refresh. Nothing stands in for the scriptlet file.
    */
   private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
     let came = 0
     let missing = 0
+    const limits = new Map<string, ReturnType<typeof timeLimit>>()
     const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => {
-      const res = await net.fetch(url)
+      const limit = limits.get(url) ?? timeLimit(FILE_LIMIT_MS)
+      limits.set(url, limit)
+      const res = await limit.within(net.fetch(url, { signal: limit.signal }))
       const resources = url.endsWith('.json')
       if (res.ok) {
         if (!resources) came += 1
-        return res
+        const text = async (): Promise<string> => {
+          const all = await limit.within(res.text())
+          limit.lift()
+          return all
+        }
+        return { text }
       }
       // never without the scriptlets and redirect bodies: an engine made without them has none
       if (resources || !first) throw new Error(`status ${res.status} for ${url}`)
@@ -269,6 +300,8 @@ export class Adblock {
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
       write: async (p: string, buf: Uint8Array) => {
         if (!came) throw new Error('every list was answered with an error')
+        // before the writes, which can fail
+        if (missing) this.partial = true
         try {
           await writeFileAtomic(p, buf)
           if (missing) await fs.promises.utimes(p, new Date(), new Date(0))
@@ -289,9 +322,9 @@ export class Adblock {
     }
   }
 
-  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while later */
+  /** a cached engine older than LIST_MAX_AGE_MS, or a partial one, is fetched again in the background a while later */
   private scheduleRefresh(): void {
-    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || this.listAge() < LIST_MAX_AGE_MS) return
+    if (this.refreshTimer || Date.now() - this.refreshedAt < REFRESH_GAP_MS || (!this.partial && this.listAge() < LIST_MAX_AGE_MS)) return
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null
       void this.refresh()
@@ -306,6 +339,7 @@ export class Adblock {
     try {
       // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
       this.engine = await this.fetchLists(() => Promise.reject(new Error('refresh')), false)
+      this.partial = false
       this.host.changed()
     } catch (err) {
       console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)

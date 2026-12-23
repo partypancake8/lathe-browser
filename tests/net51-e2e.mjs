@@ -8,6 +8,9 @@
 //   L6  a refresh in which a filter list or the scriptlet file is answered with an error status keeps what is in hand; with
 //       no lists in hand but the built-in one, the lists that came are used and are due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
+//   L8  a fetch ends when the server of a list does not answer: with no lists in hand they come later; lists in hand stay
+//       and are not marked as fresh, also when the answer stops part way, and a later refresh works
+//   L9  lists that came in part are fetched again also when their cache could not be written or its date not be set
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
@@ -16,6 +19,8 @@
 //   N12 media counts as a site's own by registrable domain, not by the last two labels of its host
 //   W22 an error answer of the check page brings no sign-in row, and the row goes when the Mac goes offline
 //   W23 a tab restored at launch is watched for failures a network sign-in page causes
+//   U1  a local file behind too many view-source: is refused wherever a local file is, and gives a page nothing
+//   T1  a packaged app takes neither the test names nor the test certificate from its environment
 //   E1  a scriptlet that failed before the page's scripts ran gets its later run, and one that worked does not run twice
 // NET51_ONLY=N1,N3 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -27,6 +32,7 @@ import https from 'node:https'
 import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
+import { isFile, refusedInput, webContentMayNavigate, webImageKind } from '../src/main/security/urlPolicy.ts'
 
 watchdog('net51', 8)
 const only = (process.env.NET51_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
@@ -59,7 +65,7 @@ const dir = tmpDir('swyr-net51-')
 const NAMES = ['example.com', 'example.org', 'example.net', 'shop.co.uk', 'other.co.uk']
 const key = path.join(dir, 'site.key')
 const crt = path.join(dir, 'site.crt')
-execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')}`], { stdio: 'ignore' })
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=example.com', '-addext', `subjectAltName=${NAMES.flatMap((n) => [`DNS:${n}`, `DNS:*.${n}`]).join(',')},DNS:localhost`], { stdio: 'ignore' })
 const cert = fs.readFileSync(crt, 'utf8')
 /** every request the servers got: "host path" */
 const seen = []
@@ -322,23 +328,64 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     assert.deepEqual(await inPage(url, '({ works: window.works, tries: window.tries })'), { works: 1, tries: 2 })
   })
 
+  await part('U1', 'a local file behind view-source: gets nowhere it did not before', async () => {
+    const FILE = 'file:///tmp/u1.txt'
+    const behind = (n, url) => 'view-source:'.repeat(n) + url
+    for (let n = 0; n <= 4; n++) {
+      assert.equal(isFile(behind(n, FILE)), true, `${n} in front`)
+      assert.equal(isFile(behind(n, 'https://example.com/')), false, `${n} in front`)
+      assert.ok(refusedInput(behind(n, FILE), true))
+      assert.equal(webContentMayNavigate(FILE, behind(n, FILE)), true)
+    }
+    assert.equal(isFile(' View-Source:\tview-source:FILE:///tmp/u1.txt'), true)
+    const items = async () => (await t.state()).items.length
+    const n0 = await items()
+    // past the limit, up to one that no recursion would get through
+    for (const n of [5, 6, 50, 200000]) {
+      const deep = behind(n, FILE)
+      assert.ok(refusedInput(deep, true), `${n} from a page of swyr`)
+      assert.ok(refusedInput(deep, false), `${n} from main`)
+      assert.equal(webContentMayNavigate(deep, FILE), false, `${n} as the target`)
+      assert.equal(webContentMayNavigate(FILE, deep), false, `${n} as the page`)
+      assert.equal(webImageKind('file:///tmp/u1.png', deep), null, `${n} as the page of an image`)
+      assert.ok(!(await t.dispatch('history.visit', { url: deep })), `${n} from the history page`)
+    }
+    assert.ok(!(await t.dispatch('history.visit', { url: behind(2, FILE) })), 'a file that is not in history')
+    await sleep(300)
+    assert.equal(await items(), n0, 'a tab was opened')
+  })
+
   // (more parts in the first launch go above)
   /** a launch without the test filter file, whose list downloads are answered by a stand-in for net.fetch */
-  async function startLists(mode, { check, userData }) {
+  async function startLists(mode, { check, userData, limit = 60000, fail = '' }) {
     const stand = path.join(dir, 'lists.cjs')
     fs.writeFileSync(
       stand,
       `const { net } = require('electron')
 const RESOURCES = JSON.stringify({ redirects: [], scriptlets: [{ name: 'l-mark.js', aliases: [], dependencies: [], body: 'function lMark() { window.marked = true }' }] })
-const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0 })
-net.fetch = async (url) => {
+const g = (globalThis.__lists = { mode: process.env.NET51_LISTS, rounds: 0, fail: process.env.NET51_FAIL, failed: 0 })
+// L9: setting the date of the lists' cache, or putting it in place, fails while told to
+const files = require('node:fs').promises
+for (const [name, at] of [['utimes', 0], ['rename', 1]]) {
+  const own = files[name]
+  files[name] = async (...a) => {
+    if (g.fail !== name || !String(a[at]).endsWith('engine-ads-tracking.bin')) return own(...a)
+    g.failed++
+    throw Object.assign(new Error('read-only (test)'), { code: 'EROFS' })
+  }
+}
+const ask = net.fetch.bind(net)
+net.fetch = async (url, init) => {
   const name = String(url).split('/').pop()
   if (name === 'easylist.txt') g.rounds++
+  // these two go over the network, to a server of this test: no answer at all, or one that stops part way
+  if ((g.mode === 'stuck' || g.mode === 'cut') && name === 'easylist.txt') return ask('http://127.0.0.1:' + process.env.NET51_PORT + '/l8-' + g.mode, init)
   if (g.mode === 'offline') throw new Error('offline')
   if (name === 'easylist.txt' && typeof g.mode === 'number') return new Response('||example.net^', { status: g.mode })
   if (g.mode === 'all-404' && !name.endsWith('.json')) return new Response('404: Not Found', { status: 404 })
-  if (g.mode === 'all-429') return new Response('no', { status: 429 })
-  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response('404: Not Found', { status: 404 }) : new Response(RESOURCES)
+  if (g.mode === 'all-429' && !name.endsWith('.json')) return new Response('no', { status: 429 })
+  // the error answer for the scriptlet file is a file that could be read as one, without any scriptlet
+  if (name.endsWith('.json')) return g.mode === 'resources-404' ? new Response(JSON.stringify({ redirects: [], scriptlets: [] }), { status: 404 }) : new Response(RESOURCES)
   return new Response('/n-list-' + name.replace('.txt', '.js') + (name === 'serverlist.txt' ? '\\nexample.org##+js(l-mark)' : ''))
 }
 `
@@ -346,13 +393,13 @@ net.fetch = async (url) => {
     const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
     delete process.env.SWYR_ADBLOCK_FILTERS
     delete process.env.SWYR_ADBLOCK_RESOURCES
-    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check) })
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP), NET51_FAIL: fail })
     if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
     try {
       await start({ userData, require: [stand] })
     } finally {
       Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
-      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS']) delete process.env[k]
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT', 'NET51_FAIL']) delete process.env[k]
     }
   }
   const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
@@ -367,6 +414,12 @@ net.fetch = async (url) => {
     const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
     const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
     const setAge = (days) => fs.utimesSync(cache, new Date(), new Date(Date.now() - days * DAY))
+    /** the stand-in answers in another way from here on, once a fetch under way (its tries take 1.5 s) has ended */
+    const between = async (mode) => {
+      setAge(0)
+      await sleep(3000)
+      await setLists(mode)
+    }
     await startLists('429', { check: 100, userData })
     await open(LISTED)
     // nothing good in hand: the lists that came are used, and are due again at once
@@ -403,21 +456,33 @@ net.fetch = async (url) => {
       return inPage(url, 'window.marked === true')
     }
     assert.equal(await marked('before'), true, 'the scriptlet of the lists in hand')
-    await setLists('resources-404')
+    await between('resources-404')
     setAge(40)
     const k = await rounds()
     await until(rounds, (v) => v > k, 'a fetch of the lists')
     await sleep(3000)
     assert.equal(await marked('after'), true, 'the scriptlets were lost')
     assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
-    // every list answered with an error: nothing changes
-    await setLists('all-429')
+    // every list answered with an error, the scriptlet file not: nothing changes
+    await between('all-429')
     setAge(40)
     const m = await rounds()
     await until(rounds, (v) => v > m, 'a fetch of the lists')
     await sleep(3000)
     assert.equal(await has('serverlist'), true)
     assert.ok(age() > 39)
+    // nothing in hand and every list answered with an error: the built-in list is not kept as a set of lists, and the
+    // next look tries again
+    const fresh = tmpDir('swyr-net51-lists-')
+    const made = path.join(fresh, 'adblock', 'engine-ads-tracking.bin')
+    await startLists('all-404', { check: 1000, userData: fresh })
+    await open(LISTED)
+    await until(rounds, (v) => v >= 3, 'the first tries')
+    assert.equal(fs.existsSync(made), false, 'the built-in list was kept as if the lists had come')
+    assert.equal(await has('serverlist'), false)
+    await setLists('ok')
+    await until(() => has('serverlist'), (v) => v === true, 'the lists once they are there')
+    assert.ok(Date.now() - fs.statSync(made).mtimeMs < DAY)
   })
 
   await part('L7', 'the full lists come without a restart', async () => {
@@ -438,6 +503,63 @@ net.fetch = async (url) => {
     await until(rounds, (v) => v >= 4, 'the tries at launch')
     await setLists('ok')
     await until(() => has('easylist'), (v) => v === true, 'the lists from the regular look')
+  })
+
+  await part('L8', 'a list that never comes whole does not hold up the next fetch', async () => {
+    const userData = tmpDir('swyr-net51-lists-')
+    const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+    const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
+    const gone = { stuck: 0, cut: 0 }
+    routes.set('/l8-stuck', (_req, res) => void res.on('close', () => gone.stuck++))
+    routes.set('/l8-cut', (_req, res) => {
+      res.on('close', () => gone.cut++)
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.write('/n-list-part.js\n')
+    })
+    // nothing in hand: the first fetch ends too, and a later look gets the lists
+    await startLists('stuck', { check: 100, userData, limit: 1500 })
+    await open(LISTED)
+    await until(() => gone.stuck, (v) => v >= 1, 'the end of the first request')
+    assert.equal(fs.existsSync(cache), false)
+    await setLists('ok')
+    await until(() => has('easylist'), (v) => v === true, 'the lists after a first fetch without an answer')
+    // lists in hand: they stay, are not marked fresh, and are fetched again
+    for (const mode of ['stuck', 'cut']) {
+      await setLists(mode)
+      const [n, ended] = [await rounds(), gone[mode]]
+      fs.utimesSync(cache, new Date(), new Date(Date.now() - 40 * DAY))
+      await until(rounds, (v) => v > n, 'a fetch of the lists')
+      await until(() => gone[mode], (v) => v > ended, 'the end of the request: ' + mode)
+      await sleep(2500)
+      assert.equal(await has('easylist'), true, 'the list was lost: ' + mode)
+      assert.equal(await has('part'), false, 'part of a list was used')
+      assert.ok(age() > 39, mode + ' counted as a refresh')
+      await setLists('ok')
+      await until(age, (v) => v < 1, 'a refresh after ' + mode)
+    }
+  })
+
+  await part('L9', 'a first fetch without one list is due again also when its cache cannot say so', async () => {
+    for (const fail of ['utimes', 'rename']) {
+      const userData = tmpDir('swyr-net51-lists-')
+      const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+      await startLists('404', { check: 200, userData, fail })
+      await open(LISTED)
+      await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
+      assert.equal(await has('easylist'), false)
+      assert.ok((await t.app.evaluate(() => globalThis.__lists.failed)) > 0, 'precondition: the write failed: ' + fail)
+      if (fail === 'utimes') assert.ok(Date.now() - fs.statSync(cache).mtimeMs < DAY, 'precondition: the cache is dated as fresh')
+      else assert.equal(fs.existsSync(cache), false, 'precondition: no cache')
+      await t.app.evaluate(() => void (globalThis.__lists.fail = ''))
+      await setLists('ok')
+      await until(() => has('easylist'), (v) => v === true, 'the missing list after ' + fail, 15000)
+      // whole now: nothing more is fetched
+      await sleep(1000)
+      const n = await rounds()
+      await sleep(6000)
+      assert.equal(await rounds(), n, 'the whole lists were fetched again')
+      assert.ok(Date.now() - fs.statSync(cache).mtimeMs < DAY)
+    }
   })
 
   if (wanted('W9', 'W10', 'W22')) await start()
@@ -557,6 +679,29 @@ net.fetch = async (url) => {
     }
     await until(() => failedLoads, (v) => v > 0, 'the restored tab to load', 20000)
     await until(() => probes - n, (v) => v >= 2, 'a check after the failed load')
+  })
+
+  await part('T1', 'the test names and the test certificate do nothing in a packaged app', async () => {
+    // localhost is this machine without any rule for names, so only the certificate decides here
+    const url = site('localhost', '/t1')
+    const rules = () => t.app.evaluate(({ app }) => app.commandLine.getSwitchValue('host-resolver-rules'))
+    await start()
+    await open(url)
+    assert.equal(await rules(), process.env.SWYR_TEST_HOST_RULES)
+    const packaged = path.join(dir, 'packaged.cjs')
+    fs.writeFileSync(packaged, "Object.defineProperty(require('electron').app, 'isPackaged', { value: true })\n")
+    await start({ require: [packaged] })
+    assert.equal(await t.app.evaluate(({ app }) => app.isPackaged), true)
+    assert.equal(await rules(), '')
+    const n = seen.length
+    await t.dispatch('tab.new', { url })
+    const code = await until(
+      () => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().map((w) => w.getURL()).filter((x) => x.startsWith('swyr://error')).map((x) => new URL(x).searchParams).find((q) => q.get('url') === u)?.get('code') ?? '', url),
+      Boolean,
+      'the certificate error page'
+    )
+    assert.equal(code, '-202')
+    assert.deepEqual(seen.slice(n).filter((r) => r.includes('/t1')), [], 'the page was asked for')
   })
 
   // (parts with a launch of their own go above)

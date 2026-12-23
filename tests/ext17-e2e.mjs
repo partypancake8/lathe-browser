@@ -482,7 +482,13 @@ try {
 }
 
 // ======================================================================= the second launch
-const B = await start({ SWYR_PROMPT_TIMEOUT_MS: '2500' })
+// The store page's tab comes back at this launch, before the stand-in for the store is in place. The test tool's launch
+// waits until every page it finds there has its first document, so a server that answers slowly or never ran it into its
+// time limit: here the store's names point at this machine, whose refusal ends that load at once.
+const B = await start({
+  SWYR_PROMPT_TIMEOUT_MS: '2500',
+  SWYR_TEST_HOST_RULES: [new URL(STORE_ORIGIN).hostname, DOWNLOAD_HOST].map((h) => `MAP ${h} 127.0.0.1`).join(',')
+})
 try {
   const { t, ev, dispatchIn, s0, partition } = B
   const e1Staged = held.staged.filter((d) => d.includes(STORE.e1.id))
