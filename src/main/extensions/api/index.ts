@@ -88,7 +88,7 @@ export class ExtensionApis {
   readonly misc: MiscApis
   /** activeTab grants made by gestures on an extension (toolbar button, its menu items, its keyboard commands) */
   readonly activeTab = new ActiveTabGrants()
-  /** user actions on an extension, for sidePanel.open */
+  /** user actions on an extension, for the calls that need one */
   readonly userActions = new UserActions()
   readonly commands: ExtensionCommands
   readonly favicons = new Favicons()

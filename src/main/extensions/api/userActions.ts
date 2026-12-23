@@ -1,4 +1,4 @@
-// User actions on an extension, for the APIs Chrome allows only "in response to a user action" (sidePanel.open).
+// User actions on an extension, for the calls that need a user action.
 // swyr records the actions it hands an extension itself: a click on its toolbar button, one of its items in the
 // page's right-click menu, one of its keyboard commands. Each one lets the extension make one such call within
 // USER_ACTION_MS, from its service worker or any of its pages. A page of the extension (its popup, its side panel)

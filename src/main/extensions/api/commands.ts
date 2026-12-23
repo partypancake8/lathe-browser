@@ -4,7 +4,7 @@
 //   _execute_action (_execute_browser_action, _execute_page_action): a click on the extension's toolbar button
 //   _execute_side_panel: opens the extension's side panel
 //   any other name: chrome.commands.onCommand(name, tab)
-// Each counts as a user action on the extension (activeTab on the tab, one sidePanel.open). Two extensions that ask
+// Each counts as a user action on the extension (activeTab on the tab, one call that needs one). Two extensions that ask
 // for the same key: the one loaded first keeps it, as in Chrome. No extension gets a key of the app: a swyr binding,
 // an Edit-menu or system key, any key of the app menu as built (appKeyFor), or a key that edits text or switches the
 // input source (Command or Option with the arrows or Delete, the Control text keys, Option with a key that types a
