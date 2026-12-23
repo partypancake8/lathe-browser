@@ -497,9 +497,11 @@ try {
   await part('D2', 'nor is a key it sends that way', () =>
     debugging(async () => {
       const key = { type: 'rawKeyDown', key: 'Y', code: 'KeyY', windowsVirtualKeyCode: 89, modifiers: 2 | 8 }
+      const before = await heard('keydown')
       const r = await send('Input.dispatchKeyEvent', key)
       assert.equal(r.err, undefined, JSON.stringify(r))
       await send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+      await until(() => heard('keydown'), (n) => n > before, 'precondition: the key reached the page')
       await sleep(200)
       assert.deepEqual(await change(), REFUSED, 'after the key it sent')
       await sleep(1000)
