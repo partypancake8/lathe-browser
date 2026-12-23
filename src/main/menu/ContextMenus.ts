@@ -1,7 +1,7 @@
 // Native context menus for sidebar tab rows, space buttons and web pages.
 import { Menu, app, clipboard, type ContextMenuParams, type MenuItemConstructorOptions } from 'electron'
 import type { Item } from '@shared/types'
-import { resolveWithSettings } from '@shared/url'
+import { DEFAULT_SEARCH, resolveWithSettings, searchUrl } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { schemeOf, webContentMayOpen, webImageKind } from '../security/urlPolicy'
@@ -95,8 +95,12 @@ export class ContextMenus {
 
   /** what a selection offers besides Copy: search for it, look it up, hear it, share it (Chrome on the Mac) */
   private selectionTools(w: SwyrWindow, wc: Electron.WebContents, text: string, short: string): MenuItemConstructorOptions[] {
+    const settings = this.core.store.state.settings
+    // the page chose this text: only a web address in it is opened, any other scheme (file:, data:, swyr:) is searched for
+    const found = resolveWithSettings(text, settings).url
+    const url = /^https?:/i.test(found) ? found : searchUrl(text, settings.searchEngine || DEFAULT_SEARCH)
     return [
-      { label: `Search for "${short}"`, click: this.run(w, 'tab.new', { url: resolveWithSettings(text, this.core.store.state.settings).url }) },
+      { label: `Search for "${short}"`, click: this.run(w, 'tab.new', { url }) },
       { label: `Look Up "${short}"`, click: this.system('lookUp', () => !wc.isDestroyed() && wc.showDefinitionForSelection()) },
       { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] },
       { label: 'Share', role: 'shareMenu', sharingItem: { texts: [text] } }
