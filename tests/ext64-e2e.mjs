@@ -184,7 +184,7 @@ try {
     }
   })
 
-  await part('T3', 'a link put in place of the staging folder during the download is not followed', async () => {
+  await part('T3', 'nothing is removed through a link put in place of the staging folder during the download', async () => {
     const dir = path.join(work, 't3')
     fs.mkdirSync(dir)
     try {
@@ -198,7 +198,7 @@ try {
     }
   })
 
-  await part('T4', 'a link put there while staging is cleared is not followed', async () => {
+  await part('T4', 'nothing is removed through a link put there while staging is cleared', async () => {
     const o = outside('t4')
     // a new profile: its staging is cleared when it is first used
     const id = await t.dispatch('profile.new', { name: 'later' })
