@@ -897,7 +897,7 @@ export class Downloads {
 
   /**
    * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come); the
-   * parts of stopped downloads are seen to by dropParts
+   * parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(): void {
     this.dropParts()
