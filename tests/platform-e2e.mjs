@@ -2,10 +2,14 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { serveExampleSites } from './example-sites.mjs'
 import { launch, repo, sleep } from './harness.mjs'
 
 const fixtures = path.join(repo, 'tests/fixtures')
 const step = (s) => console.log('step', s)
+// example.com and www.example.net come from this process, so the external links wait on no live site
+const site = await serveExampleSites()
+const wwwNet = `https://www.example.net:${site.port}`
 const t = await launch()
 try {
   let s = await t.waitFor((s) => s.windows?.length === 1, 'initial state')
@@ -30,20 +34,20 @@ try {
   const work = await t.dispatch('space.new', { name: 'Work' })
   await t.dispatch('linkRules.add', { pattern: '*.example.net', spaceId: work })
   await t.dispatch('space.switch', { index: 0 })
-  await t.dispatch('link.openExternal', { url: 'https://www.example.net/a' })
-  s = await t.waitFor((s) => s.items.some((i) => i.url.includes('example.net/a') && i.spaceId === work), 'routed')
+  await t.dispatch('link.openExternal', { url: `${wwwNet}/a` })
+  s = await t.waitFor((s) => s.items.some((i) => i.url === `${wwwNet}/a` && i.spaceId === work), 'routed')
   assert.equal(s.windows[0].activeSpaceId, work)
-  await t.dispatch('link.openExternal', { url: 'https://example.com/unruled' })
+  await t.dispatch('link.openExternal', { url: `${site.com}/unruled` })
   s = await t.waitFor((s) => s.items.some((i) => i.url.includes('unruled') && i.spaceId === work), 'no rule opens in the active space')
   step('external links open as a tab in the main window, never in a second window; ruled ones still route')
   // the removed Mini Window setting is not a setting any more: setting it changes nothing
   await t.dispatch('settings.set', { openExternalLinksInMiniWindow: true })
-  await t.dispatch('link.openExternal', { url: 'https://example.com/to-tab' })
+  await t.dispatch('link.openExternal', { url: `${site.com}/to-tab` })
   s = await t.waitFor((s) => s.items.some((i) => i.url.includes('to-tab')), 'a tab for the external link')
   assert.equal(s.windows.length, 1, 'one window')
   assert.equal(s.settings.openExternalLinksInMiniWindow, undefined)
-  await t.dispatch('link.openExternal', { url: 'https://www.example.net/b' })
-  s = await t.waitFor((s) => s.items.some((i) => i.url.includes('example.net/b') && i.spaceId === work), 'the link rule still routes')
+  await t.dispatch('link.openExternal', { url: `${wwwNet}/b` })
+  s = await t.waitFor((s) => s.items.some((i) => i.url === `${wwwNet}/b` && i.spaceId === work), 'the link rule still routes')
   const rule = s.settings.linkRules[0]
   await t.dispatch('linkRules.remove', { id: rule.id })
   s = await t.waitFor((s) => s.settings.linkRules.length === 0, 'rule removed')
