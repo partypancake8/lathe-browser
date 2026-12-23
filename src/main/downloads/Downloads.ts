@@ -614,7 +614,8 @@ export class Downloads {
         else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
         else this.parts.delete(entry.id)
       }
-      // a part on disk has its final name already: it is marked too, and so is the new one of a download started over
+      // the file at the download's path is marked, and again when another file is there (an overwrite's part is
+      // elsewhere: row 2320)
       const part = fileStamp(item.getSavePath()).split(' ')[0]
       if (part && part !== marked) {
         marked = part
