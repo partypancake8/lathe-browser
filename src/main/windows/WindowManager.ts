@@ -134,8 +134,8 @@ export class Core {
    * shown: what each window showed before a quit asked its pages; a page asking to stay is shown on its own tab, in
    * its own window, for the question, and that is not the tab or the window the person had in front.
    * An update restart closes the windows before the quit starts: a window noted at the mark (atMark) and closed since
-   * is kept in the list, as it was then. With the mark over and a main window still open there was no such quit, and the
-   * list is the open windows again.
+   * is kept in the list, as it was then. With the mark over and a main window still open, the list is the open windows
+   * again.
    */
   rememberWindows(shown?: Map<SwyrWindow, ShownWindow>): void {
     const open = this.openMain(shown)
@@ -199,8 +199,7 @@ export class Core {
     if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
     if (!this.first()) this.spare.drop()
-    // a window the person closed does not come back; windows closing because swyr quits do (under an urgent quit's
-    // mark too: rememberWindows keeps them)
+    // which closed windows come back at the next launch: see rememberWindows
     if (!urgentQuitMarked()) this.atMark = null
     if (!appQuitting()) this.rememberWindows()
     // a private space can be open in more than one window (New Window from a private window): it goes, with its
