@@ -253,7 +253,7 @@ const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
  * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
  * for the panel's answer or is being marked or moved: it is under way until the file is in its place, and cancelled
- * after Cancel. A download without a panel is written to its own place, so its file is there once the engine is done.
+ * after a cancel swyr took. A download without a panel is written to its own place, so its file is there once the engine is done.
  */
 export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
   const state = item.getState()
@@ -285,14 +285,14 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when a finished download was cancelled at its save panel, or its file was put in its place or could not be: the engine has no event for that */
+/** told when a finished download was cancelled before its file was being moved to its place, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
  * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name while its save panel waits, which is '' until the answer and then the path answered; '' for a
+ * under a hidden name while its save panel waits, which is '' until the answer and then the path answered ('' again after a cancel); '' for a
  * refused one (what is at its path, if anything, is not its file), and for a finished one that is to replace a file,
  * until it has
  */
@@ -750,7 +750,7 @@ export class Downloads {
     this.changed()
   }
 
-  /** a download cancelled at its save panel: its file goes, its row says cancelled and extensions are told */
+  /** a download cancelled in its save panel, or finished and cancelled by cancelWaiting: its file goes, its row says cancelled and extensions are told */
   private endCancelled(q: SaveQuestion): void {
     if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
     else void fs.promises.unlink(q.hidden).catch(() => undefined)
