@@ -4,6 +4,12 @@
 //   T2  the same when the folder that holds the staging folders is a link
 //   T3  a link put in place of the staging folder during the download: nothing is removed through it
 //   T4  a link put there while a profile's staging is cleared: nothing is removed through it
+//   P1  an extension's popup the person opened in the window they are in is shown with the keyboard, as before
+//   P2  one whose window the person has left before it is ready is not shown, and is closed
+//   P3  one the extension opens itself is shown without the keyboard, and a press in the page closes it
+//   P4  one the extension opens in a window the person is not in is not shown, and is closed
+// Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
+// them read as visible (it replaces isFocused and isVisible on the window objects).
 // EXT64_ONLY=T1,T4 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -224,6 +230,121 @@ try {
     assert.equal(fs.existsSync(o.file), true, "the link's target was emptied")
     assert.equal(fs.existsSync(path.join(root + '-aside', o.name)), false, 'the staged package is still there')
   })
+
+  // ======================================================================= windows and popups
+  const GATES = path.join(repo, 'tests/fixtures/ext-gates2/opt')
+  const extDir = path.join(work, 'driven')
+  fs.mkdirSync(extDir)
+  for (const f of ['driver.html', 'sw.js']) fs.copyFileSync(path.join(GATES, f), path.join(extDir, f))
+  fs.writeFileSync(path.join(extDir, 'popup.html'), '<!doctype html><title>popup</title><body style="width:200px;height:100px">popup')
+  fs.writeFileSync(
+    path.join(extDir, 'manifest.json'),
+    JSON.stringify({ manifest_version: 3, name: 'ext64 driven', version: '1.0', action: { default_popup: 'popup.html' }, background: { service_worker: 'sw.js' } })
+  )
+  const { id: extId } = await t.dispatch('extensions.loadUnpacked', { path: extDir })
+  await ev(
+    async ({ session, BrowserWindow }, [p, id]) => {
+      const w = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(p), sandbox: true, contextIsolation: true } })
+      await w.loadURL(`chrome-extension://${id}/driver.html`)
+      globalThis.__driver = w
+    },
+    [partition, extId]
+  )
+  const run = (step, args, ms = 15000) =>
+    Promise.race([
+      ev((_e, m) => globalThis.__driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`), JSON.stringify({ type: 'run', step, args: args ?? {} })),
+      sleep(ms).then(() => ({ pending: true }))
+    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+  const call = (ns, fn, ...args) => run('call', { ns, fn, args })
+  await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
+  const dispatchIn = (w, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.w, a.command, a.payload), { w, command, payload: payload ?? {} })
+
+  const A = s0.windows.find((w) => !w.incognito).id
+  const openIn = async (w, url) => {
+    const id = await dispatchIn(w, 'tab.new', { url })
+    await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'page' && s.windows.find((x) => x.id === w)?.activeItemId === id, 'loaded ' + url)
+    await sleep(300)
+    return id
+  }
+  await openIn(A, 'https://ext64-a.test/')
+  const B = await t.dispatch('window.new', {})
+  await t.waitFor((s) => s.windows.some((w) => w.id === B), 'a second window')
+  await openIn(B, 'https://ext64-b.test/')
+  await ev(({ app, BaseWindow }) => {
+    globalThis.__front = 0
+    globalThis.__shown = []
+    globalThis.__popups = []
+    const read = (w) => {
+      w.isFocused = () => globalThis.__front === w.id
+      w.isVisible = () => true
+    }
+    BaseWindow.getAllWindows().forEach(read)
+    app.on('browser-window-created', (_e, w) => {
+      read(w)
+      globalThis.__popups.push(w)
+      // which of the two swyr or the library calls; what they do is not run
+      for (const how of ['show', 'showInactive']) Object.defineProperty(w, how, { get: () => () => globalThis.__shown.push(how), set: () => undefined })
+    })
+  })
+  /** the window that reads as focused from here on (0: none); it hears of it as from the system */
+  const setFront = (id) =>
+    ev(({ BaseWindow }, i) => {
+      globalThis.__front = i
+      BaseWindow.fromId(i)?.emit('focus')
+    }, id)
+  /** how the popup made since the last call was shown, and whether it is still there, once `ms` have gone by */
+  const popup = async (ms = 1500) => {
+    await until(() => ev(() => globalThis.__popups.length), (n) => n === 1, 'a popup was made')
+    await sleep(ms)
+    return ev(() => ({ shown: globalThis.__shown.slice(), there: !globalThis.__popups[0].isDestroyed() }))
+  }
+  const reset = () =>
+    ev(() => {
+      for (const w of globalThis.__popups.splice(0)) if (!w.isDestroyed()) w.destroy()
+      globalThis.__shown.length = 0
+    })
+
+  await part('P1', 'a popup the person opened where they are is shown with the keyboard', async () => {
+    await reset()
+    await setFront(A)
+    assert.equal(await dispatchIn(A, 'extensions.openPopup', { id: extId }), true)
+    assert.deepEqual(await popup(), { shown: ['show'], there: true })
+  })
+
+  await part('P2', 'a popup whose window the person has left is not shown', async () => {
+    await reset()
+    await setFront(A)
+    // the person goes to the other window in the same moment, before the popup's page is ready
+    await ev((_e, [a, b, id]) => {
+      const r = globalThis.__swyr.dispatchIn(a, 'extensions.openPopup', { id })
+      globalThis.__front = b
+      return r
+    }, [A, B, extId])
+    assert.deepEqual(await popup(), { shown: [], there: false })
+  })
+
+  await part('P3', 'a popup the extension opens itself is shown without the keyboard', async () => {
+    await reset()
+    await setFront(A)
+    const r = await call('action', 'openPopup')
+    assert.equal(r.err, undefined, JSON.stringify(r))
+    assert.deepEqual(await popup(), { shown: ['showInactive'], there: true })
+    await ev((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [
+      { type: 'mouseDown', x: 300, y: 400, button: 'left', clickCount: 1 },
+      { type: 'mouseUp', x: 300, y: 400, button: 'left', clickCount: 1 }
+    ]), A)
+    assert.equal((await popup(300)).there, false, 'a press in the page left it open')
+  })
+
+  await part('P4', 'a popup the extension opens in another window is not shown', async () => {
+    await reset()
+    await setFront(A)
+    const r = await call('action', 'openPopup', { windowId: B })
+    assert.equal(r.err, undefined, JSON.stringify(r))
+    assert.deepEqual(await popup(), { shown: [], there: false })
+  })
+  await reset()
+  await ev(() => globalThis.__driver.destroy())
 } finally {
   await t.close().catch((e) => {
     console.log('ext64:', String(e?.message ?? e))

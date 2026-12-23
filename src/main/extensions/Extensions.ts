@@ -11,6 +11,7 @@ import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
 import { ExtensionApis, setExtensionApis } from './api'
 import type { ApiWindow, ExtensionApiHost } from './api/host'
+import { personIn } from './api/personIn'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
 import { classify } from '../security/IpcGuard'
@@ -633,6 +634,7 @@ interface PopupLike {
   updatePosition(): void
   show(): void
   isDestroyed(): boolean
+  destroy(): void
   hidden: boolean
 }
 
@@ -927,6 +929,9 @@ export class Extensions {
   private readonly turnedOff = new FileCache<Described>()
   /** true while swyr itself reports a selection, so the host callback does not echo it back */
   private selecting = false
+
+  /** a popup made now is one the person opened (openPopup), not one an extension asked for */
+  private personOpens = false
   /** the tab swyr last reported as focused */
   private lastSelected: WebContents | null = null
 
@@ -1007,6 +1012,42 @@ export class Extensions {
     this.bySession.set(ses, { profile, ece, ready })
   }
 
+  /**
+   * Showing a popup gives it the keyboard and can bring its window to the front. So when its page is ready: in a window
+   * the person is not in (any more) it is closed instead, and one the extension opened itself (action.openPopup) comes
+   * up without the keyboard. That one gets no blur when the person goes on elsewhere, so a press in the page beside it
+   * or leaving the window for another window of swyr closes it.
+   */
+  private showQuietly(popup: PopupLike, win: Electron.BrowserWindow): void {
+    const parent = (popup as PopupLike & { parent?: BaseWindow }).parent
+    if (!parent) return
+    const byPerson = this.personOpens
+    const show = popup.show.bind(popup)
+    const close = (): void => void setImmediate(() => popup.destroy())
+    popup.show = () => {
+      if (popup.isDestroyed() || win.isDestroyed()) return
+      if (!personIn(parent, this.host.test)) return close()
+      if (byPerson) return show()
+      popup.hidden = false
+      win.showInactive()
+      const page = this.host.api.windowById(parent.id)?.activeContents()
+      const onMouse = (_e: unknown, mouse: { type: string }): void => {
+        if (mouse.type === 'mouseDown') close()
+      }
+      const onBlur = (): void => {
+        setImmediate(() => {
+          if (!win.isDestroyed() && !win.isFocused() && BaseWindow.getAllWindows().some((w) => w !== parent && w.isFocused())) popup.destroy()
+        })
+      }
+      page?.on('before-mouse-event', onMouse)
+      parent.on('blur', onBlur)
+      win.once('closed', () => {
+        if (page && !page.isDestroyed()) page.off('before-mouse-event', onMouse)
+        if (!parent.isDestroyed()) parent.off('blur', onBlur)
+      })
+    }
+  }
+
   /** sizes an action popup to its document like Chrome: preferred size from Chromium, the page's scroll size as a fallback */
   private popupCreated(popup: PopupLike): void {
     const win = popup.browserWindow
@@ -1016,6 +1057,7 @@ export class Extensions {
       win.show = () => undefined
       win.showInactive = () => undefined
     }
+    this.showQuietly(popup, win)
     const wc = win.webContents
     // runtime.getContexts lists it as a POPUP context of the window it opened from
     this.apis.contexts.popupOpened(wc, (popup as PopupLike & { parent?: BaseWindow }).parent)
@@ -1418,12 +1460,15 @@ export class Extensions {
       return w ? this.apis.sidePanels.toggleForAction(w, tab, id) : false
     }
     const api = (e.ece as unknown as { api: { browserAction: BrowserActionInternals } }).api.browserAction
+    this.personOpens = true
     try {
       api.activateClick({ eventType: 'click', extensionId: id, tabId: tab.id, anchorRect: anchor, alignment: 'bottom left' })
       return true
     } catch (err) {
       console.warn('[swyr] extension popup failed', (err as Error).message)
       return false
+    } finally {
+      this.personOpens = false
     }
   }
 
