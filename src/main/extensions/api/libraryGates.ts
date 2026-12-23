@@ -12,8 +12,8 @@
 //    extension may reach
 //  - tabs.create, tabs.update, windows.create: never to swyr's own pages (the new tab page aside), data: or
 //    javascript: URLs, local files without file access, or another extension's pages
-//  - tabs.create, windows.create: with no recent user action, a tab in a window the person is not in opens in the
-//    background, and a new window opens without the focus (platform.ts)
+//  - tabs.create, windows.create: with no recent user action, a tab in an open window the person is not in opens in
+//    the background, and a new window opens without the focus (platform.ts)
 //  - windows.update: a state change needs a recent user action swyr recorded (userActions.ts), and only the window in
 //    use is changed
 //  - contextMenus.create, remove, removeAll: the "contextMenus" permission
