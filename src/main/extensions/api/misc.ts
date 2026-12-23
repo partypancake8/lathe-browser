@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { leftCheckedChain, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
+import { failureText, isRefusedRetry, isUnplaced, leftCheckedChain, onMisplaced, requestDownload, requestedFilenameRefusal, shownSavePath, wasRefused, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -596,6 +596,8 @@ export class MiscApis {
         if (any) r.broadcastEvent('downloads.onChanged', delta)
       }
       item.on('updated', changed)
+      // not for a record that has left the list (erased, or past the cap), nor for an item the engine has dropped
+      onMisplaced.set(item, () => void (list.get(rec.id) === rec && !this.isGone(rec) && changed()))
       item.once('done', () => {
         changed()
         asked?.done?.()
@@ -616,7 +618,8 @@ export class MiscApis {
     }, P)
     apiHandler(r, 'downloads.removeFile', async (_e, id) => {
       const item = this.downloadItem(ses, id)
-      if (item.getState() !== 'completed' || wasRefused(item)) throw new Error('Download must be complete')
+      // until swyr has put the file in its place, an older file the person chose to replace may be at its path
+      if (item.getState() !== 'completed' || wasRefused(item) || isUnplaced(item)) throw new Error('Download must be complete')
       // where the file is now (a download saved through a save panel was moved from its hidden name)
       const file = shownSavePath(item)
       if (file) await fs.promises.unlink(file).catch(() => undefined)
@@ -660,8 +663,10 @@ export class MiscApis {
   }
 
   private downloadDetails(rec: DownloadRecord): Record<string, unknown> {
+    // swyr cancels a Retry whose answer is not the file: no choice of the person
+    const cancelText = isRefusedRetry(rec.item) ? 'SERVER_BAD_CONTENT' : 'USER_CANCELED'
     // what was known of it, as a cancelled download without a file: one such record must not break every search
-    if (this.isGone(rec)) return { ...rec.last, state: 'interrupted', error: 'USER_CANCELED', filename: '', danger: 'safe', paused: false, canResume: false, fileSize: -1, exists: false }
+    if (this.isGone(rec)) return { ...rec.last, state: 'interrupted', error: cancelText, filename: '', danger: 'safe', paused: false, canResume: false, fileSize: -1, exists: false }
     const it = rec.item
     // finished for the engine, but not the file and not kept: a failed download, with no path
     const refused = wasRefused(it)
@@ -684,7 +689,7 @@ export class MiscApis {
       state,
       paused: it.isPaused(),
       canResume: it.canResume(),
-      ...(st === 'cancelled' ? { error: 'USER_CANCELED' } : st === 'interrupted' ? { error: refused ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED' } : {}),
+      ...(st === 'cancelled' ? { error: cancelText } : st === 'interrupted' ? { error: failureText(it) } : {}),
       bytesReceived: it.getReceivedBytes(),
       totalBytes: it.getTotalBytes() || -1,
       fileSize: st === 'completed' ? it.getTotalBytes() || it.getReceivedBytes() : -1,
