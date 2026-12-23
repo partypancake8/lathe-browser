@@ -6,6 +6,7 @@
 //   X1 a web frame in an extension's page that is in no tab is refused without a question
 //   X2 in a tab, it puts a question up that names the frame's site and the extension; closed, it is a no and nothing is kept
 //   X3 its Allow holds for that site in that page: the extension's page is still refused, and the site asks on its own page
+//   X6 (after X3) its Allow does not hold where the extension's page is in no tab
 //   X4 its Block is kept for the frame, without a second question
 //   X5 a swyr page loads no web frame
 // Every failed check is listed at the end, not only the first.
@@ -145,10 +146,12 @@ try {
   const framed = B('/framed')
   // the page in a hidden window of its own first, which then opens it in a tab as an extension does
   const profile = (await t.state()).profiles.find((x) => !x.incognito)
-  await ev(async ({ session, BrowserWindow }, [part, url]) => {
-    globalThis.__p81 = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
-    await globalThis.__p81.loadURL(url)
-  }, [profile.partition || `persist:profile-${profile.id}`, page])
+  const openHidden = (address) =>
+    ev(async ({ session, BrowserWindow }, [part, url]) => {
+      globalThis.__p81 = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition(part), sandbox: true, contextIsolation: true } })
+      await globalThis.__p81.loadURL(url)
+    }, [profile.partition || `persist:profile-${profile.id}`, address])
+  await openHidden(page)
   await ready(page, framed)
   await check('X1 a web frame of an extension\'s page that is in no tab is refused without a question', async () => {
     await js(page, 'cam(); 1', framed)
@@ -190,6 +193,20 @@ try {
     assert.deepEqual([p.origin, p.embeddedIn], [B(''), undefined], 'the site on its own page asks')
     await t.dispatch('overlay.close', {})
     assert.equal(await settled(B('/alone')), 'NotAllowedError')
+  })
+
+  await check('X6 its Allow does not hold where the extension\'s page is in no tab', async () => {
+    const outside = page + '?outside'
+    const state = `navigator.permissions.query({ name: 'camera' }).then((p) => p.state)`
+    await openHidden(outside)
+    await ready(outside, framed)
+    await js(outside, 'cam(); 1', framed)
+    const got = { asked: await settled(outside, framed), state: await js(outside, state, framed), inTab: await js(page, state, framed) }
+    assert.deepEqual(got, { asked: 'NotAllowedError', state: 'denied', inTab: 'granted' })
+    assert.equal(promptIn(await t.state(), main), null)
+    await ev(() => globalThis.__p81.destroy())
+    await js(page, 'cam(); 1', framed)
+    assert.equal(await settled(page, framed), 'ok', 'the tab keeps it')
   })
 
   await check('X4 its Block is kept for the frame', async () => {

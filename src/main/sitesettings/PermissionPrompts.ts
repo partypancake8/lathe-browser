@@ -18,7 +18,7 @@ import type { DialogOverlay, PermissionOverlay, ScreenSource, SiteInfo, SitePerm
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { classify, onSync, type SenderRole } from '../security/IpcGuard'
+import { classify, onSync } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { appForLink, externalOpenKind, neverAppScheme, schemeOf } from '../security/urlPolicy'
 import { handOffAppLink } from '../commands/appLinks'
@@ -518,10 +518,15 @@ export function pendingPrompts(w: SwyrWindow): number {
 
 /**
  * a web site asks from a frame in an extension's page: its question names the site and the extension, and the answer is
- * kept for the two together (SiteSettings.ts, setFrameDecision), so the extension's own page gains nothing from it
+ * kept for the two together (SiteSettings.ts, setFrameDecision), so it does not hold for the extension's own page
  */
-const webFrameOfExtension = (role: SenderRole, wc: WebContents, origin: string): boolean =>
-  role === 'extensionPage' && /^https?:\/\//.test(origin) && topOf(wc).startsWith('chrome-extension://')
+const webFrameOfExtension = (origin: string, top: string): boolean => /^https?:\/\//.test(origin) && top.startsWith('chrome-extension://')
+
+/**
+ * such a frame where the extension's page is in no tab (its popup, side panel, a hidden page): an Allow given in
+ * a tab does not hold there
+ */
+const extensionFrameOutsideTabs = (wc: WebContents, origin: string, top: string): boolean => webFrameOfExtension(origin, top) && !classify(wc)?.w
 
 function ask(
   wc: WebContents,
@@ -535,9 +540,8 @@ function ask(
   const { scope = origin, ...shows } = opts ?? {}
   const sender = classify(wc)
   const w = sender?.w
-  // only tabs ask, for a web page or for a web frame in an extension's page; anything else (extension popups, hidden
-  // pages) is denied
-  if (!w || !(sender.role === 'webPage' || webFrameOfExtension(sender.role, wc, origin)) || !reachable(w, wc)) return callback(false, undefined, 'refused')
+  // only tabs ask, for a web page or for a web frame in an extension's page; the rest is refused here
+  if (!w || !(sender.role === 'webPage' || (sender.role === 'extensionPage' && webFrameOfExtension(origin, topOf(wc)))) || !reachable(w, wc)) return callback(false, undefined, 'refused')
   // a prompt for the same thing ran out its time a moment ago
   if (quieted(ses, scope, perms)) return callback(false, undefined, 'refused')
   const q = queues.get(w) ?? []
@@ -1037,7 +1041,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     if (at.framed) {
       // a frame of another site: the page around it answers for it where it may, or an answer given for this very
       // site in a frame on this very page; else it asks, naming both
-      if (!wc || wc.isDestroyed()) return callback(false)
+      if (!wc || wc.isDestroyed() || extensionFrameOutsideTabs(wc, origin, at.top)) return callback(false)
       const kept = keepsFrameAnswers(at.top)
       const known = remembered(decisionsAt(core, at, permission, ses), perms) ?? (kept ? null : remembered(fileDecisions(wc, scopeOf(at)), perms))
       if (known !== null) return callback(known)
@@ -1078,7 +1082,8 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // the exception: a service worker shows them, and its checks always come without a tab
     const d = details as { isMainFrame?: boolean; embeddingOrigin?: string }
     const top = d.isMainFrame === true ? origin : wc ? topOf(wc) : originOf(d.embeddingOrigin)
-    const known = Boolean(wc) || (permission === 'notifications' && top === origin)
+    // (a web frame in an extension's page outside every tab is treated the same)
+    const known = wc ? !extensionFrameOutsideTabs(wc, origin, top) : (permission === 'notifications' && top === origin)
     const at: Place = known ? { origin, top, framed: top !== origin, ofPage: () => heldByPage(wc, origin, top) } : { origin, top: '', framed: true }
     let ruledBy = origin
     if (isClipboardRead(permission)) {
