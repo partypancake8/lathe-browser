@@ -89,7 +89,9 @@ const HOSTS = new RegExp(`\\b(?:(?:[a-z0-9-]+\\.)+(?!(?:${FILE_ENDINGS})\\b)|(?:
 // a longer text is cut before it is matched: the time some of these patterns take grows with the square of its length
 const MAX_TEXT = 4000
 /** the start of a long text, without the word the cut falls in (half a token would not look like one) */
-const capped = (s) => (s.length <= MAX_TEXT ? s : s.slice(0, Math.max(0, s.slice(0, MAX_TEXT).search(/\s\S*$/))))
+const capped = (s) => (s.length <= MAX_TEXT ? s : s.slice(0, Math.max(0, s.slice(0, MAX_TEXT).search(/\s\S*$/))).trimEnd() || '<long text>')
+/** words that make a line of a text log an error */
+const ERROR_WORD = /\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/
 export function scrub(text) {
   return capped(String(text ?? ''))
     .replace(FILE_URLS, 'file://<path>')
@@ -257,13 +259,14 @@ function scanLogFiles() {
     const version = (/(\d+\.\d+\.\d+)/.exec(base) ?? [])[1]
     const when = iso(f.st.mtimeMs)
     let offset = 0
-    for (const whole of lines) {
+    for (const line of lines) {
       const at = offset
-      offset += Buffer.byteLength(whole) + 1
-      const line = capped(whole)
+      offset += Buffer.byteLength(line) + 1
       const stamp = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s/.exec(line)?.[1] ?? null
+      // looked for in the whole line; what is kept of it is cut and scrubbed (shape)
+      const word = ERROR_WORD.exec(line)?.[1]
       let m
-      if (/^\s*FAIL(?:ED)?:?\s+/.test(line) || /\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/.test(line)) entry(f, at, stamp)
+      if (/^\s*FAIL(?:ED)?:?\s+/.test(line) || word) entry(f, at, stamp)
       if ((m = /^\s*FAIL(?:ED)?:?\s+(.+?)(?::\s+(.*))?$/.exec(line))) {
         const name = shape(m[1])
         add({
@@ -279,8 +282,10 @@ function scanLogFiles() {
           when,
           version
         })
-      } else if (/\b(Uncaught|Unhandled|TypeError|ReferenceError|RangeError|FATAL|Check failed|SIGSEGV|SIGTRAP|SIGABRT)\b/.test(line)) {
-        const msg = shape(line.replace(/^\S+Z\s+/, ''))
+      } else if (word) {
+        const start = capped(line)
+        // a word past the cut is named without the text around it: cut out of the middle, that text may not be scrubbed whole
+        const msg = ERROR_WORD.test(start) ? shape(start.replace(/^\S+Z\s+/, '')) : `${word} (far into a long line)`
         add({ key: 'log-error|' + msg.slice(0, 120), severity: 2, surface: engine ? 'engine update test runs' : 'app log', summary: `error line in ${engine ? 'engine update' : 'app'} logs: ${msg.slice(0, 150)}`, evidence: `${engine ? 'engine update' : 'app'} text logs`, kind: 'log-error', message: msg, when, version, file: f.p, lines: lines.length })
       }
     }

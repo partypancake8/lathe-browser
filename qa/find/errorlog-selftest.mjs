@@ -225,6 +225,18 @@ writeSymbols(ID)
   fs.unlinkSync(path.join(logDir, 'paths.log'))
 }
 {
+  // the error word far into a long line, and long lines with no space in them
+  const far = path.join(logDir, 'far.log')
+  fs.writeFileSync(far, `${'zebra '.repeat(2000)}TypeError: quokka\n${'zebra,'.repeat(2000)}RangeError:quokka\nFAIL ${'walrus-'.repeat(2000)}\nFATAL:${'walrus-'.repeat(2000)}\n`)
+  const r = run()
+  const at = (g) => g.message ?? g.summary
+  const rows = r.groups.filter((g) => g.kind === 'log-error' || g.kind === 'test-failure')
+  check('an error word past the cut is still found, spaces or none', rows.some((g) => at(g) === 'TypeError (far into a long line)') && rows.some((g) => at(g) === 'RangeError (far into a long line)') && rows.some((g) => at(g) === 'FATAL (far into a long line)'), rows.map(at).join(' | '))
+  check('a long line with no space is named, not empty', rows.some((g) => g.kind === 'test-failure' && g.summary.endsWith('<long text>')), rows.map((g) => g.summary).join(' | '))
+  check('nothing else of those lines comes out', rows.length === 4 && !/zebra|quokka|walrus/i.test(JSON.stringify(r.groups) + r.tsv + r.stdout + r.stderr), rows.map(at).join(' | ').slice(0, 300))
+  fs.unlinkSync(far)
+}
+{
   fs.appendFileSync(path.join(logDir, 'errors.jsonl'), JSON.stringify({ time: '2026-01-02T13:00:00.000Z', version: '1.0.0', kind: 'main-uncaught', name: 'URIError', message: 'm', stack: 'URIError: m', reason: 'IPC handler for tab:open' }) + '\n')
   const g = run().groups.find((x) => x.kind === 'app-log' && x.summary.includes('URIError'))
   check('a reason with a colon is kept', g?.summary.includes('reason IPC handler for tab:open'), g?.summary)
