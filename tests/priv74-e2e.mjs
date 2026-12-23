@@ -269,7 +269,7 @@ for (const [name, range] of [
     const ordinary = [...base.items, ...pair('lost', 'main')]
     const note = (id, profileId) => item(id, profileId, { kind: 'note', url: '', pinnedUrl: null })
     const secret = [...pair('secret', PRIV), note('secret-note', PRIV)]
-    // closed three hours ago, and no web page: no range takes the ordinary one
+    // closed three hours ago
     const closed = (it, over = {}) => ({ id: 'arch-' + it.id, item: it, archivedAt: now - 3 * 3600_000, reason: 'closed', ...over })
     const kept = closed(note('kept-note', 'main'))
     const folder = closed(item('kept-folder', 'main', { kind: 'folder', url: '', pinnedUrl: null }), { children: [note('kept-child', 'main')] })
