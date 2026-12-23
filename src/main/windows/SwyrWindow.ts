@@ -14,7 +14,7 @@ import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
-import { appQuitting } from '../util/QuitGuard'
+import { appQuitting, urgentQuitMarked } from '../util/QuitGuard'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
@@ -168,14 +168,17 @@ export class SwyrWindow {
     })
     // closing the window (its close button, Close Window): its pages are asked first, the way closing a tab asks them,
     // and note and canvas pages save their last edit; a Stay keeps the window. A quit asked the pages already.
+    // An update restart closes the windows before the quit starts: under its mark the pages are not asked, and a
+    // question already up goes with the window.
     this.win.on('close', (e) => {
       if (this.closeCleared || appQuitting()) return
-      const asking = pagesToAskBeforeWindowCloses(this)
+      const urgent = urgentQuitMarked()
+      const asking = urgent ? [] : pagesToAskBeforeWindowCloses(this)
       const docPages = [...this.tabs.views.values()].some((v) => !v.webContents.isDestroyed() && /^swyr:\/\/(note|canvas)\//.test(v.webContents.getURL()))
       if (!asking.length && !docPages) return
       e.preventDefault()
       // closed again while asking: once the Leave question has been up a few seconds, the window goes without it
-      if (this.closeAsking) return void closeAgain(this)
+      if (this.closeAsking && !urgent) return void closeAgain(this)
       this.closeAsking = true
       void (async () => {
         let goOn = true
