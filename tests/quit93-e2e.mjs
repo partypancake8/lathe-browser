@@ -148,6 +148,8 @@ await appPart('R4', 'after an install that failed a window close asks again', as
   await h.ready(false)
   await h.install()
   await sleep(300)
+  // the system's updater was about to close the windows: the restart's mark is set
+  await h.ev(({ autoUpdater }) => void autoUpdater.emit('before-quit-for-update'))
   await h.ev(({ autoUpdater }) => void autoUpdater.emit('error', new Error('refused by the test')))
   const n0 = await h.asked()
   await h.closeWindow()
@@ -231,6 +233,8 @@ await appPart(
     await h.ready(false)
     await h.install()
     await sleep(300)
+    // the system's updater was about to close the windows: the restart's mark is set
+    await h.ev(({ autoUpdater }) => void autoUpdater.emit('before-quit-for-update'))
     await h.ev(({ BaseWindow }, id) => void setTimeout(() => BaseWindow.fromId(id).close(), 0), second)
     await h.t.waitFor((s) => s.windows.length === 1, 'the second window closed')
     await h.ev(({ autoUpdater }) => void autoUpdater.emit('error', new Error('refused by the test')))
