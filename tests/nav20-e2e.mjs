@@ -73,7 +73,7 @@ const server = http.createServer((req, res) => {
   }
   if (p === '/vform') return send('Form', `<form method="get" action="/vdone"><input name="i" value="${u.searchParams.get('i')}"><button id="b">get</button></form>`)
   // a page that objects to being left (once the person acted in it)
-  if (p === '/vdone') return send('Done', `<p>dirty</p><script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'x'; return 'x' }</script>`)
+  if (p === '/vdone') return send('Done', `<p>dirty</p><script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'x'; return 'x' }; onmousedown = () => { window.__clickedAt = Date.now() }</script>`)
   if (p === '/never.gif') return hang()
   if (p === '/stuck') {
     // the answer held 300 ms; the page then waits for ever on an image
@@ -258,10 +258,13 @@ await part('N5 a lost load made again in a page that objects asks once, and Stay
         const onCommit = (_e, url) => {
           rec.events.push({ kind: 'commit', at: Date.now(), url })
           if (url.includes('/vdone')) {
-            setTimeout(() => {
+            // as soon as the page has drawn: a click sent before that can be lost
+            const click = async () => {
+              while (!(await wc.mainFrame.executeJavaScript(`performance.getEntriesByType('paint').length`))) await new Promise((r) => setTimeout(r, 5))
               wc.sendInputEvent({ type: 'mouseDown', x: 50, y: 50, button: 'left', clickCount: 1 })
               wc.sendInputEvent({ type: 'mouseUp', x: 50, y: 50, button: 'left', clickCount: 1 })
-            }, 20)
+            }
+            click().catch(() => undefined) // the page went away: seen below as a click that never came
           }
         }
         wc.on('did-start-navigation', onStart)
@@ -277,7 +280,11 @@ await part('N5 a lost load made again in a page that objects asks once, and Stay
       const commit = rec.events.find((e) => e.kind === 'commit' && e.url.includes('/vdone'))
       const raced = Boolean(rec.asked && commit && commit.at >= rec.asked)
       const begunEarly = rec.events.some((e) => e.kind === 'start' && !e.byPage && e.at >= rec.asked && e.at <= (commit?.at ?? 0) + 300)
-      if (!raced || begunEarly) {
+      // a page nobody clicked may not object, so an attempt whose click did not reach the page in that time shows nothing
+      const clickedAt = await h.ev(({ webContents }) => webContents.getAllWebContents().find((w) => /\/vdone\?/.test(w.getURL()))?.mainFrame.executeJavaScript('window.__clickedAt ?? 0') ?? 0)
+      const clicked = clickedAt > 0 && clickedAt <= (commit?.at ?? 0) + 300
+      if (raced && !begunEarly && !clicked) console.log(`nav20: N5 attempt ${i}: the click did not reach the page in time; not counted`)
+      if (!raced || begunEarly || !clicked) {
         await t.dispatch('tab.stop', { itemId: id }).catch(() => undefined)
         continue
       }

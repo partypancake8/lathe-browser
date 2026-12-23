@@ -410,6 +410,12 @@ const clickAt = (prefix, x, y) =>
     const attached = wc.debugger.isAttached()
     if (!attached) wc.debugger.attach('1.3')
     try {
+      // a click sent before the page has drawn anything can be lost: wait for its first paint
+      const painted = () => wc.mainFrame.executeJavaScript(`performance.getEntriesByType('paint').length > 0`)
+      for (const end = Date.now() + 10_000; !(await painted()); ) {
+        if (Date.now() > end) throw new Error('the page at ' + p + ' did not draw within 10 s')
+        await new Promise((r) => setTimeout(r, 20))
+      }
       await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
       await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
       await new Promise((r) => setTimeout(r, 80))
