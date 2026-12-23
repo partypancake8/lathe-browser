@@ -8,7 +8,8 @@
 //   A4  the marking of a finished download throws: removeFile is not refused afterwards
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
-//   N1  no event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving name
+//   N1  no onChanged event of these parts, nor of a panel answered early, late or with Cancel, has the hidden saving
+//       name (onCreated is not looked at)
 // DL55_ONLY=A1,N1 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -224,7 +225,7 @@ try {
     assert.equal(rec.error, 'SERVER_BAD_CONTENT')
   })
 
-  await part('N1', 'the hidden saving name is in no event', async () => {
+  await part('N1', 'the hidden saving name is in no onChanged event', async () => {
     const inFolder = async (name, target, early) => {
       await ask((early ? '/slow/' : '/as/') + name)
       if (!early) await engineDone('/as/' + name)
