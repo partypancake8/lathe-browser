@@ -8,6 +8,7 @@
 //   Q4  a test quit with a Stay still queued from an earlier step is called off, as a person's Stay is: the app stays
 //       usable, and a quit asked for again goes ahead at once (the slow close at the end of tests/win2-e2e.mjs W4)
 //   Q5  the same page with nothing queued: the test quit takes Leave and finishes in a few seconds
+//   Q6  a close the test tool gives up on at once, while the app is still quitting, is no slow quit
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import path from 'node:path'
@@ -154,6 +155,16 @@ await part('Q5 the same page with nothing queued: the test quit takes Leave and 
   } finally {
     await t.close()
   }
+})
+
+await part('Q6 a close the test tool gives up on while the app is still quitting is no slow quit', async () => {
+  const t = await launch({})
+  await t.waitFor((s) => s.windows?.length === 1, 'window')
+  // the app quits by itself in a moment; the tool's own close fails before that
+  t.app.close = () => Promise.reject(new Error('the connection is gone'))
+  await t.app.evaluate(({ app }) => void setTimeout(() => app.quit(), 1500))
+  await t.close()
+  assert.deepEqual(t.exit, { code: 0, signal: null }, 'it quit by itself and was not stopped')
 })
 
 server.close()
