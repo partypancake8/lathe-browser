@@ -1,5 +1,5 @@
 // Headless checks:
-//   S1  a packaged app drops the test switches its own tests do not use, before any module reads one
+//   S1  a packaged app drops the test switches its own tests do not use
 //   I1  importing the same sidebar file again adds nothing that is there and keeps what the person changed
 //   I2  the same for a sidebar an older version imported, which kept no ids of the file
 import assert from 'node:assert/strict'
@@ -33,7 +33,6 @@ app.setPath('userData', ${JSON.stringify(userData)})
 app.setActivationPolicy('prohibited')
 `
   )
-  // a switch read while modules load (SWYR_RENDERER_LIMIT) and one read as the error log starts
   const extra = { SWYR_RENDERER_LIMIT: '7', SWYR_ERROR_LOG: '1', SWYR_ERROR_LOG_DIR: logs, SWYR_UPDATE_FEED: 'http://127.0.0.1:9/', SWYR_SITECHECK_NOTE: '1' }
   Object.assign(process.env, extra)
   let t

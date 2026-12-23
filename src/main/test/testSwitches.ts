@@ -2,6 +2,7 @@
 // index.ts applies it before any other module of swyr runs, by taking the others out of process.env, so a module that
 // reads a switch needs no check of its own. No electron import here: tests/unit.mjs runs these functions as they are.
 import fs from 'node:fs'
+import path from 'node:path'
 
 type Env = Record<string, string | undefined>
 
@@ -14,23 +15,24 @@ const NOT_TEST = new Set(['SWYR_NATIVE_DEBUG', 'SWYR_SCREEN_PICKER'])
 /** a test switch, or the address a development run loads swyr's own pages from */
 const isTestSwitch = (name: string): boolean => (name.startsWith('SWYR_') && !NOT_TEST.has(name)) || name === 'ELECTRON_RENDERER_URL'
 
-function isEmptyFolder(dir: string | undefined): boolean {
-  if (!dir) return false
+/** the real path of a folder that is empty, or null; '..' is taken out before links are followed, as index.ts does */
+function emptyFolder(dir: string | undefined): string | null {
+  if (!dir) return null
   try {
-    return fs.readdirSync(dir).length === 0
+    const real = fs.realpathSync(path.resolve(dir))
+    return fs.readdirSync(real).length === 0 ? real : null
   } catch {
-    return false
+    return null
   }
 }
 
-/** whether test mode may be on: in a packaged app, only with SWYR_USER_DATA naming an empty folder */
-export function testModeAllowed(env: Env, packaged: boolean): boolean {
-  return !packaged || isEmptyFolder(env.SWYR_USER_DATA)
-}
-
-/** takes the test switches a packaged app does not read out of env */
+/**
+ * Takes the test switches a packaged app does not read out of env. It has test mode only with SWYR_USER_DATA naming an
+ * empty folder, and SWYR_USER_DATA then becomes the real path of the folder that was checked.
+ */
 export function limitTestSwitches(env: Env, packaged: boolean): void {
   if (!packaged) return
-  const allowed = env.SWYR_TEST === '1' && testModeAllowed(env, packaged)
-  for (const name of Object.keys(env)) if (isTestSwitch(name) && !(allowed && PACKAGED_TESTS.has(name))) delete env[name]
+  const dataFolder = env.SWYR_TEST === '1' ? emptyFolder(env.SWYR_USER_DATA) : null
+  for (const name of Object.keys(env)) if (isTestSwitch(name) && !(dataFolder && PACKAGED_TESTS.has(name))) delete env[name]
+  if (dataFolder) env.SWYR_USER_DATA = dataFolder
 }
