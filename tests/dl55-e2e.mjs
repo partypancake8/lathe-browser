@@ -1,4 +1,4 @@
-// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953 and 2120 to 2123). A hidden launch with a temporary
+// What extensions are told about downloads, and removeFile (BUGS.md rows 1950 to 1953, 2120 to 2123 and 2240). A hidden launch with a temporary
 // profile and folders and a local server; a save panel is answered through the test hook. The marking of a finished
 // file is slowed with SWYR_TEST_QUARANTINE=slow, which holds a download between "done" and "in its place".
 //   A1  removeFile while an answered download is being marked, then again while it is copied as to another disk: refused,
@@ -13,6 +13,9 @@
 //       filter, with no end time; it is complete, with an event, once its file is in its place
 //   S2  Cancel in the panel of a finished download: interrupted with USER_CANCELED, in search and in an event
 //   S3  a finished download that waits for its panel keeps its record when the list is at its cap
+//   S4  chrome.downloads.cancel on a finished download that waits for its panel: interrupted with USER_CANCELED, in search
+//       and in one event, its hidden file is gone; the panel's later answer saves nothing and the next panel comes
+//   S5  the same for one whose panel waits behind another: its panel is not shown
 //   D1  the folder of an answered panel cannot be looked at: the file goes in the downloads folder, the next panel comes
 //   B1  a finished download that cannot be moved to its place: onChanged says interrupted
 //   C1  a Retry refused as it starts: onChanged and search give a server error, not a cancel by the person
@@ -345,6 +348,59 @@ try {
     assert.equal((await records('/as/held.bin'))[0]?.id, rec.id, 'its record was dropped')
     await answer(null)
     await until(() => events(rec.id), (l) => l.some((e) => e.state?.current === 'interrupted'), 'the extension told', 3000)
+  })
+
+  const hiddenFiles = () => fs.readdirSync(dir).filter((f) => f.startsWith('.swyr-saving-'))
+  /** the extension cancels a finished download that waits; its record, its events and its row say so */
+  const cancelWaiting = async (p, id) => {
+    const r = await call('cancel', id)
+    assert.equal(r.err, undefined)
+    const seen = await until(() => events(id), (l) => l.some((e) => e.state), 'the extension told', 3000)
+    assert.deepEqual(seen.at(-1).state, { previous: 'in_progress', current: 'interrupted' })
+    assert.equal(seen.at(-1).error?.current, 'USER_CANCELED')
+    const [now] = await records(p)
+    assert.deepEqual([now.state, now.error, now.filename, now.exists], ['interrupted', 'USER_CANCELED', '', false])
+    assert.equal((await list()).find((d) => d.url === A(p)).state, 'cancelled')
+  }
+
+  await part('S4', 'chrome.downloads.cancel on a finished download that waits for its panel', async () => {
+    const target = path.join(tmpDir('swyr-dl55-late-'), 'late.bin')
+    await ask('/as/waiting.bin')
+    const [rec] = await engineDone('/as/waiting.bin')
+    assert.equal(hiddenFiles().length, 1)
+    await get('/as/behind.bin')
+    await engineDone('/as/behind.bin')
+    await cancelWaiting('/as/waiting.bin', rec.id)
+    await until(hiddenFiles, (f) => f.length === 1, 'its hidden file removed', 3000)
+    assert.equal((await panels()).open[0].suggested, path.join(dir, 'waiting.bin'), 'its panel was not left open')
+    await answer(target)
+    await until(() => panels(), (x) => x.open[0]?.suggested === path.join(dir, 'behind.bin'), 'the next panel', 3000)
+    assert.equal(read(target), null, 'the late answer saved the file')
+    assert.equal((await events(rec.id)).filter((e) => e.state).length, 1)
+    assert.equal((await records('/as/waiting.bin'))[0].state, 'interrupted')
+    // cancelled again: nothing more to tell
+    const told = (await events(rec.id)).length
+    assert.equal((await call('cancel', rec.id)).err, undefined)
+    assert.equal((await events(rec.id)).length, told)
+    await answer('save')
+    await until(list, (l) => l.find((d) => d.url === A('/as/behind.bin')).state === 'completed', 'the next one saved')
+    assert.equal(read(path.join(dir, 'behind.bin')), 'new behind.bin')
+  })
+
+  await part('S5', 'chrome.downloads.cancel on a finished download whose panel waits behind another', async () => {
+    await ask('/as/front.bin')
+    await engineDone('/as/front.bin')
+    await get('/as/queued.bin')
+    const [rec] = await engineDone('/as/queued.bin')
+    assert.equal(hiddenFiles().length, 2)
+    await cancelWaiting('/as/queued.bin', rec.id)
+    await until(hiddenFiles, (f) => f.length === 1, 'its hidden file removed', 3000)
+    await get('/as/third.bin')
+    await engineDone('/as/third.bin')
+    await answer('save')
+    await until(() => panels(), (x) => x.open[0]?.suggested === path.join(dir, 'third.bin'), 'the third panel', 3000)
+    assert.ok(!(await panels()).log.some((x) => x.suggested === path.join(dir, 'queued.bin') && x.answer !== undefined))
+    await until(() => read(path.join(dir, 'front.bin')), (x) => x === 'new front.bin', 'the first one saved')
   })
 
   await part('D1', 'an answered folder that cannot be looked at does not hold up the save panels', async () => {

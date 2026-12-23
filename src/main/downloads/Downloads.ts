@@ -261,6 +261,12 @@ export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem[
   if (!q || q.entry.state === 'completed') return 'completed'
   return q.target === null ? 'cancelled' : 'progressing'
 }
+/** an extension cancels a download; for a finished one that waits for its save panel the engine's cancel does nothing */
+export function cancelForExtension(item: DownloadItem): void {
+  const q = questions.get(item)
+  if (q && current?.cancelWaiting(q)) return
+  item.cancel()
+}
 /** where each finished download's file was put, and which file that was (fileStamp) */
 const placed = new WeakMap<DownloadItem, { path: string; stamp: string }>()
 /** the file now at a finished download's path is another one, or was written to since: an extension may not remove it */
@@ -277,7 +283,7 @@ const refusedRetries = new WeakSet<DownloadItem>()
 export const isRefusedRetry = (item: DownloadItem): boolean => refusedRetries.has(item)
 /** the error extensions get for a download that failed */
 export const failureText = (item: DownloadItem): string => (misplaced.has(item) ? 'FILE_FAILED' : wasRefused(item) ? 'SERVER_BAD_CONTENT' : 'NETWORK_FAILED')
-/** told when the panel of a finished download got Cancel, or its file was put in its place or could not be: the engine has no event for that */
+/** told when a finished download was cancelled at its save panel, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
 /** downloads written under a hidden name until their save panel is answered: where they really go ('' until then) */
@@ -723,15 +729,8 @@ export class Downloads {
     if (target !== null && isReserved(target)) target = uniquePath(path.dirname(target), path.basename(target))
     q.target = target
     if (target === null) {
-      if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
-      else void fs.promises.unlink(q.hidden).catch(() => undefined)
-      this.hiddenFiles.delete(q.entry.id)
-      q.entry.state = 'cancelled'
-      q.entry.path = ''
       q.release()
-      this.changed()
-      // the engine tells of the cancel itself when the download was still running
-      if (q.item.getState() === 'completed') onSettled.get(q.item)?.()
+      this.endCancelled(q)
       return
     }
     q.replaces = fs.existsSync(target)
@@ -747,6 +746,26 @@ export class Downloads {
     }
     if (q.item.getState() === 'completed') void this.settleFile(q)
     this.changed()
+  }
+
+  /** a download cancelled at its save panel: its file goes, its row says cancelled and extensions are told */
+  private endCancelled(q: SaveQuestion): void {
+    if (q.item.getState() === 'progressing' || q.item.getState() === 'interrupted') q.item.cancel()
+    else void fs.promises.unlink(q.hidden).catch(() => undefined)
+    this.hiddenFiles.delete(q.entry.id)
+    q.entry.state = 'cancelled'
+    q.entry.path = ''
+    this.changed()
+    // the engine tells of the cancel itself when the download was still running
+    if (q.item.getState() === 'completed') onSettled.get(q.item)?.()
+  }
+
+  /** cancels a finished download that waits for its save panel's answer, as Cancel there does; false for any other */
+  cancelWaiting(q: SaveQuestion): boolean {
+    if (q.target !== undefined || q.item.getState() !== 'completed') return false
+    this.dropQuestion(q)
+    this.endCancelled(q)
+    return true
   }
 
   /**

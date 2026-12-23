@@ -14,7 +14,7 @@ import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { failureText, isRefusedRetry, isReplaced, leftCheckedChain, onSettled, requestDownload, requestedFilenameRefusal, shownSavePath, stateForExtensions, type RequestedDownload } from '../../downloads/Downloads'
+import { cancelForExtension, failureText, isRefusedRetry, isReplaced, leftCheckedChain, onSettled, requestDownload, requestedFilenameRefusal, shownSavePath, stateForExtensions, type RequestedDownload } from '../../downloads/Downloads'
 import { securePrefs } from '../../security/Hardening'
 import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
@@ -611,7 +611,7 @@ export class MiscApis {
     })
     apiHandler(r, 'downloads.download', (e, opts) => this.download(e, ses, opts), P)
     apiHandler(r, 'downloads.search', (_e, q) => this.searchDownloads(ses, q), P)
-    apiHandler(r, 'downloads.cancel', (_e, id) => void this.downloadItem(ses, id).cancel(), P)
+    apiHandler(r, 'downloads.cancel', (_e, id) => cancelForExtension(this.downloadItem(ses, id)), P)
     apiHandler(r, 'downloads.pause', (_e, id) => void this.downloadItem(ses, id).pause(), P)
     apiHandler(r, 'downloads.resume', (_e, id) => void this.downloadItem(ses, id).resume(), P)
     apiHandler(r, 'downloads.erase', (_e, q) => {
