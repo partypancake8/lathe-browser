@@ -414,10 +414,11 @@ net.fetch = async (url, init) => {
     const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
     const age = () => (Date.now() - fs.statSync(cache).mtimeMs) / DAY
     const setAge = (days) => fs.utimesSync(cache, new Date(), new Date(Date.now() - days * DAY))
-    /** the stand-in answers in another way from here on, once a fetch under way (its tries take 1.5 s) has ended */
+    /** the stand-in answers in another way from here on, once whole lists are in hand, so that no fetch is under way */
     const between = async (mode) => {
-      setAge(0)
-      await sleep(3000)
+      await setLists('ok')
+      setAge(40)
+      await until(age, (v) => v < 1, 'a whole set of lists')
       await setLists(mode)
     }
     await startLists('429', { check: 100, userData })

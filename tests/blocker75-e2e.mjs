@@ -1,0 +1,213 @@
+// Refreshing the content blocker's filter lists when some of their files do not come (BUGS rows 1753 and 1765), in
+// hidden launches with temporary profiles. The lists are a few lines of text served from 127.0.0.1 by this file: the
+// app's requests for the live list servers are sent there instead.
+//   R1  a list, or the resources file, that gets an error status or no answer keeps its previous copy in a refresh,
+//       the files that came are used, and the set stays due, so the failed one is asked for again
+//   R2  a first fetch without one list: a later refresh takes new versions of the others while that list is still gone
+//   R3  an empty body or an HTML page in place of a list, and a resources file that is {} or a page, count as failed;
+//       a list of one rule and one of comments are taken
+//   R4  a first fetch in which every list is an HTML page leaves no set of lists; they come at a later look
+// BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('blocker75', 8)
+const only = (process.env.BLOCKER75_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const failed = []
+async function part(id, label, fn) {
+  if (only.length && !only.includes(id)) return
+  console.log('--', id, label)
+  try {
+    await fn()
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
+  }
+}
+async function until(fn, ok, label, ms = 20000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await Promise.resolve(fn()).catch((err) => 'error: ' + err.message)
+    if (ok(last)) return last
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for ${label}; last: ${JSON.stringify(last)}`)
+}
+
+// ----- the list server: every list has one rule that names the list and `version`, and one scriptlet marks a page
+let version = 1
+/** what a file is answered with instead, by name: a status, 'cut' for no answer, or a body sent with status 200 */
+const bad = new Map()
+/** the same for every list, the resources file excepted */
+let everyList
+/** how often each file was asked for */
+const asks = new Map()
+const resources = () =>
+  JSON.stringify({ redirects: [], scriptlets: [{ name: 'b-mark.js', aliases: [], dependencies: [], body: `function bMark() { window.marked = ${version} }` }] })
+const server = http.createServer((req, res) => {
+  const p = req.url.split('?')[0]
+  if (!p.startsWith('/lists/')) {
+    res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+    return res.end('<!doctype html><title>page</title>ok')
+  }
+  const name = p.split('/').pop()
+  asks.set(name, (asks.get(name) ?? 0) + 1)
+  const how = bad.get(name) ?? (name === 'resources.json' ? undefined : everyList)
+  if (how === 'cut') return res.destroy()
+  res.writeHead(typeof how === 'number' ? how : 200, { 'content-type': 'text/plain', 'cache-control': 'no-store' })
+  if (typeof how === 'number') return res.end('/ad-error-page.js')
+  if (how) return res.end(how.body)
+  if (name === 'resources.json') return res.end(resources())
+  res.end(`! Title: ${name}\n/ad-${name.replace('.txt', '')}-v${version}.js\n${name === 'serverlist.txt' ? '127.0.0.1##+js(b-mark)\n' : ''}`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
+const stand = path.join(tmpDir('swyr-blocker75-'), 'lists.cjs')
+fs.writeFileSync(
+  stand,
+  `const { net } = require('electron')
+const ask = net.fetch.bind(net)
+net.fetch = (url, init) => ask(/^https:\\/\\/raw\\.githubusercontent\\.com\\//.test(String(url)) ? ${JSON.stringify(at('/lists/'))} + String(url).split('/').pop() : url, init)
+`
+)
+// a look at the lists every 100 ms, so a due set is fetched again at the earliest 2.4 s after the last time
+Object.assign(process.env, { SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: '100' })
+delete process.env.SWYR_ADBLOCK_FILTERS
+delete process.env.SWYR_ADBLOCK_RESOURCES
+
+let t
+let cache
+const DAY = 24 * 3600 * 1000
+const PAGE = at('/page')
+const inPage = (url, js) =>
+  t.app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.executeJavaScript(code, false) ?? 'no page', [url, js])
+async function open(url) {
+  const id = await t.dispatch('tab.new', { url })
+  await until(() => inPage(url, 'document.readyState'), (v) => v === 'complete', 'the page ' + url)
+  return id
+}
+async function start() {
+  await t?.close()
+  bad.clear()
+  asks.clear()
+  version = 1
+  const userData = tmpDir('swyr-blocker75-')
+  cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
+  return async () => {
+    t = await launch({ userData, require: [stand] })
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await open(PAGE)
+  }
+}
+/** whether this version of a list is in use */
+async function has(list, v) {
+  const got = await inPage(PAGE, `fetch('/ad-${list}-v${v}.js').then(() => 'reached', () => 'blocked')`)
+  assert.ok(got === 'reached' || got === 'blocked', 'the page to ask from: ' + got)
+  return got === 'blocked'
+}
+let loads = 0
+/** the version of the scriptlet a new page gets */
+async function marked() {
+  const url = `${PAGE}?${++loads}`
+  const id = await open(url)
+  const got = await inPage(url, 'window.marked ?? 0')
+  // many open tabs would unload the page `has` asks from
+  await t.dispatch('tab.close', { id })
+  return got
+}
+const due = () => Date.now() - fs.statSync(cache).mtimeMs > 7 * DAY
+const setDue = () => fs.utimesSync(cache, new Date(), new Date(Date.now() - 8 * DAY))
+const settled = () => until(due, (v) => v === false, 'a whole set of lists')
+
+/** with whole lists in hand, a refresh in which `name` is answered with `how`: the others are taken, `name` stays */
+async function refreshWithout(name, how) {
+  const old = version
+  version += 1
+  bad.set(name, how)
+  setDue()
+  const other = name === 'easyprivacy.txt' ? 'easylist' : 'easyprivacy'
+  await until(() => has(other, version), (v) => v === true, `the new version of a list that came (${name}: ${JSON.stringify(how)})`)
+  if (name === 'resources.json') assert.equal(await marked(), old, 'the previous scriptlet')
+  else {
+    assert.equal(await has(name.replace('.txt', ''), old), true, `the previous copy of ${name} was lost`)
+    assert.equal(await marked(), version, 'the new scriptlet')
+  }
+  assert.equal(due(), true, 'a set with an old file counted as fresh')
+  const n = asks.get(name)
+  await until(() => asks.get(name), (v) => v > n + 4, 'the failed file being asked for in a later refresh')
+  // it comes again
+  bad.clear()
+  await settled()
+  if (name === 'resources.json') assert.equal(await marked(), version)
+  else assert.equal(await has(name.replace('.txt', ''), version), true, `the new version of ${name}`)
+}
+
+try {
+  await part('R1', 'a refresh keeps the previous copy of a file that failed and takes the others', async () => {
+    await (await start())()
+    await settled()
+    assert.equal(await has('easylist', 1), true)
+    assert.equal(await marked(), 1)
+    for (const how of [404, 500, 'cut']) await refreshWithout('easylist.txt', how)
+    for (const how of [404, 'cut']) await refreshWithout('resources.json', how)
+  })
+
+  await part('R2', 'a list that was gone from the first fetch on does not keep the others from being refreshed', async () => {
+    const run = await start()
+    bad.set('easylist.txt', 404)
+    await run()
+    await until(() => has('easyprivacy', 1), (v) => v === true, 'the lists that came')
+    version = 2
+    await until(() => has('easyprivacy', 2), (v) => v === true, 'their new version')
+    assert.equal(due(), true)
+    bad.clear()
+    await until(() => has('easylist', 2), (v) => v === true, 'the missing list')
+    await settled()
+  })
+
+  const HTML = '\n<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>Sign in to this network</body></html>\n'
+  await part('R3', 'a body that is plainly not the file counts as a failed fetch', async () => {
+    await (await start())()
+    await settled()
+    assert.equal(await marked(), 1)
+    for (const body of ['', ' \n', HTML]) await refreshWithout('easylist.txt', { body })
+    for (const body of ['{}', HTML]) await refreshWithout('resources.json', { body })
+    // small but valid
+    bad.set('easylist.txt', { body: '/ad-small-v1.js' })
+    setDue()
+    await until(() => has('small', 1), (v) => v === true, 'a list of one rule')
+    await settled()
+    bad.set('easylist.txt', { body: '! Title: nothing now\n' })
+    setDue()
+    await until(() => has('small', 1), (v) => v === false, 'a list of comments')
+    await settled()
+  })
+
+  await part('R4', 'pages in place of all lists are not kept as a set of lists', async () => {
+    const run = await start()
+    everyList = { body: HTML }
+    await run()
+    await until(() => asks.get('easylist.txt'), (v) => v > 4, 'the second fetch')
+    assert.equal(fs.existsSync(cache), false, 'pages were kept as lists')
+    everyList = undefined
+    await until(() => has('easylist', 1), (v) => v === true, 'the lists')
+    await settled()
+  })
+} finally {
+  await t?.close().catch((err) => failed.push('close: ' + err.message))
+  server.close()
+  server.closeAllConnections()
+}
+
+if (failed.length) {
+  console.log(`blocker75: failed: ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('blocker75: all passed')
