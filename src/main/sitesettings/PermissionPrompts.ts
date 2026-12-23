@@ -327,7 +327,9 @@ function reachable(w: SwyrWindow, wc: WebContents): boolean {
   const id = w.closed || wc.isDestroyed() ? undefined : w.tabs.idOf(wc)
   const item = id && w.core.store.state.items.find((i) => i.id === id)
   if (!item) return false
-  return w.blank ? item.blankWindow === w.id : item.blankWindow === undefined && w.mayShowItem(item)
+  // a blank window's sidebar lists no favorites, but its command bar offers them, and going there shows the question
+  if (w.blank) return item.blankWindow === w.id || (item.section === 'favorites' && w.mayShowItem(item))
+  return item.blankWindow === undefined && w.mayShowItem(item)
 }
 
 /** the person is in this window: it has the keyboard, or a window that hangs on it (an extension's popup) has */
