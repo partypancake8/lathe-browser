@@ -2,6 +2,7 @@
 //   S1  a packaged app drops the test switches its own tests do not use
 //   I1  importing the same sidebar file again adds nothing that is there and keeps what the person changed
 //   I2  the same for a sidebar an older version imported, which kept no ids of the file
+//   I3  importing it into a second profile gives that profile its own and changes nothing of the first
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -117,6 +118,80 @@ await part('I2', 'a sidebar imported by an older version', async () => {
     const after = await t.state()
     assert.deepEqual([after.spaces.length, after.items.length], [s.spaces.length, s.items.length])
     assert.equal(ofFile(after, 'tab-1').parentId, ofFile(after, 'folder-1').id, 'found from now on by the ids of the file')
+  } finally {
+    await t.close()
+  }
+})
+
+const withFile = (name, change) => {
+  const raw = JSON.parse(fs.readFileSync(sample, 'utf8'))
+  change(raw.sidebar.containers[1])
+  const file = path.join(tmpDir('swyr-sec77-file-'), name)
+  fs.writeFileSync(file, JSON.stringify(raw))
+  return file
+}
+const fileTab = (id, parentID, url) => [id, { id, parentID, title: null, childrenIds: [], data: { tab: { savedTitle: id, savedURL: url } } }]
+
+await part('I3', 'the same sidebar file imported into a second profile', async () => {
+  const withFavorite = (c) => {
+    c.topAppsContainerIDs = [{ default: true }, 'cont-top']
+    c.items.push('cont-top', { id: 'cont-top', parentID: null, childrenIds: ['fav-1'] }, ...fileTab('fav-1', 'cont-top', 'https://imported-favorite.example/'))
+  }
+  const file = withFile('sidebar.json', withFavorite)
+  const newer = withFile('newer.json', (c) => {
+    withFavorite(c)
+    c.items.find((x) => x.id === 'cont-a-pinned').childrenIds.push('tab-new')
+    c.items.push(...fileTab('tab-new', 'cont-a-pinned', 'https://imported-new.example/'))
+  })
+  const all = { spaces: 2, folders: 1, pinned: 2, today: 2, favorites: 1, spaceIds: 2 }
+  const load = async (path) => {
+    const got = await t.dispatch('import.arc', { path })
+    assert.ok(!got.error, got.error)
+    return { ...got, spaceIds: got.spaceIds.length }
+  }
+  const none = { ...nothing, spaceIds: 0 }
+  const of = (s, profileId) => ({ spaces: s.spaces.filter((x) => x.profileId === profileId), items: s.items.filter((i) => i.profileId === profileId).map(row) })
+  const inProfile = (s, profileId, importId) => s.items.find((i) => i.profileId === profileId && i.importId === importId)
+  const closeToday = async (profileId) => {
+    const tab = inProfile(await t.state(), profileId, 'tab-3')
+    await t.dispatch('space.switch', { id: tab.spaceId })
+    await t.dispatch('tab.close', { id: tab.id })
+    await t.waitFor((s) => !inProfile(s, profileId, 'tab-3') && s.archive.some((x) => x.item.id === tab.id), 'the closed tab in the archive')
+  }
+  const t = await launch()
+  try {
+    const a = (await t.waitFor((s) => s.windows?.length === 1, 'window')).profiles[0].id
+    assert.deepEqual(await load(file), all)
+    await closeToday(a)
+    const first = of(await t.state(), a)
+
+    const b = await t.dispatch('profile.new', { name: 'Second' })
+    await t.dispatch('profile.switch', { id: b })
+    assert.deepEqual(await load(file), all, 'the second profile gets everything in the file')
+    let s = await t.state()
+    assert.deepEqual(of(s, a), first, 'the first profile is as it was')
+    const spaces = new Set(of(s, b).spaces.map((x) => x.id))
+    for (const id of ['folder-1', 'tab-1', 'tab-2', 'tab-3', 'tab-4']) assert.ok(spaces.has(inProfile(s, b, id)?.spaceId), `${id} is in a space of the second profile`)
+    assert.equal(inProfile(s, b, 'tab-1').parentId, inProfile(s, b, 'folder-1').id)
+    assert.equal(inProfile(s, b, 'fav-1').section, 'favorites')
+    const second = of(s, b)
+    assert.deepEqual(await load(file), none, 'again into the second profile')
+    assert.deepEqual(of(await t.state(), b), second)
+
+    assert.deepEqual(await load(newer), { ...none, pinned: 1 })
+    s = await t.state()
+    assert.equal(inProfile(s, b, 'tab-new').spaceId, inProfile(s, b, 'tab-2').spaceId)
+    assert.deepEqual(of(s, a), first)
+    await t.dispatch('profile.switch', { id: a })
+    assert.deepEqual(await load(file), none, 'again into the first profile, the closed tab included')
+
+    // a space moved to a third profile takes the tabs closed in it along
+    await closeToday(b)
+    const c = await t.dispatch('profile.new', { name: 'Third' })
+    await t.dispatch('space.edit', { id: inProfile(s, b, 'tab-2').spaceId, profileId: c })
+    await t.dispatch('profile.switch', { id: c })
+    assert.deepEqual(await load(newer), { ...none, spaces: 1, today: 1, favorites: 1, spaceIds: 1 })
+    assert.deepEqual(of(await t.state(), a), first)
   } finally {
     await t.close()
   }

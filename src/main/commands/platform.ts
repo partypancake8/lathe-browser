@@ -581,9 +581,9 @@ function plainAddress(url: string): string {
 }
 
 /**
- * Puts a sidebar file's spaces, folders and tabs into the state and returns what it added. A tab with an importId (its
- * id in the file) that is in the archive is not added again to a space that is still there. What has no importId is
- * looked for by name and address.
+ * Puts a sidebar file's spaces, folders and tabs into one profile and returns what it added; what another profile has
+ * from the file does not count as there. A tab with an importId (its id in the file) that is in the archive is not added again to a space
+ * that is still there. What has no importId is looked for by name and address.
  */
 function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSidebar): { spaceIds: string[]; added: ImportSummary } {
   const s = core.store.state
@@ -594,9 +594,12 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
   const added: ImportSummary = { spaces: 0, folders: 0, pinned: 0, today: 0, favorites: 0 }
   core.store.update((st) => {
     let order = st.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
-    // as the state was before this import
-    const known = new Map(st.items.flatMap((i) => (i.importId ? [[i.importId, i] as const] : [])))
-    const archived = new Set(st.archive.flatMap((a) => [a.item, ...(a.children ?? [])]).flatMap((i) => (i.importId ? [i.importId] : [])))
+    // what this profile had before this import
+    const known = new Map(st.items.flatMap((i) => (i.importId && i.profileId === profileId ? [[i.importId, i] as const] : [])))
+    // (an archived tab keeps the profile it was closed in; its space may have moved to another one since)
+    const homes = new Map(st.spaces.map((x) => [x.id, x.profileId]))
+    const wasHere = (i: Item): boolean => ((i.spaceId && homes.get(i.spaceId)) || i.profileId) === profileId
+    const archived = new Set(st.archive.flatMap((a) => [a.item, ...(a.children ?? [])]).flatMap((i) => (i.importId && wasHere(i) ? [i.importId] : [])))
     const older = st.items.filter((i) => !i.importId && (i.kind === 'tab' || i.kind === 'folder'))
     const olderSpaces = st.spaces.filter((x) => !x.importId && !x.incognito && x.profileId === profileId)
     const plain = new Map<string, string>()
@@ -638,7 +641,7 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
     const spaceTabs = (nodes: ImportedNode[]): string[] => nodes.flatMap((n) => (n.kind === 'tab' ? [n.url] : spaceTabs(n.children)))
 
     for (const sp of sidebar.spaces) {
-      let space = sp.id ? st.spaces.find((x) => x.importId === sp.id) : undefined
+      let space = sp.id ? st.spaces.find((x) => x.importId === sp.id && x.profileId === profileId) : undefined
       if (!space) {
         const urls = [...spaceTabs(sp.pinned), ...sp.today.map((t) => t.url)]
         const at = olderSpaces.findIndex((x) => {
