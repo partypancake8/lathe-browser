@@ -428,8 +428,7 @@ export class Store {
       if (clean !== null) fs.writeFileSync(copy, clean)
       else this.copyOrMove(copy)
     } catch (err) {
-      // never kept with the private entries in it, and the only copy of the file is never overwritten: the file stays
-      // as it is until the copy can be made
+      // the file stays as it is until the copy can be made
       if (clean !== null || (err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
       console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
       // a copy cut off half way (a full disk) must not count as one of the newest
