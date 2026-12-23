@@ -376,17 +376,19 @@ function packageNames(dir: string, manifest: Record<string, unknown>): string[] 
   return names.length ? names : [raw]
 }
 
+/** whether version a is newer than version b, number by number */
+function newerVersion(a: unknown, b: unknown): boolean {
+  const parts = (v: unknown): number[] => String(v ?? '').split('.').map((x) => Number(x) || 0)
+  const [x, y] = [parts(a), parts(b)]
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
+  return false
+}
+
 /** the newest store package of `id` already in `extensionsDir` (the one the store library would load), or null */
 function existingPackage(id: string, extensionsDir: string): StorePackage | null {
   if (!STORE_EXTENSION_ID.test(id)) return null
   const root = path.join(extensionsDir, id)
   let best: StorePackage | null = null
-  let bestVersion: number[] = []
-  const parts = (v: unknown): number[] => String(v ?? '').split('.').map((x) => Number(x) || 0)
-  const newer = (a: number[], b: number[]): boolean => {
-    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
-    return false
-  }
   try {
     for (const e of fs.readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory()) continue
@@ -394,11 +396,7 @@ function existingPackage(id: string, extensionsDir: string): StorePackage | null
       try {
         const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>
         if (!manifest.key) continue
-        const v = parts(manifest.version)
-        if (!best || newer(v, bestVersion)) {
-          best = { manifest, names: packageNames(dir, manifest), dir, staged: null }
-          bestVersion = v
-        }
+        if (!best || newerVersion(manifest.version, best.manifest.version)) best = { manifest, names: packageNames(dir, manifest), dir, staged: null }
       } catch {
         /* not a package */
       }
@@ -714,6 +712,25 @@ function readManifest(dir: string): Manifest | undefined {
   }
 }
 
+/**
+ * Which copy of an installed store extension a launch loads. The store library loads the newest copy it finds in the
+ * extension's folder, and of two with the same version the one it finds first, so a copy left there (an update cut off before it
+ * loaded, say) could take the place of the one swyr loaded last (own, its saved path). A copy that is not newer gives way to that
+ * one; a newer copy is treated as an update is (runUpdateCheck): loaded when it asks for nothing more, else held for
+ * approval. Without a saved copy beside it that can still be read, the copy the library found is loaded.
+ */
+function launchCopy(id: string, own: string | undefined, found: string): { dir: string } | { added: string[] } {
+  const saved = own ? path.resolve(own) : found
+  if (saved === found || path.dirname(saved) !== path.dirname(found)) return { dir: found }
+  const was = readManifest(saved) as (Manifest & { key?: unknown }) | undefined
+  if (!was || extensionIdFromKey(was.key) !== id) return { dir: found }
+  const next = readManifest(found)
+  if (!newerVersion(next?.version, was.version)) return { dir: saved }
+  const asked = asksFor(was)
+  const added = asksFor(next).filter((a) => !asked.includes(a))
+  return added.length ? { added } : { dir: found }
+}
+
 /** the folder as the engine names it (links resolved) */
 function realFolder(dir: string): string {
   try {
@@ -990,15 +1007,24 @@ export class Extensions {
     clearStaging(dir)
     let setUp = false
     // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
-    const off = new Set(this.host.settings().filter((x) => x.profileId === profile.id && !x.enabled && x.source === 'store').map((x) => x.id))
+    const store = this.host.settings().filter((x) => x.profileId === profile.id && x.source === 'store')
+    const off = new Set(store.filter((x) => !x.enabled).map((x) => x.id))
+    /** the copy of each one swyr loaded last, and the newer copies that wait for approval */
+    const own = new Map(store.map((x) => [x.id, x.path]))
+    const held: Array<{ id: string; path: string; added: string[] }> = []
     const exts = ses.extensions
     const load = exts.loadExtension
     const storeRoot = path.resolve(dir)
-    if (off.size) {
+    if (store.length) {
       exts.loadExtension = async function (this: Electron.Extensions, p: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
         const resolved = path.resolve(p)
-        if (resolved.startsWith(storeRoot + path.sep) && off.has(path.basename(path.dirname(resolved)))) return undefined as unknown as Electron.Extension
-        return load.call(exts, p, opts)
+        const id = path.basename(path.dirname(resolved))
+        if (!resolved.startsWith(storeRoot + path.sep) || !own.has(id)) return load.call(exts, p, opts)
+        if (off.has(id)) return undefined as unknown as Electron.Extension
+        const copy = launchCopy(id, own.get(id), resolved)
+        if ('dir' in copy) return load.call(exts, copy.dir, opts)
+        held.push({ id, path: resolved, added: copy.added })
+        return undefined as unknown as Electron.Extension
       } as typeof exts.loadExtension
     }
     try {
@@ -1032,6 +1058,8 @@ export class Extensions {
       exts.loadExtension = load
     }
     if (profile.incognito) return
+    // turned off until the person approves what they add, as an update that asks for more
+    for (const h of held) this.updateSettings((list) => list.map((x) => (x.id === h.id && x.profileId === profile.id ? { ...x, path: h.path, enabled: false, needsApproval: h.added } : x)))
     // unpacked extensions from settings, and store installs the user turned off
     for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
       const loaded = ses.extensions.getExtension(s.id)

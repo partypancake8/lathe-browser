@@ -1,0 +1,136 @@
+// Extension fixes (BUGS.md rows 1900 and on). Two hidden launches on one temporary profile folder;
+// the store extensions are folders this run writes itself.
+//   L1  a copy left in the extensions folder with the version of the installed one is not loaded in its place
+//   L2  a newer copy that asks for more waits for approval, as an update does, and loads once approved
+//   L3  a newer copy that asks for nothing more is loaded, as before
+//   L4  an extension whose own copy is gone still loads from the copy that is there, as before
+// EXT54_ONLY=L1,L2 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('ext54', 6)
+const only = (process.env.EXT54_ONLY || '')
+  .split(',')
+  .map((x) => x.trim())
+  .filter(Boolean)
+const failures = []
+async function part(id, label, fn) {
+  if (only.length && !only.includes(id)) return
+  try {
+    await fn()
+    console.log('ext54: PASS', id, label)
+  } catch (err) {
+    console.log('ext54: FAIL', id, label, '\n  ', String(err?.stack || err).split('\n').slice(0, 14).join('\n   '))
+    failures.push(id)
+  }
+}
+async function until(get, ok, label, ms = 10000) {
+  const t0 = Date.now()
+  let v
+  while (Date.now() - t0 < ms) {
+    v = await get()
+    if (ok(v)) return v
+    await sleep(100)
+  }
+  throw new Error(`timeout: ${label} (last ${JSON.stringify(v)?.slice(0, 300)})`)
+}
+
+const userData = tmpDir('swyr-ext54-')
+const work = tmpDir('swyr-ext54-work-')
+
+// ----- store extensions on disk: <extensions>/<id>/<folder>, each manifest with the key its id comes from
+function storeExt() {
+  const der = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' })
+  const hex = crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)
+  return { id: [...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join(''), key: der.toString('base64') }
+}
+const exts = { same: storeExt(), more: storeExt(), less: storeExt(), gone: storeExt() }
+let extensionsDir = ''
+function writeCopy(x, folder, manifest) {
+  const dir = path.join(extensionsDir, x.id, folder)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'ext54', key: x.key, permissions: ['storage'], ...manifest }))
+  return dir
+}
+
+async function start() {
+  const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
+  const ev = (fn, arg) => t.app.evaluate(fn, arg)
+  const s0 = await t.waitFor((s) => s.windows?.length >= 1 && s.profiles?.length >= 1, 'started')
+  const profile = s0.profiles.find((p) => !p.incognito)
+  const partition = profile.partition || `persist:profile-${profile.id}`
+  const pathOf = (id) => ev(({ session }, [p, id]) => session.fromPartition(p).extensions.getExtension(id)?.path ?? null, [partition, id])
+  return { t, ev, profile, partition, pathOf }
+}
+
+// ======================================================================= the first launch: four extensions installed
+const own = {}
+const A = await start()
+try {
+  const { t, ev, profile, partition } = A
+  extensionsDir = path.join(userData, 'extensions', profile.id)
+  own.same = writeCopy(exts.same, '1.0.0_1', { version: '1.0.0' })
+  own.more = writeCopy(exts.more, '1.0.0_0', { version: '1.0.0' })
+  own.less = writeCopy(exts.less, '1.0.0_0', { version: '1.0.0' })
+  own.gone = writeCopy(exts.gone, '1.0.0_0', { version: '1.0.0' })
+  for (const dir of Object.values(own)) await ev(({ session }, [p, dir]) => session.fromPartition(p).extensions.loadExtension(dir).then(() => true), [partition, dir])
+  await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id && e.enabled && e.source === 'store')), 'four store extensions')
+} finally {
+  await A.t.close({ keepProfile: true })
+}
+
+// ----- what an interrupted install or update can leave behind
+const left = {
+  same: writeCopy(exts.same, '1.0.0_0', { version: '1.0.0', permissions: ['storage', 'cookies'] }),
+  more: writeCopy(exts.more, '2.0.0_0', { version: '2.0.0', permissions: ['storage', 'cookies'] }),
+  less: writeCopy(exts.less, '2.0.0_0', { version: '2.0.0' }),
+  gone: writeCopy(exts.gone, '2.0.0_0', { version: '2.0.0' })
+}
+fs.renameSync(own.gone, path.join(work, 'gone'))
+
+// ======================================================================= the second launch
+const B = await start()
+try {
+  const { t, profile, pathOf } = B
+  const shown = async (x) => (await t.state()).extensions.find((e) => e.id === x.id)
+  await until(() => pathOf(exts.less.id), Boolean, 'the extensions are loaded', 15000)
+  await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id)), 'the extensions are listed')
+
+  await part('L1', 'a copy with the version of the installed one is not loaded in its place', async () => {
+    assert.equal(await pathOf(exts.same.id), own.same)
+    assert.equal((await shown(exts.same)).enabled, true)
+  })
+
+  await part('L2', 'a newer copy that asks for more waits for approval', async () => {
+    assert.equal(await pathOf(exts.more.id), null, 'the newer copy was loaded with no question')
+    const e = await shown(exts.more)
+    assert.deepEqual([e.enabled, e.version, e.needsApproval], [false, '2.0.0', ['cookies']])
+    assert.equal(await t.dispatch('extensions.toggle', { id: exts.more.id, profileId: profile.id, enabled: true }), true)
+    assert.equal(await pathOf(exts.more.id), left.more)
+    const on = await shown(exts.more)
+    assert.deepEqual([on.enabled, on.version, on.needsApproval], [true, '2.0.0', undefined])
+  })
+
+  await part('L3', 'a newer copy that asks for nothing more is loaded', async () => {
+    assert.equal(await pathOf(exts.less.id), left.less)
+  })
+
+  await part('L4', 'an extension whose own copy is gone loads from the copy that is there', async () => {
+    assert.equal(await pathOf(exts.gone.id), left.gone)
+  })
+} finally {
+  await B.t.close().catch((e) => {
+    console.log('ext54:', String(e?.message ?? e))
+    failures.push('close')
+  })
+}
+
+if (failures.length) {
+  console.log(`ext54: ${failures.length} failed:\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('ext54: all passed')
