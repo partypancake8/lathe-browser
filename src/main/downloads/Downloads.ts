@@ -252,8 +252,9 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 const questions = new WeakMap<DownloadItem, SaveQuestion>()
 /**
  * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
- * for the panel's answer or is being marked or moved: it is under way until the file is in its place, and cancelled
- * after a cancel swyr took. A download without a panel is written to its own place, so its file is there once the engine is done.
+ * for the panel's answer or is being marked or moved: it is under way until the file is in its place and
+ * marking it was tried, and cancelled after a cancel swyr took. A download without a panel is written to its own place,
+ * so its file is there once the engine is done.
  */
 export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
   const state = item.getState()

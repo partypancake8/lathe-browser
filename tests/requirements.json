@@ -1786,9 +1786,9 @@
   "area": "Arc design",
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
-  "status": "missing",
-  "evidence": "qa/requirements-probe.mjs (hidden run 2026-12-08): import.arc on tests/fixtures/sidebar-sample.json twice took spaces from 1 to 3 to 5 (BUGS.md 40)",
-  "route": "match spaces and items by their source ids (or name and URL) and skip or update existing ones"
+  "status": "partial",
+  "evidence": "another import leaves what it finds as the person has it; spaces, folders and tabs without an id from the file are looked for by name and address, so some can be added again (BUGS.md 40)",
+  "check": "tests/sec77-e2e.mjs: the same sidebar file imported again"
  },
  {
   "id": "EXT-01",

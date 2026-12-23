@@ -286,7 +286,7 @@ export class Adblock {
     }
   }
 
-  /** one file of the lists from its server, tried four times within FILE_LIMIT_MS; fails when none of them brought it */
+  /** one file of the lists from its server, tried up to four times within FILE_LIMIT_MS; fails when none of them brought it */
   private async download(url: string): Promise<string> {
     const limit = timeLimit(FILE_LIMIT_MS)
     try {

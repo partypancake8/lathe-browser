@@ -5,11 +5,11 @@
 //       window and in a private one
 //   N4  turning blocking back on at a subdomain takes the entry off the allow list that covers it
 //   N5  the allow list covers the service worker of an allowed site while only allowed pages show that site
-//   L6  a refresh in which a filter list or the scriptlet file is answered with an error status keeps what is in hand; with
-//       no lists in hand but the built-in one, the lists that came are used and are due again
+//   L6  a refresh in which a filter list or the scriptlet file is answered with an error status loses neither lists nor
+//       scriptlets; with no lists in hand but the built-in one, the lists that came are used and are due again
 //   L7  the full lists load without a restart once there is a network, and are fetched again while the browser runs
-//   L8  a fetch ends when the server of a list does not answer: with no lists in hand they come later; lists in hand stay
-//       and are not marked as fresh, also when the answer stops part way, and a later refresh works
+//   L8  a fetch ends when the server of a list does not answer: with no lists in hand they come later; those in hand still
+//       block and are not marked as fresh, also when the answer stops part way, and a later refresh works
 //   L9  lists that came in part are fetched again also when their cache could not be written or its date not be set
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
 //   W9  the network sign-in row is checked again after a check that got no answer
@@ -450,7 +450,7 @@ net.fetch = async (url, init) => {
       for (const list of ['easylist', 'serverlist']) assert.equal(await has(list), true, `${list} was lost to ${mode}`)
       assert.ok(age() > 39, `${mode} counted as a refresh`)
     }
-    // the lists come but the scriptlets do not: the blocker in hand stays, scriptlets included
+    // the lists come but the scriptlet file does not: its kept copy is used
     const marked = async (tag) => {
       const url = `${LISTED}?${tag}`
       await open(url)
@@ -464,7 +464,7 @@ net.fetch = async (url, init) => {
     await sleep(3000)
     assert.equal(await marked('after'), true, 'the scriptlets were lost')
     assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
-    // every list answered with an error, the scriptlet file not: nothing changes
+    // every list answered with an error, the scriptlet file not: the lists still block and are not marked as fresh
     await between('all-429')
     setAge(40)
     const m = await rounds()
