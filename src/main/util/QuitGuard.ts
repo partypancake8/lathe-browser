@@ -8,6 +8,8 @@
 // quit's question already on screen when it comes holds it at most URGENT_ASK_MS longer, whatever its answer. An update
 // restart on macOS closes the windows before before-quit: their close handler reads the mark (urgentQuitReason). A quit
 // asked for again within STAY_REQUIT_MS of a Stay goes ahead without asking a second time.
+// A shutdown can be called off, and nothing tells the app so. The person's Quit command (quitByCommand) therefore asks
+// the pages under a shutdown's mark too; the system's own quit does not come through that command.
 
 export const QUIT_WATCHDOG_MS = 4000
 /** how long a question already on screen may hold an urgent quit */
@@ -139,6 +141,17 @@ export const urgentQuitMarked = (now = Date.now()): boolean => now < urgentUntil
 /** why the urgent quit marked now was marked (see quitUrgently), '' with no mark */
 export const urgentQuitReason = (now = Date.now()): string => (urgentQuitMarked(now) ? urgentWhy : '')
 
+let commandQuit = false
+/** runs quit (which asks the app to quit before it returns) as the person's own Quit command */
+export function quitByCommand<T>(quit: () => T): T {
+  commandQuit = true
+  try {
+    return quit()
+  } finally {
+    commandQuit = false
+  }
+}
+
 let quittingNow = false
 /** true once the app has started quitting: crashed views are not revived then (a reload would hold up the quit) */
 export const appQuitting = (): boolean => quittingNow
@@ -153,16 +166,18 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   const setTimer = opts.setTimer ?? ((fn, t) => setTimeout(fn, t))
   const grace = opts.graceMs ?? QUIT_GRACE_MS
   const now = opts.now ?? Date.now
-  const state = { quitting: false, tornDown: false, asking: false, cleared: false, stayedAt: -Infinity, round: 0 }
+  const state = { quitting: false, tornDown: false, asking: false, cleared: false, stayedAt: -Infinity, round: 0, underMark: false }
   const urgent = (): boolean => urgentQuitMarked(now())
+  /** the person's Quit command under a shutdown's mark */
+  const askUnderMark = (): boolean => commandQuit && urgentQuitReason(now()) === 'shutdown'
   /** the asking round ends: go on with the quit, or call it off (Stay) */
   const endRound = (round: number, goOn: boolean): void => {
     if (!state.asking || state.round !== round) return
     state.asking = false
     if (!goOn) {
       state.stayedAt = now()
-      // a called-off quit leaves no urgent mark behind for the next one
-      clearUrgentQuit()
+      // a shutdown's mark holds on: the shutdown may still be going on, and its own quit is not to be held up
+      if (urgentQuitReason(now()) !== 'shutdown') clearUrgentQuit()
       opts.log?.('[swyr] quit called off: a page asked to stay')
       try {
         opts.cancelled?.()
@@ -177,6 +192,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
   // an urgent quit while a question is on screen: it gets URGENT_ASK_MS, then the quit goes on whatever the answer
   urgentHook = () => {
     if (!state.asking) return
+    state.underMark = false
     const round = state.round
     opts.log?.(`[swyr] urgent quit (${urgentWhy}) while pages are asked`)
     setTimer(() => {
@@ -205,15 +221,18 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     if (state.quitting) return
     // the pages are asked first: until they all agree nothing is quitting (a Stay leaves swyr exactly as it was)
     const ask = opts.ask
-    if (ask && e && !state.cleared && (urgent() || now() - state.stayedAt < STAY_REQUIT_MS)) {
+    if (ask && e && !state.cleared && ((urgent() && !askUnderMark()) || now() - state.stayedAt < STAY_REQUIT_MS)) {
       // an urgent quit, or one asked for again right after a Stay: the pages are not asked (again)
-      opts.log?.(urgent() ? `[swyr] urgent quit (${urgentWhy}): pages are not asked` : '[swyr] quit asked for again after Stay: going ahead')
+      opts.log?.(urgent() && !askUnderMark() ? `[swyr] urgent quit (${urgentWhy}): pages are not asked` : '[swyr] quit asked for again after Stay: going ahead')
       state.cleared = true
+      state.underMark = false
     }
     if (ask && e && !state.cleared) {
       e.preventDefault()
       if (state.asking) return
       state.asking = true
+      // a Stay counts in a round begun under the mark, until the system's own quit or a new mark comes
+      state.underMark = askUnderMark()
       const round = ++state.round
       let verdict: Promise<boolean>
       try {
@@ -229,7 +248,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
             return true
           }
         )
-        .then((goOn) => endRound(round, goOn || urgent()))
+        .then((goOn) => endRound(round, goOn || (urgent() && !state.underMark)))
       return
     }
     state.quitting = true

@@ -20,7 +20,7 @@ import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
 import { installCertErrors } from './security/CertErrors'
-import { destroyEach, installQuitGuard, quitUrgently } from './util/QuitGuard'
+import { destroyEach, installQuitGuard, quitByCommand, quitUrgently } from './util/QuitGuard'
 import { runQuitCleanup } from './util/QuitCleanup'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
@@ -180,6 +180,8 @@ if (!gotLock) {
 
     // a system log out, restart or shut down: the quit that follows is not held up by pages asking to stay
     powerMonitor.on('shutdown', () => quitUrgently('shutdown'))
+    // the shutdown may have been called off: the person's own Quit command still asks the pages
+    core.commands.wrap('app.quit', (quit) => (ctx, p) => quitByCommand(() => quit(ctx, p)))
 
     app.on('activate', () => {
       if (core && !core.windows.length && !TEST) core.createWindow()
