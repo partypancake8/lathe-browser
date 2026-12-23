@@ -17,6 +17,7 @@
 //   D4  a tap an extension started through the debugger before it detached is no user action either
 //   D5  nor a tap it sends as a mouse event, which can arrive after the command was answered
 //   D6  a key it sends, of any type and with a native key code, reaches no shortcut of swyr's
+//   D7  a page the person clicked in while an extension is debugging it still asks before it goes
 //   F1  tabs.update({ active }) selects a tab in a window the person is not in without focusing it, and focuses it in theirs
 // Hidden windows never get the focus: from the P parts on the test says which window reads as focused, and that all of
 // them read as visible (it replaces isFocused and isVisible on the window objects).
@@ -604,7 +605,27 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     })
   )
 
-  // last on this page: swyr records no input there from now on
+  await part('D7', 'a page the person clicked in while an extension is debugging it still asks before it goes', () =>
+    debugging(async () => {
+      // a new document, so that no earlier click counts
+      const run = (code) => ev(({ webContents }, [i, c]) => webContents.fromId(i).executeJavaScript(c), [own.tabId, code])
+      await ev(({ webContents }, [i, u]) => webContents.fromId(i).loadURL(u), [own.tabId, own.page])
+      await run(`window.heard = {}; for (const k of ['mousedown', 'keydown', 'touchend']) addEventListener(k, () => (heard[k] = (heard[k] ?? 0) + 1), true)
+        window.stay = (e) => { e.preventDefault(); e.returnValue = '' }; addEventListener('beforeunload', stay); 0`)
+      await sleep(500)
+      await personClicks()
+      await until(() => heard('mousedown'), (n) => n > 0, 'precondition: the click reached the page')
+      const from = await ev(() => (globalThis.__swyr.leaveAnswers(['stay']), globalThis.__swyr.leaveLog().length))
+      await run('setTimeout(() => location.reload(), 0); 0')
+      const log = await until(() => ev((_e, n) => globalThis.__swyr.leaveLog().slice(n), from), (l) => l.length > 0, 'the page objected')
+      await run(`removeEventListener('beforeunload', stay); 0`)
+      await ev(() => globalThis.__swyr.leaveAnswers([]))
+      assert.deepEqual(log.map((x) => ({ asked: x.asked, leave: x.leave })), [{ asked: true, leave: false }], JSON.stringify(log))
+      assert.deepEqual(await change(), REFUSED, 'the click is still no user action')
+    })
+  )
+
+  // last on this page: swyr takes no input there as a user action from now on
   await part('D4', 'nor is a tap still going on when the extension detaches', async () => {
     let tap
     let before
