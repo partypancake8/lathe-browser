@@ -1,6 +1,8 @@
-// What a deleted profile leaves behind. Hidden launches with a temporary profile, local servers only (two self-signed
-// names mapped to this Mac), a stand-in client certificate request.
+// What a deleted profile leaves behind. Hidden launches with a temporary profile, local servers only (their names are
+// mapped to this Mac), a stand-in client certificate request.
 //   A1 its closed tabs leave the archive, the backup of the state too, and cannot be reopened; another profile's stay
+//   A2 older copies of the state that cannot be read stay as they are, byte for byte; one that can be read loses the
+//      deleted profile's closed pages only
 //   D1 its download rows go, a Retry is refused and writes no cookie; its finished file and other profiles' rows stay
 //   D2 a download under way there is stopped and its part removed; one of another profile finishes
 //   D3 a Retry that waits for its server's answer: the answer writes no cookie and no file, and no row comes back
@@ -10,7 +12,8 @@
 //   deleted and imported back in the same run, it asks again (its own answers held before the deletion):
 //   K1 the certificate warning a person passed   K2 the client certificate chosen
 //   K3 the camera allowed to a frame of another site   K4 the name and password of an HTTP sign-in
-//   K5 another profile's answers of those four kinds still hold
+//   K6 the site opened over http from the "no secure connection" page   K7 a question that ran out of time
+//   K5 another profile's answers of those six kinds still hold
 //   R1 a step of the clearing that fails does not keep the profile's cookies
 // Every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -25,7 +28,8 @@ import { watchdog } from '../qa/watchdog.mjs'
 watchdog('profile-delete-e2e', 6)
 process.env.SWYR_FAKE_MEDIA = '1'
 process.env.SWYR_WARM_TABS ??= '8'
-process.env.SWYR_TEST_HOST_RULES = 'MAP *.swyr.test 127.0.0.1'
+process.env.SWYR_TEST_HOST_RULES = 'MAP *.swyr.test 127.0.0.1,MAP *.example.com 127.0.0.1'
+process.env.SWYR_PROMPT_TIMEOUT_MS = '2500'
 delete process.env.SWYR_TEST_TRUST_CERT
 
 const failures = []
@@ -95,6 +99,9 @@ await new Promise((r) => secure.listen(0, '127.0.0.1', r))
 const port = server.address().port
 const A = (p) => `http://127.0.0.1:${port}${p}`
 const B = (p) => `http://localhost:${port}${p}`
+// a public looking name, which HTTPS-first tries over https first
+const H = (p) => `http://plain.example.com:${port}${p}`
+process.env.SWYR_TEST_HTTPS_FIRST_PORTS = `${port}:${secure.address().port}`
 const S = (p) => `https://bad.swyr.test:${secure.address().port}${p}`
 
 let t
@@ -185,6 +192,27 @@ try {
     // Reopen Closed Tab takes the other profile's
     assert.ok(await t.dispatch('archive.restore', {}))
     assert.ok((await t.state()).items.some((i) => i.url === A('/mine')), 'the other profile\'s tab is back')
+  })
+
+  await check('A2 a copy of the state that cannot be read stays byte for byte; one that can loses the deleted profile\'s pages only', async () => {
+    const p = await profile('Empty')
+    const f = (name) => path.join(userData, name)
+    const page = (id, profileId) => ({ kind: 'tab', id, profileId, section: 'today', title: id, url: A('/' + id) })
+    const entry = (id, profileId) => ({ id: 'e-' + id, archivedAt: 1, reason: 'closed', item: page(id, profileId) })
+    const theirs = { ...entry('x', main.id), item: { ...page('x', main.id), title: 'kept too', url: 'file:///x.txt' } }
+    const copy = (gone) => ({ version: 1, note: 'an older copy', items: [page('open-mine', main.id), ...gone.map((id) => page('open-' + id, p.id))], archive: [entry('mine', main.id), ...gone.map((id) => entry(id, p.id)), theirs] })
+    const unreadable = {
+      'state.json.corrupt-1000': `{"items":[{"url":"${A('/only-copy')}"`,
+      'state.json.corrupt-1001': JSON.stringify({ items: [page('only-copy', main.id)], archive: { 0: entry('only-copy', main.id) } }, null, 1),
+      'state.json.corrupt-1002': JSON.stringify([page('only-copy', main.id)]),
+      'state.json.backup': 'not a state\u0000'
+    }
+    for (const [name, text] of Object.entries(unreadable)) fs.writeFileSync(f(name), text)
+    fs.writeFileSync(f('state.json.corrupt-1003'), JSON.stringify(copy(['theirs-1', 'theirs-2'])))
+    assert.ok(await t.dispatch('profile.delete', { id: p.id }))
+    const now = Object.fromEntries(Object.keys(unreadable).map((name) => [name, fs.existsSync(f(name)) ? fs.readFileSync(f(name), 'utf8') : 'removed']))
+    assert.deepEqual(now, unreadable, JSON.stringify(now))
+    assert.deepEqual(JSON.parse(fs.readFileSync(f('state.json.corrupt-1003'), 'utf8')), copy([]))
   })
 
   // ----- D: downloads
@@ -346,9 +374,37 @@ try {
       }
       await closeTab(id)
       return p !== 'loaded'
+    },
+    async http(space) {
+      await t.dispatch('settings.set', { httpsFirst: true })
+      const id = await open(space, H('/plain'))
+      const how = await until(async () => {
+        const x = await t.state()
+        return x.items.find((i) => i.id === id)?.title === 'plain' ? 'loaded' : (await inTab(ERROR, `document.querySelector('[data-testid=https-first-continue]') ? 'asked' : null`))
+      }, Boolean, 'the page or the notice')
+      if (how === 'asked') {
+        await inTab(ERROR, `document.querySelector('[data-testid=https-first-continue]').click(); 1`)
+        await t.waitFor((x) => x.items.find((i) => i.id === id)?.title === 'plain', 'the page after Continue', 10000)
+      }
+      await closeTab(id)
+      await t.dispatch('settings.set', { httpsFirst: false })
+      return how === 'asked'
+    },
+    async unanswered(space) {
+      const id = await open(space, A('/notify'), 'notify')
+      await inTab(A('/notify'), `window.r = 'pending'; Notification.requestPermission().then((x) => (window.r = x)); 1`)
+      let asked = false
+      const end = await until(async () => {
+        asked ||= (await overlay())?.kind === 'permission'
+        const x = await inTab(A('/notify'), 'window.r')
+        return x === 'pending' ? null : x
+      }, Boolean, 'the end of the question')
+      assert.notEqual(end, 'granted')
+      await closeTab(id)
+      return asked
     }
   }
-  const labels = { certificate: 'K1 the certificate warning', client: 'K2 the client certificate', frame: 'K3 the camera in a frame', signIn: 'K4 the HTTP sign-in' }
+  const labels = { certificate: 'K1 the certificate warning', client: 'K2 the client certificate', frame: 'K3 the camera in a frame', signIn: 'K4 the HTTP sign-in', http: 'K6 the site opened over http', unanswered: 'K7 the unanswered question' }
   const back = await profile('Back')
   const ready = {}
   for (const [kind, ask] of Object.entries(asks)) {
@@ -373,7 +429,7 @@ try {
   await check('K5 another profile\'s answers still hold', async () => {
     const asked = {}
     for (const [kind, ask] of Object.entries(asks)) asked[kind] = await ask(main.space)
-    assert.deepEqual(asked, { certificate: false, client: false, frame: false, signIn: false }, JSON.stringify(asked))
+    assert.deepEqual(asked, { certificate: false, client: false, frame: false, signIn: false, http: false, unanswered: false }, JSON.stringify(asked))
   })
   await check('D5 a profile imported back can download again', async () => {
     const id = await open(back.space, A('/d5page'), 'd5page')
