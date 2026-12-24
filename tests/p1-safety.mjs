@@ -581,9 +581,9 @@ try {
     assert.equal(o.ls, 'set', 'the older site keeps its storage')
     assert.deepEqual(o.dbs, ['db_old'])
 
-    // the sheet: from the swyr menu, a time range and what to clear; All time clears everything (extensions keep theirs)
+    // the sheet: from the lathe menu, a time range and what to clear; All time clears everything (extensions keep theirs)
     const labels = await ev(({ Menu }) => Menu.getApplicationMenu().items[0].submenu.items.map((i) => i.label))
-    assert.ok(labels.includes('Clear Browsing Data…'), 'in the swyr menu: ' + labels.join('|'))
+    assert.ok(labels.includes('Clear Browsing Data…'), 'in the lathe menu: ' + labels.join('|'))
     await t.dispatch('extensions.loadUnpacked', { path: optDir })
     const ext = (await t.waitFor((s) => (s.extensions || []).some((e) => e.name === 'swyr options test'), 'options extension')).extensions.find((e) => e.name === 'swyr options test')
     const openOptions = async () => {
