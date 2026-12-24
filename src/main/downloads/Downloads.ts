@@ -1023,7 +1023,8 @@ export class Downloads {
   }
 
   /**
-   * swyr quits: a finished file still waiting for its save panel's answer is removed (no answer will come); the
+   * swyr quits: a file still waiting for its save panel's answer is removed (no answer will come), also that of a
+   * download not called completed yet: the engine can leave it there when it ends during the quit; the
    * parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(): void {
@@ -1040,6 +1041,7 @@ export class Downloads {
     }
     for (const q of [...this.hiddenFiles.values()]) {
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
+      else if (q.item.getState() === 'progressing' && q.target === undefined) removeHidden(q.hidden)
       else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
         this.placeNow(q)
       }
