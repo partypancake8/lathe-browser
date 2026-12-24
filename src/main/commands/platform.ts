@@ -285,8 +285,9 @@ function purgePrivate(core: Core, profileId?: string): void {
     st.profiles = st.profiles.filter((p) => !ids.has(p.id))
   })
   for (const id of ids) {
-    P?.downloads.forgetProfile(id)
-    historyService()?.forgetProfile(id)
+    // each on its own: an error in one must not keep the next, nor the session
+    runStep(() => P?.downloads.forgetProfile(id))
+    runStep(() => historyService()?.forgetProfile(id))
     void forgetProfileSession(id, true)
   }
 }

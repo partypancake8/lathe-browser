@@ -4,6 +4,7 @@ import { app, nativeImage, session, type Session } from 'electron'
 import type { PersistedState, Profile } from '@shared/types'
 import { handleProtocol } from '../protocol/Protocol'
 import { newId } from '../util/id'
+import { runStep } from '../util/errorLog'
 import { applyChromeIdentity, chromeLikeUserAgent } from './ChromeIdentity'
 import { attachUiPermissions } from '../sitesettings/PermissionPrompts'
 import { discardSessionCookies, trackSessionCookies } from './SessionCookies'
@@ -72,13 +73,15 @@ export function partitionOf(ses: Session | undefined): string {
 /**
  * drop a profile's session from the cache, clearing its data when asked (profile delete, private window close). A
  * persistent profile whose session was not opened in this run is opened just to clear what it kept on disk (partition:
- * the profile's), then left alone.
+ * the profile's), then left alone. An error in one step is reported and the next one still runs.
  */
 export async function forgetProfileSession(profileId: string, clear: boolean, partition?: string): Promise<void> {
   let ses = sessions.get(profileId)
   sessions.delete(profileId)
   profilesById.delete(profileId)
-  if (ses) disposePrivateIcons(ses)
+  runStep(() => {
+    if (ses) disposePrivateIcons(ses)
+  })
   if (!ses && clear && partition?.startsWith('persist:')) {
     try {
       ses = session.fromPartition(partition)
@@ -87,12 +90,13 @@ export async function forgetProfileSession(profileId: string, clear: boolean, pa
     }
   }
   if (ses && clear) {
-    try {
-      await discardSessionCookies(ses)
-      await ses.clearStorageData()
-      await ses.clearCache()
-    } catch {
-      /* ignore */
+    const opened = ses
+    for (const step of [() => discardSessionCookies(opened), () => opened.clearStorageData(), () => opened.clearCache()]) {
+      try {
+        await step()
+      } catch (err) {
+        console.error('[swyr] clearing the session of a closed profile failed', err)
+      }
     }
   }
 }

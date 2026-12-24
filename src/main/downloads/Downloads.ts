@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
 import { onQuitCleanup } from '../util/QuitCleanup'
+import { runStep } from '../util/errorLog'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
 import { fitName, isReserved, pathKey, reservePath, uniquePath } from './fileNames'
@@ -573,13 +574,16 @@ export class Downloads {
   /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
   forgetProfile(profileId: string): number {
     // a Retry still waiting for its answer never puts its row back, and its answer is refused
-    this.dropRestarts((d) => d.incognito === true && d.profileId === profileId)
+    runStep(() => this.dropRestarts((d) => d.incognito === true && d.profileId === profileId))
     const gone = this.list.filter((d) => d.incognito && d.profileId === profileId)
     if (!gone.length) return 0
     for (const d of gone) {
       const item = this.items.get(d.id)
-      if (item && d.state === 'progressing') item.cancel()
-      this.dropEntryFiles(d.id)
+      // (one that cannot be stopped must not keep the others running, nor the rows)
+      runStep(() => {
+        if (item && d.state === 'progressing') item.cancel()
+      })
+      runStep(() => this.dropEntryFiles(d.id))
       this.items.delete(d.id)
       this.sources.delete(d.id)
     }
