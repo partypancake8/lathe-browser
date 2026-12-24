@@ -396,17 +396,33 @@ let t = await launch({ userData: path.join(work, 'profile'), log: process.env.SW
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
 const tabEval = (js) => ev((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
-/** run JavaScript in the page whose URL starts with prefix (main world, with a user gesture) */
-const inPage = (prefix, js) =>
-  ev(({ webContents }, [p, c]) => {
-    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
-    return wc ? wc.executeJavaScript(c, true) : null
-  }, [prefix, js])
-/** a real click at a point of the page, through its DevTools input channel (the browser routes it into frames) */
-const clickAt = (prefix, x, y) =>
-  ev(async ({ webContents }, [p, x, y]) => {
-    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
-    if (!wc) return false
+/**
+ * The id of the one page of the profile in front at `address`: an origin (any page of exactly that origin) or a page's
+ * address (its query and hash aside); null when none is open. Not by the start of the address: the lookalike store
+ * host starts with the store's own origin, and which of the two getAllWebContents() lists first varies between runs.
+ */
+const pageAt = (address) =>
+  ev(({ session, webContents }, a) => {
+    const ses = session.fromPartition(globalThis.__swyr.activePartition())
+    const ids = webContents.getAllWebContents().filter((w) => {
+      if (w.isDestroyed() || w.session !== ses || !URL.canParse(w.getURL())) return false
+      const u = new URL(w.getURL())
+      return u.origin === a || u.origin + u.pathname === a
+    }).map((w) => w.id)
+    if (ids.length > 1) throw new Error(`${ids.length} pages are open at ${a}`)
+    return ids[0] ?? null
+  }, address)
+/** run JavaScript in the page at an origin or address, see pageAt (main world, with a user gesture) */
+const inPage = async (address, js) =>
+  ev(({ webContents }, [id, c]) => {
+    const wc = id === null ? null : webContents.fromId(id)
+    return wc && !wc.isDestroyed() ? wc.executeJavaScript(c, true) : null
+  }, [await pageAt(address), js])
+/** a real click at a point of the page at an origin or address, through its DevTools input channel (the browser routes it into frames) */
+const clickAt = async (address, x, y) =>
+  ev(async ({ webContents }, [id, p, x, y]) => {
+    const wc = id === null ? null : webContents.fromId(id)
+    if (!wc || wc.isDestroyed()) throw new Error('no page to click at ' + p)
     const attached = wc.debugger.isAttached()
     if (!attached) wc.debugger.attach('1.3')
     try {
@@ -423,8 +439,7 @@ const clickAt = (prefix, x, y) =>
     } finally {
       if (!attached) wc.debugger.detach()
     }
-    return true
-  }, [prefix, x, y])
+  }, [await pageAt(address), address, x, y])
 async function until(get, ok, label, ms = 10000) {
   const t0 = Date.now()
   let v
@@ -531,6 +546,19 @@ try {
     // the store: Cancel installs nothing
     await answers(['cancel'])
     await open(`${store}/detail/${STORE_ID}`, `Store: ${STORE_NAME}`)
+    // the lookalike's tab is still open: the store's address finds the store's own page whichever is listed first
+    for (const first of [lookalike, store]) {
+      await ev(({ webContents }, origin) => {
+        const all = webContents.getAllWebContents
+        globalThis.__allWebContents = all
+        webContents.getAllWebContents = () => all.call(webContents).sort((a, b) => Number(b.getURL().startsWith(origin + '/')) - Number(a.getURL().startsWith(origin + '/')))
+      }, first)
+      try {
+        assert.equal(await inPage(store, 'location.origin'), store, `the store's own page is found with ${first} listed first`)
+      } finally {
+        await ev(({ webContents }) => void (webContents.getAllWebContents = globalThis.__allWebContents))
+      }
+    }
     assert.equal(await inPage(store, 'typeof chrome.webstorePrivate.beginInstallWithManifest3'), 'function', 'the store page has the store API')
     assert.equal(await press(store), 'user_cancelled')
     assert.equal(await installed(), false, 'Cancel installed nothing')
@@ -616,7 +644,7 @@ try {
     // the lookalike host can neither list the installed extensions nor remove one
     await open(`${lookalike}/other`, `Store: ${STORE_NAME}`)
     const fromLookalike = await inPage(
-      lookalike,
+      `${lookalike}/other`,
       `new Promise((resolve) => { const m = window.electronManagement; const out = {}; m.getAll((list) => { out.list = list ?? null; m.uninstall(${JSON.stringify(STORE_ID)}, {}, () => resolve(out)) }) })`
     )
     assert.equal(fromLookalike.list, null, 'the lookalike host read the extension list: ' + JSON.stringify(fromLookalike))
