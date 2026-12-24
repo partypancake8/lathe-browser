@@ -415,6 +415,15 @@ function isWrittenSince(p: string, since: number): boolean {
   return false
 }
 
+/**
+ * the whole file of a download the engine has not called completed yet is there: as many bytes as the server announced.
+ * False when the engine knows no size (none was announced, or the file is sent compressed): it is not known then.
+ */
+function isWhole(item: DownloadItem, file: string): boolean {
+  const total = item.getTotalBytes()
+  return item.getState() === 'progressing' && total > 0 && item.getReceivedBytes() === total && fileStamp(file).split(' ')[1] === String(total)
+}
+
 /** rows whose path a later download was given, and the file there at that time (fileStamp) */
 const takenOver = new WeakMap<DownloadEntry, string>()
 
@@ -510,6 +519,10 @@ export class Downloads {
    * '' for one that is to replace a file: it is under a hidden name, and goes whatever its stamp
    */
   private readonly parts = new Map<string, { path: string; stamp: string }>()
+  /** downloads under way that are to replace a file without a save panel, and the hidden file each is written to */
+  private readonly replacing = new Map<DownloadItem, string>()
+  /** the clean-up of the quit ran: an answered file that the engine calls completed after it is put in its place at once */
+  private quitting = false
 
   constructor(private readonly host: DownloadsHost) {
     // at the quit, also one the quit watchdog ends
@@ -650,7 +663,10 @@ export class Downloads {
     const replaces = !panel && fileStamp(savePath) !== ''
     const hidden = panel || replaces ? path.join(panel ? dir : path.dirname(savePath), `.swyr-saving-${newId('dl')}`) : savePath
     item.setSavePath(hidden)
-    if (replaces) answeredPaths.set(item, () => savePath)
+    if (replaces) {
+      answeredPaths.set(item, () => savePath)
+      this.replacing.set(item, hidden)
+    }
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
@@ -749,6 +765,7 @@ export class Downloads {
     })
     item.once('done', (_e, ended) => {
       this.parts.delete(entry.id)
+      this.replacing.delete(item)
       const refused = ended === 'completed' && wasRefused(item)
       const state = refused ? 'interrupted' : ended
       // its own file only: not the one it was to replace
@@ -794,8 +811,11 @@ export class Downloads {
       } else if (typeof q.target === 'string') {
         if (state === 'completed') {
           entry.state = 'progressing'
-          q.marking = quarantineFile(hidden)
-          void this.settleFile(q)
+          if (this.quitting) this.placeNow(q)
+          else {
+            q.marking = quarantineFile(hidden)
+            void this.settleFile(q)
+          }
         } else {
           q.release()
           this.dropHidden(q)
@@ -1024,11 +1044,19 @@ export class Downloads {
 
   /**
    * swyr quits: a file still waiting for its save panel's answer is removed (no answer will come), also that of a
-   * download not called completed yet: the engine can leave it there when it ends during the quit; the
-   * parts of stopped downloads without a save panel are seen to by dropParts
+   * download not called completed yet: the engine can leave it there when it ends during the quit. A file that is
+   * whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it is
+   * to replace a file; the parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(): void {
+    this.quitting = true
     this.dropParts()
+    for (const [item, hidden] of this.replacing) {
+      if (!isWhole(item, hidden)) continue
+      quarantineFileNow(hidden)
+      // a file that is not refused replaces the older one here
+      if (refusals.get(item)?.()) removeHidden(hidden)
+    }
     for (const queue of this.panels.values()) {
       for (const q of queue) {
         if (q.target !== undefined || q.item.getState() !== 'completed') continue
@@ -1042,7 +1070,10 @@ export class Downloads {
     for (const q of [...this.hiddenFiles.values()]) {
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
       else if (q.item.getState() === 'progressing' && q.target === undefined) removeHidden(q.hidden)
-      else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
+      else if (typeof q.target === 'string' && isWhole(q.item, q.hidden)) {
+        if (refusals.get(q.item)?.()) this.dropHidden(q)
+        else this.placeNow(q)
+      } else if (q.item.getState() === 'completed' && typeof q.target === 'string') {
         this.placeNow(q)
       }
     }
@@ -1066,7 +1097,8 @@ export class Downloads {
    * no time to copy it: it gets its chosen name in the downloads folder, or a free name beside one that is taken.
    */
   private placeNow(q: SaveQuestion): void {
-    if (typeof q.target !== 'string') return
+    // once: the engine can call it completed after the quit's clean-up saw to its file
+    if (typeof q.target !== 'string' || q.left) return
     q.left = true
     if (q.copy) {
       try {
