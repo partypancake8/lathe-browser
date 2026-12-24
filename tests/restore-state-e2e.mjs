@@ -12,6 +12,8 @@
 //       whose space is gone closes without asking or hanging; saved windows on missing spaces come back on valid ones
 //   R2 also: an error in one step of closing the last private window does not keep its entries, downloads or session
 //       (row 2614)
+//   R2 also, with the error log on: a page of a closed window whose closing fails keeps none of the window's other pages,
+//       and a private window's sidebar or overlay left that way is still logged as private (rows 2614 and 2615)
 //   R5  every helper process belongs to an open window's own pages, a loaded tab or an extension page, and closing
 //       windows and tabs gives the processes back
 // RESTORE_ONLY=R2[,R3] runs only those parts; every part runs even when an earlier one failed.
@@ -473,6 +475,124 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
     await t.close()
   }
 }
+
+// ---------------------------------------------------------------- R2 with the error log on (one launch, one part)
+await part('R2 one page of a closed window that fails to close keeps no other page, and stays private in the error log', async () => {
+  const logDir = tmpProfile('r2-log')
+  const saved = { ...process.env }
+  Object.assign(process.env, { SWYR_ERROR_LOG: '1', SWYR_ERROR_LOG_DIR: logDir })
+  let t
+  try {
+    t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+  } finally {
+    process.env = saved
+  }
+  const file = path.join(logDir, 'errors.jsonl')
+  const lines = () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+  /** the lines of this kind after the first `from` lines, once there is one (none after 5 s) */
+  const linesOf = async (from, kind) => {
+    for (let i = 0; i < 50; i++) {
+      const got = lines().slice(from).filter((l) => l.kind === kind)
+      if (got.length) return got
+      await sleep(100)
+    }
+    return []
+  }
+  const wrong = []
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    for (const [priv, broken] of [[true, 'first tab'], [true, 'sidebar'], [true, 'overlay'], [false, 'sidebar'], [false, 'overlay']]) {
+      const step = `${priv ? 'private' : 'regular'} window, ${broken}`
+      const bad = (what) => {
+        wrong.push(`${step}: ${what}`)
+        console.log('restore-state: wrong after a failed close,', wrong.at(-1))
+      }
+      const win = await t.dispatch(priv ? 'window.newIncognito' : 'window.new', {})
+      const urls = [1, 2].map((n) => A(`/r2-close-${n}`))
+      const tabs = []
+      for (const url of urls) tabs.push(await dispatchIn(t, win, 'tab.new', { url }))
+      await t.waitFor((s) => tabs.every((id) => s.items.find((i) => i.id === id)?.title), 'the tabs')
+      let gone
+      let errors
+      let from
+      try {
+        await withCore(
+          t,
+          `const undos = []
+          const errors = []
+          // first, so that a throw further down leaves nothing replaced
+          const held = (globalThis.__r2Close = { pages: {}, errors, undo() { for (const f of undos.splice(0).reverse()) f() } })
+          const w = core.windows.find((x) => x.id === a.win)
+          const [first, second] = a.tabs.map((id) => w.tabs.get(id).webContents)
+          held.pages = { 'first tab': first, 'second tab': second, sidebar: w.shell.webContents, overlay: w.overlay.webContents }
+          // the errors are uncaught ones (with no listener the engine shows them in a dialog), or on the console
+          const onError = (err) => errors.push(String(err?.message ?? err))
+          undos.push(() => process.off('uncaughtException', onError))
+          process.on('uncaughtException', onError)
+          const log = console.error
+          undos.push(() => (console.error = log))
+          console.error = (...args) => {
+            const err = args.find((x) => x?.message === 'r2 broken close')
+            if (err) errors.push(err.message)
+            else log.apply(console, args)
+          }
+          const page = held.pages[a.broken]
+          // what is still there of the broken page goes with the undo
+          undos.push(() => {
+            delete page.close
+            if (!page.isDestroyed()) page.close()
+          })
+          page.close = () => { throw new Error('r2 broken close') }`,
+          { win, tabs, broken }
+        )
+        await dispatchIn(t, win, 'window.close')
+        await stateAfterClose(t, win, 'the window closed')
+        const left = () => t.app.evaluate(() => Object.entries(globalThis.__r2Close.pages).filter(([, wc]) => !wc.isDestroyed()).map(([name]) => name))
+        gone = await left()
+        for (let i = 0; i < 30 && gone.length > 1; i++) {
+          await sleep(100)
+          gone = await left()
+        }
+        if (gone.join() !== broken) bad(`still there: ${gone.join(', ')}`)
+        errors = await t.app.evaluate(() => globalThis.__r2Close.errors)
+        if (errors.join() !== 'r2 broken close') bad(`reported: ${JSON.stringify(errors)}`)
+        if (!lines().some((l) => l.kind === 'main-uncaught' && l.message === 'r2 broken close')) bad('the error is not in the error log')
+
+        // the page that is still there: a console error (built-in pages only), a hang and a crash
+        from = lines().length
+        const kinds = ['unresponsive', 'renderer-gone']
+        if (broken !== 'first tab') {
+          kinds.unshift('renderer-console')
+          await t.app.evaluate((_e, name) => globalThis.__r2Close.pages[name].executeJavaScript(`console.error('Closed Window Title'); true`), broken)
+          await linesOf(from, 'renderer-console')
+        }
+        await t.app.evaluate((_e, name) => {
+          const wc = globalThis.__r2Close.pages[name]
+          wc.emit('unresponsive')
+          wc.forcefullyCrashRenderer()
+        }, broken)
+        for (const kind of kinds) {
+          const got = await linesOf(from, kind)
+          if (!got.length) bad(`no ${kind} line`)
+          for (const l of got) {
+            const { time, version, build, ...rest } = l
+            assert.ok(time && version && build, 'a line without its time, version or build')
+            if (priv && JSON.stringify(rest) !== JSON.stringify({ kind, private: true })) bad(`logged as a regular page: ${JSON.stringify(rest)}`)
+            // a regular window's page stays logged in full
+            if (!priv && rest.private) bad(`a regular page logged as private: ${JSON.stringify(rest)}`)
+            if (!priv && kind === 'renderer-console' && rest.message !== 'Closed Window Title') bad(`the message is missing: ${JSON.stringify(rest)}`)
+            if (!priv && kind === 'renderer-gone' && !rest.reason) bad(`the reason is missing: ${JSON.stringify(rest)}`)
+          }
+        }
+      } finally {
+        await t.app.evaluate(() => globalThis.__r2Close?.undo())
+      }
+    }
+    assert.deepEqual(wrong, [], 'a failed close of one page kept others, or its page was not judged by its window')
+  } finally {
+    await t.close()
+  }
+})
 
 // ---------------------------------------------------------------- R3 (one launch, two parts)
 {
