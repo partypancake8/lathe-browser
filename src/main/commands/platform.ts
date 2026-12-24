@@ -48,8 +48,9 @@ import { attachWebAuthn } from '../security/WebAuthn'
 import { forgetCertExceptions } from '../security/CertErrors'
 import { forgetClientCertificates } from '../security/ClientCerts'
 import { forgetProfileFrames } from '../sitesettings/SiteSettings'
+import { forgetQuietSites } from '../sitesettings/PermissionPrompts'
 import { clearRecentMedia } from '../media/Media'
-import { setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
+import { forgetAllowedHttp, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
 import { makeApiHost, registerExtensionApiCommands } from '../extensions/apiHost'
 import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentity'
 import { handOffAppLink } from './appLinks'
@@ -1259,14 +1260,14 @@ export function registerPlatformCommands(c: Commands): void {
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
-    // its closed tabs go like its history: from the older copies of the state too, by the rules of Clear Browsing Data,
-    // and from the archive also those that show no web page
-    runStep(() => void core.store.clearClosedPages({ profileId: profile.id }))
+    // its closed tabs go like its history: from the older copies of the state too, by the rules of Clear Browsing Data
+    // (but a copy that cannot be read stays), and from the archive also those that show no web page
+    runStep(() => void core.store.clearClosedPages({ profileId: profile.id, keepUnreadable: true }))
     runStep(() => core.store.update((st) => (st.archive = st.archive.filter((a) => a.item.profileId !== profile.id))))
     runStep(() => clearRecentMedia(profile.id))
     runStep(() => P?.downloads.forgetProfile(profile.id))
     // the answers kept in memory for its session, which an import in this run would bring back
-    if (ses) for (const forget of [forgetCertExceptions, forgetClientCertificates, forgetProfileFrames]) runStep(() => forget(ses))
+    if (ses) for (const forget of [forgetCertExceptions, forgetClientCertificates, forgetProfileFrames, forgetAllowedHttp, forgetQuietSites]) runStep(() => forget(ses))
     // its sign-ins and site data go even when its session was not opened in this run, and so does its history
     core.spare.drop()
     // its extensions are unloaded first, their sign-ins, workers and pages with them: they could write there again after
