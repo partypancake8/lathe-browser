@@ -383,6 +383,8 @@ export interface Space {
    * (import/ArcImport.ts parseSidebar): another import of the file finds it by this
    */
   importId?: string
+  /** the importId of imported folders deleted in the profile this space had then, newest last; the next import reads it (applyImport) */
+  removedFolders?: string[]
 }
 
 export interface ExtensionSetting {

@@ -288,6 +288,8 @@ export const testMenuLog: string[][] = []
 /** test runs: the last menu built, never shown, so an entry can be chosen by its label */
 let testLastMenu: Electron.Menu | null = null
 
+/** how many ids of deleted folders a space keeps for the next import (Space.removedFolders) */
+const MAX_REMOVED_FOLDERS = 2000
 const LIBRARY_SECTIONS = new Set(['archive', 'bookmarks', 'spaces', 'downloads', 'notes', 'canvases', 'styles', 'media'])
 const DIALOGS = new Set<DialogKind>(['rename', 'confirmDeleteSpace', 'confirmClearArchive'])
 
@@ -446,6 +448,13 @@ export function registerItemCommands(c: Commands): void {
       rest.splice(at < 0 ? rest.length : at, 0, ...kids)
       renumber(rest)
       st.items = st.items.filter((i) => i.id !== folder.id)
+      // noted on each space of the profile: the space the folder was in may be deleted before the next import
+      const { importId } = folder
+      if (!importId) return
+      for (const space of st.spaces) {
+        if (space.incognito || space.profileId !== folder.profileId) continue
+        space.removedFolders = [...(space.removedFolders ?? []).filter((x) => x !== importId), importId].slice(-MAX_REMOVED_FOLDERS)
+      }
     })
     return true
   })
