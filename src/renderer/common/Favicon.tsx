@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Archive, Blocks, Globe, History, Library, Paintbrush, Search, Settings, Shapes, Sparkles, StickyNote, TriangleAlert, type LucideIcon } from 'lucide-react'
 import type { Item } from '@shared/types'
+import { hostOf } from '@shared/url'
 
 /** one icon per swyr:// page, so internal tabs are told apart in the sidebar */
 const INTERNAL_ICONS: Record<string, LucideIcon> = {
@@ -25,24 +26,61 @@ export function internalPageIcon(url: string): LucideIcon | null {
   return INTERNAL_ICONS[host] ?? Search
 }
 
-export function Favicon({ item, size = 16 }: { item: Pick<Item, 'url' | 'favicon'> & { kind?: Item['kind'] }; size?: number }): ReactNode {
+/** the last icon that loaded for a tab at a site, for a row or field that shows the tab later; the oldest go first */
+const lastGood = new Map<string, string>()
+const MAX_LAST_GOOD = 100
+
+function remember(tab: string, src: string): void {
+  lastGood.delete(tab)
+  lastGood.set(tab, src)
+  if (lastGood.size > MAX_LAST_GOOD) lastGood.delete(lastGood.keys().next().value as string)
+}
+
+/**
+ * a site's icon. A page may change its icon at any time: the one in view stays until the new one has loaded, and stays
+ * when the new one fails. The default icon shows while the tab has no icon, or none that loads.
+ */
+export function Favicon({ item, size = 16 }: { item: Pick<Item, 'url' | 'favicon'> & { id?: string; kind?: Item['kind'] }; size?: number }): ReactNode {
+  const tab = item.id ? `${item.id} ${hostOf(item.url)}` : ''
+  const [good, setGood] = useState<{ tab: string; src: string } | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const none = !item.favicon
+  // the tab has no icon (it went to another site): the one before is not shown for it again
+  if (none && good) setGood(null)
+  useEffect(() => {
+    if (none) lastGood.delete(tab)
+  }, [none, tab])
   const Icon = item.kind === 'note' ? StickyNote : item.kind === 'canvas' ? Shapes : internalPageIcon(item.url)
   if (Icon) return <Icon size={size} strokeWidth={1.8} className="shrink-0" data-favicon-kind="internal" />
-  if (item.favicon && failed !== item.favicon) {
-    return (
-      <img
-        src={item.favicon}
-        width={size}
-        height={size}
-        className="shrink-0 rounded-[3px] object-contain"
-        style={{ width: size, height: size }}
-        onError={() => setFailed(item.favicon)}
-        draggable={false}
-        alt=""
-        data-favicon-kind="site"
-      />
-    )
-  }
-  return <Globe size={size} strokeWidth={1.8} className="shrink-0" data-favicon-kind="site" />
+  const wanted = item.favicon && failed !== item.favicon ? item.favicon : null
+  const kept = !item.favicon ? null : tab && good?.tab === tab ? good.src : (lastGood.get(tab) ?? null)
+  const shown = kept ?? wanted
+  if (!shown) return <Globe size={size} strokeWidth={1.8} className="shrink-0" data-favicon-kind="site" />
+  // the next icon loads out of view and then takes the place of the one shown, as the same element (its key)
+  return [shown, ...(wanted && wanted !== shown ? [wanted] : [])].map((src) => (
+    <img
+      key={src}
+      src={src}
+      width={size}
+      height={size}
+      className="shrink-0 rounded-[3px] object-contain"
+      style={{ width: size, height: size, display: src === shown ? undefined : 'none' }}
+      onLoad={() => {
+        setFailed(null)
+        if (!tab || src !== item.favicon) return
+        setGood({ tab, src })
+        remember(tab, src)
+      }}
+      onError={() => {
+        if (src === item.favicon) setFailed(src)
+        if (src !== kept) return
+        // the icon kept from before no longer loads
+        lastGood.delete(tab)
+        setGood(null)
+      }}
+      draggable={false}
+      alt=""
+      data-favicon-kind={src === shown ? 'site' : undefined}
+    />
+  ))
 }
