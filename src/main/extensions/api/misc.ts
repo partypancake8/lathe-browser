@@ -297,6 +297,8 @@ export class MiscApis {
     Session,
     Array<{ url: string; shownUrl?: string; firstUrl?: string; chain?: string[]; done?: () => void; resolve: (id: number) => void; refuse: (err: Error) => void }>
   >()
+  /** hidden sign-in pages in use: a view nothing refers to is collected, and its page goes with it (bug 2611) */
+  private readonly hiddenAuthViews = new Set<WebContentsView>()
   /** per profile session: extension id -> badge text colour per tab id ('all' for every tab) */
   private readonly badgeTextColors = new WeakMap<Session, Map<string, Map<number | 'all', number[]>>>()
 
@@ -969,6 +971,8 @@ export class MiscApis {
       // without interaction: a page nobody sees, which must hand back the redirect on its own
       const hidden = new WebContentsView({ webPreferences: securePrefs({ session: ses }) })
       wc = hidden.webContents
+      this.hiddenAuthViews.add(hidden)
+      wc.once('destroyed', () => this.hiddenAuthViews.delete(hidden))
       watch(wc)
       // a page that wants a window or a sign-in dialog needs interaction: refused, never shown
       wc.setWindowOpenHandler(() => {
