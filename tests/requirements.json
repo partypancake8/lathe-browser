@@ -1787,7 +1787,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "an import adds what the profile it goes into does not have and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40)",
+  "evidence": "an import adds what the profile it goes into does not have, except tabs and folders in its archive, folders noted as deleted there (BUGS.md 2291) and folders whose contents have nothing to add (a space it adds again can bring these back), and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40)",
   "check": "tests/sec77-e2e.mjs: the same sidebar file imported again"
  },
  {
