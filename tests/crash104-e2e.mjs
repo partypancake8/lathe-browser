@@ -17,18 +17,28 @@
 //      (a guard: this passed before swyr held that view too)
 //   W7 a profile deleted and imported back in the same run can sign in again
 //   W8 a deleted profile's cookies are cleared even when ending its sign-in fails
+//   D1 deleting a profile unloads its extensions before its data is cleared (bug 2616): a worker that writes cookies is
+//      stopped, and no cookie or request comes after
+//   D2 the same for a background page (manifest version 2)
+//   D3 a page of its own in a tab goes with the extension, not to another profile; a web tab still moves
+//   D4 a store copy in the profile's folder loads again when the profile is imported back in the same run
+//   S1 the tab of a sign-in goes when its profile is deleted, and its address is not loaded again (bug 2617); a web tab
+//      still moves
+//   S2 the same for one in a split: the other pane stays as a tab
 //   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
 // SWYR_CRASH104_ROUNDS sets another number of starts for R1.
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
-watchdog('crash104-e2e', 18)
+watchdog('crash104-e2e', 20)
 
 const ROUNDS = Number(process.env.SWYR_CRASH104_ROUNDS ?? 40)
 const LOG = process.env.SWYR_TEST_LOG === '1'
@@ -259,6 +269,7 @@ try {
 
   // ----- sign-ins still under way (bug 2611): a page that stays and asks the server for a cookie every 40 ms
   let ticks = 0
+  let signIns = 0
   const held = http.createServer((q, r) => {
     if (q.url.startsWith('/tick')) {
       ticks++
@@ -266,6 +277,8 @@ try {
       return r.end()
     }
     r.writeHead(200, { 'content-type': 'text/html' })
+    if (!q.url.startsWith('/held')) return r.end('<!doctype html><title>web</title>')
+    signIns++
     r.end('<!doctype html><title>sign in</title><script>setInterval(() => fetch("/tick").catch(() => {}), 40)</script>')
   })
   await new Promise((r) => held.listen(0, '127.0.0.1', r))
@@ -290,6 +303,17 @@ try {
   const endDriver = () => t.app.evaluate(() => globalThis.__flow?.win.destroy())
   const partitionOf = (p) => p.partition || `persist:profile-${p.id}`
   const LONG = { url: signInPage, interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 45000 }
+
+  /** whether a page of the extension opens there (the extension is loaded) */
+  const opens = (partition, id) =>
+    t.app.evaluate(async ({ BrowserWindow }, { partition, id }) => {
+      const win = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true } })
+      try {
+        return await win.loadURL(`chrome-extension://${id}/driver.html`).then(() => true, () => false)
+      } finally {
+        win.destroy()
+      }
+    }, { partition, id })
 
   const WAYS = { toggle: 'turned off', remove: 'removed', reload: 'reloaded' }
   for (const [how, interactive] of [false, true].flatMap((i) => Object.keys(WAYS).map((h) => [h, i]))) {
@@ -354,9 +378,7 @@ try {
       assert.deepEqual(after, { openAtClearing: 0, pages: 0, cookies: 0, requests: 0 }, JSON.stringify(after))
       assert.match((await answer()) ?? 'none', /^error: The profile was deleted/)
       await endDriver()
-      await startSignIn(partition, ext.id, LONG)
-      await until(async () => (await answer()) !== null, 'the answer of a sign-in started afterwards', 3000)
-      assert.match(await answer(), /^error: The profile was deleted/)
+      assert.equal(await opens(partition, ext.id), false, 'a page of the extension opens after the deletion')
       assert.equal(ticks, before, 'nothing was asked of the server')
     } finally {
       await endDriver()
@@ -371,10 +393,10 @@ try {
   const otherProfile = async (name) => {
     const home = (await t.state()).windows[0].activeSpaceId
     const id = await t.dispatch('profile.new', { name })
-    await t.dispatch('space.new', { name, profileId: id })
+    const space = await t.dispatch('space.new', { name, profileId: id })
     await t.dispatch('space.switch', { id: home })
     const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY, profileId: id })
-    return { id, ext, partition: partitionOf((await t.state()).profiles.find((p) => p.id === id)) }
+    return { id, ext, space, partition: partitionOf((await t.state()).profiles.find((p) => p.id === id)) }
   }
 
   await check('W7 a profile deleted and then imported back in the same run can sign in again', async () => {
@@ -394,14 +416,7 @@ try {
     }, partition)
     assert.ok(await t.dispatch('profile.delete', { id }))
     await until(() => t.app.evaluate(() => globalThis.__cleared), 'the clearing')
-    const refusedThen = async () => {
-      await startSignIn(partition, ext.id, LONG)
-      await until(async () => (await answer()) !== null, 'the answer while the profile is gone', 3000)
-      const a = await answer()
-      await endDriver()
-      return a
-    }
-    assert.match(await refusedThen(), /^error: The profile was deleted/)
+    assert.equal(await opens(partition, ext.id), false, 'a page of the extension opens while the profile is gone')
     const r = await t.dispatch('data.import', { path: file })
     assert.ok(!r.error, r.error)
     assert.ok((await t.state()).profiles.some((p) => p.id === id), 'the profile is back')
@@ -450,6 +465,158 @@ try {
       await endDriver()
     }
   })
+
+  // ----- a deleted profile's extensions (bugs 2616 and 2617)
+  /** an extension whose background sets a cookie and asks the server every 50 ms; key: a manifest key gives it its id */
+  const writer = (dir, version, key) => {
+    fs.mkdirSync(dir, { recursive: true })
+    const site = `http://127.0.0.1:${held.address().port}`
+    const sites = ['http://127.0.0.1/*']
+    const manifest = {
+      manifest_version: version,
+      name: 'swyr writer',
+      version: '1.0.0',
+      options_ui: { page: 'driver.html', open_in_tab: true },
+      ...(key ? { key } : {}),
+      ...(version === 3 ? { permissions: ['cookies'], host_permissions: sites, background: { service_worker: 'bg.js' } } : { permissions: ['cookies', ...sites], background: { scripts: ['bg.js'], persistent: true } })
+    }
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest))
+    fs.writeFileSync(path.join(dir, 'driver.html'), '<!doctype html><title>own page</title>')
+    fs.writeFileSync(
+      path.join(dir, 'bg.js'),
+      `let n = 0
+setInterval(() => {
+  fetch('${site}/tick').catch(() => {})
+  chrome.cookies.set({ url: '${site}/', name: 'bg' + ++n, value: '1', expirationDate: Date.now() / 1000 + 3600 }, () => void chrome.runtime.lastError)
+}, 50)`
+    )
+    return dir
+  }
+  const cookiesOf = (partition) => t.app.evaluate(async ({ session }, p) => (await session.fromPartition(p).cookies.get({})).length, partition)
+  /** what runs of the extension as the profile's clearing starts, and when the whole clearing is done */
+  const watchClearing = (partition, id) =>
+    t.app.evaluate(({ session, webContents }, { partition, id }) => {
+      const ses = session.fromPartition(partition)
+      const { clearStorageData, clearCache } = ses
+      const origin = `chrome-extension://${id}/`
+      const c = (globalThis.__clearing = { done: false })
+      ses.clearStorageData = async function (...a) {
+        c.loaded = ses.extensions.getExtension(id) !== null
+        c.workers = Object.values(ses.serviceWorkers.getAllRunning()).filter((w) => w.scope.startsWith(origin)).length
+        c.pages = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.session === ses && w.getURL().startsWith(origin)).length
+        await clearStorageData.apply(this, a)
+      }
+      ses.clearCache = async function (...a) {
+        await clearCache.apply(this, a)
+        delete ses.clearStorageData
+        delete ses.clearCache
+        c.done = true
+      }
+    }, { partition, id })
+  const cleared = () => until(() => t.app.evaluate(() => globalThis.__clearing.done), 'the clearing')
+  const clearing = () => t.app.evaluate(() => globalThis.__clearing)
+
+  for (const [step, version, what] of [['D1', 3, 'worker'], ['D2', 2, 'background page']]) {
+    await check(`${step} deleting a profile stops an extension's ${what} before the clearing: no cookie and no request comes after`, async () => {
+      const { id, partition } = await otherProfile('Writes')
+      const ext = await t.dispatch('extensions.loadUnpacked', { path: writer(tmpDir('swyr-crash104-'), version), profileId: id })
+      await until(async () => (await cookiesOf(partition)) > 3, `cookies of the ${what}`)
+      await watchClearing(partition, ext.id)
+      assert.ok(await t.dispatch('profile.delete', { id }))
+      await cleared()
+      const before = ticks
+      await sleep(1500)
+      const seen = { ...(await clearing()), cookies: await cookiesOf(partition), requests: ticks - before }
+      assert.deepEqual(seen, { done: true, loaded: false, workers: 0, pages: 0, cookies: 0, requests: 0 }, JSON.stringify(seen))
+    })
+  }
+
+  const tabsAt = async (url) => (await t.state()).items.filter((i) => i.url === url)
+  await check('D3 a tab with a page of the extension goes when its profile is deleted; a web tab moves to another profile', async () => {
+    const { id, space } = await otherProfile('Pages')
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: writer(tmpDir('swyr-crash104-'), 3), profileId: id })
+    const own = `chrome-extension://${ext.id}/driver.html`
+    const web = `http://127.0.0.1:${held.address().port}/web`
+    await t.dispatch('space.switch', { id: space })
+    await t.dispatch('tab.new', { url: web })
+    await t.dispatch('extensions.openOptions', { id: ext.id, profileId: id })
+    await until(async () => (await pagesAt(t, own)) === 1 && (await pagesAt(t, web)) === 1, 'both pages')
+    assert.deepEqual((await tabsAt(own)).map((i) => i.profileId), [id], 'the tab of the extension before')
+    const other = await t.dispatch('profile.delete', { id })
+    assert.deepEqual((await tabsAt(web)).map((i) => i.profileId), [other], 'the web tab')
+    assert.deepEqual(await tabsAt(own), [], 'the tab of the extension')
+    assert.ok(!(await t.state()).archive?.some((a) => a.item.url === own), 'it is not in the archive')
+    await until(async () => (await pagesAt(t, own)) === 0, 'the page to close', 3000)
+    for (const i of await tabsAt(web)) await t.dispatch('tab.close', { id: i.id })
+  })
+
+  await check('D4 a store copy in the folder of a deleted profile loads again when the profile is imported back', async () => {
+    const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const der = publicKey.export({ type: 'spki', format: 'der' })
+    const extId = [...crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')
+    const id = await t.dispatch('profile.new', { name: 'Store' })
+    const partition = partitionOf((await t.state()).profiles.find((p) => p.id === id))
+    const userData = await t.app.evaluate(({ app }) => app.getPath('userData'))
+    writer(path.join(userData, 'extensions', id, extId, '1.0.0_0'), 3, der.toString('base64'))
+    const home = (await t.state()).windows[0].activeSpaceId
+    const open = async () => {
+      const space = (await t.state()).spaces.find((x) => x.profileId === id)?.id ?? (await t.dispatch('space.new', { name: 'Store', profileId: id }))
+      await t.dispatch('space.switch', { id: space })
+      await t.dispatch('tab.new', { url: `http://127.0.0.1:${held.address().port}/store` })
+      await t.dispatch('space.switch', { id: home })
+    }
+    const loaded = () => t.app.evaluate(({ session }, [p, id]) => session.fromPartition(p).extensions.getExtension(id) !== null, [partition, extId])
+    const rows = async () => ((await t.state()).settings.extensions ?? []).filter((x) => x.id === extId).map((x) => [x.profileId, x.source, x.enabled])
+    await open()
+    await until(loaded, 'the store copy at the first opening')
+    const file = path.join(tmpDir('swyr-crash104-'), 'export.json')
+    await t.dispatch('data.export', { path: file })
+    await watchClearing(partition, extId)
+    assert.ok(await t.dispatch('profile.delete', { id }))
+    await cleared()
+    assert.equal((await clearing()).loaded, false, 'unloaded before the clearing')
+    assert.deepEqual(await rows(), [], 'no saved setting while the profile is gone')
+    const r = await t.dispatch('data.import', { path: file })
+    assert.ok(!r.error, r.error)
+    await open()
+    await until(loaded, 'the store copy after the import')
+    await until(async () => (await cookiesOf(partition)) > 0, 'its worker to run')
+    assert.deepEqual(await rows(), [[id, 'store', true]])
+    await t.dispatch('profile.delete', { id })
+  })
+
+  for (const split of [false, true]) {
+    await check(`${split ? 'S2 the tab of a sign-in in a split' : 'S1 the tab of a sign-in'} goes when its profile is deleted; its address is not loaded again, and a web tab moves`, async () => {
+      const { id, ext, partition, space } = await otherProfile('Signs in')
+      const web = `http://127.0.0.1:${held.address().port}/${split ? 'pane' : 'plain'}`
+      await t.dispatch('space.switch', { id: space })
+      const plain = await t.dispatch('tab.new', { url: web })
+      try {
+        await startSignIn(partition, ext.id, { ...LONG, interactive: true })
+        await until(async () => (await pagesAt(t, signInPage)) === 1, 'the sign-in page')
+        const [tab] = await tabsAt(signInPage)
+        assert.equal(tab?.profileId, id, 'the tab of the sign-in')
+        if (split) {
+          await t.dispatch('split.add', { itemId: plain })
+          await until(async () => (await t.state()).items.some((i) => i.kind === 'split' && i.panes.itemIds.length === 2 && i.panes.itemIds.includes(tab.id)), 'the split')
+        }
+        const asked = signIns
+        const other = await t.dispatch('profile.delete', { id })
+        await sleep(1500)
+        const s = await t.state()
+        // as a person who comes back to it: every tab that came over is shown
+        for (const i of s.items.filter((x) => x.kind === 'tab' && x.spaceId === space)) await t.dispatch('tab.activate', { id: i.id })
+        await sleep(500)
+        const seen = { tabs: (await tabsAt(signInPage)).length, pages: await pagesAt(t, signInPage), loads: signIns - asked, archived: (s.archive ?? []).filter((a) => a.item.url === signInPage && a.item.profileId === id).length }
+        assert.deepEqual(seen, { tabs: 0, pages: 0, loads: 0, archived: 0 }, JSON.stringify(seen))
+        assert.deepEqual((await tabsAt(web)).map((i) => [i.id, i.kind, i.profileId, i.parentId ?? null]), [[plain, 'tab', other, null]], 'the web tab')
+        assert.match((await answer()) ?? 'none', /^error: /)
+      } finally {
+        await endDriver()
+        for (const i of [...(await tabsAt(web)), ...(await tabsAt(signInPage))]) await t.dispatch('tab.close', { id: i.id, force: true })
+      }
+    })
+  }
 
   await check('W5 a sign-in out of sight lasts a minute at most, whatever time the extension asks for', async () => {
     const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
