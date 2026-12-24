@@ -143,8 +143,8 @@ function committedUrl(wc: WebContents): string {
 }
 
 function overlayFor(p: AuthPrompt): Omit<DialogOverlay, 'seq'> {
+  if (p.hung) return { kind: 'dialog', dialog: 'pageHung', promptId: p.id, host: p.host, itemId: tabWindowOf(p.wc)?.tabs.idOf(p.wc) }
   const itemId = windowOf(p.wc)?.tabs.idOf(p.wc)
-  if (p.hung) return { kind: 'dialog', dialog: 'pageHung', promptId: p.id, host: p.host, itemId }
   if (p.js)
     return {
       kind: 'dialog',
@@ -164,6 +164,11 @@ function overlayFor(p: AuthPrompt): Omit<DialogOverlay, 'seq'> {
 function windowOf(wc: WebContents): SwyrWindow | undefined {
   const s = classify(wc)
   return s && s.role === 'webPage' ? s.w : undefined
+}
+
+/** the window whose tab shows these contents, whatever page it is (web, swyr, its error page, extension); for the "not responding" sheet */
+function tabWindowOf(wc: WebContents): SwyrWindow | undefined {
+  return coreRef?.windows.find((w) => !w.closed && w.tabs.idOf(wc))
 }
 
 /** where a page lives and whether the person can see it: a tab or a split pane */
@@ -357,12 +362,25 @@ export interface AddressLoad {
   options?: Electron.LoadURLOptions
 }
 
+/** per page: the address startLoad is loading, until a navigation begins in the main frame or swyr starts another one (a reload, Back, Forward) */
+const mainLoads = new WeakMap<WebContents, string>()
+/** the address main asked this page to load, for the navigation beginning now (which uses it up) */
+export function takeMainLoad(wc: WebContents): string | undefined {
+  const url = mainLoads.get(wc)
+  mainLoads.delete(wc)
+  return url
+}
+
 /** startNavigation for a plain address load (GET), which is started again when the engine loses it */
 export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'button' = true, options?: Electron.LoadURLOptions): void {
   if (wc.isDestroyed()) return
   noteSpareLoad(wc, url)
   noteFirstLoad(wc, url, options)
-  startNavigation(wc, () => void wc.loadURL(url, options).catch(() => undefined), byPerson, { url, options })
+  const load = (): void => {
+    mainLoads.set(wc, url)
+    void wc.loadURL(url, options).catch(() => undefined)
+  }
+  startNavigation(wc, load, byPerson, { url, options })
 }
 
 /** a page's first load is a plain address load swyr made: a reload while its answer is missing loads it afresh */
@@ -791,6 +809,7 @@ function begin(wc: WebContents, run: () => void, byPerson: boolean | 'button'): 
   pending.set(wc, { at: Date.now(), byPerson: byPerson === true })
   if (byPerson) personNavigated(wc)
   if (byPerson === true) actedAt.set(wc, Date.now())
+  mainLoads.delete(wc)
   run()
 }
 
@@ -1453,8 +1472,9 @@ export function respondHung(w: SwyrWindow | undefined, promptId: string | undefi
 
 /** pages the person closed from the "not responding" sheet: their tab shows a notice instead of reloading */
 const closedHung = new WeakSet<WebContents>()
-export function wasClosedHung(wc: WebContents): boolean {
-  return closedHung.has(wc)
+/** whether the renderer that just ended was closed from that sheet; answered once, so a later crash is a crash */
+export function takeClosedHung(wc: WebContents): boolean {
+  return closedHung.delete(wc)
 }
 /** how long after Wait the question comes back while the page still does not respond */
 export const HUNG_ASK_AGAIN_MS = 30_000
@@ -1471,13 +1491,14 @@ function pageResponsive(wc: WebContents, responsive: boolean): void {
     dropFor((p) => p.wc === wc && Boolean(p.hung))
     return
   }
-  const w = windowOf(wc)
+  const w = tabWindowOf(wc)
   if (!w || w.closed || wc.isDestroyed() || jsWaiting.has(wc) || appQuitting()) return
   if (queues.get(w)?.some((p) => p.wc === wc && p.hung)) return
   enqueue(w, {
     id: newId('hung'),
     wc,
-    host: hostOf(committedUrl(wc)),
+    // a swyr or extension page has no site to name: the sheet says "This page"
+    host: classify(wc)?.role === 'webPage' ? hostOf(committedUrl(wc)) : '',
     realm: '',
     proxy: false,
     callbacks: [],
@@ -1730,6 +1751,7 @@ export function installPageDialogs(core: Core): void {
     })
     wc.on('did-navigate', (_e, url) => {
       committedAt.set(wc, Date.now())
+      closedHung.delete(wc)
       // a new page in the tab: its first dialog has no "show more" choice. Stopped dialogs stay stopped on the same
       // site unless the person navigated the tab (a page cannot undo the choice by reloading itself)
       jsAsked.delete(wc)
