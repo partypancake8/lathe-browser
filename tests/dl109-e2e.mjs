@@ -27,13 +27,16 @@ async function part(id, label, fn) {
   }
 }
 
-// asked first, each sends a first part and is cut; asked again:
+// an extension's download asks twice: once to check where the address leads (that answer's body is not read), then for the
+// file. Both get a first part, and the second is cut when cut() is called; asked again after that:
 // /rest/NAME sends the rest without a disposition; /page/NAME a page; /typed/NAME a page under the file's type and disposition
 const HALF = 64 * 1024
 const FULL = 300 * 1024
 const PAGE = '<!doctype html><title>Sign in</title>'
 const NEW = Buffer.alloc(FULL, 7)
 const hits = []
+const asked = (p) => hits.filter((h) => h === p).length
+let cut = () => undefined
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x')
   const [, kind, name = ''] = pathname.split('/')
@@ -43,10 +46,11 @@ const server = http.createServer((req, res) => {
   if (!name) return void (res.writeHead(200, page), res.end('<!doctype html><title>dl109</title>'))
   const keeps = kind === 'rest' ? { 'accept-ranges': 'bytes', etag: '"dl109"' } : {}
   hits.push(pathname)
-  if (hits.filter((h) => h === pathname).length === 1) {
+  if (asked(pathname) <= 2) {
     res.writeHead(200, { ...attached, ...keeps, 'content-length': FULL })
     res.write(NEW.subarray(0, HALF))
-    return void setTimeout(() => req.socket.destroy(), 1500)
+    cut = () => req.socket.destroy()
+    return
   }
   if (kind === 'page') return void (res.writeHead(200, page), res.end(PAGE))
   if (kind === 'typed') return void (res.writeHead(200, attached), res.end(PAGE))
@@ -107,9 +111,11 @@ try {
     fs.chmodSync(file, 0o640)
     assert.equal((await call('download', { url: A(p), filename: path.basename(p), conflictAction: 'overwrite' })).err, undefined)
     await until(list, (l) => l[0]?.url === A(p) && l[0].receivedBytes === HALF, 'the first part')
+    assert.equal(asked(p), 2, 'the first part is not from the request that is cut')
     assert.equal(fs.readFileSync(file, 'utf8'), text)
     assert.equal(await record(p).then((r) => r.filename), file)
-    await until(list, (l) => l[0].state === 'completed' || (l[0].state === 'interrupted' && hits.filter((h) => h === p).length > 1), 'its end')
+    cut()
+    await until(list, (l) => l[0].state === 'completed' || (l[0].state === 'interrupted' && asked(p) > 2), 'its end')
     // read again after this: it is also interrupted right before it goes on, and what is removed is gone by then
     await sleep(1500)
     return { file, state: (await list())[0].state, told: await record(p) }
@@ -124,7 +130,7 @@ try {
 
   await part('K1', 'the file asked for is kept when the older file began with other bytes', async () => {
     const { file, state, told } = await overwrite('/rest/kept.bin', 'older')
-    assert.ok(hits.length > 1, 'the server was not asked for the rest')
+    assert.equal(asked('/rest/kept.bin'), 3, 'the server was not asked for the rest')
     assert.equal(state, 'completed')
     assert.deepEqual([told.state, told.filename, told.exists], ['complete', file, true])
     assert.deepEqual(files(), ['kept.bin'])
