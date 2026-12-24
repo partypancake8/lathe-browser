@@ -54,6 +54,7 @@ const RULES: Partial<Record<keyof Settings, (v: unknown, cur: Settings) => Verdi
   askDownloadLocation: bool,
   doNotTrack: bool,
   appsReadPages: bool,
+  spacesEnabled: bool,
   shortcuts: (v) => (isObj(v) ? Object.fromEntries(Object.entries(v).filter(([id, a]) => id.length <= 100 && typeof a === 'string' && a && a.length <= 100)) : NO),
   siteSearch,
   sidebarWidth: (v) => (typeof v === 'number' && Number.isFinite(v) ? clampSidebar(v) : NO),

@@ -5,7 +5,7 @@ import { spaceById, regularSpaces } from '@shared/ops'
 import { makeSpace } from '../state/defaults'
 import { DEFAULT_SPACE_ICON, isSpaceIcon } from '@shared/spaceIcons'
 import { allMayClose, archiveItems } from './builtins'
-import type { Commands } from './Commands'
+import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
@@ -40,6 +40,58 @@ function repaint(core: Core, space: Space): void {
   core.scheduleBroadcast()
 }
 
+/** space.edit: change a space (its name, icon, theme or profile), or open its editor when nothing is given */
+export async function editSpace({ core, w }: CommandContext, p: Record<string, unknown>): Promise<unknown> {
+  const s = core.store.state
+  const space = spaceById(s, str(p.id) ?? w?.activeSpaceId)
+  if (!space) return false
+  // a private window edits only its own space
+  if (w?.incognito && space.id !== w.privateSpaceId) return false
+  const hasPatch = 'name' in p || 'icon' in p || 'theme' in p || 'profileId' in p
+  if (!hasPatch) {
+    w?.openOverlay({ kind: 'spaceEdit', spaceId: space.id })
+    return true
+  }
+  const profileId = str(p.profileId)
+  // a private space keeps its in-memory profile, and a regular space never takes a private one
+  let newProfile =
+    !space.incognito && profileId && profileId !== space.profileId && s.profiles.some((x) => x.id === profileId && !x.incognito) ? profileId : undefined
+  // a profile that cannot be used here is refused out loud, and nothing of the edit is applied
+  if (profileId && profileId !== space.profileId && !newProfile) return { error: space.incognito ? 'A private space keeps its own profile.' : 'That profile cannot be used by this space.' }
+  // another profile loads the space's tabs again: their pages are asked first, and a Stay keeps the space's profile
+  // (the rest of the edit is applied)
+  const kept = newProfile !== undefined && !(await allMayClose(core, s.items.filter((i) => i.spaceId === space.id)))
+  // the state as it is now (the space or the profile may have gone while the pages were asked)
+  if (!core.store.state.spaces.includes(space)) return false
+  if (kept || !core.store.state.profiles.some((x) => x.id === newProfile)) newProfile = undefined
+  const reload: Item[] = []
+  core.store.update((st) => {
+    if (typeof p.name === 'string' && p.name.trim()) space.name = p.name.trim().slice(0, 80)
+    // only Lucide icon names; anything else (an emoji, an unknown name) leaves the icon as it was
+    if (isSpaceIcon(p.icon)) space.icon = p.icon
+    applyTheme(space.theme, p.theme)
+    if (newProfile) {
+      space.profileId = newProfile
+      for (const it of st.items) {
+        if (it.spaceId !== space.id) continue
+        it.profileId = newProfile
+        if (it.kind === 'tab') reload.push(it)
+      }
+    }
+  })
+  if (newProfile) {
+    for (const it of reload) core.destroyItemViews(it.id)
+    for (const win of core.windows) {
+      if (win.activeSpaceId !== space.id) continue
+      const active = win.activeItem()
+      win.activeItemId = null
+      win.activate(active && active.spaceId === space.id ? active.id : (win.pickItemForSpace(space)?.id ?? null), { focus: false })
+    }
+  }
+  repaint(core, space)
+  return !kept
+}
+
 export function registerSpaceCommands(c: Commands): void {
   c.register('space.new', ({ core, w }, p) => {
     const s = core.store.state
@@ -60,56 +112,10 @@ export function registerSpaceCommands(c: Commands): void {
     return space.id
   })
 
-  c.register('space.edit', async ({ core, w }, p) => {
-    const s = core.store.state
-    const space = spaceById(s, str(p.id) ?? w?.activeSpaceId)
-    if (!space) return false
-    // a private window edits only its own space
-    if (w?.incognito && space.id !== w.privateSpaceId) return false
-    const hasPatch = 'name' in p || 'icon' in p || 'theme' in p || 'profileId' in p
-    if (!hasPatch) {
-      w?.openOverlay({ kind: 'spaceEdit', spaceId: space.id })
-      return true
-    }
-    const profileId = str(p.profileId)
-    // a private space keeps its in-memory profile, and a regular space never takes a private one
-    let newProfile =
-      !space.incognito && profileId && profileId !== space.profileId && s.profiles.some((x) => x.id === profileId && !x.incognito) ? profileId : undefined
-    // a profile that cannot be used here is refused out loud, and nothing of the edit is applied
-    if (profileId && profileId !== space.profileId && !newProfile) return { error: space.incognito ? 'A private space keeps its own profile.' : 'That profile cannot be used by this space.' }
-    // another profile loads the space's tabs again: their pages are asked first, and a Stay keeps the space's profile
-    // (the rest of the edit is applied)
-    const kept = newProfile !== undefined && !(await allMayClose(core, s.items.filter((i) => i.spaceId === space.id)))
-    // the state as it is now (the space or the profile may have gone while the pages were asked)
-    if (!core.store.state.spaces.includes(space)) return false
-    if (kept || !core.store.state.profiles.some((x) => x.id === newProfile)) newProfile = undefined
-    const reload: Item[] = []
-    core.store.update((st) => {
-      if (typeof p.name === 'string' && p.name.trim()) space.name = p.name.trim().slice(0, 80)
-      // only Lucide icon names; anything else (an emoji, an unknown name) leaves the icon as it was
-      if (isSpaceIcon(p.icon)) space.icon = p.icon
-      applyTheme(space.theme, p.theme)
-      if (newProfile) {
-        space.profileId = newProfile
-        for (const it of st.items) {
-          if (it.spaceId !== space.id) continue
-          it.profileId = newProfile
-          if (it.kind === 'tab') reload.push(it)
-        }
-      }
-    })
-    if (newProfile) {
-      for (const it of reload) core.destroyItemViews(it.id)
-      for (const win of core.windows) {
-        if (win.activeSpaceId !== space.id) continue
-        const active = win.activeItem()
-        win.activeItemId = null
-        win.activate(active && active.spaceId === space.id ? active.id : (win.pickItemForSpace(space)?.id ?? null), { focus: false })
-      }
-    }
-    repaint(core, space)
-    return !kept
-  })
+  c.register('space.edit', editSpace)
+
+  // the colours of the space the window shows (its appearance and profile too), for the time spaces are off
+  c.register('theme.edit', (ctx, p) => editSpace(ctx, 'theme' in p ? { theme: p.theme, ...('profileId' in p ? { profileId: p.profileId } : {}) } : {}))
 
   c.register('space.reorder', ({ core, w }, p) => {
     const s = core.store.state

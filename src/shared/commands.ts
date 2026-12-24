@@ -40,6 +40,8 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'space.next', title: 'Next Space', palette: true },
   { name: 'space.prev', title: 'Previous Space', palette: true },
   { name: 'space.edit', title: 'Edit Space', palette: true },
+  // the colours of the one space, while spaces are off
+  { name: 'theme.edit', title: 'Edit Colours', palette: true },
   { name: 'space.delete', title: 'Delete Space' },
   { name: 'sidebar.toggle', title: 'Show or Hide Sidebar', palette: true },
   { name: 'sidebar.setWidth', title: 'Set Sidebar Width' },
@@ -239,6 +241,12 @@ export const NOT_IN_PRIVATE_WINDOWS: readonly string[] = [
   'data.import',
   'import.arc'
 ]
+
+/** the commands about spaces, which do nothing while spaces are off (Settings.spacesEnabled) */
+export const isSpaceCommand = (name: string): boolean => name.startsWith('space.')
+
+/** whether menus, the command bar and the shortcut lists offer a command: with spaces off Edit Colours takes the place of Edit Space */
+export const isOffered = (name: string, spaces: boolean): boolean => (spaces ? name !== 'theme.edit' : !isSpaceCommand(name))
 
 export const COMMAND_TITLES: Record<string, string> = Object.fromEntries(COMMANDS.map((c) => [c.name, c.title]))
 

@@ -112,6 +112,7 @@ const PAGE_USES: Readonly<Record<string, ReadonlySet<string>>> = {
     'profile.delete',
     'profile.new',
     'profile.rename',
+    'profile.switch',
     'settings.reset',
     'settings.set',
     'shortcuts.list',

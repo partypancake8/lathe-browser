@@ -50,13 +50,39 @@ export function sortedSpaces(s: PersistedState): Space[] {
   return [...s.spaces].sort((a, b) => a.order - b.order)
 }
 
+/** whether spaces are offered at all (Settings.spacesEnabled) */
+export function spacesOn(s: PersistedState): boolean {
+  return s.settings?.spacesEnabled === true
+}
+
+/** the regular spaces that hold an item (a favorite belongs to a profile, a blank window's tab to its window) */
+export function usedSpaces(s: PersistedState): Space[] {
+  const held = new Set(s.items.filter((i) => i.blankWindow === undefined).map((i) => i.spaceId))
+  return regularSpaces(s).filter((x) => held.has(x.id))
+}
+
+/** with spaces off, the space the windows show: the one with items, else the one asked for, else the first */
+export function onlySpace(s: PersistedState, asked?: string | null): Space | undefined {
+  const all = regularSpaces(s)
+  return usedSpaces(s)[0] ?? all.find((x) => x.id === asked) ?? all[0]
+}
+
+/** items in more than one space turn spaces on, so every tab can be reached; true when that changed the setting */
+export function settleSpaces(s: PersistedState): boolean {
+  if (spacesOn(s) || usedSpaces(s).length < 2) return false
+  s.settings.spacesEnabled = true
+  return true
+}
+
 /**
  * the spaces one window lists (space switcher, Ctrl+1..9, next/prev, move-to-space menus):
- * a private window lists only its own space, and private spaces never show in any other window
+ * a private window lists only its own space, and private spaces never show in any other window. With spaces off it is
+ * the one the window shows
  */
 export function windowSpaces(s: PersistedState, activeSpaceId: string | null | undefined): Space[] {
   const active = spaceById(s, activeSpaceId)
   if (active?.incognito) return [active]
+  if (!spacesOn(s)) return active ? [active] : []
   return sortedSpaces(s).filter((x) => !x.incognito)
 }
 

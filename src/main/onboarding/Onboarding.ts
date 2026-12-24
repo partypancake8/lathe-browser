@@ -2,7 +2,7 @@
 import { dialog } from 'electron'
 import fs from 'node:fs'
 import type { ArchiveAfter, Item, OnboardingCompletePayload } from '@shared/types'
-import { regularSpaces, siblingsOf, spaceById } from '@shared/ops'
+import { onlySpace, regularSpaces, siblingsOf, spaceById, spacesOn } from '@shared/ops'
 import { baseColor, isDark } from '@shared/theme'
 import { newId } from '../util/id'
 import { makeItem } from '../commands/builtins'
@@ -96,7 +96,7 @@ export function registerOnboardingCommands(c: Commands): void {
     const choice = p as OnboardingCompletePayload
     const colors = Array.isArray(choice.themeColors) ? choice.themeColors.filter((x) => typeof x === 'string' && HEX.test(x)).slice(0, 3) : []
     const archiveAfter = ARCHIVE_CHOICES.includes(choice.archiveAfter as ArchiveAfter) ? (choice.archiveAfter as ArchiveAfter) : undefined
-    const first = regularSpaces(core.store.state)[0]
+    const first = spacesOn(core.store.state) ? regularSpaces(core.store.state)[0] : onlySpace(core.store.state)
     core.store.update((s) => {
       if (first && colors.length) first.theme = { ...first.theme, colors: colors.map((x) => x.toLowerCase()) }
       if (typeof choice.adblock === 'boolean') s.settings.adblock = choice.adblock

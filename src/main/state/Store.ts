@@ -5,7 +5,7 @@ import path from 'node:path'
 import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
 import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
-import { rehomeOrphans, repairSections } from '@shared/ops'
+import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
@@ -195,6 +195,8 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     space.profileId = out.profiles[0].id
     out.spaces = [space]
   }
+  // tabs in more than one space: spaces are on, and stay on
+  settleSpaces(out)
   return out
 }
 
