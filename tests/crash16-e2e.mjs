@@ -85,15 +85,37 @@ try {
   await part('K0 the test watches the page of the new tab, also when it asks while swyr makes the next blank page', async () => {
     const r = await ev(async ({ app }, pick) => {
       const ask = new Function('return (' + pick + ')()')
-      let made
-      const making = new Promise((resolve) => (made = resolve))
-      let limit
-      const late = new Promise((_, reject) => (limit = setTimeout(() => reject(new Error('no blank page was made within 10 s')), 10000)))
-      // the first page made once the new tab is there is the blank one for the next new tab
-      const id = await globalThis.__swyr.dispatch('tab.new', {})
-      app.once('web-contents-created', (_e, wc) => made({ blank: wc.id, picked: ask() }))
-      const seen = await Promise.race([making, late]).finally(() => clearTimeout(limit))
-      return { ...seen, id, active: globalThis.__swyr.getState().windows[0].activeItemId }
+      const hook = globalThis.__swyr
+      const halfMade = () => hook.processInventory().contents.some((c) => c.owner === 'spare page') && !hook.sparePage()
+      const end = Date.now() + 10000
+      const pause = () => {
+        if (Date.now() > end) throw new Error('no blank page was made after a new tab within 10 s')
+        return new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      let there = false
+      let early
+      let seen = null
+      const onMade = (_e, wc) => {
+        if (!/\bSparePage\.make\b/.test(String(new Error().stack))) return
+        if (there) seen ??= { blank: wc.id, picked: ask() }
+        else early = true
+      }
+      app.on('web-contents-created', onMade)
+      try {
+        for (;;) {
+          // a tab opened while a blank page is half made does not use it, and no other is made after that tab: it is
+          // waited for first, and a tab that came upon one all the same is followed by another tab, which uses it
+          while (halfMade()) await pause()
+          early = there = false
+          const id = await hook.dispatch('tab.new', {})
+          there = true
+          if (early) continue
+          while (!seen) await pause()
+          return { ...seen, id, active: hook.getState().windows[0].activeItemId }
+        }
+      } finally {
+        app.off('web-contents-created', onMade)
+      }
     }, String(tabInFront))
     assert.equal(r.active, r.id, 'the new tab is in front')
     assert.notEqual(r.picked, r.blank, 'the blank page for the next new tab was taken for the new tab')
