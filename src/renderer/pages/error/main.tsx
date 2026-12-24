@@ -13,9 +13,11 @@ import { errorCopy, httpsFirstReason } from './messages'
 
 const params = new URLSearchParams(location.search)
 const failedUrl = params.get('url') ?? ''
+/** the error page of a swyr or extension page */
+const ownPage = /^(swyr|chrome-extension):/i.test(failedUrl)
 /**
- * the address Retry, Continue and Proceed may load: only an http, https or file address. Anything else in the query
- * (a script address, a swyr page) is shown on the page but never loaded from it.
+ * the address Retry, Continue and Proceed ask for: an http, https or file address, and nothing else the query may hold (a
+ * script address, a swyr or extension page). Main stops the file ones (security/Hardening.ts), so Retry for a file does nothing
  */
 const loadable = ((): string | null => {
   try {
@@ -190,13 +192,17 @@ function ErrorPage(): ReactNode {
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [copied, setCopied] = useState(false)
-  const host = hostOf(failedUrl)
-  const copy = errorCopy(code)
+  // a swyr or extension page has no site to name
+  const host = ownPage ? '' : hostOf(failedUrl)
+  const copy = errorCopy(code, /^chrome-extension:/i.test(failedUrl))
   useEffect(() => {
     document.title = host ? `${host} is not available` : 'Page not available'
   }, [host])
   const retry = (): void => {
-    if (loadable) location.replace(loadable)
+    // for a swyr or extension page the button names no address: main stops this and loads the one it showed this page for,
+    // if it did (main/errorpage/ErrorPage.ts errorPageNavigation)
+    if (ownPage) location.replace('swyr://error/reload')
+    else if (loadable) location.replace(loadable)
   }
   return (
     <div className="flex min-h-full items-center justify-center px-6 py-12">
@@ -216,7 +222,7 @@ function ErrorPage(): ReactNode {
             className="flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[14px] font-semibold text-[var(--content)] hover:brightness-110"
             onClick={retry}
           >
-            <RotateCw size={15} strokeWidth={2.2} /> Retry
+            <RotateCw size={15} strokeWidth={2.2} /> {code > 0 ? 'Reload' : 'Retry'}
           </button>
           <button
             className="flex items-center gap-2 rounded-lg bg-[var(--select)] px-4 py-2 text-[14px] font-semibold hover:brightness-95"

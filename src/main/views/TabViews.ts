@@ -8,7 +8,7 @@ import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { PAGE_UNRESPONSIVE, isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
+import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { webContentMayOpen } from '../security/urlPolicy'
@@ -16,7 +16,7 @@ import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, wasClosedHung, watchFirstCommit } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -604,6 +604,12 @@ export class TabViews {
     pinch()
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
+      committedInTab(wc, url)
+      const ended = this.ended.get(wc)
+      if (ended && failedUrlOf(url) !== ended.url) {
+        clearTimeout(ended.timer)
+        this.ended.delete(wc)
+      }
       setUrl(url)
       pinch()
     })
@@ -642,7 +648,25 @@ export class TabViews {
         core.store.changed()
       }
     })
+    // the address of the main-frame load under way when main itself started it (startLoad) for that very address; null
+    // for everything else: a page's own navigation, and a reload, Back or Forward, whose entry a page may have chosen
+    let ownLoad: string | null = null
+    wc.on('did-start-navigation', (d) => {
+      if (!d.isMainFrame) return
+      // used up by a move within the page too, so it never waits for a later navigation
+      const asked = takeMainLoad(wc)
+      if (d.isSameDocument) return
+      ownLoad = !d.initiator && sameAddress(asked, d.url) ? d.url : null
+    })
     wc.on('will-navigate', (e) => {
+      // loads main starts do not pass here: a page started this one
+      ownLoad = null
+      // from the error page the engine goes to web addresses only: this leaves file addresses alone too, but
+      // security/Hardening.ts stops those. A swyr or extension page is loaded by main itself, or not at all
+      if (isErrorPageUrl(wc.getURL())) {
+        if (!errorPageNavigation(wc, e.url, Boolean(e.initiator) && e.initiator === wc.mainFrame)) e.preventDefault()
+        return
+      }
       // web pages may not navigate a tab into the privileged swyr:// pages
       // (pinned tabs and favorites navigate like any tab: links, redirects and sign-in round trips stay in the tab)
       if (isInternalUrl(e.url) && !isInternalUrl(wc.getURL())) e.preventDefault()
@@ -710,9 +734,9 @@ export class TabViews {
       if (r) r.loading = false
       core.scheduleBroadcast()
       // closed from the "not responding" sheet: the tab says so (with Reload) instead of loading the page again
-      if (wasClosedHung(wc)) {
+      if (takeClosedHung(wc)) {
         const url = item()?.url || shownUrl(wc)
-        setTimeout(() => !wc.isDestroyed() && showErrorPage(wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url, true), 50)
+        setTimeout(() => this.showEnded(id, wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url), 50)
         return
       }
       // a tab on screen reloads at once; a hidden one reloads when it is shown again (see show)
@@ -722,21 +746,52 @@ export class TabViews {
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       // an HTTPS-first attempt that failed falls back to http (with its own page) instead
       if (httpsFirstFailed(wc, code, desc, url, isMainFrame)) return
-      showErrorPage(wc, code, desc, url, isMainFrame)
+      showErrorPage(wc, code, desc, url, isMainFrame, url === ownLoad)
     })
+  }
+
+  /** per page, while it is there: the error page a renderer's end got it (what it says, when it was shown, when it is due again) */
+  private readonly ended = new WeakMap<WebContents, { code: number; name: string; url: string; shownAt: number; timer?: NodeJS.Timeout }>()
+
+  /**
+   * the error page in a tab whose renderer ended. When it was that error page itself that ended, the same one comes back
+   * no sooner than INTERNAL_REVIVE_MS after the last time, so an error page that keeps crashing makes no loop; that wait
+   * ends when anything else commits in the tab (did-navigate)
+   */
+  private showEnded(id: string, wc: WebContents, code: number, name: string, url: string): void {
+    if (wc.isDestroyed() || !wc.isCrashed() || appQuitting()) return
+    const now = Date.now()
+    const last = this.ended.get(wc)
+    clearTimeout(last?.timer)
+    if (last && failedUrlOf(wc.getURL()) === last.url) {
+      const wait = last.shownAt + INTERNAL_REVIVE_MS - now
+      if (wait > 0) {
+        last.timer = setTimeout(() => {
+          if (this.ended.get(wc) === last && !wc.isDestroyed() && !wc.isLoading()) this.showEnded(id, wc, last.code, last.name, last.url)
+        }, wait)
+        return
+      }
+      ;({ code, name, url } = last)
+    }
+    this.ended.set(wc, { code, name, url, shownAt: now })
+    const kept = this.w.core.store.state.items.find((i) => i.id === id)?.url
+    showErrorPage(wc, code, name, url, true, kept === url)
   }
 
   /** reload a tab whose renderer process died (crash, out of memory, killed) */
   private reviveIfCrashed(id: string): void {
     const wc = this.views.get(id)?.webContents
     if (!wc || wc.isDestroyed() || !wc.isCrashed() || appQuitting()) return
+    // it was the error page of an ended renderer that ended: that notice comes back, not the page it is about
+    const ended = this.ended.get(wc)
+    if (ended && failedUrlOf(wc.getURL()) === ended.url) return this.showEnded(id, wc, ended.code, ended.name, ended.url)
     // a page that keeps crashing is left alone after a few quick attempts
     const now = Date.now()
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
     // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
     const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || shownUrl(wc) || 'swyr://newtab'
     if (isInternalUrl(url)) {
-      // swyr's own page has no error page to fall back on: it is never left blank, and never reloaded more than once
+      // swyr's own page comes back by itself, not as an error page: it is never left blank, and never reloaded more than once
       // per INTERNAL_REVIVE_MS (a page that dies again soon after reloads when that time is up, if it is on screen
       // then; a hidden one when it is shown again)
       clearTimeout(this.reviveLater.get(id))
@@ -750,9 +805,9 @@ export class TabViews {
         return
       }
     } else if (recent.length >= 3) {
-      // a web page or a local file that keeps crashing is not loaded again by itself: the tab says so, with Reload,
-      // instead of staying blank
-      showErrorPage(wc, PAGE_CRASHED, 'PAGE_CRASHED', url, true)
+      // a web page, a local file or an extension page that keeps crashing is not loaded again by itself: the tab says
+      // so, with Reload, instead of staying blank
+      this.showEnded(id, wc, PAGE_CRASHED, 'PAGE_CRASHED', url)
       return
     }
     this.revived.set(id, [...recent, now])
