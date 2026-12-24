@@ -5,7 +5,9 @@
 //   T1 a test's tab.close sent while the engine handles that tab's failed load begins on a turn of its own, and the app is
 //      still there (3 starts; the page is one made ahead, as in tests/parity.mjs row 39)
 //   W1 the sign-in page of an extension's launchWebAuthFlow in a tab closes on a later turn than the redirect that ends
-//      it (interactive only: one out of sight is now and then gone before its answer comes, which is another bug)
+//      it
+//   W2 the same for a sign-in page out of sight, which also stays through a garbage collection in the app while its
+//      answer is awaited (5 sign-ins; bug 2611)
 //   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
@@ -170,19 +172,22 @@ try {
     assert.equal(await pagesAt(t, manifest), 0)
   })
 
-  await check('W1 a sign-in page closes on a later turn than the redirect that ends it', async () => {
+  const signInFlow = async (interactive) => {
     const signIn = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
     const profile = (await t.state()).profiles.find((p) => !p.incognito)
     const partition = profile.partition || `persist:profile-${profile.id}`
     const back = `https://${signIn.id}.chromiumapp.org/cb`
-    const server = http.createServer((_q, r) => {
+    let collected = 0
+    const server = http.createServer(async (_q, r) => {
+      // the page waits for this answer while everything nothing refers to is collected
+      if (!interactive) await collect().then(() => collected++, () => undefined)
       r.writeHead(302, { location: back })
       r.end()
     })
     await new Promise((r) => server.listen(0, '127.0.0.1', r))
     try {
       const r = await t.app.evaluate(
-        async ({ app, BrowserWindow, webContents }, { id, partition, url }) => {
+        async ({ app, BrowserWindow, webContents }, { id, partition, url, interactive }) => {
           const seen = { inside: 0, later: 0, redirects: 0 }
           let gone
           const closed = new Promise((done) => (gone = done))
@@ -210,7 +215,7 @@ try {
           // the tab may take the page made ahead, which was there before this began to watch
           for (const wc of webContents.getAllWebContents()) if (wc.id === globalThis.__swyr.sparePage()?.id) watch(null, wc)
           try {
-            seen.url = await win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify({ url, interactive: true })}).catch((e) => 'error: ' + e.message)`, true)
+            seen.url = await win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify({ url, interactive })}).catch((e) => 'error: ' + e.message)`, true)
             seen.gone = await Promise.race([closed, new Promise((done) => setTimeout(() => done(false), 5000))])
           } finally {
             app.off('web-contents-created', watch)
@@ -218,14 +223,29 @@ try {
           }
           return seen
         },
-        { id: signIn.id, partition, url: `http://127.0.0.1:${server.address().port}/auth` }
+        { id: signIn.id, partition, url: `http://127.0.0.1:${server.address().port}/auth`, interactive }
       )
+      assert.equal(collected, interactive ? 0 : 1, 'the collection ran while the page waited')
       assert.equal(r.url, back, JSON.stringify(r))
       assert.equal(r.inside, 0, `the close began after the event: ${JSON.stringify(r)}`)
       assert.ok(r.later > 0 && r.gone, `the page is gone: ${JSON.stringify(r)}`)
     } finally {
       server.close()
     }
+  }
+
+  /** a full garbage collection in the app's main process, on a turn of its own */
+  const collect = () =>
+    t.app.evaluate(async () => {
+      await new Promise((done) => setTimeout(done, 0))
+      process.getBuiltinModule('v8').setFlagsFromString('--expose-gc')
+      process.getBuiltinModule('vm').runInNewContext('gc')()
+      await new Promise((done) => setTimeout(done, 50))
+    })
+
+  await check('W1 a sign-in page in a tab closes on a later turn than the redirect that ends it', () => signInFlow(true))
+  await check('W2 a sign-in page out of sight outlives a garbage collection, then closes on a later turn than the redirect', async () => {
+    for (let i = 0; i < 5; i++) await signInFlow(false)
   })
 
   await check('L1 the start and the failure of a load are printed without the query string', async () => {
