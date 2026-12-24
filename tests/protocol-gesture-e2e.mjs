@@ -121,20 +121,43 @@ process.env.SWYR_ERROR_LOG = '1'
 process.env.SWYR_ERROR_LOG_DIR = logDir
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
-const ev = (fn, arg) => t.app.evaluate(fn, arg)
+/** how long one call into the app through ev may take */
+const CALL_LIMIT_MS = 30000
+class NoAnswer extends Error {}
+/** for a catch that lets other errors go: a call that got no answer is never let go */
+const unlessNoAnswer = (err) => {
+  if (err instanceof NoAnswer) throw err
+}
+/**
+ * a call into the app; label names it (without one, its line in this file does). One that gets no answer in time is
+ * put on the file's list of failures the moment its limit is up, so the file fails whatever the caller does with the
+ * error
+ */
+const ev = (fn, arg, label = 'the call at ' + /[\w.-]+:\d+(?=:\d+\)?$)/.exec(new Error().stack.split('\n')[2])?.[0]) => {
+  let timer
+  const limit = new Promise((_, rej) => {
+    timer = setTimeout(() => {
+      const err = new NoAnswer(`no answer within ${CALL_LIMIT_MS / 1000} s: ${label}`)
+      failures.push(err.message)
+      console.log('FAIL', err.message)
+      rej(err)
+    }, CALL_LIMIT_MS)
+  })
+  return Promise.race([t.app.evaluate(fn, arg), limit]).finally(() => clearTimeout(timer))
+}
 /** run script in the first contents whose address starts with prefix, without a user gesture */
 const pageJs = (prefix, js) =>
   ev(({ webContents }, [p, code]) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
     return wc ? wc.executeJavaScript(code, false) : '__gone__'
-  }, [prefix, js])
-const allUrls = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed()).map((w) => w.getURL()))
-const activeUrl = () => ev(() => globalThis.__swyr.evalInActiveTab('location.href')).catch(() => '')
+  }, [prefix, js], 'a script in the page ' + prefix)
+const allUrls = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed()).map((w) => w.getURL()), undefined, 'the addresses of the pages')
+const activeUrl = () => ev(() => globalThis.__swyr.evalInActiveTab('location.href'), undefined, 'the address of the active tab').catch((err) => unlessNoAnswer(err) ?? '')
 async function until(get, ok, label, ms = 10000) {
   const t0 = Date.now()
   let v
   while (Date.now() - t0 < ms) {
-    v = await get().catch(() => undefined)
+    v = await get().catch(unlessNoAnswer)
     if (ok(v)) return v
     await sleep(150)
   }
@@ -153,7 +176,7 @@ const click = (prefix, x, y) =>
     wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
     wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
     return true
-  }, [prefix, x, y])
+  }, [prefix, x, y], 'a click in ' + prefix)
 /** one half of a real click through the page's DevTools input channel, which the browser routes into whichever frame is there */
 const mouse = (prefix, type, x, y) =>
   ev(async ({ webContents }, [p, type, x, y]) => {
@@ -163,7 +186,7 @@ const mouse = (prefix, type, x, y) =>
     if (type === 'mousePressed') await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
     await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
     return true
-  }, [prefix, type, x, y])
+  }, [prefix, type, x, y], `${type} in ${prefix}`)
 
 try {
   await t.waitFor((s) => s.windows?.length === 1, 'window')
@@ -307,7 +330,7 @@ try {
   await open(B + '/f5-same')
   await sleep(300)
   await click(B + '/f5-same', 200, 200)
-  await until(() => pageJs(B + '/f5-same', 'window.opened'), (v) => v !== undefined && v !== '__gone__', 'the same page answered', 6000).catch(() => undefined)
+  await until(() => pageJs(B + '/f5-same', 'window.opened'), (v) => v !== undefined && v !== '__gone__', 'the same page answered', 6000).catch(unlessNoAnswer)
   await sleep(600)
   const samePopups = await popups('/f5-same-popup')
   await check('F5 a click keeps its activation across a link within the same page', () => assert.equal(samePopups, 1))
@@ -315,11 +338,14 @@ try {
   await open(B + '/f5-a')
   await sleep(300)
   await click(B + '/f5-a', 200, 200)
-  await until(() => pageJs(B + '/f5-b', 'window.opened'), (v) => typeof v === 'boolean', 'the next page loaded', 8000).catch(() => undefined)
+  const nextRan = await until(() => pageJs(B + '/f5-b', 'window.opened'), (v) => typeof v === 'boolean', 'the next page loaded', 8000).catch(unlessNoAnswer)
   await sleep(800)
   const nextPopups = await popups('/f5-popup')
   console.log('F5 pop-ups from the next page', nextPopups)
-  await check('F5 the next page cannot open a window on the click made on the page before it', () => assert.equal(nextPopups, 0))
+  await check('F5 the next page cannot open a window on the click made on the page before it', () => {
+    assert.equal(typeof nextRan, 'boolean', 'the next page ran its script')
+    assert.equal(nextPopups, 0)
+  })
   await sleep(5200)
 
   // ===================================================================== F6
@@ -338,7 +364,7 @@ try {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
     const fr = wc?.mainFrame.framesInSubtree.find((x) => x.url === f)
     return fr ? fr.executeJavaScript(`Boolean(window.open('${u}'))`, false) : 'no frame'
-  }, [top, frameUrl, `http://localhost:${P2}/f6-control-popup`])
+  }, [top, frameUrl, `http://localhost:${P2}/f6-control-popup`], 'F6 the clicked frame opens a window')
   await sleep(600)
   const controlPopups = await popups('/f6-control-popup')
   await check('F6 control: a click in a frame lets that frame open a window', () => assert.equal(controlPopups, 1, String(control)))
@@ -350,7 +376,7 @@ try {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(p))
     const fr = wc?.mainFrame.framesInSubtree.find((x) => x.url === f)
     return fr ? fr.executeJavaScript(`location.href = '${u}'; true`, false) : false
-  }, [top, frameUrl, `http://localhost:${P}/f6-next`])
+  }, [top, frameUrl, `http://localhost:${P}/f6-next`], 'F6 the clicked frame starts going to the next document')
   await until(async () => held.has('/f6-next'), (v) => v === true, 'the next document was asked for')
   await mouse(top, 'mousePressed', 200, 200)
   // the new document arrives right after the click
