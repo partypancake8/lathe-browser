@@ -84,7 +84,7 @@ export function registerOnboardingCommands(c: Commands): void {
   c.register('onboarding.open', ({ core, w }) => {
     if (!w) return null
     const space = w.space()
-    const existing = core.store.state.items.find((i) => isOnboardingItem(i) && i.spaceId === space.id)
+    const existing = core.store.state.items.find((i) => isOnboardingItem(i) && i.spaceId === space.id && w.lists(i))
     if (existing) {
       w.activate(existing.id)
       return existing.id
