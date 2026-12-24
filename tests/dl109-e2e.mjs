@@ -31,8 +31,8 @@ async function part(id, label, fn) {
 
 // an extension's download asks twice: once to check where the address leads (that answer's body is not read), then for the
 // file. Both get a first part, and the second is cut when cut() is called; asked again after that:
-// /cut/NAME is cut each time, and can be gone on with
 // /rest/NAME sends the rest without a disposition; /page/NAME a page; /typed/NAME a page under the file's type and disposition
+// /cut/NAME is cut on every request
 const HALF = 64 * 1024
 const FULL = 300 * 1024
 const PAGE = '<!doctype html><title>Sign in</title>'
