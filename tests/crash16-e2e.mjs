@@ -104,7 +104,7 @@ try {
       try {
         for (;;) {
           // a tab opened while a blank page is half made does not use it, and no other is made after that tab: it is
-          // waited for first, and a tab that came upon one all the same is followed by another tab, which uses it
+          // waited for first, and if one is made while the tab is being opened, another tab is opened
           while (halfMade()) await pause()
           early = there = false
           const id = await hook.dispatch('tab.new', {})
