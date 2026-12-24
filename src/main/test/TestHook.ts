@@ -204,6 +204,13 @@ function logPageLoads(current: () => Core | null): void {
   })
 }
 
+/**
+ * A test's command begins on a turn of its own, as a person's does. Code a test sends in with app.evaluate can run
+ * wherever the engine enters JavaScript, also inside an event it sends in the middle of its own work: a tab closed there,
+ * while the engine was handling that tab's failed load, ended the main process (bug 2540).
+ */
+const ownTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 interface Layer {
   image: NativeImage
   bounds: Rect
@@ -289,6 +296,7 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     },
     async dispatch(command: string, payload?: unknown): Promise<unknown> {
       const core = await ready
+      await ownTurn()
       const result = await core.commands.run(command, payload, core.first())
       try {
         return JSON.parse(JSON.stringify(result ?? null))
@@ -338,6 +346,7 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   }
   hook.dispatchIn = async (windowId: number, command: string, payload?: unknown): Promise<unknown> => {
     const core = await ready
+    await ownTurn()
     const w = core.windows.find((x) => x.id === windowId && !x.closed)
     if (!w) throw new Error(`no window ${windowId}`)
     return json(await core.commands.run(command, payload, w))

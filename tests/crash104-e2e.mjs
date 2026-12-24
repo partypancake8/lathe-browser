@@ -1,12 +1,17 @@
 // A tab closed on an address that fails, headless, with the ext-hello fixture and local addresses (bug 2540).
-// The crash of that row was seen once; R1 passing does not show that it is gone.
+// T1 is the crash of that row; R1 has no page made ahead and passed without the change too.
 //   R1 40 starts, each on a fresh profile: the extension loads, a tab opens on an address that fails and is closed, and
 //      the app is still there and quits cleanly
+//   T1 a test's tab.close sent while the engine handles that tab's failed load begins on a turn of its own, and the app is
+//      still there (3 starts; the page is one made ahead, as in tests/parity.mjs row 39)
+//   W1 the sign-in page of an extension's launchWebAuthFlow in a tab closes on a later turn than the redirect that ends
+//      it (interactive only: one out of sight is now and then gone before its answer comes, which is another bug)
 //   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
 // SWYR_CRASH104_ROUNDS sets another number of starts for R1.
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { launch, repo, sleep } from './harness.mjs'
@@ -17,6 +22,7 @@ watchdog('crash104-e2e', 18)
 const ROUNDS = Number(process.env.SWYR_CRASH104_ROUNDS ?? 40)
 const LOG = process.env.SWYR_TEST_LOG === '1'
 const HELLO = path.join(repo, 'tests/fixtures/ext-hello')
+const IDENTITY = path.join(repo, 'tests/fixtures/safe23')
 const failures = []
 const check = async (label, fn) => {
   try {
@@ -83,6 +89,54 @@ await check(`R1 the app survives ${ROUNDS} starts with a tab closed on an addres
   assert.equal(failed.length, 0, failed.join('; '))
 })
 
+await check('T1 a tab closed by a test inside the failure of its load does not end the app', async () => {
+  const pages = http.createServer((_q, r) => {
+    r.writeHead(200, { 'content-type': 'text/html' })
+    r.end('<!doctype html><title>One</title><h1>One</h1>')
+  })
+  await new Promise((r) => pages.listen(0, '127.0.0.1', r))
+  try {
+    for (let i = 0; i < 3; i++) {
+      const t = await launch({ log: LOG })
+      try {
+        await t.waitFor((s) => s.windows?.length === 1, 'window')
+        await t.dispatch('tab.new', { url: `http://127.0.0.1:${pages.address().port}/one` })
+        await until(() => t.app.evaluate(() => Boolean(globalThis.__swyr.sparePage())), 'the page made ahead')
+        const r = await t.app.evaluate(async ({ webContents }, url) => {
+          const run = globalThis.__swyr.dispatch
+          const wc = webContents.fromId(globalThis.__swyr.sparePage().id)
+          const seen = { inside: 0, inEvent: false }
+          const close = wc.close
+          wc.close = function (...a) {
+            if (seen.inEvent) seen.inside++
+            return close.apply(this, a)
+          }
+          // the engine sends this as it drops the frame it had prepared for the load that failed
+          const sent = new Promise((done) =>
+            wc.once('render-view-deleted', () => {
+              seen.inEvent = true
+              // the event's own turn is over once an immediate runs
+              setImmediate(() => (seen.inEvent = false))
+              done(run('tab.close', { id: globalThis.__swyr.getState().items.find((x) => x.url === url).id }))
+            })
+          )
+          const id = await run('tab.new', { url })
+          const closed = await Promise.race([sent, new Promise((done) => setTimeout(() => done('no event'), 5000))])
+          return { closed, inside: seen.inside, id }
+        }, refused)
+        assert.equal(r.closed, true, 'the tab closed: ' + JSON.stringify(r))
+        assert.equal(r.inside, 0, 'the close began after the event')
+        await sleep(200)
+        assert.ok(!(await t.state()).items.some((x) => x.id === r.id), 'the tab is gone')
+      } finally {
+        await t.close()
+      }
+    }
+  } finally {
+    pages.close()
+  }
+})
+
 const t = await launch({ log: LOG })
 let out = ''
 t.app.process().stdout?.on('data', (d) => (out += d))
@@ -114,6 +168,64 @@ try {
     }, manifest)
     assert.deepEqual(r, { attached: true, inside: 0, later: 1, gone: true })
     assert.equal(await pagesAt(t, manifest), 0)
+  })
+
+  await check('W1 a sign-in page closes on a later turn than the redirect that ends it', async () => {
+    const signIn = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
+    const profile = (await t.state()).profiles.find((p) => !p.incognito)
+    const partition = profile.partition || `persist:profile-${profile.id}`
+    const back = `https://${signIn.id}.chromiumapp.org/cb`
+    const server = http.createServer((_q, r) => {
+      r.writeHead(302, { location: back })
+      r.end()
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    try {
+      const r = await t.app.evaluate(
+        async ({ app, BrowserWindow, webContents }, { id, partition, url }) => {
+          const seen = { inside: 0, later: 0, redirects: 0 }
+          let gone
+          const closed = new Promise((done) => (gone = done))
+          const watch = (_e, wc) => {
+            let inEvent = false
+            const { emit, close } = wc
+            wc.emit = function (name, ...a) {
+              if (name === 'will-redirect') {
+                seen.redirects++
+                inEvent = true
+                // queued before anything the event's listeners queue: the event's own turn is over once it runs
+                setImmediate(() => (inEvent = false))
+                wc.once('destroyed', () => gone(true))
+              }
+              return emit.call(this, name, ...a)
+            }
+            wc.close = function (...a) {
+              if (seen.redirects) seen[inEvent ? 'inside' : 'later']++
+              return close.apply(this, a)
+            }
+          }
+          const win = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true } })
+          await win.loadURL(`chrome-extension://${id}/driver.html`)
+          app.on('web-contents-created', watch)
+          // the tab may take the page made ahead, which was there before this began to watch
+          for (const wc of webContents.getAllWebContents()) if (wc.id === globalThis.__swyr.sparePage()?.id) watch(null, wc)
+          try {
+            seen.url = await win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify({ url, interactive: true })}).catch((e) => 'error: ' + e.message)`, true)
+            seen.gone = await Promise.race([closed, new Promise((done) => setTimeout(() => done(false), 5000))])
+          } finally {
+            app.off('web-contents-created', watch)
+            win.destroy()
+          }
+          return seen
+        },
+        { id: signIn.id, partition, url: `http://127.0.0.1:${server.address().port}/auth` }
+      )
+      assert.equal(r.url, back, JSON.stringify(r))
+      assert.equal(r.inside, 0, `the close began after the event: ${JSON.stringify(r)}`)
+      assert.ok(r.later > 0 && r.gone, `the page is gone: ${JSON.stringify(r)}`)
+    } finally {
+      server.close()
+    }
   })
 
   await check('L1 the start and the failure of a load are printed without the query string', async () => {
