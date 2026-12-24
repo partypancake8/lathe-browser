@@ -171,8 +171,8 @@ export class TabViews {
     const profile = core.store.state.profiles.find((p) => p.id === item.profileId) ?? core.store.state.profiles[0]
     const ses = profileSession(profile)
     // a page made ahead saves the start of a renderer process; a tab coming back with its history needs a page that
-    // never loaded anything (the engine restores a history into no other)
-    const view = (this.saved.has(item.id) || this.seeded ? null : core.spare.take(ses)) ?? makePageView(ses)
+    // never loaded anything (the engine restores a history into no other), and a blob: address loads in no page made ahead
+    const view = (this.saved.has(item.id) || this.seeded || item.url.startsWith('blob:') ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
     this.views.set(item.id, view)
