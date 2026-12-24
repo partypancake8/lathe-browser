@@ -98,8 +98,17 @@ async function waitUntil(fn, ms, step = 50) {
 /** helpers on one launch */
 function bind(t) {
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
-  // (the blank page swyr keeps ready for the next new tab is no tab yet: it counts once a tab uses it)
-  const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id).map((w) => w.id))
+  /**
+   * the page of the tab in front, once there is one and it is not `other`. Asked by its owner, never found as "the page
+   * that was not there before": a question sent into the app can run in the middle of swyr making the blank page it keeps
+   * for the next new tab, when that page is there and not yet known as such (bug 2620)
+   */
+  const inFront = () => ev(() => globalThis.__swyr.processInventory().contents.find((c) => c.attached && / tab /.test(c.owner))?.id ?? null)
+  const pageInFront = (other) =>
+    waitUntil(async () => {
+      const id = await inFront()
+      return id !== other ? id : null
+    }, 3000)
   const look = (wcId) =>
     ev(({ webContents }, i) => {
       const c = webContents.fromId(i)
@@ -108,13 +117,14 @@ function bind(t) {
   return {
     ev,
     look,
-    pageIds,
+    inFront,
+    pageInFront,
     async newTab(path) {
-      const before = new Set(await pageIds())
+      const before = await inFront()
       await t.dispatch('tab.new', { url: A(path), background: false })
       const s = await t.state()
       const itemId = s.windows[0].activeItemId
-      const wcId = (await pageIds()).find((id) => !before.has(id))
+      const wcId = await pageInFront(before)
       assert.ok(wcId, 'the new tab has a page')
       return { itemId, wcId }
     },
@@ -187,7 +197,6 @@ function bind(t) {
     await part('N4 a form sent into a new tab, with its answer held, is not sent again on Reload', async () => {
       const { itemId, wcId } = await h.newTab('/pform')
       assert.ok(await waitUntil(async () => (await h.look(wcId))?.title === 'Post form', 5000), 'the form page loaded')
-      const before = new Set(await h.pageIds())
       await h.ev(async ({ webContents }, i) => {
         const wc = webContents.fromId(i)
         wc.debugger.attach()
@@ -202,7 +211,8 @@ function bind(t) {
       assert.ok(await waitUntil(() => requests('/posthang', 'POST').length === 1, 5000), 'the form reached the server')
       const popupItem = (await t.state()).windows[0].activeItemId
       assert.notEqual(popupItem, itemId, 'the form opened a new tab in front')
-      const popupWc = (await h.pageIds()).find((id) => !before.has(id))
+      const popupWc = await h.pageInFront(wcId)
+      assert.ok(popupWc, 'the new tab has a page')
       // well past the time a first load swyr made itself would be loaded afresh
       await sleep(1200)
       await t.dispatch('tab.reload', {})

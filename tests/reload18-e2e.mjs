@@ -83,16 +83,29 @@ const look = (wcId) =>
     const c = webContents.fromId(i)
     return c && !c.isDestroyed() ? { url: c.getURL(), loading: c.isLoading(), crashed: c.isCrashed() } : null
   }, wcId)
-// (the blank page swyr keeps ready for the next new tab is no tab yet: it counts once a tab uses it)
-const pageIds = () => ev(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getType() === 'window' && w.id !== globalThis.__swyr.processInventory().contents.find((c) => c.owner === 'spare page')?.id).map((w) => w.id))
+const inFront = () => ev(() => globalThis.__swyr.processInventory().contents.find((c) => c.attached && / tab /.test(c.owner))?.id ?? null)
+/**
+ * the page of the tab in front, once there is one and it is not `other`. Asked by its owner, never found as "the page
+ * that was not there before": a question sent into the app can run in the middle of swyr making the blank page it keeps
+ * for the next new tab, when that page is there and not yet known as such (bug 2620)
+ */
+async function pageInFront(other) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < 3000) {
+    const id = await inFront()
+    if (id !== null && id !== other) return id
+    await sleep(50)
+  }
+  return null
+}
 
 /** a new tab in front sent to `path`; its item and page ids */
 async function newTab(path) {
-  const before = new Set(await pageIds())
+  const before = await inFront()
   await t.dispatch('tab.new', { url: A(path), background: false })
   const s = await t.state()
   const itemId = s.windows[0].activeItemId
-  const wcId = (await pageIds()).find((id) => !before.has(id))
+  const wcId = await pageInFront(before)
   assert.ok(wcId, 'the new tab has a page')
   return { itemId, wcId }
 }
@@ -112,12 +125,13 @@ async function settledOn(wcId, url) {
 
 /** one new tab to `path` (answered at once) with a reload `offset` ms after the tab was made */
 async function reloadInFirstLoad(path, offset, hard) {
-  const before = new Set(await pageIds())
+  const before = await inFront()
   await t.dispatch('tab.new', { url: A(path), background: false })
   await sleep(offset)
   await t.dispatch('tab.reload', hard ? { hard: true } : {})
   const itemId = (await t.state()).windows[0].activeItemId
-  const wcId = (await pageIds()).find((id) => !before.has(id))
+  const wcId = await pageInFront(before)
+  assert.ok(wcId, 'the new tab has a page')
   const end = await settledOn(wcId, A(path))
   const gone = await takeGone()
   await t.dispatch('tab.close', { id: itemId }).catch(() => undefined)
@@ -218,7 +232,6 @@ try {
     const formAt = '/form'
     const { itemId, wcId } = await newTab(formAt)
     assert.equal((await settledOn(wcId, A(formAt)))?.url, A(formAt), 'the form page loaded')
-    const before = new Set(await pageIds())
     const arrive = arrived('/posted')
     // a real click on the button (a pop-up needs one)
     await ev(async ({ webContents }, i) => {
@@ -237,7 +250,8 @@ try {
     const s = await t.state()
     const popupItem = s.windows[0].activeItemId
     assert.notEqual(popupItem, itemId, 'the form opened a new tab in front')
-    const popupWc = (await pageIds()).find((id) => !before.has(id))
+    const popupWc = await pageInFront(wcId)
+    assert.ok(popupWc, 'the new tab has a page')
     // what the tab does from the reload on (main-frame navigations begun, reload or not)
     await ev(({ webContents }, i) => {
       const rec = (globalThis.__r18.popup = [])
