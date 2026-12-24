@@ -1,5 +1,5 @@
 // An extension's download that overwrites a file (BUGS.md rows 2401 and 2422), and partial files at a quit (row 2590). Hidden launch with a temporary profile and
-// folder, the test extension and a local server that cuts each download once after its first part.
+// folder, the test extension and a local server that can cut a download after its first part.
 //   K1  the rest comes without a disposition and the older file began with other bytes: the new file is kept, with the
 //       older file's permissions; while it runs the older file is there and extensions read its path
 //   R1  started over, a sign-in page comes: refused, and the older file is as it was
