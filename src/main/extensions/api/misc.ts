@@ -316,7 +316,10 @@ export class MiscApis {
     Array<{ url: string; shownUrl?: string; firstUrl?: string; chain?: string[]; done?: () => void; resolve: (id: number) => void; refuse: (err: Error) => void }>
   >()
   private readonly authFlows = new Set<AuthFlow>()
-  /** sessions of deleted profiles: their extensions may still run, and start no sign-in there any more */
+  /**
+   * sessions of deleted profiles: their extensions may still run, and start no sign-in there until the profile is back
+   * (allowSignIns)
+   */
   private readonly deletedSessions = new WeakSet<Session>()
   /** per profile session: extension id -> badge text colour per tab id ('all' for every tab) */
   private readonly badgeTextColors = new WeakMap<Session, Map<string, Map<number | 'all', number[]>>>()
@@ -934,6 +937,11 @@ export class MiscApis {
     if (!flows.length) return undefined
     const gone = Promise.all(flows.map((f) => f.end('The profile was deleted.')))
     return Promise.race([gone, new Promise((done) => setTimeout(done, SIGN_IN_GONE_MS))]).then(() => undefined)
+  }
+
+  /** a profile uses this session again: a deleted one an import put back gets the same Session object */
+  allowSignIns(ses: Session): void {
+    this.deletedSessions.delete(ses)
   }
 
   private webAuthFlow(e: ApiEvent, ctx: LibraryContext, details: unknown): Promise<string> {

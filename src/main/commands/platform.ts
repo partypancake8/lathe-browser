@@ -1230,8 +1230,14 @@ export function registerPlatformCommands(c: Commands): void {
     const forget = (): Promise<void> => forgetProfileSession(profile.id, true, partitionFor(profile))
     const ses = liveSessions().get(profile.id)
     // an extension's sign-in still under way there ends first: its page could set cookies again after the clearing
-    const signIns = ses && P?.extensions.endSignIns(ses)
-    void (signIns ? signIns.then(forget) : forget())
+    // (the clearing runs even when that fails)
+    let signIns: Promise<void> | undefined
+    try {
+      if (ses) signIns = P?.extensions.endSignIns(ses)
+    } catch (err) {
+      console.error('[swyr] ending the sign-ins of a deleted profile failed', err)
+    }
+    void (signIns ? signIns.then(forget, forget) : forget())
     historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)
     return fallback.id

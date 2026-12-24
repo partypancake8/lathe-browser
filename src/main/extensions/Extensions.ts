@@ -956,8 +956,9 @@ export class Extensions {
     setExtensionKeys((input, w) => this.apis.handleKey(input, w as unknown as ApiWindow))
   }
 
-  /** session hook: called once for every profile session */
+  /** session hook: called for every profile session, and again for that of a deleted profile an import put back */
   attach(ses: Session, profile: Profile): void {
+    this.apis.misc.allowSignIns(ses)
     if (this.bySession.has(ses)) return
     const host = this.host
     try {
