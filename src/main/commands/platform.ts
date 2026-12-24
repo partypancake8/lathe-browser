@@ -1227,7 +1227,11 @@ export function registerPlatformCommands(c: Commands): void {
     })
     // its sign-ins and site data go even when its session was not opened in this run, and so does its history
     core.spare.drop()
-    void forgetProfileSession(profile.id, true, partitionFor(profile))
+    const forget = (): Promise<void> => forgetProfileSession(profile.id, true, partitionFor(profile))
+    const ses = liveSessions().get(profile.id)
+    // an extension's sign-in still under way there ends first: its page could set cookies again after the clearing
+    const signIns = ses && P?.extensions.endSignIns(ses)
+    void (signIns ? signIns.then(forget) : forget())
     historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)
     return fallback.id

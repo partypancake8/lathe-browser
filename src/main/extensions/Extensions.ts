@@ -836,6 +836,9 @@ function workerSettled(ses: Session, id: string, after: number, ms: number): Pro
   })
 }
 
+/** the hidden views stopWorkerVersions is using: a view nothing refers to may be collected, and its page goes with it */
+const stoppingViews = new Set<WebContentsView>()
+
 /**
  * stops the given service worker versions, as the engine stops an idle one (its DevTools protocol, from a hidden
  * contents of the same session that loads nothing)
@@ -844,6 +847,7 @@ async function stopWorkerVersions(ses: Session, versions: number[]): Promise<voi
   if (!versions.length) return
   const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } })
   const wc = view.webContents
+  stoppingViews.add(view)
   try {
     wc.setAudioMuted(true)
     wc.debugger.attach('1.3')
@@ -857,6 +861,7 @@ async function stopWorkerVersions(ses: Session, versions: number[]): Promise<voi
     } catch {
       /* already detached */
     }
+    stoppingViews.delete(view)
     if (!wc.isDestroyed()) wc.close()
   }
 }
@@ -1316,6 +1321,11 @@ export class Extensions {
     this.updateSettings((list) => list.filter((x) => !(x.id === id && x.profileId === profileId)))
     this.host.changed()
     return true
+  }
+
+  /** a profile is being deleted: see MiscApis.endSignIns */
+  endSignIns(ses: Session): Promise<void> | undefined {
+    return this.apis.misc.endSignIns(ses)
   }
 
   /** forget the remembered debugger API answer of an extension; its debugging sessions end */
