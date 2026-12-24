@@ -4,6 +4,8 @@
 //   D2  one save panel at a time per window: later ones wait, past the limit they are refused; Cancel leaves no file;
 //       an extension's folders are made only once its path is the answer
 //   D3  a finished download still waiting for its save panel leaves no hidden file behind when swyr quits
+//   D4  the same when the whole file is there but the engine has not said that the download completed (held back here by
+//       a stand-in); the person's own files in the folder stay
 //   A1  Archive All with several hung pages checks them together: about one time limit, not one per page
 //   A2  a quit while an Archive All question is up, then Stay at the quit: the archive question is asked again
 //   P1  a click in a frame from another site whose page is slow to take the focus still lets that frame open a pop-up
@@ -324,6 +326,46 @@ await part('D3 a finished download waiting for its save panel leaves no hidden f
     await t.close()
     closed = true
     assert.deepEqual(fs.readdirSync(dir), [], 'left in the downloads folder after the quit')
+  } finally {
+    if (!closed) await t.close()
+  }
+})
+
+await part('D4 the same when swyr quits before the engine calls the download completed', async () => {
+  const t = await launch({})
+  const h = bind(t)
+  const dir = tmpDir('swyr-misc5-dl-')
+  let closed = false
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await t.dispatch('settings.set', { downloadDirectory: dir, askDownloadLocation: true })
+    await h.open(A('/d4'), 'd4')
+    const wc = await h.find(A('/d4'))
+    await h.panels(true)
+    // the whole file is there before the engine reports the end: that report is held back for good
+    await h.ev(({ webContents }, id) => {
+      webContents.fromId(id).session.on('will-download', (_e, item) => {
+        const state = item.getState.bind(item)
+        const emit = item.emit.bind(item)
+        globalThis.__misc5Real = state
+        item.getState = () => (state() === 'completed' ? 'progressing' : state())
+        item.emit = (name, ...rest) => (name === 'done' ? true : emit(name, ...rest))
+      })
+    }, wc)
+    await h.pageDownload(wc, A('/file/early'))
+    await h.until(() => h.ev(() => globalThis.__misc5Real?.()), (s) => s === 'completed', 'the end of the download')
+    const files = fs.readdirSync(dir)
+    assert.equal(files.length, 1)
+    assert.match(files[0], /^\.swyr-saving-(?!.*\.crdownload$)/)
+    assert.equal(fs.readFileSync(path.join(dir, files[0]), 'utf8'), 'file early\n')
+    assert.equal((await t.state()).downloads[0].state, 'progressing')
+    // the person's own files there, one with a name like the hidden ones: the quit leaves them
+    const own = ['notes.txt', 'my.swyr-saving-notes.txt']
+    for (const f of own) fs.writeFileSync(path.join(dir, f), 'own ' + f)
+    await t.close()
+    closed = true
+    assert.deepEqual(fs.readdirSync(dir).sort(), [...own].sort(), 'in the downloads folder after the quit')
+    for (const f of own) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), 'own ' + f)
   } finally {
     if (!closed) await t.close()
   }
