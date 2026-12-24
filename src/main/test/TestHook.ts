@@ -205,7 +205,7 @@ function logPageLoads(current: () => Core | null): void {
 }
 
 /**
- * A test's command begins on a turn of its own, as a person's does. Code a test sends in with app.evaluate can run
+ * A test's command begins on a turn of its own. Code a test sends in with app.evaluate can run
  * wherever the engine enters JavaScript, also inside an event it sends in the middle of its own work: a tab closed there,
  * while the engine was handling that tab's failed load, ended the main process (bug 2540).
  */
