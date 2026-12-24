@@ -20,7 +20,7 @@ import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installClientCertificates } from './security/ClientCerts'
 import { installCertErrors } from './security/CertErrors'
-import { destroyEach, installQuitGuard, quitByCommand, quitUrgently } from './util/QuitGuard'
+import { appQuitting, destroyEach, installQuitGuard, quitByCommand, quitUrgently } from './util/QuitGuard'
 import { runQuitCleanup } from './util/QuitCleanup'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
@@ -153,7 +153,13 @@ if (!gotLock) {
   app.on('second-instance', (_e, argv) => {
     const url = argv.find((a) => /^https?:\/\//i.test(a))
     if (url) openUrl(url)
-    else core?.current()?.win.focus()
+    // started again: a new window, as New Window opens it (never a private one, whichever window is in front)
+    else if (core && !appQuitting()) {
+      const open = core.regularWindows()
+      const from = open.find((w) => w === core?.current()) ?? open[0]
+      if (!from) core.createWindow()
+      else void core.commands.run('window.new', {}, from).catch((err) => console.error('[swyr] new window failed', err))
+    }
   })
 
   app.whenReady().then(async () => {
