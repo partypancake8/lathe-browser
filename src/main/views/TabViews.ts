@@ -610,8 +610,9 @@ export class TabViews {
     const pinch = (): void => void wc.setVisualZoomLevelLimits(1, 3).catch(() => undefined)
     pinch()
     let iconAsk = 0
-    // the site the tab's icon belongs to: the icon stays until that site has a newer one, and goes with the site
-    let iconHost = hostOf(item()?.url ?? '')
+    // the host of the page the tab shows, which its icon came from: the icon stays until that site has a newer one, and
+    // goes with the site (the tab's address may already be the next one, see tab.navigate)
+    let iconHost = item()?.faviconHost ?? hostOf(item()?.url ?? '')
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       if (!isErrorPageUrl(url) && hasShownPage(wc) && hostOf(url) !== iconHost) {
@@ -620,6 +621,7 @@ export class TabViews {
         const it = item()
         if (it?.favicon) {
           it.favicon = null
+          delete it.faviconHost
           core.store.changed()
         }
       }
@@ -642,21 +644,25 @@ export class TabViews {
       if (!it) return
       // an inline icon over the import limit is not kept (state.json is written whole on every change): the icon the
       // tab has from this site stays, or the default icon shows
-      const next = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA)) ?? it.favicon
+      const next = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA))
+      if (!next) return
+      const host = iconHost
       const ask = ++iconAsk
       // a private tab's web icon is read here through its own session and shown inline (Profiles.privateIcon)
-      if (next && /^https?:/.test(next) && !wc.session.isPersistent()) {
+      if (/^https?:/.test(next) && !wc.session.isPersistent()) {
         void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
           const now = item()
           // an icon that could not be read leaves the one the tab has
-          if (ask !== iconAsk || !now || !inline || now.favicon === inline) return
+          if (ask !== iconAsk || !now || !inline || (now.favicon === inline && now.faviconHost === host)) return
           now.favicon = inline
+          now.faviconHost = host
           core.store.changed()
         })
         return
       }
-      if (it.favicon !== next) {
+      if (it.favicon !== next || it.faviconHost !== host) {
         it.favicon = next
+        it.faviconHost = host
         core.store.changed()
       }
     })

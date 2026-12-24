@@ -54,6 +54,8 @@ export interface Item {
   url: string
   title: string
   favicon: string | null
+  /** the host of the page the icon came from; missing on an item saved before this was kept, and on a split */
+  faviconHost?: string
   panes?: SplitPanes
   collapsed?: boolean
   createdAt: number
