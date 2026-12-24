@@ -6,6 +6,7 @@
 //       goes into the space there is
 //   S4  one used and one empty space: spaces stay off, every window shows the used one, the empty one stays in the file
 //   S5  settings.set turns every entry back on, and off again only while no other space holds a tab
+//   S6  a second profile, made in Settings or brought by a data file, turns spaces on for good and has a space to go to
 // NOSPACES_ONLY=S3[,S4] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -253,13 +254,6 @@ await part('S2', 'tabs work in the one space, in two windows', async () => {
     await lists(B, back, one)
     await h.inWin(B, 'tab.unpin', { id: pin })
     await until(async () => (await h.bar(B)).today.includes(pin) && !(await h.bar(A)).all.includes(pin), 'the unpinned tab in its window')
-    // another profile: the space takes it, no other space is made
-    const work = await t.dispatch('profile.new', { name: 'Work' })
-    const spaces = (await t.state()).spaces.length
-    assert.equal(await h.inWin(A, 'profile.switch', { id: work }), s.windows[0].activeSpaceId)
-    const moved = await t.state()
-    assert.equal(moved.spaces.length, spaces)
-    assert.equal(moved.items.find((i) => i.id === one).profileId, work)
   } finally {
     await t.close()
   }
@@ -336,6 +330,8 @@ await part('S3', 'tabs in two spaces turn spaces on', async () => {
 
 await part('S4', 'an empty extra space stays out of the way', async () => {
   const { userData, file, ids } = await stateFile((s, i) => {
+    // and there is a profile no space uses
+    s.profiles.push({ ...s.profiles[0], id: 'profile_0123456789ab', name: 'Work' })
     // a second window was left on the empty one, and a link rule names it
     const w = s.settings.windows[0]
     s.settings.windows = [{ ...w, key: 'window_other', spaceId: i.other, activeItemId: undefined }, w]
@@ -362,6 +358,20 @@ await part('S4', 'an empty extra space stays out of the way', async () => {
     s = await t.state()
     for (const id of [back, link]) assert.equal(s.items.find((i) => i.id === id)?.spaceId, ids.home)
     assert.ok(s.windows.every((w) => w.activeSpaceId === ids.home) && !enabled(s))
+    // the other profile: Settings gives it to the one space, and back
+    await h.pageText('swyr://settings/#profiles', /Not in use/)
+    const first = s.spaces.find((x) => x.id === ids.home).profileId
+    for (const id of ['profile_0123456789ab', first]) {
+      await h.page(`(() => {
+        const e = document.querySelector('[aria-label="Profile in use"]')
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${JSON.stringify(id)})
+        e.dispatchEvent(new Event('change', { bubbles: true }))
+      })()`)
+      await t.waitFor((x) => x.items.find((i) => i.id === ids.pin).profileId === id, 'the tabs in the picked profile')
+      await until(() => h.page(`document.querySelector('[aria-label="Profile in use"]')?.value === ${JSON.stringify(id)}`).catch(() => false), 'the page after the switch')
+    }
+    s = await t.state()
+    assert.ok(s.spaces.length === 2 && !enabled(s), 'a space was made')
   } finally {
     await t.close({ keepProfile: true })
   }
@@ -410,6 +420,77 @@ await part('S5', 'settings.set brings spaces back', async () => {
     await h.noSpaces(A, 'after')
   } finally {
     await t.close()
+  }
+})
+
+await part('S6', 'a second profile turns spaces on and has a space', async () => {
+  const dir = tmpDir('swyr-nospaces-files-')
+  const file = path.join(dir, 'data.json')
+  const userData = tmpDir('swyr-nospaces-')
+  const { t, h, A } = await start({ userData })
+  let work
+  let space
+  try {
+    await h.inWin(A, 'tab.new', { url: at('/one') })
+    await h.noSpaces(A, 'one profile')
+    assert.ok((await h.commandBar(A, 'New Profile')).some((r) => r.startsWith('New Profile')), 'the command bar has no New Profile')
+    const home = (await t.state()).spaces[0].id
+    // typed and added in Settings
+    await h.pageText('swyr://settings/#profiles', /New profile/)
+    await h.page(`(async () => {
+      const row = document.querySelector('[data-setting="profileNew"]')
+      const i = row.querySelector('input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Work')
+      i.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 200))
+      ;[...row.querySelectorAll('button')].find((b) => b.textContent === 'Add').click()
+    })()`)
+    let s = await t.waitFor((x) => x.profiles.some((p) => p.name === 'Work'), 'the profile')
+    work = s.profiles.find((p) => p.name === 'Work').id
+    assert.ok(enabled(s), 'the setting is off')
+    space = s.spaces.find((x) => x.profileId === work)?.id
+    assert.ok(space && s.spaces.length === 2, 'the profile has no space')
+    assert.equal(s.windows[0].activeSpaceId, home, 'the window went to another space')
+    // its space is in the switcher, a click shows it, and a tab there is in the profile
+    await until(() => h.shell(A, `Boolean(document.querySelector('[data-space="${space}"]'))`), 'its icon')
+    await h.shell(A, `document.querySelector('[data-space="${space}"]').click()`)
+    await t.waitFor((x) => x.windows[0].activeSpaceId === space, 'its space')
+    const tab = await h.inWin(A, 'tab.new', { url: at('/work') })
+    assert.equal((await t.state()).items.find((i) => i.id === tab).profileId, work)
+    await t.dispatch('data.export', { path: file })
+    await h.inWin(A, 'tab.close', { id: tab })
+    // without the profile they stay on, also after a restart
+    assert.ok(await t.dispatch('profile.delete', { id: work }))
+    s = await t.state()
+    assert.ok(enabled(s) && !s.profiles.some((p) => p.id === work))
+    await t.close({ keepProfile: true })
+  } finally {
+    await t.close()
+  }
+  const again = await start({ userData })
+  try {
+    assert.ok(enabled(await again.t.state()), 'off after a restart')
+  } finally {
+    await again.t.close()
+  }
+  // a data file brings the profile, without a space of its own
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+  data.spaces = data.spaces.filter((x) => x.id !== space)
+  data.items = data.items.filter((i) => i.spaceId !== space)
+  data.archive = []
+  fs.writeFileSync(file, JSON.stringify(data))
+  const other = await start()
+  try {
+    assert.ok(!enabled(await other.t.state()))
+    const got = await other.t.dispatch('data.import', { path: file })
+    assert.ok(!got.error, got.error)
+    const s = await other.t.state()
+    assert.ok(enabled(s) && s.profiles.some((p) => p.id === work), 'the import left the setting off')
+    const its = s.spaces.find((x) => x.profileId === work)
+    assert.ok(its, 'the imported profile has no space')
+    assert.equal(await other.h.inWin(other.A, 'space.switch', { id: its.id }), true)
+  } finally {
+    await other.t.close()
   }
 })
 
