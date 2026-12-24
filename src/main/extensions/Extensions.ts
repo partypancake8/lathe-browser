@@ -870,6 +870,10 @@ async function stopWorkerVersions(ses: Session, versions: number[]): Promise<voi
 const WORKER_SETTLE_MS = 4000
 /** how long a worker may take to stop by itself after its extension is turned off or removed */
 const WORKER_STOP_MS = 1500
+/** how long unloading a deleted profile's extensions waits for a worker told to stop, and then for their pages, to be gone */
+const EXTENSION_GONE_MS = 1000
+/** how long clearing a deleted profile's data waits for its extensions to be unloaded */
+const PROFILE_END_MS = 5000
 
 /**
  * One service worker per extension. Loading an extension that is loaded already replaces it, and the engine's
@@ -879,8 +883,9 @@ const WORKER_STOP_MS = 1500
  * SW". A load of an extension (by its key's id, or by folder) now waits until the load before it has registered its
  * worker (WORKER_SETTLE_MS at most), and once a load has settled any older version of its worker still running is
  * stopped. Loads of different extensions never wait for each other. Installed once per session, before anything loads.
+ * ended: the session's profile was deleted, and nothing loads there.
  */
-function guardLoads(ses: Session): void {
+function guardLoads(ses: Session, ended: () => boolean): void {
   const exts = ses.extensions
   const load = exts.loadExtension.bind(exts)
   /** the settling of the last load, by extension id and by folder */
@@ -892,6 +897,7 @@ function guardLoads(ses: Session): void {
     const before = [busy.get(folder), known ? busy.get(known) : undefined].filter((x): x is Promise<void> => Boolean(x))
     let after = -1
     const loaded = Promise.all(before).then(() => {
+      if (ended()) throw new Error('The profile was deleted.')
       after = Math.max(-1, ...(known ? workerVersions(ses, known) : []))
       return load(dir, opts)
     })
@@ -932,6 +938,8 @@ export class Extensions {
    */
   private readonly loaded = new WeakMap<Session, { all: Electron.Extension[]; described: FileCache<Described> }>()
   private readonly turnedOff = new FileCache<Described>()
+  /** the sessions of deleted profiles, until the profile is back (attach): settled once their extensions are unloaded */
+  private readonly ended = new Map<Session, Promise<void>>()
   /** true while swyr itself reports a selection, so the host callback does not echo it back */
   private selecting = false
 
@@ -959,7 +967,16 @@ export class Extensions {
   /** session hook: called for every profile session, and again for that of a deleted profile an import put back */
   attach(ses: Session, profile: Profile): void {
     this.apis.misc.allowSignIns(ses)
-    if (this.bySession.has(ses)) return
+    const known = this.bySession.get(ses)
+    if (known) {
+      const ending = this.ended.get(ses)
+      if (!ending) return
+      // everything here is set up already; the extensions, unloaded with the deleted profile, load as at launch
+      this.ended.delete(ses)
+      known.profile = profile
+      known.ready = ending.then(() => this.init(ses, profile, true))
+      return
+    }
     const host = this.host
     try {
       ses.registerPreloadScript({ id: 'swyr-extension-apis-worker', type: 'service-worker', filePath: EXTENSION_APIS_PRELOAD })
@@ -1019,7 +1036,7 @@ export class Extensions {
       this.forgetLists(ses)
       host.changed()
     })
-    guardLoads(ses)
+    guardLoads(ses, () => this.ended.has(ses))
     const ready = this.init(ses, profile)
     this.bySession.set(ses, { profile, ece, ready })
   }
@@ -1093,17 +1110,18 @@ export class Extensions {
     wc.ipc.on('swyr:extension-page-size', onSize)
   }
 
-  private async init(ses: Session, profile: Profile): Promise<void> {
+  /** again: the session was set up before (its deleted profile is back), and only the extensions load */
+  private async init(ses: Session, profile: Profile, again = false): Promise<void> {
     // every extension loaded until the end of this setup is one the profile starts with (runtime.onStartup)
     this.apis.installed.setStarting(ses, true)
     try {
-      await this.initLoads(ses, profile)
+      await this.initLoads(ses, profile, again)
     } finally {
       this.apis.installed.setStarting(ses, false)
     }
   }
 
-  private async initLoads(ses: Session, profile: Profile): Promise<void> {
+  private async initLoads(ses: Session, profile: Profile, again: boolean): Promise<void> {
     const dir = this.host.extensionsDir(profile.id)
     // before the extensions load: what an interrupted store install left in staging
     clearStaging(dir)
@@ -1139,7 +1157,8 @@ export class Extensions {
       if (!profile.incognito) fs.mkdirSync(dir, { recursive: true })
       // the store channels are wrapped as the library registers them (synchronously, before its first await); without
       // the wrap the library is never set up: installed store extensions still load, the store gets no install API
-      if (!captureStoreChannels()) {
+      if (again) await loadAllExtensions(ses, dir, { allowUnpacked: false })
+      else if (!captureStoreChannels()) {
         markStoreUnavailable('the store channels could not be limited to the store page')
         if (!profile.incognito) await loadAllExtensions(ses, dir, { allowUnpacked: false })
       } else await installChromeWebStore({
@@ -1195,6 +1214,8 @@ export class Extensions {
     this.forgetLists(ses)
     // swyr's own request handling (src/main/adblock/requestExtension.ts) is never listed or saved
     if (isRequestExtension(ext)) return
+    // a load that was under way as the profile was deleted: not saved, and unloaded again
+    if (this.ended.has(ses)) return void setImmediate(() => this.ended.has(ses) && void this.unloadAll(ses))
     if (profile.incognito) return this.host.changed()
     const list = this.host.settings()
     const storeDir = path.resolve(this.host.extensionsDir(profile.id))
@@ -1267,19 +1288,45 @@ export class Extensions {
   }
 
   /**
-   * an extension turned off or removed: its own pages close, and a worker of it still running WORKER_STOP_MS later
-   * (one held by an open port or an untracked older version) is stopped
+   * an extension turned off or removed: its own pages close, and a worker of it still running `grace` ms later
+   * (one held by an open port or an untracked older version) is stopped. Resolves once none is left, or
+   * EXTENSION_GONE_MS after the stop
    */
-  private teardown(ses: Session, id: string): void {
+  private teardown(ses: Session, id: string, grace = WORKER_STOP_MS): Promise<void> {
     this.closeOwnPages(ses, id)
     const t0 = Date.now()
-    const poll = (): void => {
-      const left = workerVersions(ses, id)
-      if (!left.length || ses.extensions.getExtension(id)) return
-      if (Date.now() - t0 < WORKER_STOP_MS) return void setTimeout(poll, 100)
-      void stopWorkerVersions(ses, left)
-    }
-    setTimeout(poll, 100)
+    let stopped = 0
+    return new Promise((resolve) => {
+      const poll = (): void => {
+        const left = workerVersions(ses, id)
+        if (!left.length || ses.extensions.getExtension(id)) return resolve()
+        if (stopped ? Date.now() - stopped < EXTENSION_GONE_MS : Date.now() - t0 < grace) return void setTimeout(poll, stopped ? 20 : 100)
+        if (stopped) return resolve()
+        // the stop is answered before the worker is gone
+        void stopWorkerVersions(ses, left).then(() => {
+          stopped = Date.now()
+          poll()
+        })
+      }
+      setTimeout(poll, Math.min(grace, 100))
+    })
+  }
+
+  /** every extension of a session is unloaded (swyr's own request handling stays); resolves once their workers and pages are gone */
+  private async unloadAll(ses: Session): Promise<void> {
+    const ids = ses.extensions.getAllExtensions().filter((x) => !isRequestExtension(x)).map((x) => x.id)
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          ses.extensions.removeExtension(id)
+          await this.teardown(ses, id, 0)
+        } catch (err) {
+          console.error('[swyr] unloading an extension of a deleted profile failed', err)
+        }
+      })
+    )
+    const own = (wc: WebContents): boolean => !wc.isDestroyed() && wc.session === ses && ids.some((id) => wc.getURL().startsWith(`chrome-extension://${id}/`))
+    for (const t0 = Date.now(); Date.now() - t0 < EXTENSION_GONE_MS && webContents.getAllWebContents().some(own); ) await new Promise((r) => setTimeout(r, 50))
   }
 
   async setEnabled(ses: Session, profileId: string, id: string, enabled: boolean): Promise<boolean> {
@@ -1294,7 +1341,7 @@ export class Extensions {
     if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: !this.isStore(profileId, s, path_) })
     if (!enabled && loaded) {
       ses.extensions.removeExtension(id)
-      this.teardown(ses, id)
+      void this.teardown(ses, id)
     }
     this.updateSettings((list) => {
       const cur = list.find((x) => x.id === id && x.profileId === profileId)
@@ -1315,7 +1362,7 @@ export class Extensions {
     if (!s && !loaded) return false
     if (loaded && isRequestExtension(loaded)) return false
     if (loaded) ses.extensions.removeExtension(id)
-    this.teardown(ses, id)
+    void this.teardown(ses, id)
     if (s?.source === 'store' || (loaded && loaded.path.startsWith(path.resolve(this.host.extensionsDir(profileId))))) {
       await uninstallExtension(id, { session: ses, extensionsPath: this.host.extensionsDir(profileId) }).catch(() => undefined)
     }
@@ -1324,9 +1371,35 @@ export class Extensions {
     return true
   }
 
-  /** a profile is being deleted: see MiscApis.endSignIns */
-  endSignIns(ses: Session): Promise<void> | undefined {
-    return this.apis.misc.endSignIns(ses)
+  /**
+   * a profile is being deleted: its extensions' sign-ins end and its extensions are unloaded, their workers and pages
+   * with them, and nothing loads there until the profile is back (attach). Resolves when that is done, whatever failed
+   * in it, or after PROFILE_END_MS
+   */
+  endProfile(ses: Session): Promise<void> {
+    const end = async (): Promise<void> => {
+      let signIns: Promise<void> | undefined
+      try {
+        signIns = this.apis.misc.endSignIns(ses)
+      } catch (err) {
+        console.error('[swyr] ending the sign-ins of a deleted profile failed', err)
+      }
+      const ready = this.entry(ses)?.ready
+      await Promise.all([signIns, this.unloadAll(ses)])
+      // one that was still loading as the session was set up
+      await ready
+      if (this.ended.has(ses)) await this.unloadAll(ses)
+    }
+    const done = end().catch((err: Error) => console.error('[swyr] unloading the extensions of a deleted profile failed', err))
+    const ended = Promise.race([done, new Promise<void>((r) => setTimeout(r, PROFILE_END_MS))])
+    this.ended.set(ses, ended)
+    return ended
+  }
+
+  /** whether a tab goes with its profile's extensions: it holds a sign-in under way, or a page of a loaded extension */
+  goesWithProfile(ses: Session, page: WebContents | undefined, url: string): boolean {
+    if (page && this.apis.misc.signInPages(ses).includes(page)) return true
+    return ses.extensions.getAllExtensions().some((x) => url.startsWith(`chrome-extension://${x.id}/`))
   }
 
   /** forget the remembered debugger API answer of an extension; its debugging sessions end */

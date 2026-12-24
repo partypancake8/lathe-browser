@@ -302,6 +302,8 @@ interface AuthFlow {
   extensionId: string
   /** the hidden page's view: a view nothing refers to is collected, and its page goes with it (bug 2611) */
   view?: WebContentsView
+  /** the sign-in page, once it is there */
+  page?: WebContents
   /** fails the call if it is still open and closes the page a turn later; resolves once the page is gone */
   end(reason: string): Promise<void>
 }
@@ -317,7 +319,7 @@ export class MiscApis {
   >()
   private readonly authFlows = new Set<AuthFlow>()
   /**
-   * sessions of deleted profiles: their extensions may still run, and start no sign-in there until the profile is back
+   * sessions of deleted profiles: an extension still being stopped there starts no sign-in, until the profile is back
    * (allowSignIns)
    */
   private readonly deletedSessions = new WeakSet<Session>()
@@ -939,6 +941,11 @@ export class MiscApis {
     return Promise.race([gone, new Promise((done) => setTimeout(done, SIGN_IN_GONE_MS))]).then(() => undefined)
   }
 
+  /** the pages of the sign-ins under way in a session */
+  signInPages(ses: Session): WebContents[] {
+    return [...this.authFlows].filter((f) => f.ses === ses).flatMap((f) => (f.page ? [f.page] : []))
+  }
+
   /** a profile uses this session again: a deleted one an import put back gets the same Session object */
   allowSignIns(ses: Session): void {
     this.deletedSessions.delete(ses)
@@ -982,6 +989,7 @@ export class MiscApis {
       this.authFlows.add(flow)
       const own = (c: WebContents): void => {
         wc = c
+        flow.page = c
         c.once('destroyed', () => this.authFlows.delete(flow))
       }
       const finish = (err: string | null, url?: string): void => {

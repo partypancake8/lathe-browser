@@ -1201,6 +1201,12 @@ export function registerPlatformCommands(c: Commands): void {
     if (!profile || profile.incognito || regular.length < 2) return false
     const fallback = regular.find((x) => x.id !== profile.id)!
     const items = s.items.filter((i) => i.profileId === profile.id)
+    const ses = liveSessions().get(profile.id)
+    // a tab that holds an extension's sign-in, or an extension's own page, ends with the profile's extensions: in
+    // another profile it would load that address again
+    const ending = new Set(
+      items.filter((i) => i.kind === 'tab' && ses && core.windows.some((x) => P?.extensions.goesWithProfile(ses, x.tabs.get(i.id)?.webContents, i.pinnedUrl ?? i.url))).map((i) => i.id)
+    )
     for (const it of items) core.destroyItemViews(it.id)
     const spaces = s.spaces.filter((x) => x.profileId === profile.id)
     core.store.update((st) => {
@@ -1210,9 +1216,9 @@ export function registerPlatformCommands(c: Commands): void {
       const moved = favoritesFor(st, profile.id)
       const address = (i: Item): string => i.pinnedUrl ?? i.url
       const seen = new Set(own.filter((i) => i.kind === 'tab').map(address))
-      const drop = new Set<string>()
+      const drop = new Set(ending)
       for (const f of moved) {
-        if (f.kind !== 'tab') continue
+        if (f.kind !== 'tab' || drop.has(f.id)) continue
         if (seen.has(address(f)) && !st.items.some((i) => i.parentId === f.id)) drop.add(f.id)
         else seen.add(address(f))
       }
@@ -1227,17 +1233,9 @@ export function registerPlatformCommands(c: Commands): void {
     })
     // its sign-ins and site data go even when its session was not opened in this run, and so does its history
     core.spare.drop()
-    const forget = (): Promise<void> => forgetProfileSession(profile.id, true, partitionFor(profile))
-    const ses = liveSessions().get(profile.id)
-    // an extension's sign-in still under way there ends first: its page could set cookies again after the clearing
-    // (the clearing runs even when that fails)
-    let signIns: Promise<void> | undefined
-    try {
-      if (ses) signIns = P?.extensions.endSignIns(ses)
-    } catch (err) {
-      console.error('[swyr] ending the sign-ins of a deleted profile failed', err)
-    }
-    void (signIns ? signIns.then(forget, forget) : forget())
+    // its extensions are unloaded first, their sign-ins, workers and pages with them: they could write there again after
+    // the clearing (which runs even when that fails)
+    void forgetProfileSession(profile.id, true, partitionFor(profile), ses && P?.extensions.endProfile(ses))
     historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)
     return fallback.id
