@@ -191,12 +191,17 @@ export { testAppLinks } from './appLinks'
 /** downloads a test run would have opened or shown in Finder (test runs open nothing) */
 export const testShellLog: Array<{ action: 'open' | 'reveal'; path: string }> = []
 
+/** the extensions swyr lists: not the ones that stay off in the saved settings for a deleted profile (profile.delete) */
+function listedExtensions(p: NonNullable<typeof P>): PlatformRuntime['extensions'] {
+  return p.extensions.list(liveSessions()).filter((x) => x.enabled || profileById(p.core, x.profileId))
+}
+
 export function platformRuntime(w?: SwyrWindow, extensions?: PlatformRuntime['extensions']): PlatformRuntime {
   if (!P) {
     return { extensions: [], downloads: [], adblockStats: { blocked: 0, perTab: {} }, downloadsPanel: [], defaultBrowser: false, adblockLists: 'bundled', downloadDirectory: '', update: updateRuntime() }
   }
   return {
-    extensions: extensions ?? P.extensions.list(liveSessions()),
+    extensions: extensions ?? listedExtensions(P),
     downloads: P.downloads.visibleTo(viewerOf(w)).map((d) => ({ ...d })),
     adblockStats: { blocked: P.adblock.stats.blocked, perTab: { ...P.adblock.stats.perTab } },
     downloadsPanel: [...P.panels],
@@ -229,7 +234,7 @@ function notifyPlatform(): void {
     notifyTimer = null
     if (!P) return
     // one list for every window: it does not depend on the window
-    const extensions = P.extensions.list(liveSessions())
+    const extensions = listedExtensions(P)
     for (const w of P.core.windows) {
       const wc = w.shell.webContents
       if (!w.closed && !wc.isDestroyed()) wc.send('swyr:event', { type: 'platform', platform: platformRuntime(w, extensions) })
@@ -765,7 +770,9 @@ export function registerPlatformCommands(c: Commands): void {
       if (res.canceled || !res.filePaths[0]) return null
       dir = res.filePaths[0]
     }
-    const { ses, profile } = sessionFor(core, str(p.profileId), w)
+    const asked = str(p.profileId)
+    if (asked && !profileById(core, asked)) return { error: 'That profile is gone.' }
+    const { ses, profile } = sessionFor(core, asked, w)
     if (profile.incognito) return { error: 'Extensions cannot be added in a private window.' }
     try {
       const ext = await P.extensions.loadUnpacked(ses, dir)
@@ -779,21 +786,27 @@ export function registerPlatformCommands(c: Commands): void {
     }
   })
 
-  const extProfile = (core: Core, id: string, given: string | undefined, w: SwyrWindow | undefined): string => {
-    if (given) return given
+  /**
+   * the profile an extension command is for. null, and the command is refused, for an id that is no profile (any more):
+   * sessionFor would take the window's profile, and a deleted profile's extension that is off or held would load there
+   */
+  const extProfile = (core: Core, id: string, given: string | undefined, w: SwyrWindow | undefined): string | null => {
+    if (given) return profileById(core, given)?.id ?? null
     const s = core.store.state.settings.extensions ?? []
-    return s.find((x) => x.id === id)?.profileId ?? windowProfile(core, w).id
+    return s.find((x) => x.id === id && profileById(core, x.profileId))?.profileId ?? windowProfile(core, w).id
   }
   c.register('extensions.remove', async ({ core, w }, p) => {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.remove(sessionFor(core, profileId, w).ses, profileId, id)
   })
   c.register('extensions.toggle', async ({ core, w }, p) => {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     const current = platformRuntime().extensions.find((e) => e.id === id && e.profileId === profileId)
     const enabled = typeof p.enabled === 'boolean' ? p.enabled : !current?.enabled
     return P.extensions.setEnabled(sessionFor(core, profileId, w).ses, profileId, id, enabled)
@@ -802,6 +815,7 @@ export function registerPlatformCommands(c: Commands): void {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.revokeDebugger(sessionFor(core, profileId, w).ses, profileId, id)
   })
   /** an extension's options page, in a tab of a space that uses the extension's profile */
@@ -809,6 +823,7 @@ export function registerPlatformCommands(c: Commands): void {
     const id = str(p.id)
     if (!P || !id || !w) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     const { ses, profile } = sessionFor(core, profileId, w)
     if (profile.incognito) return false
     const url = P.extensions.optionsUrl(ses, id)
@@ -844,6 +859,7 @@ export function registerPlatformCommands(c: Commands): void {
     if (!P || !id) return false
     const values = p.values && typeof p.values === 'object' ? (p.values as Record<string, unknown>) : {}
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.setStorageLocal(sessionFor(core, profileId, w).ses, id, values)
   })
 
@@ -1201,6 +1217,12 @@ export function registerPlatformCommands(c: Commands): void {
     if (!profile || profile.incognito || regular.length < 2) return false
     const fallback = regular.find((x) => x.id !== profile.id)!
     const items = s.items.filter((i) => i.profileId === profile.id)
+    const ses = liveSessions().get(profile.id)
+    // a tab that holds an extension's sign-in, or an extension's own page, ends with the profile's extensions: in
+    // another profile it would load that address again
+    const ending = new Set(
+      items.filter((i) => i.kind === 'tab' && ses && core.windows.some((x) => P?.extensions.goesWithProfile(ses, x.tabs.get(i.id)?.webContents, i.pinnedUrl ? [i.pinnedUrl, i.url] : [i.url]))).map((i) => i.id)
+    )
     for (const it of items) core.destroyItemViews(it.id)
     const spaces = s.spaces.filter((x) => x.profileId === profile.id)
     core.store.update((st) => {
@@ -1210,9 +1232,9 @@ export function registerPlatformCommands(c: Commands): void {
       const moved = favoritesFor(st, profile.id)
       const address = (i: Item): string => i.pinnedUrl ?? i.url
       const seen = new Set(own.filter((i) => i.kind === 'tab').map(address))
-      const drop = new Set<string>()
+      const drop = new Set(ending)
       for (const f of moved) {
-        if (f.kind !== 'tab') continue
+        if (f.kind !== 'tab' || drop.has(f.id)) continue
         if (seen.has(address(f)) && !st.items.some((i) => i.parentId === f.id)) drop.add(f.id)
         else seen.add(address(f))
       }
@@ -1221,23 +1243,23 @@ export function registerPlatformCommands(c: Commands): void {
       if (drop.size) st.items = st.items.filter((i) => !drop.has(i.id))
       ;[...own, ...moved.filter((f) => !drop.has(f.id))].forEach((f, i) => (f.order = i))
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
-      st.settings.extensions = (st.settings.extensions ?? []).filter((x) => x.profileId !== profile.id)
+      // the files of its store extensions stay, and load when an import puts the profile back: one that is off, or an
+      // update that waits for approval, keeps a row that says so (without the permissions the person
+      // had granted it, and without the remembered answer for the debugger, an allowance or a refusal)
+      st.settings.extensions = (st.settings.extensions ?? []).flatMap((x) => {
+        if (x.profileId !== profile.id) return [x]
+        if (x.source === 'unpacked' || (x.enabled && !x.needsApproval?.length)) return []
+        const { granted: _granted, debugger: _debugger, ...row } = x
+        return [{ ...row, enabled: false }]
+      })
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
     // its sign-ins and site data go even when its session was not opened in this run, and so does its history
     core.spare.drop()
-    const forget = (): Promise<void> => forgetProfileSession(profile.id, true, partitionFor(profile))
-    const ses = liveSessions().get(profile.id)
-    // an extension's sign-in still under way there ends first: its page could set cookies again after the clearing
-    // (the clearing runs even when that fails)
-    let signIns: Promise<void> | undefined
-    try {
-      if (ses) signIns = P?.extensions.endSignIns(ses)
-    } catch (err) {
-      console.error('[swyr] ending the sign-ins of a deleted profile failed', err)
-    }
-    void (signIns ? signIns.then(forget, forget) : forget())
+    // its extensions are unloaded first, their sign-ins, workers and pages with them: they could write there again after
+    // the clearing (which runs even when that fails)
+    void forgetProfileSession(profile.id, true, partitionFor(profile), ses && P?.extensions.endProfile(ses))
     historyService()?.forgetProfile(profile.id)
     for (const w of core.windows) if (spaces.some((sp) => sp.id === w.activeSpaceId)) w.switchSpace(w.activeSpaceId)
     return fallback.id

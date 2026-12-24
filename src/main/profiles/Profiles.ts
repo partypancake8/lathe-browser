@@ -73,9 +73,10 @@ export function partitionOf(ses: Session | undefined): string {
 /**
  * drop a profile's session from the cache, clearing its data when asked (profile delete, private window close). A
  * persistent profile whose session was not opened in this run is opened just to clear what it kept on disk (partition:
- * the profile's), then left alone. An error in one step is reported and the next one still runs.
+ * the profile's), then left alone. An error in one step is reported and the next one still runs. The clearing starts
+ * once `before` has settled (what could still write to the session is being stopped).
  */
-export async function forgetProfileSession(profileId: string, clear: boolean, partition?: string): Promise<void> {
+export async function forgetProfileSession(profileId: string, clear: boolean, partition?: string, before?: Promise<void>): Promise<void> {
   let ses = sessions.get(profileId)
   sessions.delete(profileId)
   profilesById.delete(profileId)
@@ -91,7 +92,7 @@ export async function forgetProfileSession(profileId: string, clear: boolean, pa
   }
   if (ses && clear) {
     const opened = ses
-    for (const step of [() => discardSessionCookies(opened), () => opened.clearStorageData(), () => opened.clearCache()]) {
+    for (const step of [() => before, () => discardSessionCookies(opened), () => opened.clearStorageData(), () => opened.clearCache()]) {
       try {
         await step()
       } catch (err) {
