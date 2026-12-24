@@ -21,6 +21,9 @@ import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
+import { originOf } from '../security/urlPolicy'
+import { failedUrlOf } from '../errorpage/ErrorPage'
+import { shownTitle, shownUrl } from '../views/spareMark'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -48,6 +51,8 @@ export class SwyrWindow {
   peeking = false
   fullscreen = false
   readonly lastActiveBySpace = new Map<string, string>()
+  /** tabs whose page here went apart from the item: another window's page moved the item on (asShown) */
+  private readonly apart = new Set<string>()
   private overlayAttached = false
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
@@ -546,8 +551,40 @@ export class SwyrWindow {
     this.core.store.update(() => (item.panes.focused = idx))
   }
 
+  /** the address of this window's own page of an item; '' with none loaded here, or none shown yet */
+  private pageAddress(itemId: string): string {
+    const wc = this.tabs.get(itemId)?.webContents
+    if (!wc || wc.isDestroyed()) return ''
+    const url = shownUrl(wc)
+    // the error page stands for the address that failed
+    return failedUrlOf(url) ?? url
+  }
+
+  /**
+   * an item as this window shows it. A tab loaded in several windows has a page of its own in each, while the item keeps
+   * one address and title, of the page that changed last: once the pages are on different addresses, each window goes by
+   * its own page, also after the other page is gone, until its page and the item agree again
+   */
+  asShown(item: Item): Item {
+    const url = this.pageAddress(item.id)
+    if (!url || url === item.url) {
+      this.apart.delete(item.id)
+      return item
+    }
+    const differs = this.core.windows.some((w) => {
+      const other = w === this ? '' : w.pageAddress(item.id)
+      return other !== '' && other !== url
+    })
+    const wc = this.tabs.get(item.id)?.webContents
+    if (differs) this.apart.add(item.id)
+    if (!this.apart.has(item.id) || !wc) return item
+    // the stored icon is the other page's: it is kept only for the same site
+    return { ...item, url, title: shownTitle(wc), favicon: originOf(url) === originOf(item.url) ? item.favicon : null }
+  }
+
   viewState(): ViewState {
-    const state = this.core.store.state
+    const stored = this.core.store.state
+    const state = this.core.windows.length > 1 || this.apart.size ? { ...stored, items: stored.items.map((i) => (this.tabs.views.has(i.id) ? this.asShown(i) : i)) } : stored
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

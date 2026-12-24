@@ -58,7 +58,8 @@ export class ContextMenus {
     }
   }
 
-  tab(w: SwyrWindow, item: Item): void {
+  tab(w: SwyrWindow, stored: Item): void {
+    const item = w.asShown(stored)
     const sep: MenuItemConstructorOptions = { type: 'separator' }
     const template: MenuItemConstructorOptions[] = [
       { label: 'Rename…', click: this.run(w, 'tab.rename', { id: item.id }) },

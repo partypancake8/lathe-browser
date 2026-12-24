@@ -376,9 +376,10 @@ export function registerItemCommands(c: Commands): void {
   c.register('item.copyUrl', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item || item.kind === 'folder') return false
-    clipboard.writeText(item.url)
+    const url = w?.asShown(item).url ?? item.url
+    clipboard.writeText(url)
     w?.toast('Copied URL')
-    return item.url
+    return url
   })
 
   // ----- folders

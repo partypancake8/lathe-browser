@@ -362,8 +362,9 @@ export function registerBuiltins(c: Commands): void {
     if (!item || !w) return undefined
     // the copy keeps the tab's history (Back goes where the original's Back goes), as Chrome's Duplicate does
     const from = w.tabs.historyOf(item.id)
-    if (from) w.tabs.seedHistory(item.url, from)
-    return core.commands.run('tab.new', { url: item.url, spaceId: item.spaceId ?? w.activeSpaceId }, w)
+    const { url } = w.asShown(item)
+    if (from) w.tabs.seedHistory(url, from)
+    return core.commands.run('tab.new', { url, spaceId: item.spaceId ?? w.activeSpaceId }, w)
   })
 
   const withContents = (fn: (wc: Electron.WebContents, w: SwyrWindow) => void) => ({ w }: CommandContext) => {
@@ -610,9 +611,10 @@ export function registerBuiltins(c: Commands): void {
   c.register('page.copyUrl', ({ w }) => {
     const item = w?.activeItem()
     if (!item || !w) return false
-    clipboard.writeText(item.url)
+    const { url } = w.asShown(item)
+    clipboard.writeText(url)
     w.toast('Copied URL')
-    return item.url
+    return url
   })
   c.register('page.devtools', ({ core, w }) => {
     const wc = w?.activeContents()
