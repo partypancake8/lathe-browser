@@ -10,6 +10,7 @@ import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
 import { appQuitting, onUrgentMark, urgentQuitMarked } from '../util/QuitGuard'
+import { runStep } from '../util/errorLog'
 import { SparePage } from '../views/SparePage'
 import { UNLOAD_RSS_MB } from '../views/TabViews'
 import { profileSession } from '../profiles/Profiles'
@@ -198,14 +199,21 @@ export class Core {
     const i = this.made.indexOf(w)
     if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
-    if (!this.first()) this.spare.drop()
+    // an error in one of these steps must not keep a private window's entries, nor skip the write
+    runStep(() => {
+      if (!this.first()) this.spare.drop()
+    })
     // which closed windows come back at the next launch: see rememberWindows
-    if (!urgentQuitMarked()) this.atMark = null
-    if (!appQuitting()) this.rememberWindows()
+    runStep(() => {
+      if (!urgentQuitMarked()) this.atMark = null
+      if (!appQuitting()) this.rememberWindows()
+    })
     // a private space can be open in more than one window (New Window from a private window): it goes, with its
     // profile, when the last of them closes, never while another window still shows it
-    const own = w.incognito ? spaceById(this.store.state, w.privateSpaceId) : undefined
-    if (own && !this.windows.some((x) => !x.closed && x.privateSpaceId === own.id)) this.onPrivateClosed?.(own.profileId)
+    runStep(() => {
+      const own = w.incognito ? spaceById(this.store.state, w.privateSpaceId) : undefined
+      if (own && !this.windows.some((x) => !x.closed && x.privateSpaceId === own.id)) this.onPrivateClosed?.(own.profileId)
+    })
     this.store.flush()
   }
 

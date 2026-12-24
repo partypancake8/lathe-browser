@@ -10,6 +10,8 @@
 //   R2/R3 also, with closing a window asking its pages: two windows on one private space share its notes, canvases and
 //       closed tabs until the last closes; Stay on a private window keeps its space and profile; a private window
 //       whose space is gone closes without asking or hanging; saved windows on missing spaces come back on valid ones
+//   R2 also: an error in one step of closing the last private window does not keep its entries, downloads or session
+//       (row 2614)
 //   R5  every helper process belongs to an open window's own pages, a loaded tab or an extension page, and closing
 //       windows and tabs gives the processes back
 // RESTORE_ONLY=R2[,R3] runs only those parts; every part runs even when an earlier one failed.
@@ -38,6 +40,11 @@ async function part(name, fn) {
 let port = 0
 const A = (p) => `http://127.0.0.1:${port}${p}`
 const server = http.createServer((req, res) => {
+  // a download that goes on until it is stopped
+  if (req.url.startsWith('/r2-held.bin')) {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=r2-held.bin', 'cache-control': 'no-store' })
+    return void res.write('x'.repeat(4096))
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   if (req.url.startsWith('/hostile')) return res.end(`<!doctype html><title>Hostile</title><p>stay</p><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = '' })</script>`)
   res.end(`<!doctype html><title>${req.url.replace(/[^a-z0-9/]/gi, '')}</title><p>page ${req.url.replace(/[^a-z0-9/]/gi, '')}</p>`)
@@ -47,6 +54,16 @@ port = server.address().port
 
 const tmpProfile = (tag) => tmpDir(`swyr-restore-${tag}-`)
 const dispatchIn = (t, id, command, payload) => t.app.evaluate((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
+
+/**
+ * the state once a window is gone, read on a turn of its own. A plain t.state() can run in the middle of the engine closing
+ * the window: the window is destroyed there, and swyr's 'closed' handler, which clears a private space with the last
+ * window on it, has not finished (row 2612). On a turn of its own the handler is done, so what is still there stayed
+ */
+async function stateAfterClose(t, id, label) {
+  await t.waitFor((s) => !s.windows.some((w) => w.id === id), label, 10000)
+  return t.app.evaluate(() => new Promise((resolve) => setImmediate(() => resolve(globalThis.__swyr.getState()))))
+}
 
 /** a mouse click in a window's page (counts as the person acting in it, so its beforeunload may ask) */
 const click = (t, id) =>
@@ -212,7 +229,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.equal(s.windows.find((w) => w.id === p2).activeSpaceId, privSpace, 'a command asking for a regular space leaves it alone')
       assert.equal(badWindows(s).length, 0, 'every window on a valid space')
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed')
+      s = await stateAfterClose(t, p2, 'the last private window closed')
       assert.ok(!s.spaces.some((x) => x.id === privSpace), 'the private space goes with the last window on it')
       assert.ok(!s.profiles.some((p) => p.incognito), 'and so does its profile')
     })
@@ -239,8 +256,16 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.ok(await dispatchIn(t, p2, 'note.get', { docId: noteId }), 'the second window can no longer read the note')
       assert.ok(s.archive.some((a) => a.item.id === closedTab), 'the closed tab entry went with the first window')
       // the last one closes: all of it goes
+      // read right behind swyr's own 'closed' handler too, in the same event: the clearing is not left for later
+      await t.app.evaluate(({ BaseWindow }, id) => {
+        BaseWindow.fromId(id).once('closed', () => (globalThis.__r2AtClose = globalThis.__swyr.getState()))
+      }, p2)
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed', 10000)
+      s = await stateAfterClose(t, p2, 'the last private window closed')
+      const atClose = await t.app.evaluate(() => globalThis.__r2AtClose)
+      assert.ok(atClose && !atClose.windows.some((w) => w.id === p2), 'the state was read as the window closed')
+      assert.ok(!atClose.archive.some((a) => a.item.id === closedTab), 'the closed tab entry was not cleared as the last window closed')
+      assert.ok(!atClose.profiles.some((p) => p.incognito) && !atClose.spaces.some((x) => x.incognito), 'the private profile and space were not cleared as the last window closed')
       assert.ok(!s.archive.some((a) => a.item.id === closedTab), 'the closed tab entry outlived the last window')
       assert.ok(!s.profiles.some((p) => p.incognito) && !s.spaces.some((x) => x.incognito), 'the private profile and space outlived the last window')
       const p3 = await t.dispatch('window.newIncognito', {})
@@ -278,8 +303,171 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.equal(s.windows.find((w) => w.id === p2)?.activeSpaceId, privSpace, 'the second window left its space')
       assert.ok(s.spaces.some((x) => x.id === privSpace), 'the space went with the first window')
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed', 10000)
+      s = await stateAfterClose(t, p2, 'the last private window closed')
       assert.ok(!s.spaces.some((x) => x.id === privSpace) && !s.profiles.some((p) => p.id === privProfile), 'the private space outlived its last window')
+    })
+
+    await part('R2 an error in one step of closing the last private window does not keep its entries, downloads or session', async () => {
+      await t.dispatch('settings.set', { downloadDirectory: tmpProfile('r2-downloads'), askDownloadLocation: false })
+      // each breaks one step of the closing (or of forgetting the private profile after it) until __r2Break.undo().
+      // replace() puts something in the place of a method; boomIn() makes a built-in throw for the one function named
+      const breaks = {
+        'telling who waits for the close': { code: `core.windows.find((x) => x.id === a.id).closeHeard.add(boom)` },
+        'noting the open windows': { code: `replace(core, 'rememberWindows', boom)` },
+        'closing the pages of its tabs': { code: `replace(core, 'destroyItemViews', boom)` },
+        // broken as a whole, at its start: its rows stay then
+        'forgetting its downloads': { code: `boomIn(Array.prototype, 'filter', 'Downloads.forgetProfile')`, rowsStay: true },
+        // the newest, which is the first one stopped; the other must stop
+        'stopping one of its downloads': { code: `replace(globalThis.__r2Downloads.at(-1).item, 'cancel', boom)`, oneRuns: true },
+        'forgetting its history': { code: `boomIn(Map.prototype, 'delete', 'History.forgetProfile')` },
+        'dropping its tab icons': { code: `boomIn(WeakMap.prototype, 'get', 'disposePrivateIcons')` },
+        // reported on the console: the clearing of a session goes on after the window has closed
+        'forgetting its kept cookies': { code: `replace(ses, 'getStoragePath', boom)` }
+      }
+      const kept = []
+      for (const [step, { code, rowsStay = false, oneRuns = false }] of Object.entries(breaks)) {
+        // the maps that hold a private profile's session and the profile (Profiles.ts), seen as they are filled
+        await t.app.evaluate(() => {
+          const set = Map.prototype.set
+          const seen = (globalThis.__r2Maps = { session: null, profile: null })
+          globalThis.__r2MapSet = set
+          Map.prototype.set = function (k, v) {
+            if (typeof k === 'string' && k.startsWith('private_') && v) {
+              if (typeof v.clearStorageData === 'function') seen.session ??= this
+              else if (v.id === k && v.incognito === true) seen.profile ??= this
+            }
+            return set.call(this, k, v)
+          }
+        })
+        let p1
+        let closedTab
+        let openTab
+        try {
+          p1 = await t.dispatch('window.newIncognito', {})
+          closedTab = await dispatchIn(t, p1, 'tab.new', { url: A('/r2-error-closed') })
+          openTab = await dispatchIn(t, p1, 'tab.new', { url: A('/r2-error-open') })
+          await t.waitFor((s) => [closedTab, openTab].every((id) => s.items.find((i) => i.id === id)?.title), 'the private tabs')
+        } finally {
+          await t.app.evaluate(() => void (Map.prototype.set = globalThis.__r2MapSet))
+        }
+        await dispatchIn(t, p1, 'tab.close', { id: closedTab })
+        let s = await t.waitFor((s) => s.archive.some((a) => a.item.id === closedTab), 'the closed tab archived')
+        const privSpace = s.windows.find((w) => w.id === p1).activeSpaceId
+        const privProfile = s.spaces.find((x) => x.id === privSpace).profileId
+        const partition = s.profiles.find((p) => p.id === privProfile).partition
+        const inMaps = () => t.app.evaluate((_e, id) => Object.entries(globalThis.__r2Maps).map(([what, m]) => `${what} ${m ? m.has(id) : 'not seen'}`), privProfile)
+        assert.deepEqual(await inMaps(), ['session true', 'profile true'], `${step}: the private session is in the maps to begin with`)
+        // a cookie, and two downloads that go on
+        await t.app.evaluate(
+          async ({ session, webContents }, [part, page, url]) => {
+            const ses = session.fromPartition(part)
+            await ses.cookies.set({ url, name: 'r2', value: 'kept' })
+            const list = (globalThis.__r2Downloads = [])
+            ses.on('will-download', (_e, item) => {
+              const d = { item, ended: null }
+              item.once('done', (_e2, state) => (d.ended = state))
+              list.push(d)
+            })
+            const wc = webContents.getAllWebContents().find((x) => x.getURL() === page)
+            for (const n of [1, 2]) wc.downloadURL(`${url}?${n}`)
+          },
+          [partition, A('/r2-error-open'), A('/r2-held.bin')]
+        )
+        const rows = (s) => s.downloads.filter((d) => d.profileId === privProfile)
+        await t.waitFor((s) => rows(s).length === 2 && rows(s).every((d) => d.state === 'progressing'), 'the private downloads')
+        let result
+        try {
+          await withCore(
+            t,
+            `const errors = []
+            const undos = []
+            const seen = { flushed: false, atClose: false }
+            // first, so that a throw further down leaves nothing replaced
+            globalThis.__r2Break = {
+              undo() {
+                for (const f of undos.splice(0).reverse()) f()
+                return { errors, written: seen.atClose }
+              }
+            }
+            const replace = (o, key, value) => {
+              const own = Object.getOwnPropertyDescriptor(o, key)
+              undos.push(() => (own ? Object.defineProperty(o, key, own) : delete o[key]))
+              o[key] = value
+            }
+            const boom = () => { throw new Error('r2 broken step') }
+            const boomIn = (proto, key, caller) => {
+              const real = proto[key]
+              let looking = false
+              replace(proto, key, function (...args) {
+                if (!looking) {
+                  looking = true
+                  let from
+                  try {
+                    from = new Error().stack.split('\\n')[2] ?? ''
+                  } finally {
+                    looking = false
+                  }
+                  if (from.includes('at ' + caller + ' ')) boom()
+                }
+                return real.apply(this, args)
+              })
+            }
+            // the errors are uncaught ones (with no listener the engine shows them in a dialog), or on the console
+            const onError = (err) => errors.push(String(err?.message ?? err))
+            undos.push(() => process.off('uncaughtException', onError))
+            process.on('uncaughtException', onError)
+            const log = console.error
+            replace(console, 'error', (...args) => {
+              const err = args.find((x) => x?.message === 'r2 broken step')
+              if (err) errors.push(err.message)
+              else log.apply(console, args)
+            })
+            // whether the state was written after the entries went, still in the event of the closing
+            replace(core.store, 'flush', function () {
+              seen.flushed = !this.state.profiles.some((p) => p.id === a.profile)
+              return Object.getPrototypeOf(this).flush.call(this)
+            })
+            core.windows.find((x) => x.id === a.id).win.once('closed', () => (seen.atClose = seen.flushed))
+            const ses = globalThis.__r2Maps.session.get(a.profile)
+            ${code}`,
+            { id: p1, profile: privProfile }
+          )
+          await dispatchIn(t, p1, 'window.close')
+          s = await stateAfterClose(t, p1, 'the last private window closed')
+        } finally {
+          result = await t.app.evaluate(() => globalThis.__r2Break?.undo())
+        }
+        const maps = await inMaps()
+        const ended = await t.app.evaluate(() => globalThis.__r2Downloads.map((d) => d.ended))
+        // the clearing of the session's data goes on after the close
+        const cookies = () => t.app.evaluate(async ({ session }, part) => (await session.fromPartition(part).cookies.get({ name: 'r2' })).length, partition)
+        let cookie = await cookies()
+        for (let i = 0; i < 20 && cookie; i++) {
+          await sleep(100)
+          cookie = await cookies()
+        }
+        // what a broken step left running is stopped here
+        await t.app.evaluate(() => globalThis.__r2Downloads.forEach((d) => d.ended || d.item.cancel()))
+        const file = fs.readFileSync(path.join(t.userData, 'state.json'), 'utf8')
+        assert.ok(!file.includes('/r2-error-') && !file.includes(privProfile), `${step}: a private entry is in state.json`)
+        const left = [
+          s.archive.some((a) => a.item.id === closedTab) && 'the closed tab entry',
+          s.items.some((i) => i.id === openTab) && 'the open tab',
+          s.spaces.some((x) => x.id === privSpace) && 'the space',
+          s.profiles.some((p) => p.id === privProfile) && 'the profile',
+          !result.written && 'no write after the clearing',
+          maps.includes('session true') && 'the session',
+          maps.includes('profile true') && 'the profile of the session',
+          cookie && 'a cookie',
+          !rowsStay && rows(s).length && 'the download rows',
+          !rowsStay && ended.slice(0, oneRuns ? -1 : undefined).some((x) => x !== 'cancelled') && 'a running download',
+          !(result.errors.length && result.errors.every((m) => m === 'r2 broken step')) && `the error not reported (${JSON.stringify(result.errors)})`
+        ].filter(Boolean)
+        if (!left.length) continue
+        kept.push(`${step}: ${left.join(', ')}`)
+        console.log('restore-state: kept after an error in', kept.at(-1))
+      }
+      assert.deepEqual(kept, [], 'an error while the last private window closed kept its entries')
     })
   } finally {
     await t.close()

@@ -10,6 +10,7 @@ import { sortedSpaces, spaceById, favoritesFor, nextOrder, siblingsOf } from '@s
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
+import { runStep } from '../util/errorLog'
 import { Adblock, hostAllowed } from '../adblock/Adblock'
 import { fromElectronDetails } from '@ghostery/adblocker-electron'
 import { registerPreconnectCommands, setPreconnectBlocker } from '../network/Preconnect'
@@ -275,7 +276,8 @@ function purgePrivate(core: Core, profileId?: string): void {
   const ids = profileId ? new Set([profileId]) : privateIds(s)
   if (!ids.size && !s.spaces.some((x) => x.incognito)) return
   const doomed = s.items.filter((i) => ids.has(i.profileId))
-  for (const it of doomed) core.destroyItemViews(it.id)
+  // (a page that cannot be closed must not keep the entries)
+  for (const it of doomed) runStep(() => core.destroyItemViews(it.id))
   core.store.update((st) => {
     st.items = st.items.filter((i) => !ids.has(i.profileId))
     st.archive = st.archive.filter((a) => !ids.has(a.item.profileId))
@@ -283,8 +285,9 @@ function purgePrivate(core: Core, profileId?: string): void {
     st.profiles = st.profiles.filter((p) => !ids.has(p.id))
   })
   for (const id of ids) {
-    P?.downloads.forgetProfile(id)
-    historyService()?.forgetProfile(id)
+    // each on its own: an error in one must not keep the next, nor the session
+    runStep(() => P?.downloads.forgetProfile(id))
+    runStep(() => historyService()?.forgetProfile(id))
     void forgetProfileSession(id, true)
   }
 }

@@ -2,7 +2,9 @@
 // that stopped answering, and console error of a built-in swyr:// page, in <logs>/errors.jsonl (rotated at 2 MB, one
 // old file kept). It stays on this Mac: nothing is ever sent anywhere. Before a line is written every address, host
 // name, path in the home folder, email address and query string is replaced with a placeholder; web pages' console
-// output is never read, and a private window gives the kind of event and nothing else.
+// output is never read. An event of a private window's own page, sidebar or overlay gives its kind and nothing else, and a
+// failed IPC message from one the handler's name and the type of the error; an error in the main process outside of those
+// is written with its scrubbed message and stack, also when it came up while a private window was used or closed.
 import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -110,6 +112,20 @@ export function recordError(kind: ErrorKind, err?: unknown, extra: Extra = {}, p
     if (e?.stack) line.stack = scrub(e.stack)
   }
   write(line)
+}
+
+/**
+ * run one step of a clean-up whose later steps must run too. An error in it does not stop them: it is thrown again right
+ * after the current event, so it is reported as any uncaught exception is (the log above, Electron's own handling)
+ */
+export function runStep(step: () => void): void {
+  try {
+    step()
+  } catch (err) {
+    process.nextTick(() => {
+      throw err
+    })
+  }
 }
 
 /**
