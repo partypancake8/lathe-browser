@@ -19,6 +19,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
 const t = await launch({})
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const js = (wc, code) => ev(({ webContents }, [id, c]) => webContents.fromId(id)?.executeJavaScript(c, true) ?? null, [wc, code])
 const alive = (wc) => ev(({ webContents }, id) => Boolean(webContents.fromId(id) && !webContents.fromId(id).isDestroyed()), wc)

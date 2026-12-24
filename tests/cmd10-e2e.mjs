@@ -62,6 +62,7 @@ const activeUrl = (s, wi = 0) => s.items.find((i) => i.id === s.windows[wi].acti
 const work = tmpDir('swyr-cmd10-work-')
 
 const t = await launch({})
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const inTab = (js) => ev((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
 const dispatchIn = (id, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })

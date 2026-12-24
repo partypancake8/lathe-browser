@@ -121,6 +121,7 @@ await check('quit completes within 10 s', async () => {
 await check('session restore round trip (tabs, pinned, spaces)', async () => {
   const dir = tempProfile('rel-restore')
   let t = await launch({ userData: dir })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'first window')
     const space = await t.dispatch('space.new', { name: 'Restore space', icon: 'briefcase', activate: false })

@@ -231,6 +231,7 @@ process.env.SWYR_WARM_TABS ??= '3'
 const userData = tmpDir('swyr-p1-safety-profile-')
 const downloadsDir = tmpDir('swyr-p1-safety-dl-')
 let t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
 const active = (s) => s.items.find((i) => i.id === win(s).activeItemId)

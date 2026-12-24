@@ -477,6 +477,7 @@ await part('P1 a private window\'s canvas, playing tab and find words stay in it
 // ===================================================================================== P2
 await part('P2 a link rule or bookmark of a private profile never reaches state.json', async () => {
   const t = await launch({})
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     const s = await firstWindow(t)
     const priv = await t.dispatch('window.newIncognito')

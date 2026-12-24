@@ -395,6 +395,7 @@ process.env.SWYR_CAPTIVE_PROBE_URL = A('/hotspot-detect.html')
 // what the protocol handler below does not answer (the page's icon) goes to this machine, not to the live store
 process.env.SWYR_TEST_HOST_RULES = 'MAP chromewebstore.google.com 127.0.0.1'
 let t = await launch({ userData: path.join(work, 'profile'), log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
 const tabEval = (js) => ev((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
@@ -880,6 +881,7 @@ if (!only.length || only.includes('EXT-01')) {
 if (!only.length || only.includes('EXT-01')) {
   process.env.SWYR_TEST_STORE_SETUP_FAIL = 'once'
   t = await launch({ userData: path.join(work, 'profile-setup-fail'), log: process.env.SWYR_TEST_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   delete process.env.SWYR_TEST_STORE_SETUP_FAIL
   try {
     await part('EXT-01 a store setup that failed once does not keep store installs unavailable after a later profile sets up with every channel limited', async () => {

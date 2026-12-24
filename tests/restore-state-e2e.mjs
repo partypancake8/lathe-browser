@@ -136,6 +136,7 @@ function sidebar(s) {
 await part('R1 tabs and favorites come back exactly after a restart; a private window favorite never does', async () => {
   const dir = tmpProfile('r1')
   let t = await launch({ userData: dir })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   let before
   let privFav
   try {
@@ -196,6 +197,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
 // ---------------------------------------------------------------- R2 (one launch)
 {
   const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
 
@@ -597,6 +599,7 @@ await part('R2 one page of a closed window that fails to close keeps no other pa
 // ---------------------------------------------------------------- R3 (one launch, two parts)
 {
   const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
 
@@ -704,6 +707,7 @@ await part('R4 with only a private window open at the quit, the next launch open
 await part('R4 saved windows on a missing or damaged space come back on an existing regular space', async () => {
   const dir = tmpProfile('r4b')
   let t = await launch({ userData: dir })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'started')
     await t.dispatch('space.new', { name: 'Kept' })

@@ -17,6 +17,7 @@ const dispatchIn = (t, id, command, payload) => t.app.evaluate((_e, a) => global
 // example.com, .org and .net come from this process, so no step waits on the live sites
 const site = await serveExampleSites()
 let t = await launch({ onboarding: true, log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const userData = t.userData
 try {
   step('first run opens onboarding')

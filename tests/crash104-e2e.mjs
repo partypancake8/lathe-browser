@@ -167,6 +167,7 @@ await check('T1 a tab closed by a test inside the failure of its load does not e
 })
 
 const t = await launch({ log: LOG })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 let out = ''
 t.app.process().stdout?.on('data', (d) => (out += d))
 const loads = () => out.split('\n').filter((l) => l.startsWith('[swyr test] load '))
@@ -839,6 +840,7 @@ const offAndHeld = async (relaunch) => {
   }
   const start = async () => {
     const a = await launch({ userData, log: LOG })
+    await a.waitFor((s) => s.windows?.length, 'window').then(() => a.dispatch('settings.set', { spacesEnabled: true }))
     await a.waitFor((s) => s.windows?.length === 1, 'window')
     return a
   }

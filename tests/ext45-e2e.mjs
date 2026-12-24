@@ -148,6 +148,7 @@ const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
 process.env.SWYR_TEST_LOGIN_QUERY = '1'
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 delete process.env.SWYR_TEST_LOGIN_QUERY
 try {
   const ev = (fn, arg) => t.app.evaluate(fn, arg)

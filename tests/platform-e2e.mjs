@@ -11,6 +11,7 @@ const step = (s) => console.log('step', s)
 const site = await serveExampleSites()
 const wwwNet = `https://www.example.net:${site.port}`
 const t = await launch()
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 try {
   let s = await t.waitFor((s) => s.windows?.length === 1, 'initial state')
   assert.equal(s.settings.adblock, true, 'ad blocker is on by default')

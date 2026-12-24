@@ -49,6 +49,7 @@ function sidebar(name, pinned) {
 
 const userData = tmpDir('swyr-imp108-data-')
 let t = await launch({ userData })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const nothing = { spaces: 0, folders: 0, pinned: 0, today: 0, favorites: 0, spaceIds: [] }
 const load = (file) => t.dispatch('import.arc', { path: file })
 const profileA = (await t.waitFor((s) => s.windows?.length === 1, 'window')).profiles[0].id

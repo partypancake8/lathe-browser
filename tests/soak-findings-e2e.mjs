@@ -91,6 +91,7 @@ const badActive = (s) =>
 // ---------------------------------------------------------------- main launch: B1 to B5
 if (['B1', 'B2', 'B3', 'B4', 'B5'].some(want)) {
   const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
   const dispatchIn = (id, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
   const partitionOf = (id) => ev((_e, x) => globalThis.__swyr.partitionOf(x), id)

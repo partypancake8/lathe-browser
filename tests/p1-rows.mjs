@@ -71,6 +71,7 @@ const downloadsDir = tmpDir('swyr-p1-rows-dl-')
 // the search a composition ends in is checked by its address: it goes to this machine, not to the live search engine
 process.env.SWYR_TEST_HOST_RULES = 'MAP www.google.com 127.0.0.1'
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
 const active = (s) => s.items.find((i) => i.id === win(s).activeItemId)
@@ -698,6 +699,7 @@ try {
 await part('TAB-08 every open window comes back after a restart with its own size, place and space', async () => {
   const dir = tmpDir('swyr-p1-windows-')
   let a = await launch({ userData: dir })
+  await a.waitFor((s) => s.windows?.length, 'window').then(() => a.dispatch('settings.set', { spacesEnabled: true }))
   try {
     let st = await a.waitFor((s) => s.windows?.length === 1, 'started')
     const first = st.windows[0].id

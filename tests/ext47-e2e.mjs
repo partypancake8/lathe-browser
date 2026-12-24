@@ -156,6 +156,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1', require: [path.join(repo, 'tests/fixtures/ext-gates2/rename-handler.cjs')] })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 try {
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
   const s0 = await t.waitFor((s) => s.windows?.length >= 1 && s.profiles?.length >= 1, 'started')

@@ -59,6 +59,7 @@ async function stopIfAppGone(during) {
 let t
 try {
   t = watchExit(await launch({ log: process.env.SWYR_TEST_LOG === '1' }), 'main')
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 } catch (err) {
   checks.push({ name: 'app launches', group: 'session', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
   save()

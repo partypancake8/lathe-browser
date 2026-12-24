@@ -65,6 +65,7 @@ const ofFile = (s, importId) => s.items.find((i) => i.importId === importId)
 
 await part('I1', 'the same sidebar file imported again', async () => {
   const t = await launch()
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
     const first = await t.dispatch('import.arc', { path: sample })
@@ -105,6 +106,7 @@ await part('I1', 'the same sidebar file imported again', async () => {
 await part('I2', 'a sidebar imported by an older version', async () => {
   const userData = tmpDir('swyr-sec77-old-')
   let t = await launch({ userData })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
     await t.dispatch('import.arc', { path: sample })
@@ -160,6 +162,7 @@ await part('I3', 'the same sidebar file imported into a second profile', async (
     await t.waitFor((s) => !inProfile(s, profileId, 'tab-3') && s.archive.some((x) => x.item.id === tab.id), 'the closed tab in the archive')
   }
   const t = await launch()
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     const a = (await t.waitFor((s) => s.windows?.length === 1, 'window')).profiles[0].id
     assert.deepEqual(await load(file), all)

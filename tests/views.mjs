@@ -12,6 +12,7 @@ const frame = (name) => path.join(out, name + '.png')
 // example.com, .org and .net come from this process, so no step waits on the live sites
 const site = await serveExampleSites()
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const step = (name) => console.log('step', name)
 const split = (s) => s.items.find((i) => i.kind === 'split')
 const tabJs = (itemId, code) =>

@@ -106,6 +106,7 @@ const authServer = (realm) =>
   })
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const inWc = (id, js) => ev(({ webContents }, [i, j]) => webContents.fromId(i)?.executeJavaScript(j, true), [id, js])
 const wcByUrl = (url) =>
