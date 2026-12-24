@@ -25,6 +25,8 @@
 //   D5 deleted and imported back in the same run: a store extension that was off stays off, and an update that waits for
 //      approval still waits; neither is listed while the profile is gone
 //   D6 the same with a relaunch between the deletion and the import
+//      In both, the extension commands sent with the id of the deleted profile are refused: nothing loads in any session,
+//      and the saved rows stay as they are
 //   D7 a tab pinned to a page of the extension goes when it shows a web page, and one pinned to a web page goes when it
 //      shows a page of the extension
 //   W9 an extension that could not be unloaded from a deleted profile starts no sign-in there
@@ -857,6 +859,26 @@ const offAndHeld = async (relaunch) => {
     assert.deepEqual(await loadedIn(a), [null, null, null], 'all unloaded')
     assert.deepEqual(await listed(a), { on: [], off: [], held: [] }, 'none is listed while the profile is gone')
   }
+  /** extension commands with the id of the deleted profile, as from a click that races the deletion */
+  const refusedNow = async (a) => {
+    const rows = async () => (await a.state()).settings.extensions
+    const loadedAnywhere = () =>
+      a.app.evaluate(({ session, webContents }, [p, ids]) => {
+        const all = new Set([session.defaultSession, session.fromPartition(p), ...webContents.getAllWebContents().filter((w) => !w.isDestroyed()).map((w) => w.session)])
+        return [...all].flatMap((s) => ids.filter((id) => s.extensions.getExtension(id)))
+      }, [partition, [exts.off.id, exts.held.id]])
+    const before = await rows()
+    assert.deepEqual(before.filter((x) => x.profileId === profile).map((x) => [x.id, x.enabled]).sort(), [[exts.off.id, false], [exts.held.id, false]].sort(), 'the kept rows')
+    const answers = []
+    for (const x of [exts.off, exts.held]) {
+      const p = { id: x.id, profileId: profile }
+      answers.push(await a.dispatch('extensions.toggle', { ...p, enabled: true }), await a.dispatch('extensions.toggle', p))
+      answers.push(await a.dispatch('extensions.openOptions', p), await a.dispatch('extensions.revokeDebugger', p), await a.dispatch('extensions.remove', p))
+    }
+    const unpacked = await a.dispatch('extensions.loadUnpacked', { path: HELLO, profileId: profile })
+    const seen = { answers, unpacked: unpacked?.error ?? 'loaded', loaded: await loadedAnywhere(), same: JSON.stringify(await rows()) === JSON.stringify(before) }
+    assert.deepEqual(seen, { answers: Array(10).fill(false), unpacked: 'That profile is gone.', loaded: [], same: true }, 'commands for a deleted profile: ' + JSON.stringify(seen))
+  }
   const back = async (a) => {
     const r = await a.dispatch('data.import', { path: file })
     assert.ok(!r.error, r.error)
@@ -886,6 +908,7 @@ const offAndHeld = async (relaunch) => {
       a = await start()
       assert.deepEqual(await listed(a), { on: [], off: [], held: [] }, 'none is listed after the relaunch')
     }
+    await refusedNow(a)
     await back(a)
     assert.equal(await a.dispatch('extensions.toggle', { id: exts.held.id, profileId: profile, enabled: true }), true)
     assert.deepEqual([(await loadedIn(a))[2], (await listed(a)).held], ['2.0.0', [[true, true, '2.0.0', null]]], 'approved, it loads')

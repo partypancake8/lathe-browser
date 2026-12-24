@@ -770,7 +770,9 @@ export function registerPlatformCommands(c: Commands): void {
       if (res.canceled || !res.filePaths[0]) return null
       dir = res.filePaths[0]
     }
-    const { ses, profile } = sessionFor(core, str(p.profileId), w)
+    const asked = str(p.profileId)
+    if (asked && !profileById(core, asked)) return { error: 'That profile is gone.' }
+    const { ses, profile } = sessionFor(core, asked, w)
     if (profile.incognito) return { error: 'Extensions cannot be added in a private window.' }
     try {
       const ext = await P.extensions.loadUnpacked(ses, dir)
@@ -784,8 +786,12 @@ export function registerPlatformCommands(c: Commands): void {
     }
   })
 
-  const extProfile = (core: Core, id: string, given: string | undefined, w: SwyrWindow | undefined): string => {
-    if (given) return given
+  /**
+   * the profile an extension command is for. null, and the command is refused, for an id that is no profile (any more):
+   * sessionFor would take the window's profile, and a deleted profile's extension that is off or held would load there
+   */
+  const extProfile = (core: Core, id: string, given: string | undefined, w: SwyrWindow | undefined): string | null => {
+    if (given) return profileById(core, given)?.id ?? null
     const s = core.store.state.settings.extensions ?? []
     return s.find((x) => x.id === id && profileById(core, x.profileId))?.profileId ?? windowProfile(core, w).id
   }
@@ -793,12 +799,14 @@ export function registerPlatformCommands(c: Commands): void {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.remove(sessionFor(core, profileId, w).ses, profileId, id)
   })
   c.register('extensions.toggle', async ({ core, w }, p) => {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     const current = platformRuntime().extensions.find((e) => e.id === id && e.profileId === profileId)
     const enabled = typeof p.enabled === 'boolean' ? p.enabled : !current?.enabled
     return P.extensions.setEnabled(sessionFor(core, profileId, w).ses, profileId, id, enabled)
@@ -807,6 +815,7 @@ export function registerPlatformCommands(c: Commands): void {
     const id = str(p.id)
     if (!P || !id) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.revokeDebugger(sessionFor(core, profileId, w).ses, profileId, id)
   })
   /** an extension's options page, in a tab of a space that uses the extension's profile */
@@ -814,6 +823,7 @@ export function registerPlatformCommands(c: Commands): void {
     const id = str(p.id)
     if (!P || !id || !w) return false
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     const { ses, profile } = sessionFor(core, profileId, w)
     if (profile.incognito) return false
     const url = P.extensions.optionsUrl(ses, id)
@@ -849,6 +859,7 @@ export function registerPlatformCommands(c: Commands): void {
     if (!P || !id) return false
     const values = p.values && typeof p.values === 'object' ? (p.values as Record<string, unknown>) : {}
     const profileId = extProfile(core, id, str(p.profileId), w)
+    if (!profileId) return false
     return P.extensions.setStorageLocal(sessionFor(core, profileId, w).ses, id, values)
   })
 
@@ -1233,7 +1244,8 @@ export function registerPlatformCommands(c: Commands): void {
       ;[...own, ...moved.filter((f) => !drop.has(f.id))].forEach((f, i) => (f.order = i))
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
       // the files of its store extensions stay, and load when an import puts the profile back: one that is off, or an
-      // update that waits for approval, keeps a row that says so (without what the person had allowed it)
+      // update that waits for approval, keeps a row that says so (without the permissions the person
+      // had granted it, and without the remembered answer for the debugger, an allowance or a refusal)
       st.settings.extensions = (st.settings.extensions ?? []).flatMap((x) => {
         if (x.profileId !== profile.id) return [x]
         if (x.source === 'unpacked' || (x.enabled && !x.needsApproval?.length)) return []
