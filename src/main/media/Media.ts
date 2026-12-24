@@ -127,7 +127,7 @@ export function recentMedia(): Array<MediaEntry & { playedAt: number }> {
   return recent.map((r) => ({ ...r }))
 }
 
-/** Clear Browsing Data: forget what a profile played from a time on (undefined: all of it); returns how many went */
+/** Clear Browsing Data, and a deleted profile: forget what a profile played from a time on (undefined: all of it); returns how many went */
 export function clearRecentMedia(profileId: string, from?: number): number {
   const before = recent.length
   const kept = recent.filter((r) => recentProfile.get(r) !== profileId || (from !== undefined && r.playedAt < from))

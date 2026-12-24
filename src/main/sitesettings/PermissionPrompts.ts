@@ -86,6 +86,11 @@ function quieted(ses: Session, origin: string, perms: readonly string[]): boolea
   return false
 }
 
+/** a deleted profile: the sites kept quiet there are forgotten (an import can bring its session back) */
+export function forgetQuietSites(ses: Session): void {
+  quiet.delete(ses)
+}
+
 /** a prompt ran out its time: settle it as a denial and keep its site quiet for a while */
 function timedOut(w: SwyrWindow, prompt: Prompt): void {
   const q = queues.get(w)

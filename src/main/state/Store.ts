@@ -216,6 +216,8 @@ export interface ClosedPages {
   existing?: ReadonlySet<string>
   /** ms since 1970; undefined: all time */
   from?: number
+  /** a deleted profile: a copy that cannot be read as a state stays as it is (it may be the only copy of other profiles' tabs) */
+  keepUnreadable?: boolean
 }
 
 /** a closed tab that shows a web page (http or https); a local file, an extension's page, a note and the like are none */
@@ -528,11 +530,11 @@ export class Store {
   }
 
   /**
-   * Clear Browsing Data: the pages a profile closed in a time range leave the archive, on disk at once, and the older
+   * Clear Browsing Data, and a deleted profile: the pages a profile closed in a time range leave the archive, on disk at once, and the older
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones, from their list of open tabs too
    * (cleanCopy). A copy that cannot be read as a
    * state is removed whole for all time. For a time range it is removed only when it does not parse and marks a private
-   * window's entry, and else kept. `removed`: how many entries went or lost pages; `copies`: how many copies
+   * window's entry, and else kept. With `keepUnreadable` it always stays. `removed`: how many entries went or lost pages; `copies`: how many copies
    * were removed whole; `failed`: how many files could not be cleaned (state.json itself included). A private window's
    * Clear leaves the files alone (`filesToo` false).
    */
@@ -558,7 +560,8 @@ export class Store {
   }
 
   /**
-   * one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read. Its list of
+   * one older copy of the state loses the pages a Clear takes, or is removed whole when it cannot be read (unless
+   * `keepUnreadable`). Its list of
    * open tabs is from an earlier start: of the tabs that are not open now, those cleared from the archive in this run go,
    * and for all time the other web pages the Clear covers too, except the pinned tabs and Favorites of the profile
    * being cleared (this copy may be the last place that has them). The private entries a load would drop go for any
@@ -586,6 +589,7 @@ export class Store {
     try {
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       if (!isObj(raw) || (raw.archive !== undefined && !Array.isArray(raw.archive))) {
+        if (what.keepUnreadable) return 'done'
         if (what.from !== undefined && (parses || !marksPrivate(text))) {
           if (isObj(raw) && purged) write(raw)
           return 'done'

@@ -178,6 +178,11 @@ export function allowHttp(ses: Session, host: string): void {
   set.add(host.toLowerCase())
 }
 
+/** a deleted profile: the hosts opened over http there are forgotten (an import can bring its session back) */
+export function forgetAllowedHttp(ses: Session): void {
+  allowed.delete(ses)
+}
+
 /** a tab, or a pane of a split (never swyr's own views or extension pages) */
 function isTab(wc: WebContents): boolean {
   const role = classify(wc)?.role

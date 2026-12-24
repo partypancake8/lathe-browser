@@ -251,6 +251,11 @@ export function forgetFrameAnswers(origin: string, ses?: Session | null): void {
   }
 }
 
+/** a deleted profile: its answers for frames are forgotten (an import can bring its session back) */
+export function forgetProfileFrames(ses: Session): void {
+  profileFrames.delete(ses)
+}
+
 export function setFrameDecision(at: Place, perm: SitePermission, value: PermissionDecision, ses?: Session | null): void {
   if (!at.framed || !at.origin || !keepsFrameAnswers(at.top)) return
   const map = frameAnswers(ses).sites
