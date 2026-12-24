@@ -68,7 +68,7 @@ const UNLOAD_WAIT_MS = 3000
 const LATE_UNLOAD_MS = 60_000
 /** not a net error: the page's renderer kept crashing, so the tab shows the error page with Reload (swyr's own code) */
 const PAGE_CRASHED = 2
-/** the largest inline (data:) favicon a tab keeps, as Import swyr Data allows; a bigger one shows the default icon */
+/** the largest inline (data:) favicon a tab keeps, as Import lathe Data allows; a bigger one shows the default icon */
 const MAX_FAVICON_DATA = 200_000
 /** the longest favicon address a tab keeps */
 const MAX_FAVICON_URL = 8192

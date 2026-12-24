@@ -1,4 +1,4 @@
-// Import swyr Data: what a file from Export swyr Data may bring back, and nothing more. A file can come from anywhere,
+// Import lathe Data: what a file from Export lathe Data may bring back, and nothing more. A file can come from anywhere,
 // so every field is checked the way swyr checks the same thing when the person makes it: addresses are web addresses
 // only, ids have the shape swyr gives them, settings go through the same rules as Settings, and anything that grants a
 // site or another app something (site permissions, app link answers, blocker exceptions, certificate decisions,
@@ -14,7 +14,7 @@ import { isSecureDnsChoice } from '../network/Network'
 import { docIdFromUrl, isDocId } from '../documents/DocumentStore'
 import { newId } from '../util/id'
 
-/** the largest file Import swyr Data reads */
+/** the largest file Import lathe Data reads */
 export const IMPORT_MAX_BYTES = 20 * 1024 * 1024
 const MAX_PROFILES = 50
 const MAX_SPACES = 200

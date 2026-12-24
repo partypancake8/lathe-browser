@@ -1,6 +1,6 @@
 // The macOS menu bar, wired to commands with accelerators from Shortcuts.
 // Round 3c: every main-scope binding of the shortcut table appears here (or is handled by before-input-event),
-// the Help menu carries Keyboard Shortcuts, Report an Issue and About swyr, and the dock menu lives here too.
+// the Help menu carries Keyboard Shortcuts, Report an Issue and About lathe, and the dock menu lives here too.
 import { Menu, type MenuItemConstructorOptions } from 'electron'
 import { windowSpaces } from '@shared/ops'
 import { NOT_IN_PRIVATE_WINDOWS, bindingAction } from '@shared/commands'

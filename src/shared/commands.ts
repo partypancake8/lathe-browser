@@ -225,7 +225,7 @@ COMMANDS.push(
 
 /**
  * commands a private window never runs or offers: they make, order, delete or switch to regular spaces or profiles, or
- * replace them (Import swyr Data replaces every regular space, tab and archive entry; a sidebar import makes regular
+ * replace them (Import lathe Data replaces every regular space, tab and archive entry; a sidebar import makes regular
  * spaces). History import stays: it only adds visits, to a regular profile, as nothing of a private window is kept
  */
 export const NOT_IN_PRIVATE_WINDOWS: readonly string[] = [

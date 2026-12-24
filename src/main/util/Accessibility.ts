@@ -5,9 +5,9 @@
 // never off again, so one such tool made swyr much slower than Chrome, which has no such attribute.
 // So the engine's own switch is off (limitAccessibility, before the app is ready), and swyr turns the tree on itself:
 //  - while VoiceOver or another macOS feature that reads the screen is on;
-//  - when the person lets other apps read web pages (Settings and the swyr menu, appsReadPages).
+//  - when the person lets other apps read web pages (Settings and the lathe menu, appsReadPages).
 // The tree is one for the whole app: the engine cannot keep it for swyr's own sidebar and Settings page and leave it off
-// for web pages. So a person whose reader is not one of macOS's own turns it on in the swyr menu, which macOS draws and
+// for web pages. So a person whose reader is not one of macOS's own turns it on in the lathe menu, which macOS draws and
 // every reader can read.
 // When part of macOS's settings cannot be read, only what the rest says is on counts, and otherwise swyr does nothing of
 // its own: at launch the engine's own switch then stays as it was, so VoiceOver and any other app can turn the tree on as

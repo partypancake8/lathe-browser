@@ -727,7 +727,7 @@ try {
   })
 
   // ===================================================================== DATA-01
-  await part('DATA-01 a file from Export swyr Data restores the spaces, tabs, notes and settings it holds', async () => {
+  await part('DATA-01 a file from Export lathe Data restores the spaces, tabs, notes and settings it holds', async () => {
     // an extension installed here (it must stay installed whatever the file says)
     await t.dispatch('extensions.loadUnpacked', { path: optDir })
     await t.waitFor((s) => (s.extensions || []).some((e) => e.name === 'swyr options test'), 'options extension')

@@ -1,4 +1,4 @@
-// Import swyr Data and pages that ask to stay (beforeunload); hidden launch, local pages:
+// Import lathe Data and pages that ask to stay (beforeunload); hidden launch, local pages:
 //   D1  the pages it closes are asked; Stay changes nothing and says why, Leave imports the file
 //   D2  a blank window's page that has to load in another profile is asked too
 // The run fails at the end when a part failed.
@@ -69,7 +69,7 @@ const first = await t.waitFor((s) => s.windows?.length === 1, 'window')
 const main = first.windows[0].id
 
 try {
-  await part('D1', 'Import swyr Data asks the pages it closes', async () => {
+  await part('D1', 'Import lathe Data asks the pages it closes', async () => {
     await t.dispatch('space.edit', { id: first.windows[0].activeSpaceId, name: 'In the file' })
     assert.equal(await t.dispatch('data.export', { path: file }), file)
     await t.dispatch('space.edit', { id: first.windows[0].activeSpaceId, name: 'Now' })

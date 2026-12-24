@@ -2297,7 +2297,7 @@
   "priority": "P1",
   "status": "done",
   "evidence": "Import lathe Data… (File menu, Settings > Advanced) restores a file from Export lathe Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, swyr's own partitions, site icons as inline images only)",
-  "check": "tests/p1-safety.mjs: DATA-01 a file from Export swyr Data restores"
+  "check": "tests/p1-safety.mjs: DATA-01 a file from Export lathe Data restores"
  },
  {
   "id": "DATA-02",

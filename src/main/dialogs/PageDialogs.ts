@@ -1101,7 +1101,8 @@ export function closeAgain(w: SwyrWindow): boolean {
 
 /**
  * askPagesBeforeArchive is asking pages (an archive by hand, a space, profile or Live Folder being deleted, a space or
- * an item moving to another profile, a tab of another profile being added to a split): a second one meanwhile is refused
+ * an item moving to another profile, a tab of another profile being added to a split, a tab loaded in another window
+ * being closed, Import lathe Data): a second one meanwhile is refused
  */
 let archiveAskBusy = false
 

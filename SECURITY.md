@@ -13,7 +13,7 @@ Only the latest release on the [releases page](https://github.com/partypancake8/
 
 Report it privately through GitHub: open the repository's Security tab and choose "Report a vulnerability" (GitHub private vulnerability reporting). Do not open a public issue, and do not send it by email.
 
-Include the swyr version (swyr menu, About swyr), the macOS version, the steps or a page that reproduces it, and what an attacker gains.
+Include the version (lathe menu, About lathe), the macOS version, the steps or a page that reproduces it, and what an attacker gains.
 
 ## What to expect
 

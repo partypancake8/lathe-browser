@@ -705,7 +705,7 @@ function importToast(added: ImportSummary, skipped = 0): string {
 }
 
 /**
- * the items whose pages Import swyr Data closes: all but those of private windows and blank windows. A blank window's tab
+ * the items whose pages Import lathe Data closes: all but those of private windows and blank windows. A blank window's tab
  * of a profile the file does not have is among them: it moves to the file's first profile and loads again in it.
  */
 function replacedItems(s: PersistedState, next: ImportedData): Item[] {
@@ -1083,10 +1083,10 @@ export function registerPlatformCommands(c: Commands): void {
     return file
   })
 
-  // Import swyr Data: the file Export swyr Data wrote puts spaces, tabs, folders, favorites, archive entries,
+  // Import lathe Data: the file Export lathe Data wrote puts spaces, tabs, folders, favorites, archive entries,
   // bookmarks, profiles, the settings a file may carry, notes and canvases back, each checked (state/ImportData.ts).
   // Page styles, what this Mac has installed (extensions) and open private windows stay. Asks first, outside test
-  // runs; a file that fails a check changes nothing.
+  // runs, then asks the pages it closes; a file that fails a check, or a page that stays, changes nothing.
   c.register('data.import', async ({ core, w }, p) => {
     // the file comes only from the open panel here; a test run may name one (SWYR_TEST=1 only)
     let file: string | undefined

@@ -5,7 +5,7 @@
 //   C10  a page that changes its address all the time leaves one history entry for the run, not one per change
 //   C11  deleting a profile removes its history file and its visits
 //   C13  settings.set refuses values of the wrong type, shape or range (the downloads folder must exist)
-//   C14  Import swyr Data leaves a private window's pages loaded and a blank window's tabs in place
+//   C14  Import lathe Data leaves a private window's pages loaded and a blank window's tabs in place
 //   C15  an inline favicon over 200 KB is not kept in the state
 //   C17  a pop-up whose window closed before its tab was made is closed, not left running
 //   C19  a tab whose unload timed out and that is selected before the page finishes closing loads again
@@ -305,7 +305,7 @@ await part('C13 settings.set refuses values of the wrong type, shape or range', 
 })
 
 // ===================================================================================== C14: import keeps private and blank
-await part('C14 Import swyr Data leaves private pages loaded and blank-window tabs in place', async () => {
+await part('C14 Import lathe Data leaves private pages loaded and blank-window tabs in place', async () => {
   const work = tmpDir('c14')
   const t = await launch({})
   const h = bind(t)
