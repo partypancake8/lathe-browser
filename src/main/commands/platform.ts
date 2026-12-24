@@ -1101,6 +1101,7 @@ export function registerPlatformCommands(c: Commands): void {
       const summary = summarize(sidebar)
       if (p.dryRun === true) return { ...summary, dryRun: true }
       const { spaceIds, added } = applyImport(core, w, sidebar)
+      core.settleSpaces()
       if (!core.test) w?.toast(importToast(added, summary.skipped))
       return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
     } catch (err) {
@@ -1166,6 +1167,8 @@ export function registerPlatformCommands(c: Commands): void {
     const docList = next.documents
     const cur = core.store.state
     const priv = privateIds(cur)
+    // several profiles, of which this Mac does not have every one
+    const newProfiles = next.profiles.length > 1 && next.profiles.some((x) => !cur.profiles.some((y) => y.id === x.id))
     // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
     const settings = next.settings as unknown as Record<string, unknown>
     const kept = (x: Item): boolean => priv.has(x.profileId) || x.blankWindow !== undefined
@@ -1196,6 +1199,7 @@ export function registerPlatformCommands(c: Commands): void {
       core.shortcuts.reset()
       for (const [id, accelerator] of next.shortcuts) if (!core.shortcuts.set(id, accelerator).ok) shortcutsSkipped.push(id)
     }
+    if (newProfiles) core.spacesForProfiles()
     core.settleSpaces()
     core.shortcuts.reloadBindings()
     for (const win of core.windows) {
@@ -1217,6 +1221,7 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('profile.new', ({ core }, p) => {
     const profile = makeProfile(str(p.name) ?? `Profile ${regularProfiles(core.store.state).length + 1}`)
     core.store.update((s) => s.profiles.push(profile))
+    core.spacesForProfiles()
     return profile.id
   })
   c.register('profile.rename', ({ core }, p) => {
