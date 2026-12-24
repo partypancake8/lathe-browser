@@ -7,6 +7,7 @@ import '../../common/base.css'
 import './onboarding.css'
 import { LatheMark } from '../../common/brand/LatheMark'
 import { invoke, startViewSync, useView } from '../../common/store'
+import { spacesOn } from '@shared/ops'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../../common/theme'
 import { gradientCss, isDark } from '@shared/theme'
 import { acceleratorLabel, resolveBindings } from '@shared/commands'
@@ -72,10 +73,12 @@ function Plain(props: { onClick: () => void; children: ReactNode; disabled?: boo
 
 // ----- step 1
 
-function Welcome(): ReactNode {
+function Welcome({ spaces }: { spaces: boolean }): ReactNode {
   const points = [
     { icon: PanelLeft, title: 'Tabs in a sidebar', text: 'Pinned tabs stay put. Today tabs tidy themselves into the Archive when you stop using them.' },
-    { icon: Layers, title: 'Spaces', text: 'One space per part of your life, each with its own colours, tabs and profile.' },
+    spaces
+      ? { icon: Layers, title: 'Spaces', text: 'One space per part of your life, each with its own colours, tabs and profile.' }
+      : { icon: Layers, title: 'Folders and Favorites', text: 'Keep pinned tabs in folders, and the sites you use most as tiles on top.' },
     { icon: Command, title: 'Command Bar', text: 'One field for tabs, history, commands and search.' },
     { icon: Columns2, title: 'Split View', text: 'Up to four pages side by side in one tab.' }
   ]
@@ -104,7 +107,7 @@ function Welcome(): ReactNode {
 
 // ----- step 2
 
-function ImportStep(): ReactNode {
+function ImportStep({ spaces }: { spaces: boolean }): ReactNode {
   const [busy, setBusy] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState<ImportResult>(null)
   const [chrome, setChrome] = useState<ImportResult>(null)
@@ -127,14 +130,14 @@ function ImportStep(): ReactNode {
         <div className="rounded-xl bg-[var(--select)] p-4">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-[15px] font-bold">Sidebar, spaces and pinned tabs</div>
-              <div className="text-[13px]">Your spaces, folders, pinned tabs and favorites.</div>
+              <div className="text-[15px] font-bold">{spaces ? 'Sidebar, spaces and pinned tabs' : 'Sidebar and pinned tabs'}</div>
+              <div className="text-[13px]">Your {spaces ? 'spaces, ' : ''}folders, pinned tabs and favorites.</div>
             </div>
             <Primary disabled={busy !== null} onClick={() => void run('import.arc', setSidebar)}>
               <Download size={16} /> {busy === 'import.arc' ? 'Importing…' : IMPORT_FROM_LABEL}
             </Primary>
           </div>
-          {status(sidebar, (r) => `Imported ${r.spaces ?? 0} spaces and ${r.pinned ?? 0} pinned tabs.`)}
+          {status(sidebar, (r) => `Imported ${spaces ? `${r.spaces ?? 0} spaces and ` : ''}${r.pinned ?? 0} pinned tabs.`)}
         </div>
         <div className="rounded-xl bg-[var(--select)] p-4">
           <div className="flex items-center justify-between gap-4">
@@ -194,14 +197,14 @@ function SidebarPreview({ theme, dark }: { theme: SpaceTheme; dark: boolean }): 
   )
 }
 
-function ThemeStep(props: { colors: string[]; setColors: (c: string[]) => void; theme: SpaceTheme; dark: boolean }): ReactNode {
+function ThemeStep(props: { colors: string[]; setColors: (c: string[]) => void; theme: SpaceTheme; dark: boolean; spaces: boolean }): ReactNode {
   const { colors, setColors } = props
   const same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((c, i) => c.toLowerCase() === b[i].toLowerCase())
   return (
     <>
       <div className="mb-1 text-[14px] font-bold uppercase tracking-wide">Make it yours</div>
       <h1 className="mb-3 text-[30px] font-bold leading-tight tracking-tight">Pick your colours</h1>
-      <p className="mb-5 text-[15px] leading-relaxed">Every space has its own gradient. This one is for your first space; change it any time from the space menu.</p>
+      <p className="mb-5 text-[15px] leading-relaxed">{props.spaces ? 'Every space has its own gradient. This one is for your first space; change it any time from the space menu.' : 'A gradient for the sidebar and new tabs. Change it any time: right-click the sidebar and pick Edit Colours.'}</p>
       <div className="grid grid-cols-[1fr_300px] gap-6">
         <div>
           <div className="grid grid-cols-4 gap-2.5">
@@ -277,6 +280,7 @@ function DefaultsStep(props: {
   setArchiveAfter: (v: ArchiveAfter) => void
   apps: string[]
   setApps: (v: string[]) => void
+  spaces: boolean
 }): ReactNode {
   const [isDefault, setIsDefault] = useState<boolean | null>(null)
   return (
@@ -305,7 +309,7 @@ function DefaultsStep(props: {
         </div>
         <div className="rounded-xl bg-[var(--select)] p-4">
           <div className="text-[15px] font-bold">Pick your web apps</div>
-          <div className="mb-3 text-[13px]">The ones you pick become Favorites at the top of the sidebar, in every space.</div>
+          <div className="mb-3 text-[13px]">The ones you pick become Favorites at the top of the sidebar{props.spaces ? ', in every space' : ''}.</div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Web apps">
             {WEB_APPS.map((a) => {
               const on = props.apps.includes(a.url)
@@ -347,14 +351,14 @@ function DefaultsStep(props: {
 
 // ----- step 5
 
-function DoneStep({ overrides }: { overrides: Record<string, string> }): ReactNode {
+function DoneStep({ overrides, spaces }: { overrides: Record<string, string>; spaces: boolean }): ReactNode {
   const bindings = resolveBindings(overrides)
   const key = (id: string, fallback: string): string => acceleratorLabel(bindings.find((b) => b.id === id)?.accelerator ?? fallback)
   const rows = [
     { keys: key('tab.new', 'Cmd+T'), text: 'New tab, or search from anywhere' },
     { keys: key('sidebar.toggle', 'Cmd+S'), text: 'Show or hide the sidebar' },
     { keys: key('tab.togglePin', 'Cmd+D'), text: 'Pin a tab so it stays' },
-    { keys: '⌃1 … ⌃9', text: 'Jump to a space' },
+    spaces ? { keys: '⌃1 … ⌃9', text: 'Jump to a space' } : { keys: '⌘1 … ⌘9', text: 'Go to a tab in the sidebar' },
     { keys: key('split.add', 'Ctrl+Shift+='), text: 'Add a page to Split View' }
   ]
   return (
@@ -380,6 +384,7 @@ function DoneStep({ overrides }: { overrides: Record<string, string> }): ReactNo
 function Onboarding(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
+  const spaces = vs ? spacesOn(vs.state) : false
   const systemDark = vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches
   const [step, setStep] = useState(() => Math.max(0, Math.min(STEPS.length - 1, Number(new URLSearchParams(location.search).get('step') ?? '0') || 0)))
   const [colors, setColors] = useState<string[] | null>(null)
@@ -426,11 +431,11 @@ function Onboarding(): ReactNode {
         </ol>
         <Card className="onboarding-card">
           <div className="min-h-[380px]">
-            {step === 0 && <Welcome />}
-            {step === 1 && <ImportStep />}
-            {step === 2 && <ThemeStep colors={chosen} setColors={setColors} theme={theme} dark={dark} />}
-            {step === 3 && <DefaultsStep adblock={ad} setAdblock={setAdblock} archiveAfter={arch} setArchiveAfter={setArchiveAfter} apps={apps} setApps={setApps} />}
-            {step === 4 && <DoneStep overrides={settings?.shortcuts ?? {}} />}
+            {step === 0 && <Welcome spaces={spaces} />}
+            {step === 1 && <ImportStep spaces={spaces} />}
+            {step === 2 && <ThemeStep colors={chosen} setColors={setColors} theme={theme} dark={dark} spaces={spaces} />}
+            {step === 3 && <DefaultsStep adblock={ad} setAdblock={setAdblock} archiveAfter={arch} setArchiveAfter={setArchiveAfter} apps={apps} setApps={setApps} spaces={spaces} />}
+            {step === 4 && <DoneStep overrides={settings?.shortcuts ?? {}} spaces={spaces} />}
           </div>
           <div className="mt-6 flex items-center justify-between">
             {step > 0 ? (

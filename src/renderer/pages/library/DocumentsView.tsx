@@ -1,6 +1,7 @@
 // Library: the Notes and Canvases sections (every document, its space, open and delete) and the Media section.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, Pause, PictureInPicture2, Play, Plus, Shapes, StickyNote, Trash2, X } from 'lucide-react'
+import { spacesOn } from '@shared/ops'
 import type { DocumentKind, DocumentSummary, MediaEntry, ViewState } from '@shared/types'
 import { Favicon } from '../../common/Favicon'
 import { invoke } from '../../common/store'
@@ -106,7 +107,7 @@ export function DocumentsView({ vs, kind }: { vs: ViewState | null; kind: Docume
                   <div className="truncate text-[12px]">
                     {when(d.updatedAt)}
                     {' · '}
-                    {where.length ? where.map((s) => s?.name ?? '').join(', ') : 'not in the sidebar'}
+                    {!where.length ? 'not in the sidebar' : vs && spacesOn(vs.state) ? where.map((s) => s?.name ?? '').join(', ') : 'in the sidebar'}
                     {d.preview ? ` · ${d.preview}` : ''}
                   </div>
                 </button>
@@ -177,7 +178,7 @@ export function MediaView({ vs }: { vs: ViewState | null }): ReactNode {
   return (
     <div data-library="media">
       <h1 className="mb-1 text-[26px] font-bold">Media</h1>
-      <p className="mb-6 text-[14px]">Tabs that play audio or video, with controls that work from any tab or space.</p>
+      <p className="mb-6 text-[14px]">Tabs that play audio or video, with controls that work from any tab{vs && spacesOn(vs.state) ? ' or space' : ''}.</p>
       {list && list.length === 0 && recent.length === 0 && (
         <div className="flex flex-col items-center rounded-xl border border-[var(--card-border)] px-6 py-16 text-center" data-empty="media">
           <h2 className="mb-2 text-[18px] font-bold">Nothing playing</h2>

@@ -13,12 +13,12 @@ import { StylePanel } from './StylePanel'
 import { PermissionPrompt } from './PermissionPrompt'
 import { PopupMenu } from './PopupMenu'
 import { SwipeArrow } from './SwipeArrow'
-import { regularSpaces } from '@shared/ops'
+import { regularSpaces, spacesOn } from '@shared/ops'
 import type { Space, ViewState } from '@shared/types'
 
 /** whether main's space.delete would take this space: never a private one, nothing from a private window, and only with another regular space left */
 function mayDeleteSpace(vs: ViewState, space: Space): boolean {
-  return !space.incognito && !vs.window.incognito && regularSpaces(vs.state).length > 1
+  return spacesOn(vs.state) && !space.incognito && !vs.window.incognito && regularSpaces(vs.state).length > 1
 }
 
 export function App(): ReactNode {
@@ -56,7 +56,7 @@ export function App(): ReactNode {
           style={{ paddingTop: '18vh' }}
           onMouseDown={(e) => e.target === e.currentTarget && invoke('overlay.close')}
         >
-          <SpaceEditor key={overlay.seq} space={target} canDelete={mayDeleteSpace(vs, target)} profiles={vs.state.profiles} systemDark={vs.systemDark} />
+          <SpaceEditor key={overlay.seq} space={target} canDelete={mayDeleteSpace(vs, target)} profiles={vs.state.profiles} spaces={spacesOn(vs.state)} systemDark={vs.systemDark} />
         </div>
       )
     }

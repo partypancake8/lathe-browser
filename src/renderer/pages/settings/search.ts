@@ -1,5 +1,5 @@
 // Settings search: one index of every setting across the panes, and the matcher behind the search box.
-import { acceleratorLabel, bindingTitle, resolveBindings } from '@shared/commands'
+import { acceleratorLabel, bindingTitle, isOffered, resolveBindings } from '@shared/commands'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
 
 export type PaneId = 'general' | 'profiles' | 'linkrules' | 'shortcuts' | 'extensions' | 'advanced'
@@ -51,12 +51,24 @@ const STATIC: SettingEntry[] = [
   { id: 'reset', pane: 'advanced', label: 'Reset settings', detail: 'Puts every setting and shortcut back to its default.', keywords: 'reset defaults restore factory' }
 ]
 
+/** with spaces off: the entries that read otherwise; the panes and rows left out are in `offered` */
+const WITHOUT_SPACES: Record<string, Partial<SettingEntry>> = {
+  profileSpaces: { label: 'Profile in use', detail: 'Pick the profile your tabs use.', keywords: 'profile switch change assign' },
+  import: { detail: 'Brings in your pinned tabs, folders and open tabs.' },
+  export: { detail: 'Saves your tabs, archive and settings as one JSON file.' }
+}
+
+/** the entries there are with spaces on or off (Link Rules choose a space, so they go with them) */
+function offered(list: SettingEntry[], spaces: boolean): SettingEntry[] {
+  return spaces ? list : list.filter((e) => e.pane !== 'linkrules').map((e) => ({ ...e, ...WITHOUT_SPACES[e.id] }))
+}
+
 /** the row id a shortcut binding carries in the Shortcuts pane */
 export const shortcutSettingId = (bindingId: string): string => `shortcut:${bindingId}`
 
 /** one entry per shortcut, showing the key it has now (a changed shortcut shows its new key) */
-function shortcutEntries(overrides?: Record<string, string>): SettingEntry[] {
-  return resolveBindings(overrides).map((b) => ({
+function shortcutEntries(overrides?: Record<string, string>, spaces = true): SettingEntry[] {
+  return resolveBindings(overrides).filter((b) => isOffered(b.command, spaces)).map((b) => ({
     id: shortcutSettingId(b.id),
     pane: 'shortcuts',
     label: bindingTitle(b),
@@ -75,11 +87,11 @@ export function shortcutMatches(b: { title: string; accelerator: string; command
 }
 
 /** every word of the query must appear in the label, detail, keywords or pane name; label hits rank first */
-export function searchSettings(query: string, paneLabel: (id: PaneId) => string, overrides?: Record<string, string>): SettingEntry[] {
+export function searchSettings(query: string, paneLabel: (id: PaneId) => string, overrides?: Record<string, string>, spaces = true): SettingEntry[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!words.length) return []
   const scored: { e: SettingEntry; score: number; i: number }[] = []
-  const index = overrides && Object.keys(overrides).length ? [...STATIC, ...shortcutEntries(overrides)] : SETTINGS_INDEX
+  const index = !spaces || (overrides && Object.keys(overrides).length) ? [...offered(STATIC, spaces), ...shortcutEntries(overrides, spaces)] : SETTINGS_INDEX
   index.forEach((e, i) => {
     const label = e.label.toLowerCase()
     const hay = `${label} ${e.detail ?? ''} ${e.keywords ?? ''} ${paneLabel(e.pane)}`.toLowerCase()

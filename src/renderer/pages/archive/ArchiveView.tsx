@@ -2,7 +2,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Folder, RotateCcw, Search, Trash2 } from 'lucide-react'
 import type { ArchiveEntry, ViewState } from '@shared/types'
-import { itemTitle } from '@shared/ops'
+import { itemTitle, spacesOn } from '@shared/ops'
 import { displayUrl } from '@shared/url'
 import { Favicon } from '../../common/Favicon'
 import { fuzzyScore } from '../../common/fuzzy'
@@ -22,7 +22,7 @@ export function dayLabel(ts: number, now = Date.now()): string {
 
 const btn = 'flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-semibold'
 
-function Row({ entry, spaceName }: { entry: ArchiveEntry; spaceName: string }): ReactNode {
+function Row({ entry, spaceName }: { entry: ArchiveEntry; spaceName: string | null }): ReactNode {
   const it = entry.item
   const time = new Date(entry.archivedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
   return (
@@ -32,8 +32,7 @@ function Row({ entry, spaceName }: { entry: ArchiveEntry; spaceName: string }): 
         <div className="truncate text-[14px] font-semibold">{itemTitle(it)}</div>
         <div className="truncate text-[12px]">
           {it.kind === 'folder' ? 'Folder' : displayUrl(it.url)}
-          {' · '}
-          {spaceName}
+          {spaceName && ` · ${spaceName}`}
           {' · '}
           {REASONS[entry.reason] ?? entry.reason}
           {' · '}
@@ -60,21 +59,23 @@ export function ArchiveView({ vs, heading = true }: { vs: ViewState | null; head
   const [confirming, setConfirming] = useState(false)
   const archive = vs?.state.archive
   const spaces = vs?.state.spaces
+  const on = vs ? spacesOn(vs.state) : false
   const groups = useMemo(() => {
-    const names = new Map((spaces ?? []).map((s) => [s.id, s.name]))
+    // with spaces off no row names one, and none is found by it
+    const names = new Map((on ? (spaces ?? []) : []).map((s) => [s.id, s.name]))
     const list = [...(archive ?? [])]
       .filter((a) => fuzzyScore(q, itemTitle(a.item), a.item.url, names.get(a.item.spaceId ?? '') ?? '') > 0)
       .sort((a, b) => b.archivedAt - a.archivedAt)
-    const out: { label: string; entries: { entry: ArchiveEntry; spaceName: string }[] }[] = []
+    const out: { label: string; entries: { entry: ArchiveEntry; spaceName: string | null }[] }[] = []
     for (const a of list) {
       const label = dayLabel(a.archivedAt)
-      const spaceName = a.item.spaceId ? (names.get(a.item.spaceId) ?? 'Deleted space') : 'Favorites'
+      const spaceName = a.item.spaceId ? (names.get(a.item.spaceId) ?? (on ? 'Deleted space' : null)) : 'Favorites'
       const g = out[out.length - 1]
       if (g && g.label === label) g.entries.push({ entry: a, spaceName })
       else out.push({ label, entries: [{ entry: a, spaceName }] })
     }
     return out
-  }, [archive, spaces, q])
+  }, [archive, spaces, on, q])
   const total = archive?.length ?? 0
   return (
     <div>

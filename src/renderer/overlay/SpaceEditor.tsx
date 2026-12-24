@@ -1,4 +1,5 @@
 // The space editor: name, Lucide icon picker, up to three colour stops, angle, noise, appearance, profile, live preview.
+// With spaces off it is Edit Colours: no name, icon or Delete.
 import { useMemo, useState, type ReactNode } from 'react'
 import { Plus, Search, X } from 'lucide-react'
 import type { Appearance, Profile, Space, SpaceTheme } from '@shared/types'
@@ -10,7 +11,7 @@ import { invoke } from '../common/store'
 
 const MAX_STOPS = 3
 
-function Preview({ theme, icon, name, systemDark }: { theme: SpaceTheme; icon: string; name: string; systemDark: boolean }): ReactNode {
+function Preview({ theme, icon, name, spaces, systemDark }: { theme: SpaceTheme; icon: string; name: string; spaces: boolean; systemDark: boolean }): ReactNode {
   const dark = isDark(theme, systemDark)
   const fg = dark ? '#f3f4f6' : '#15171c'
   const row = dark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.86)'
@@ -32,13 +33,15 @@ function Preview({ theme, icon, name, systemDark }: { theme: SpaceTheme; icon: s
           <span className="h-2 w-2 rounded-sm" style={{ background: fg, opacity: 0.6 }} />
           Today tab
         </div>
-        <div className="mt-auto flex items-center justify-center">
-          <SpaceIcon name={icon} size={12} strokeWidth={2.2} />
-        </div>
+        {spaces && (
+          <div className="mt-auto flex items-center justify-center">
+            <SpaceIcon name={icon} size={12} strokeWidth={2.2} />
+          </div>
+        )}
       </div>
       <div className="relative my-2 mr-2 flex flex-1 items-center justify-center gap-1.5 rounded-lg text-[13px] font-semibold" style={{ background: dark ? '#1c1d22' : '#ffffff', boxShadow: '0 1px 3px rgba(0,0,0,0.15)' }}>
-        <SpaceIcon name={icon} size={14} />
-        {name || 'Untitled space'}
+        {spaces && <SpaceIcon name={icon} size={14} />}
+        {spaces ? name || 'Untitled space' : 'Page'}
       </div>
     </div>
   )
@@ -99,7 +102,7 @@ function Slider({ label, value, min, max, step, format, onChange }: { label: str
   )
 }
 
-export function SpaceEditor({ space, canDelete, profiles = [], systemDark = false }: { space: Space; canDelete: boolean; profiles?: Profile[]; systemDark?: boolean }): ReactNode {
+export function SpaceEditor({ space, canDelete, profiles = [], spaces = true, systemDark = false }: { space: Space; canDelete: boolean; profiles?: Profile[]; spaces?: boolean; systemDark?: boolean }): ReactNode {
   const [name, setName] = useState(space.name)
   const [icon, setIcon] = useState<string>(isSpaceIcon(space.icon) ? space.icon : DEFAULT_SPACE_ICON)
   const [colors, setColors] = useState<string[]>(space.theme.colors.length ? space.theme.colors.slice(0, MAX_STOPS) : ['#F6D5C3', '#CFE0F5'])
@@ -112,9 +115,11 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
   const theme: SpaceTheme = { colors, angle, noise, appearance }
 
   const save = async (): Promise<void> => {
-    await invoke('space.edit', { id: space.id, name, icon, theme, ...(profileId !== space.profileId ? { profileId } : {}) })
+    const profile = profileId !== space.profileId ? { profileId } : {}
+    await (spaces ? invoke('space.edit', { id: space.id, name, icon, theme, ...profile }) : invoke('theme.edit', { theme, ...profile }))
     await invoke('overlay.close')
   }
+  const title = spaces ? 'Edit Space' : 'Edit Colours'
   const cancel = (): void => void invoke('overlay.close')
   const setStop = (i: number, c: string): void => setColors(colors.map((x, j) => (j === i ? c : x)))
 
@@ -123,33 +128,35 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
       className="max-h-[78vh] w-[400px] overflow-y-auto rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5"
       style={{ boxShadow: '0 24px 48px rgba(0,0,0,0.22)' }}
       role="dialog"
-      aria-label="Edit Space"
+      aria-label={title}
       onKeyDown={(e) => {
         if (e.key === 'Escape') cancel()
         if (isCommitEnter(e) && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type === 'text') void save()
       }}
     >
-      <div className="mb-4 text-[15px] font-semibold">Edit Space</div>
-      <Preview theme={theme} icon={icon} name={name} systemDark={systemDark} />
+      <div className="mb-4 text-[15px] font-semibold">{title}</div>
+      <Preview theme={theme} icon={icon} name={name} spaces={spaces} systemDark={systemDark} />
 
-      <div className="mb-3 flex items-center gap-2">
-        <div className="flex h-9 w-12 shrink-0 items-center justify-center rounded-lg bg-[var(--select)]" aria-label={`Icon: ${icon}`} title={icon}>
-          <SpaceIcon name={icon} size={18} />
-        </div>
-        <input
-          autoFocus
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Space name"
-          className="h-9 min-w-0 flex-1 rounded-lg bg-[var(--select)] px-3 text-[14px] font-medium outline-none focus:ring-1 focus:ring-[var(--accent)]"
-          aria-label="Name"
-        />
-      </div>
-
-      <div className="mb-1 text-[12px] font-semibold">Icon</div>
-      <IconPicker value={icon} onPick={setIcon} />
-
+      {spaces && (
+        <>
+          <div className="mb-3 flex items-center gap-2">
+            <div className="flex h-9 w-12 shrink-0 items-center justify-center rounded-lg bg-[var(--select)]" aria-label={`Icon: ${icon}`} title={icon}>
+              <SpaceIcon name={icon} size={18} />
+            </div>
+            <input
+              autoFocus
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Space name"
+              className="h-9 min-w-0 flex-1 rounded-lg bg-[var(--select)] px-3 text-[14px] font-medium outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              aria-label="Name"
+            />
+          </div>
+          <div className="mb-1 text-[12px] font-semibold">Icon</div>
+          <IconPicker value={icon} onPick={setIcon} />
+        </>
+      )}
 
       <div className="mb-1 text-[12px] font-semibold">Colours</div>
       <div className="mb-3 flex items-center gap-2">
@@ -240,7 +247,7 @@ export function SpaceEditor({ space, canDelete, profiles = [], systemDark = fals
         <button className="rounded-lg px-3 py-1.5 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={cancel}>
           Cancel
         </button>
-        <button className="rounded-lg bg-[var(--fg)] px-3 py-1.5 text-[13px] font-semibold text-(color:--card)" onClick={save}>
+        <button autoFocus={!spaces} className="rounded-lg bg-[var(--fg)] px-3 py-1.5 text-[13px] font-semibold text-(color:--card)" onClick={save}>
           Save
         </button>
       </div>

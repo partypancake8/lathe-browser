@@ -8,7 +8,7 @@ import '../page.css'
 import './settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { sortedSpaces } from '@shared/ops'
+import { onlySpace, sortedSpaces, spacesOn } from '@shared/ops'
 import { cleanSuggestTemplate } from '@shared/url'
 import { isCommitEnter } from '@shared/keys'
 import type { Appearance, ArchiveAfter, PlatformRuntime, SecureDnsChoice, Space, UpdateRuntime, ViewState } from '@shared/types'
@@ -302,7 +302,7 @@ function GeneralPane({ vs, p }: { vs: ViewState; p: PlatformRuntime | null }): R
       </Section>
 
       <Section title="Appearance">
-        <Row setting="appearance" label="Theme" detail="Each space can also pick its own in the space editor.">
+        <Row setting="appearance" label="Theme" detail={spacesOn(vs.state) ? 'Each space can also pick its own in the space editor.' : 'Edit Colours, in the sidebar’s menu, can also pick one for lathe.'}>
           <select className={selectClass} value={s.appearance} onChange={(e) => set({ appearance: e.target.value as Appearance })}>
             <option value="auto">Match system</option>
             <option value="light">Light</option>
@@ -469,6 +469,8 @@ function UpdatesSection({ p }: { p: PlatformRuntime | null }): ReactNode {
 function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
   const profiles = vs.state.profiles.filter((x) => !x.incognito)
   const spaces = sortedSpaces(vs.state).filter((x) => !x.incognito)
+  const on = spacesOn(vs.state)
+  const only = on ? undefined : onlySpace(vs.state, vs.window.activeSpaceId)
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null)
   const [confirm, setConfirm] = useState<string | null>(null)
@@ -481,7 +483,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
     <Section
       setting="profiles"
       title="Your profiles"
-      note="Each profile has its own cookies, logins, history, extensions and Favorites. Pick a space's profile in the space editor or below."
+      note={`Each profile has its own cookies, logins, history, extensions and Favorites. ${on ? "Pick a space's profile in the space editor or below." : 'Pick the one your tabs use below.'}`}
     >
       {profiles.map((pr) => {
         const used = spaces.filter((sp) => sp.profileId === pr.id)
@@ -507,7 +509,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
                 pr.name
               )
             }
-            detail={used.length ? `Used by ${used.map((sp) => sp.name).join(', ')}` : 'No spaces use this profile yet.'}
+            detail={only ? (only.profileId === pr.id ? 'In use' : 'Not in use') : used.length ? `Used by ${used.map((sp) => sp.name).join(', ')}` : 'No spaces use this profile yet.'}
           >
             {editing?.id === pr.id ? (
               <Button
@@ -548,24 +550,37 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
           Add
         </Button>
       </Row>
-      <div data-setting="profileSpaces" className="border-t border-[var(--card-border)] px-4 py-3">
-        <div className="mb-2 text-[14px] font-semibold">Spaces</div>
-        {spaces.map((sp) => (
-          <div key={sp.id} className="flex items-center justify-between gap-3 py-1">
-            <span className="flex items-center gap-1.5 text-[13px] font-medium">
-              <SpaceIcon name={sp.icon} size={14} />
-              {sp.name}
-            </span>
-            <select className={selectClass} value={sp.profileId} onChange={(e) => invoke('space.edit', { id: sp.id, profileId: e.target.value })}>
-              {profiles.map((pr) => (
-                <option key={pr.id} value={pr.id}>
-                  {pr.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        ))}
-      </div>
+      {only && (
+        <Row setting="profileSpaces" label="Profile in use" detail="Open tabs load again in the profile you pick.">
+          <select className={selectClass} aria-label="Profile in use" value={only.profileId} onChange={(e) => invoke('profile.switch', { id: e.target.value })}>
+            {profiles.map((pr) => (
+              <option key={pr.id} value={pr.id}>
+                {pr.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+      {on && (
+        <div data-setting="profileSpaces" className="border-t border-[var(--card-border)] px-4 py-3">
+          <div className="mb-2 text-[14px] font-semibold">Spaces</div>
+          {spaces.map((sp) => (
+            <div key={sp.id} className="flex items-center justify-between gap-3 py-1">
+              <span className="flex items-center gap-1.5 text-[13px] font-medium">
+                <SpaceIcon name={sp.icon} size={14} />
+                {sp.name}
+              </span>
+              <select className={selectClass} value={sp.profileId} onChange={(e) => invoke('space.edit', { id: sp.id, profileId: e.target.value })}>
+                {profiles.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
     </Section>
   )
 }
@@ -682,12 +697,15 @@ function SettingsPage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? false)
-  const [pane, setPane] = useState<PaneId>(currentPane)
+  const [asked, setPane] = useState<PaneId>(currentPane)
   const [p] = usePlatformPage(vs)
   const [query, setQuery] = useState('')
   const [target, setTarget] = useState<{ id: string; n: number } | null>(null)
   const shortcutOverrides = vs?.state.settings.shortcuts
-  const results = useMemo(() => searchSettings(query, paneLabel, shortcutOverrides), [query, shortcutOverrides])
+  const on = vs ? spacesOn(vs.state) : true
+  const results = useMemo(() => searchSettings(query, paneLabel, shortcutOverrides, on), [query, shortcutOverrides, on])
+  // Link Rules send a link to a space: the pane goes with them
+  const pane = asked === 'linkrules' && !on ? 'general' : asked
   useEffect(() => {
     const onHash = (): void => setPane(currentPane())
     window.addEventListener('hashchange', onHash)
@@ -743,7 +761,7 @@ function SettingsPage(): ReactNode {
             }}
           />
         </label>
-        {PANES.map((x) => {
+        {PANES.filter((x) => on || x.id !== 'linkrules').map((x) => {
           const Icon = x.icon
           const on = !searching && x.id === pane
           return (
@@ -794,7 +812,7 @@ function SettingsPage(): ReactNode {
           {pane === 'linkrules' && <LinkRulesPane vs={vs} />}
           {pane === 'shortcuts' && <ShortcutsPane vs={vs} />}
           {pane === 'extensions' && <ExtensionsPane p={p} />}
-          {pane === 'advanced' && <AdvancedPane />}
+          {pane === 'advanced' && <AdvancedPane spaces={on} />}
         </main>
       )}
     </div>
