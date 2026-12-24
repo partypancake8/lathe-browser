@@ -113,6 +113,20 @@ export function recordError(kind: ErrorKind, err?: unknown, extra: Extra = {}, p
 }
 
 /**
+ * run one step of a clean-up whose later steps must run too. An error in it does not stop them: it is thrown again right
+ * after the current event, so it is reported as any uncaught exception is (the log above, Electron's own handling)
+ */
+export function runStep(step: () => void): void {
+  try {
+    step()
+  } catch (err) {
+    process.nextTick(() => {
+      throw err
+    })
+  }
+}
+
+/**
  * an IPC handler failed on a message from `wc`. A private window's page gives the handler's name and the kind of
  * error only (its message can hold an address or a title); any other sender is logged in full, as recordError does.
  */

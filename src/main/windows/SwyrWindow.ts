@@ -15,6 +15,7 @@ import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../comm
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
 import { appQuitting, urgentQuitReason } from '../util/QuitGuard'
+import { runStep } from '../util/errorLog'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
@@ -199,13 +200,16 @@ export class SwyrWindow {
     })
     this.win.on('closed', () => {
       this.closed = true
-      this.tellClose(true)
+      // each step on its own: an error in one must not keep a private window's entries (onWindowClosed clears them)
+      runStep(() => this.tellClose(true))
       // a private window's notes and canvases go with the last window on its space (they were never written)
       const owner = this.privateProfileId
-      if (owner && !core.windows.some((x) => x !== this && !x.closed && x.privateProfileId === owner)) documents().forgetOwner(owner)
-      extensionApis()?.sidePanels.forgetWindow(this.id)
-      forgetPermissionPrompts(this)
-      forgetDialogs(this)
+      runStep(() => {
+        if (owner && !core.windows.some((x) => x !== this && !x.closed && x.privateProfileId === owner)) documents().forgetOwner(owner)
+      })
+      runStep(() => extensionApis()?.sidePanels.forgetWindow(this.id))
+      runStep(() => forgetPermissionPrompts(this))
+      runStep(() => forgetDialogs(this))
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
       try {
         this.tabs.releaseAll()
@@ -218,9 +222,11 @@ export class SwyrWindow {
         console.error('[swyr] window cleanup failed', err)
       }
       // round 5: a blank window's Today tabs go with it; spaces and other windows stay as they were
-      if (this.blank && core.store.state.items.some((i) => i.blankWindow === this.id)) {
-        core.store.update((st) => (st.items = st.items.filter((i) => i.blankWindow !== this.id)))
-      }
+      runStep(() => {
+        if (this.blank && core.store.state.items.some((i) => i.blankWindow === this.id)) {
+          core.store.update((st) => (st.items = st.items.filter((i) => i.blankWindow !== this.id)))
+        }
+      })
       core.onWindowClosed(this)
     })
 
