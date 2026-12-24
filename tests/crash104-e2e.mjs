@@ -9,8 +9,9 @@
 //   W2 the same for a sign-in page out of sight, which also stays through a garbage collection in the app while its
 //      answer is awaited (5 sign-ins; bug 2611)
 //   W3 a sign-in under way, out of sight or in a tab, ends when its extension is turned off, removed or reloaded
-//   W4 one out of sight ends when its profile is deleted, before the profile's cookies are cleared (one in a tab closes
-//      with the profile's other tabs, before its sign-ins are ended: src/main/commands/platform.ts, profile.delete)
+//   W4 one out of sight ends when its profile is deleted, before the profile's cookies are cleared (one in a tab: its
+//      page closes with the profile's other tab pages, before its sign-ins are ended: src/main/commands/platform.ts,
+//      profile.delete)
 //   W5 one out of sight lasts a minute at most
 //   W6 the hidden view that stops an extension's worker stays through a garbage collection
 //      (a guard: this passed before swyr held that view too)
