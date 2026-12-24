@@ -288,6 +288,24 @@ export function badgeColorOf(c: unknown): number[] | undefined {
   return undefined
 }
 
+/**
+ * the longest an identity.launchWebAuthFlow without interaction may take, whatever timeoutMsForNonInteractive says:
+ * Chrome's own limit (kNonInteractiveMaxTimeout, one minute)
+ */
+const SILENT_SIGN_IN_MAX_MS = 60_000
+/** how long clearing a deleted profile waits for the pages of its ended sign-ins to be gone */
+const SIGN_IN_GONE_MS = 1000
+
+/** a launchWebAuthFlow from its start until its page is gone */
+interface AuthFlow {
+  ses: Session
+  extensionId: string
+  /** the hidden page's view: a view nothing refers to is collected, and its page goes with it (bug 2611) */
+  view?: WebContentsView
+  /** fails the call if it is still open and closes the page a turn later; resolves once the page is gone */
+  end(reason: string): Promise<void>
+}
+
 export class MiscApis {
   readonly state: MiscState = { notifications: [] }
   /** the notifications of each profile session: the same extension in two profiles keeps two sets */
@@ -297,6 +315,12 @@ export class MiscApis {
     Session,
     Array<{ url: string; shownUrl?: string; firstUrl?: string; chain?: string[]; done?: () => void; resolve: (id: number) => void; refuse: (err: Error) => void }>
   >()
+  private readonly authFlows = new Set<AuthFlow>()
+  /**
+   * sessions of deleted profiles: their extensions may still run, and start no sign-in there until the profile is back
+   * (allowSignIns)
+   */
+  private readonly deletedSessions = new WeakSet<Session>()
   /** per profile session: extension id -> badge text colour per tab id ('all' for every tab) */
   private readonly badgeTextColors = new WeakMap<Session, Map<string, Map<number | 'all', number[]>>>()
 
@@ -334,6 +358,9 @@ export class MiscApis {
     apiHandler(r, 'notifications.getPermissionLevel', () => 'granted', 'notifications')
     this.installDownloads(ctx)
     apiHandler(r, 'identity.launchWebAuthFlow', (e, details) => this.webAuthFlow(e, ctx, details), 'identity')
+    ctx.session.extensions.on('extension-unloaded', (_e, ext) => {
+      for (const f of [...this.authFlows]) if (f.ses === ctx.session && f.extensionId === ext.id) void f.end('The extension was turned off, removed or reloaded.')
+    })
     // swyr has no browser account to sign in with: Chrome's answer when nobody is signed in, so extensions fall back to
     // their own sign-in (most use launchWebAuthFlow)
     apiHandler(r, 'identity.getAuthToken', (e) => {
@@ -900,6 +927,23 @@ export class MiscApis {
 
   // ----- identity
 
+  /**
+   * a profile is being deleted: the sign-ins under way in its session end, and no new one starts there. Resolves once
+   * their pages are gone (SIGN_IN_GONE_MS at most); undefined when there were none
+   */
+  endSignIns(ses: Session): Promise<void> | undefined {
+    this.deletedSessions.add(ses)
+    const flows = [...this.authFlows].filter((f) => f.ses === ses)
+    if (!flows.length) return undefined
+    const gone = Promise.all(flows.map((f) => f.end('The profile was deleted.')))
+    return Promise.race([gone, new Promise((done) => setTimeout(done, SIGN_IN_GONE_MS))]).then(() => undefined)
+  }
+
+  /** a profile uses this session again: a deleted one an import put back gets the same Session object */
+  allowSignIns(ses: Session): void {
+    this.deletedSessions.delete(ses)
+  }
+
   private webAuthFlow(e: ApiEvent, ctx: LibraryContext, details: unknown): Promise<string> {
     if (!isRecord(details) || typeof details.url !== 'string' || !/^https?:\/\//i.test(details.url)) throw new Error('Authorization page could not be loaded.')
     const start = details.url
@@ -918,6 +962,7 @@ export class MiscApis {
     }
     const interactive = details.interactive === true
     const ses = ctx.session
+    if (this.deletedSessions.has(ses)) throw new Error('The profile was deleted.')
     // the sign-in runs in a normal window showing the caller's profile (the one in front if it does), never a private one
     const focused = this.host.focusedWindow()
     const authWindow = [focused, ...this.host.windows()].find((w) => w && !w.closed && !w.incognito && this.host.windowShowsProfileOf(w, ses))
@@ -925,6 +970,20 @@ export class MiscApis {
       let done = false
       let wc: WebContents | undefined
       let timer: NodeJS.Timeout | undefined
+      const flow: AuthFlow = {
+        ses,
+        extensionId: e.extension.id,
+        end: (reason) => {
+          finish(reason)
+          const page = wc
+          return new Promise((gone) => (!page || page.isDestroyed() ? gone() : page.once('destroyed', () => gone())))
+        }
+      }
+      this.authFlows.add(flow)
+      const own = (c: WebContents): void => {
+        wc = c
+        c.once('destroyed', () => this.authFlows.delete(flow))
+      }
       const finish = (err: string | null, url?: string): void => {
         if (done) return
         done = true
@@ -932,6 +991,7 @@ export class MiscApis {
         // on a later turn: the redirect is caught inside an event the engine sends while it handles this page's load
         // (the same kind of close as in bug 2540)
         const page = wc
+        if (!page) this.authFlows.delete(flow)
         setImmediate(() => {
           if (!page || page.isDestroyed()) return
           if (interactive) this.host.closeTab(page)
@@ -958,7 +1018,9 @@ export class MiscApis {
         void this.host.openTab(authWindow, start).then(
           (tab) => {
             if (!tab) return finish('Authorization page could not be loaded.')
-            wc = tab
+            // ended while the tab was opening
+            if (done) return void setImmediate(() => !tab.isDestroyed() && this.host.closeTab(tab))
+            own(tab)
             if (tab.session !== ses) return finish('Authorization page could not be loaded.')
             watch(tab)
           },
@@ -968,6 +1030,8 @@ export class MiscApis {
       }
       // without interaction: a page nobody sees, which must hand back the redirect on its own
       const hidden = new WebContentsView({ webPreferences: securePrefs({ session: ses }) })
+      flow.view = hidden
+      own(hidden.webContents)
       wc = hidden.webContents
       watch(wc)
       // a page that wants a window or a sign-in dialog needs interaction: refused, never shown
@@ -981,11 +1045,12 @@ export class MiscApis {
         finish('User interaction required.')
       })
       const abortOnLoad = details.abortOnLoadForNonInteractive !== false
-      const ms = typeof details.timeoutMsForNonInteractive === 'number' ? details.timeoutMsForNonInteractive : 1000
+      const asked = details.timeoutMsForNonInteractive
+      const ms = typeof asked === 'number' && !Number.isNaN(asked) ? asked : 1000
       wc.on('did-finish-load', () => {
         if (abortOnLoad) timer = setTimeout(() => finish('User interaction required.'), Math.min(ms, 1000))
       })
-      timer = setTimeout(() => finish('User interaction required.'), Math.max(ms, 1000) + 10000)
+      timer = setTimeout(() => finish('User interaction required.'), Math.min(Math.max(ms, 1000) + 10000, SILENT_SIGN_IN_MAX_MS))
       void wc.loadURL(start).catch(() => finish('Authorization page could not be loaded.'))
     })
   }
