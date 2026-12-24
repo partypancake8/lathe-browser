@@ -1,6 +1,7 @@
 /* global chrome, fetch */
 // The limited request test's service worker (tests/ext-requests-e2e.mjs): the same rules and listeners as the full
-// one, with host access to one other host only. Nothing it holds may touch the test server's requests.
+// one, with host access to localhost and one other host only. Nothing it holds may touch the test server's requests to
+// 127.0.0.1; its requests to localhost show that its rule and listener are live.
 const seen = []
 chrome.webRequest.onBeforeRequest.addListener((d) => {
   if (seen.length < 2000) seen.push({ url: d.url, initiator: d.initiator || '' })

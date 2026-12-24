@@ -234,8 +234,26 @@ try {
 
   // ----- 5 Chrome's limits
   const lim = await fetched('/limited-block')
-  const limSeen = await limited('seen')
-  check('5 an extension without host access neither blocks nor sees the page\'s requests', () => {
+  // positive control: the same extension's listener and rule act on localhost, which it has access to. These requests
+  // come after the 127.0.0.1 ones, so once they are seen an earlier event would be in the list too
+  const granted = `http://localhost:${port}`
+  const ctlItem = await t.dispatch('tab.new', { url: `${granted}/limited-control` })
+  await waitPage(`${granted}/limited-control`, 'document.readyState === "complete"')
+  const ctlFetch = (p) => inPage(`${granted}/limited-control`, `fetch(${JSON.stringify(granted + p)}).then((r) => r.text(), (e) => 'blocked: ' + e.message)`)
+  const ctlBlocked = await ctlFetch('/limited-block')
+  const ctlPlain = await ctlFetch('/limited-seen')
+  let limSeen = await limited('seen')
+  for (let i = 0; i < 50 && !limSeen.some((e) => e.url === `${granted}/limited-seen`); i++) {
+    await sleep(100)
+    limSeen = await limited('seen')
+  }
+  await t.dispatch('tab.close', { id: ctlItem })
+  check('5 control: that extension sees and blocks requests of a host it has access to', () => {
+    assert.equal(ctlPlain, 'reached')
+    assert.ok(limSeen.some((e) => e.url === `${granted}/limited-seen`), 'its listener saw nothing: ' + JSON.stringify(limSeen))
+    assert.match(ctlBlocked, /^blocked/)
+  })
+  check('5 an extension without access to the page\'s host neither blocks nor sees its requests', () => {
     assert.deepEqual(limRules, [21])
     assert.equal(lim, 'reached')
     assert.deepEqual(limSeen.filter((e) => e.url.includes(`127.0.0.1:${port}`)), [])

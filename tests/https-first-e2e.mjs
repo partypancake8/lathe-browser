@@ -2,7 +2,8 @@
 // Public-looking names (*.example.com) point at 127.0.0.1 inside the test app only (SWYR_TEST_HOST_RULES), a local
 // http and https server stand in for ports 80 and 443 (SWYR_TEST_HTTPS_FIRST_PORTS), and the https server's test
 // certificate is trusted by its fingerprint (SWYR_TEST_TRUST_CERT); a second certificate it serves for
-// certbad.example.com and the portal's portal.example.com is not, so those sites have a certificate error.
+// certbad.example.com, lookalike.example.com and the portal's portal.example.com is not, so those sites have a
+// certificate error.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -50,7 +51,7 @@ const secure = https.createServer(
   {
     key: good.key,
     cert: good.cert,
-    SNICallback: (name, cb) => cb(null, tls.createSecureContext(name === 'certbad.example.com' || name === 'portal.example.com' ? { key: bad.key, cert: bad.cert } : { key: good.key, cert: good.cert }))
+    SNICallback: (name, cb) => cb(null, tls.createSecureContext(['certbad.example.com', 'lookalike.example.com', 'portal.example.com'].includes(name) ? { key: bad.key, cert: bad.cert } : { key: good.key, cert: good.cert }))
   },
   (req, res) => {
     const host = hostOnly(req.headers.host)
@@ -85,7 +86,12 @@ async function waitPage(pred, label, ms = 15000) {
   }
   throw new Error(`timeout waiting for ${label}: ${JSON.stringify((await urls()).map((u) => u.url))}`)
 }
-const interstitialFor = (httpUrl) => (p) => p.url.startsWith('swyr://error') && new URL(p.url).searchParams.get('https') === '1' && new URL(p.url).searchParams.get('url') === httpUrl
+// the notice is swyr://error exactly: a page such as swyr://errorx with the same query is not it
+const interstitialFor = (httpUrl) => (p) => {
+  if (!URL.canParse(p.url)) return false
+  const u = new URL(p.url)
+  return u.protocol === 'swyr:' && u.host === 'error' && u.searchParams.get('https') === '1' && u.searchParams.get('url') === httpUrl
+}
 const inPage = (id, js) => t.app.evaluate(({ webContents }, [i, code]) => webContents.fromId(i).executeJavaScript(code, true), [id, js])
 const seenFor = (scheme, host) => seen.filter(([s, h]) => s === scheme && h === host)
 const step = (s) => console.log('--', s)
@@ -157,6 +163,7 @@ try {
   assert.equal(await invokeFrom('swyr://errorx', lookalike), false, 'swyr://errorx continued as if it were the notice')
   await t.dispatch('tab.new', { url: lookalike })
   await waitPage(interstitialFor(lookalike), 'the lookalike host still gets the notice (not remembered)')
+  assert.equal(seenFor('http', 'lookalike.example.com').length, 0, 'nothing loads over http for a host nobody continued for')
   // the notice itself still continues
   const slowGate = (await urls()).find(interstitialFor(slowHttp))
   assert.equal(await t.app.evaluate(({ webContents }, [id, u]) => webContents.fromId(id).executeJavaScript(`window.swyr.invoke('httpsFirst.continue', { url: ${JSON.stringify(u)} })`, true), [slowGate.id, slowHttp]), true, 'the notice page continues')

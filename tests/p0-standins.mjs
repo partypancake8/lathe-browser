@@ -290,10 +290,12 @@ const storePage = (host) => `<!doctype html><meta charset="utf-8"><title>Store: 
 <script>
 window.__results = []
 window.__installed = []
+// what the install call rejected with: on a lookalike host the guarded channel gives no answer, so no callback runs
+window.__refused = []
 if (window.chrome && chrome.management && chrome.management.onInstalled) chrome.management.onInstalled.addListener((_e, info) => window.__installed.push(info && info.id))
 document.getElementById('add').onclick = () => {
   if (!window.chrome || !chrome.webstorePrivate) { window.__results.push('no store api'); return }
-  chrome.webstorePrivate.beginInstallWithManifest3({ id: ${JSON.stringify(STORE_ID)}, manifest: ${JSON.stringify(JSON.stringify(STORE_MANIFEST))}, iconUrl: 'https://' + location.host + '/icon.png', localizedName: ${JSON.stringify(STORE_NAME)} }, (r) => window.__results.push(r))
+  chrome.webstorePrivate.beginInstallWithManifest3({ id: ${JSON.stringify(STORE_ID)}, manifest: ${JSON.stringify(JSON.stringify(STORE_MANIFEST))}, iconUrl: 'https://' + location.host + '/icon.png', localizedName: ${JSON.stringify(STORE_NAME)} }, (r) => window.__results.push(r))?.catch((e) => window.__refused.push(String((e && e.message) || e)))
 }
 </script>`
 const server = http.createServer(async (req, res) => {
@@ -533,15 +535,31 @@ try {
     const lookalike = 'https://chromewebstore.google.com.store-mirror.test'
     const store = 'https://chromewebstore.google.com'
 
-    // a lookalike host gets no store API: no question, nothing installed
+    // a lookalike host gets the library's store API (it matches the address by prefix) but no channel answers it: the
+    // call fails inside the library on the missing answer; no question, nothing installed
     await answers(['add'])
     await open(`${lookalike}/detail/${STORE_ID}`, `Store: ${STORE_NAME}`)
     await clickAt(lookalike, 120, 110)
-    await sleep(2500)
-    const fake = await inPage(lookalike, 'window.__results')
-    assert.ok(!fake.includes('success'), 'a lookalike host installed an extension: ' + JSON.stringify(fake))
+    const fake = await until(() => inPage(lookalike, '({ results: window.__results, refused: window.__refused })'), (v) => v && v.results.length + v.refused.length > 0, 'the lookalike page pressed Add and heard back', 20000)
+    assert.deepEqual(fake.results, [], 'a lookalike host got an answer from the store: ' + JSON.stringify(fake))
+    assert.equal(fake.refused.length, 1, JSON.stringify(fake))
+    assert.match(fake.refused[0], /Cannot destructure property 'result'/, 'the channel gave no answer')
     assert.equal(await installed(), false, 'nothing installed from a lookalike host')
     assert.equal((await askLog()).filter((q) => q.how === 'asked').length, 0, 'no question for a lookalike host')
+    // and straight at the registered handler, with the lookalike page's main frame as the sender: it answers nothing,
+    // whatever the library and the engine make of a missing answer
+    const lookalikeAnswer = await ev(async ({ ipcMain, webContents }, [pageId, id]) => {
+      const wc = webContents.fromId(pageId)
+      // ipcMain._invokeHandlers is a private Electron field: if a new Electron drops or renames it, say so plainly
+      const handlers = ipcMain._invokeHandlers
+      if (!(handlers instanceof Map)) throw new Error(`ipcMain._invokeHandlers (private Electron field) is missing or not a Map (${Object.prototype.toString.call(handlers)}): this check reads registered handlers through it and needs updating for this Electron`)
+      const fn = handlers.get('chromeWebstore.beginInstall')
+      if (typeof fn !== 'function') throw new Error('ipcMain._invokeHandlers has no handler for chromeWebstore.beginInstall')
+      const frame = wc.mainFrame
+      const answer = await fn({ senderFrame: frame, sender: wc, frameId: frame.routingId, processId: frame.processId }, { id, manifest: '{}', iconUrl: frame.origin + '/icon.png', localizedName: 'x' })
+      return { origin: frame.origin, answer: answer ?? null }
+    }, [await pageAt(lookalike), STORE_ID])
+    assert.deepEqual(lookalikeAnswer, { origin: lookalike, answer: null }, 'the begin-install channel answers nothing to a lookalike host')
 
     // the store: Cancel installs nothing
     await answers(['cancel'])
