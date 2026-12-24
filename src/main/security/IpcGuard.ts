@@ -25,7 +25,19 @@ let coreRef: Core | null = null
 export function setGuardCore(core: Core): void {
   coreRef = core
   // a private window's own sidebar and overlay use swyr's shared session: only the window tells they are private
-  setPrivateViews((wc) => classify(wc)?.w?.incognito === true)
+  setPrivateViews((wc) => privateViews.has(wc) || classify(wc)?.w?.incognito === true)
+}
+
+/**
+ * the sidebars and overlays of private windows, kept until the page itself is destroyed: one can outlive its window
+ * (its closing failed), and classify() knows open windows only. Holds neither the window nor the page
+ */
+const privateViews = new WeakSet<WebContents>()
+
+/** a private window made this page for its own sidebar or overlay: it is judged private for as long as it exists */
+export function rememberPrivateView(wc: WebContents): void {
+  privateViews.add(wc)
+  wc.once('destroyed', () => privateViews.delete(wc))
 }
 
 const devUrl = (): string => process.env.ELECTRON_RENDERER_URL || ''
