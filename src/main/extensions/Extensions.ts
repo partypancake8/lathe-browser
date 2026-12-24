@@ -1312,7 +1312,10 @@ export class Extensions {
     })
   }
 
-  /** every extension of a session is unloaded (swyr's own request handling stays); resolves once their workers and pages are gone */
+  /**
+   * every extension of a session is unloaded (swyr's own request handling stays). Resolves once their workers and pages
+   * are gone, or after waiting EXTENSION_GONE_MS for each
+   */
   private async unloadAll(ses: Session): Promise<void> {
     const ids = ses.extensions.getAllExtensions().filter((x) => !isRequestExtension(x)).map((x) => x.id)
     await Promise.all(
@@ -1396,10 +1399,10 @@ export class Extensions {
     return ended
   }
 
-  /** whether a tab goes with its profile's extensions: it holds a sign-in under way, or a page of a loaded extension */
-  goesWithProfile(ses: Session, page: WebContents | undefined, url: string): boolean {
+  /** whether a tab goes with its profile's extensions: it holds a sign-in under way, or one of its addresses (pinned, current) is a page of a loaded extension */
+  goesWithProfile(ses: Session, page: WebContents | undefined, urls: string[]): boolean {
     if (page && this.apis.misc.signInPages(ses).includes(page)) return true
-    return ses.extensions.getAllExtensions().some((x) => url.startsWith(`chrome-extension://${x.id}/`))
+    return ses.extensions.getAllExtensions().some((x) => urls.some((u) => u.startsWith(`chrome-extension://${x.id}/`)))
   }
 
   /** forget the remembered debugger API answer of an extension; its debugging sessions end */

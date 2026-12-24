@@ -191,12 +191,17 @@ export { testAppLinks } from './appLinks'
 /** downloads a test run would have opened or shown in Finder (test runs open nothing) */
 export const testShellLog: Array<{ action: 'open' | 'reveal'; path: string }> = []
 
+/** the extensions swyr lists: not the ones that stay off in the saved settings for a deleted profile (profile.delete) */
+function listedExtensions(p: NonNullable<typeof P>): PlatformRuntime['extensions'] {
+  return p.extensions.list(liveSessions()).filter((x) => x.enabled || profileById(p.core, x.profileId))
+}
+
 export function platformRuntime(w?: SwyrWindow, extensions?: PlatformRuntime['extensions']): PlatformRuntime {
   if (!P) {
     return { extensions: [], downloads: [], adblockStats: { blocked: 0, perTab: {} }, downloadsPanel: [], defaultBrowser: false, adblockLists: 'bundled', downloadDirectory: '', update: updateRuntime() }
   }
   return {
-    extensions: extensions ?? P.extensions.list(liveSessions()),
+    extensions: extensions ?? listedExtensions(P),
     downloads: P.downloads.visibleTo(viewerOf(w)).map((d) => ({ ...d })),
     adblockStats: { blocked: P.adblock.stats.blocked, perTab: { ...P.adblock.stats.perTab } },
     downloadsPanel: [...P.panels],
@@ -229,7 +234,7 @@ function notifyPlatform(): void {
     notifyTimer = null
     if (!P) return
     // one list for every window: it does not depend on the window
-    const extensions = P.extensions.list(liveSessions())
+    const extensions = listedExtensions(P)
     for (const w of P.core.windows) {
       const wc = w.shell.webContents
       if (!w.closed && !wc.isDestroyed()) wc.send('swyr:event', { type: 'platform', platform: platformRuntime(w, extensions) })
@@ -782,7 +787,7 @@ export function registerPlatformCommands(c: Commands): void {
   const extProfile = (core: Core, id: string, given: string | undefined, w: SwyrWindow | undefined): string => {
     if (given) return given
     const s = core.store.state.settings.extensions ?? []
-    return s.find((x) => x.id === id)?.profileId ?? windowProfile(core, w).id
+    return s.find((x) => x.id === id && profileById(core, x.profileId))?.profileId ?? windowProfile(core, w).id
   }
   c.register('extensions.remove', async ({ core, w }, p) => {
     const id = str(p.id)
@@ -1205,7 +1210,7 @@ export function registerPlatformCommands(c: Commands): void {
     // a tab that holds an extension's sign-in, or an extension's own page, ends with the profile's extensions: in
     // another profile it would load that address again
     const ending = new Set(
-      items.filter((i) => i.kind === 'tab' && ses && core.windows.some((x) => P?.extensions.goesWithProfile(ses, x.tabs.get(i.id)?.webContents, i.pinnedUrl ?? i.url))).map((i) => i.id)
+      items.filter((i) => i.kind === 'tab' && ses && core.windows.some((x) => P?.extensions.goesWithProfile(ses, x.tabs.get(i.id)?.webContents, i.pinnedUrl ? [i.pinnedUrl, i.url] : [i.url]))).map((i) => i.id)
     )
     for (const it of items) core.destroyItemViews(it.id)
     const spaces = s.spaces.filter((x) => x.profileId === profile.id)
@@ -1227,7 +1232,14 @@ export function registerPlatformCommands(c: Commands): void {
       if (drop.size) st.items = st.items.filter((i) => !drop.has(i.id))
       ;[...own, ...moved.filter((f) => !drop.has(f.id))].forEach((f, i) => (f.order = i))
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
-      st.settings.extensions = (st.settings.extensions ?? []).filter((x) => x.profileId !== profile.id)
+      // the files of its store extensions stay, and load when an import puts the profile back: one that is off, or an
+      // update that waits for approval, keeps a row that says so (without what the person had allowed it)
+      st.settings.extensions = (st.settings.extensions ?? []).flatMap((x) => {
+        if (x.profileId !== profile.id) return [x]
+        if (x.source === 'unpacked' || (x.enabled && !x.needsApproval?.length)) return []
+        const { granted: _granted, debugger: _debugger, ...row } = x
+        return [{ ...row, enabled: false }]
+      })
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)
     })
