@@ -48,6 +48,16 @@ port = server.address().port
 const tmpProfile = (tag) => tmpDir(`swyr-restore-${tag}-`)
 const dispatchIn = (t, id, command, payload) => t.app.evaluate((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
 
+/**
+ * the state once a window is gone, read on a turn of its own. A plain t.state() can run in the middle of the engine closing
+ * the window: the window is destroyed there, and swyr's 'closed' handler, which clears a private space with the last
+ * window on it, has not run yet (row 2612). On a turn of its own the handler is done, so what is still there stayed
+ */
+async function stateAfterClose(t, id, label) {
+  await t.waitFor((s) => !s.windows.some((w) => w.id === id), label, 10000)
+  return t.app.evaluate(() => new Promise((resolve) => setImmediate(() => resolve(globalThis.__swyr.getState()))))
+}
+
 /** a mouse click in a window's page (counts as the person acting in it, so its beforeunload may ask) */
 const click = (t, id) =>
   t.app.evaluate((_e, w) => globalThis.__swyr.sendInputIn(w, 'page', [{ type: 'mouseDown', x: 60, y: 30, button: 'left', clickCount: 1 }, { type: 'mouseUp', x: 60, y: 30, button: 'left', clickCount: 1 }]), id)
@@ -212,7 +222,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.equal(s.windows.find((w) => w.id === p2).activeSpaceId, privSpace, 'a command asking for a regular space leaves it alone')
       assert.equal(badWindows(s).length, 0, 'every window on a valid space')
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed')
+      s = await stateAfterClose(t, p2, 'the last private window closed')
       assert.ok(!s.spaces.some((x) => x.id === privSpace), 'the private space goes with the last window on it')
       assert.ok(!s.profiles.some((p) => p.incognito), 'and so does its profile')
     })
@@ -239,8 +249,16 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.ok(await dispatchIn(t, p2, 'note.get', { docId: noteId }), 'the second window can no longer read the note')
       assert.ok(s.archive.some((a) => a.item.id === closedTab), 'the closed tab entry went with the first window')
       // the last one closes: all of it goes
+      // read right behind swyr's own 'closed' handler too, in the same event: the clearing is not left for later
+      await t.app.evaluate(({ BaseWindow }, id) => {
+        BaseWindow.fromId(id).once('closed', () => (globalThis.__r2AtClose = globalThis.__swyr.getState()))
+      }, p2)
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed', 10000)
+      s = await stateAfterClose(t, p2, 'the last private window closed')
+      const atClose = await t.app.evaluate(() => globalThis.__r2AtClose)
+      assert.ok(atClose && !atClose.windows.some((w) => w.id === p2), 'the state was read as the window closed')
+      assert.ok(!atClose.archive.some((a) => a.item.id === closedTab), 'the closed tab entry was not cleared as the last window closed')
+      assert.ok(!atClose.profiles.some((p) => p.incognito) && !atClose.spaces.some((x) => x.incognito), 'the private profile and space were not cleared as the last window closed')
       assert.ok(!s.archive.some((a) => a.item.id === closedTab), 'the closed tab entry outlived the last window')
       assert.ok(!s.profiles.some((p) => p.incognito) && !s.spaces.some((x) => x.incognito), 'the private profile and space outlived the last window')
       const p3 = await t.dispatch('window.newIncognito', {})
@@ -278,7 +296,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
       assert.equal(s.windows.find((w) => w.id === p2)?.activeSpaceId, privSpace, 'the second window left its space')
       assert.ok(s.spaces.some((x) => x.id === privSpace), 'the space went with the first window')
       await dispatchIn(t, p2, 'window.close')
-      s = await t.waitFor((s) => !s.windows.some((w) => w.id === p2), 'the last private window closed', 10000)
+      s = await stateAfterClose(t, p2, 'the last private window closed')
       assert.ok(!s.spaces.some((x) => x.id === privSpace) && !s.profiles.some((p) => p.id === privProfile), 'the private space outlived its last window')
     })
   } finally {
