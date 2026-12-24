@@ -22,6 +22,12 @@
 //   D2 the same for a background page (manifest version 2)
 //   D3 a page of its own in a tab goes with the extension, not to another profile; a web tab still moves
 //   D4 a store copy in the profile's folder loads again when the profile is imported back in the same run
+//   D5 deleted and imported back in the same run: a store extension that was off stays off, and an update that waits for
+//      approval still waits; neither is listed while the profile is gone
+//   D6 the same with a relaunch between the deletion and the import
+//   D7 a tab pinned to a page of the extension goes when it shows a web page, and one pinned to a web page goes when it
+//      shows a page of the extension
+//   W9 an extension that could not be unloaded from a deleted profile starts no sign-in there
 //   S1 the tab of a sign-in goes when its profile is deleted, and its address is not loaded again (bug 2617); a web tab
 //      still moves
 //   S2 the same for one in a split: the other pane stays as a tab
@@ -585,6 +591,62 @@ setInterval(() => {
     await t.dispatch('profile.delete', { id })
   })
 
+  await check('D7 a pinned tab goes with its profile when its pinned or its current address is a page of the extension', async () => {
+    const { id, space } = await otherProfile('Pins')
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: writer(tmpDir('swyr-crash104-'), 3), profileId: id })
+    const own = `chrome-extension://${ext.id}/driver.html`
+    const site = `http://127.0.0.1:${held.address().port}`
+    await t.dispatch('space.switch', { id: space })
+    const item = async (id) => (await t.state()).items.find((i) => i.id === id)
+    const go = async (id, from, to) => {
+      await until(async () => (await pagesAt(t, from)) === 1, 'the first page')
+      await t.dispatch('tab.pin', { itemId: id })
+      await t.app.evaluate(({ webContents }, [from, to]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === from).loadURL(to), [from, to])
+      await until(async () => (await item(id)).url === to, 'the second page')
+      assert.deepEqual([(await item(id)).pinnedUrl, (await item(id)).section], [from, 'pinned'])
+    }
+    await t.dispatch('extensions.openOptions', { id: ext.id, profileId: id })
+    const ownPin = (await tabsAt(own))[0].id
+    await go(ownPin, own, `${site}/from-own`)
+    const webPin = await t.dispatch('tab.new', { url: `${site}/pinned` })
+    await go(webPin, `${site}/pinned`, own)
+    const plain = await t.dispatch('tab.new', { url: `${site}/plain-pin` })
+    await go(plain, `${site}/plain-pin`, `${site}/plain-now`)
+    const other = await t.dispatch('profile.delete', { id })
+    const left = { ownPin: Boolean(await item(ownPin)), webPin: Boolean(await item(webPin)), plain: (await item(plain))?.profileId }
+    assert.deepEqual(left, { ownPin: false, webPin: false, plain: other }, JSON.stringify(left))
+    await t.app.evaluate((_e, id) => globalThis.__swyr.dispatch('tab.close', { id, force: true }), plain)
+  })
+
+  await check('W9 an extension that could not be unloaded from a deleted profile starts no sign-in there', async () => {
+    const { id, ext, partition } = await otherProfile('Stays')
+    await t.app.evaluate(({ session }, partition) => {
+      const exts = session.fromPartition(partition).extensions
+      const remove = exts.removeExtension
+      globalThis.__refusals = 0
+      globalThis.__removeAgain = () => (exts.removeExtension = remove)
+      exts.removeExtension = () => {
+        globalThis.__refusals++
+        throw new Error('made to fail')
+      }
+    }, partition)
+    try {
+      assert.ok(await t.dispatch('profile.delete', { id }))
+      assert.ok((await t.app.evaluate(() => globalThis.__refusals)) > 0, 'the unload failed')
+      const asked = signIns
+      await startSignIn(partition, ext.id, LONG)
+      await until(async () => (await answer()) !== null, 'the answer', 3000)
+      assert.match(await answer(), /^error: The profile was deleted/)
+      assert.equal(signIns, asked, 'nothing was asked of the server')
+    } finally {
+      await endDriver()
+      await t.app.evaluate(({ session }, [partition, id]) => {
+        globalThis.__removeAgain()
+        session.fromPartition(partition).extensions.removeExtension(id)
+      }, [partition, ext.id])
+    }
+  })
+
   for (const split of [false, true]) {
     await check(`${split ? 'S2 the tab of a sign-in in a split' : 'S1 the tab of a sign-in'} goes when its profile is deleted; its address is not loaded again, and a web tab moves`, async () => {
       const { id, ext, partition, space } = await otherProfile('Signs in')
@@ -740,6 +802,100 @@ setInterval(() => {
   await t.close().catch((err) => failures.push(err.message))
   dropping.close()
 }
+
+// ----- store extensions that are off or held when their profile is deleted: runs of their own, each step on its own folder of data
+const offAndHeld = async (relaunch) => {
+  const userData = tmpDir('swyr-crash104-')
+  const away = tmpDir('swyr-crash104-')
+  const storeExt = () => {
+    const der = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' })
+    return { key: der.toString('base64'), id: [...crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('') }
+  }
+  const exts = { on: storeExt(), off: storeExt(), held: storeExt() }
+  let profile = ''
+  let partition = ''
+  const dirOf = (x, version) => path.join(userData, 'extensions', profile, x.id, `${version}_0`)
+  const copy = (x, version, permissions) => {
+    fs.mkdirSync(dirOf(x, version), { recursive: true })
+    fs.writeFileSync(path.join(dirOf(x, version), 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'swyr store', version, key: x.key, permissions, background: { service_worker: 'sw.js' } }))
+    fs.writeFileSync(path.join(dirOf(x, version), 'sw.js'), 'chrome.runtime.onInstalled.addListener(() => {})')
+  }
+  const loadedIn = (a) => a.app.evaluate(({ session }, [p, ids]) => ids.map((id) => session.fromPartition(p).extensions.getExtension(id)?.version ?? null), [partition, [exts.on.id, exts.off.id, exts.held.id]])
+  const listed = async (a) => {
+    const l = (await a.state()).extensions
+    return Object.fromEntries(Object.entries(exts).map(([k, x]) => [k, l.filter((e) => e.id === x.id).map((e) => [e.profileId === profile, e.enabled, e.version, e.needsApproval ?? null])]))
+  }
+  /** the profile's session opens with a tab in a space of its own */
+  const open = async (a) => {
+    const s = await a.state()
+    const space = s.spaces.find((x) => x.profileId === profile)?.id ?? (await a.dispatch('space.new', { name: 'Store', profileId: profile }))
+    await a.dispatch('space.switch', { id: space })
+    await a.dispatch('tab.new', { url: refused })
+    await until(async () => (await loadedIn(a))[0] === '1.0.0', 'the extension that is on')
+    // the ones after it in the folder had their turn too
+    await sleep(1500)
+  }
+  const start = async () => {
+    const a = await launch({ userData, log: LOG })
+    await a.waitFor((s) => s.windows?.length === 1, 'window')
+    return a
+  }
+  const file = path.join(away, 'export.json')
+  const remove = async (a) => {
+    await a.app.evaluate(({ session }, p) => {
+      const ses = session.fromPartition(p)
+      const { clearCache } = ses
+      globalThis.__done = false
+      ses.clearCache = async function (...x) {
+        await clearCache.apply(this, x)
+        delete ses.clearCache
+        globalThis.__done = true
+      }
+    }, partition)
+    assert.ok(await a.dispatch('profile.delete', { id: profile }))
+    await until(() => a.app.evaluate(() => globalThis.__done), 'the clearing')
+    assert.deepEqual(await loadedIn(a), [null, null, null], 'all unloaded')
+    assert.deepEqual(await listed(a), { on: [], off: [], held: [] }, 'none is listed while the profile is gone')
+  }
+  const back = async (a) => {
+    const r = await a.dispatch('data.import', { path: file })
+    assert.ok(!r.error, r.error)
+    await open(a)
+    const seen = { loaded: await loadedIn(a), listed: await listed(a) }
+    assert.deepEqual(seen, { loaded: ['1.0.0', null, null], listed: { on: [[true, true, '1.0.0', null]], off: [[true, false, '1.0.0', null]], held: [[true, false, '2.0.0', ['bookmarks']]] } }, JSON.stringify(seen))
+  }
+  let a = await start()
+  try {
+    profile = await a.dispatch('profile.new', { name: 'Store' })
+    partition = `persist:profile-${profile}`
+    for (const x of Object.values(exts)) copy(x, '1.0.0', ['storage'])
+    await open(a)
+    await until(async () => (await loadedIn(a)).every((v) => v === '1.0.0'), 'all three')
+    assert.equal(await a.dispatch('extensions.toggle', { id: exts.off.id, profileId: profile, enabled: false }), true)
+    await a.close({ keepProfile: true })
+    // an update that asks for more, held at the next launch; the older copy goes, as after an update check
+    copy(exts.held, '2.0.0', ['storage', 'bookmarks'])
+    a = await start()
+    await open(a)
+    fs.renameSync(dirOf(exts.held, '1.0.0'), path.join(away, 'held-1.0.0'))
+    assert.deepEqual((await listed(a)).held, [[true, false, '2.0.0', ['bookmarks']]], 'the update waits for approval')
+    assert.equal(await a.dispatch('data.export', { path: file }), file)
+    await remove(a)
+    if (relaunch) {
+      await a.close({ keepProfile: true })
+      a = await start()
+      assert.deepEqual(await listed(a), { on: [], off: [], held: [] }, 'none is listed after the relaunch')
+    }
+    await back(a)
+    assert.equal(await a.dispatch('extensions.toggle', { id: exts.held.id, profileId: profile, enabled: true }), true)
+    assert.deepEqual([(await loadedIn(a))[2], (await listed(a)).held], ['2.0.0', [[true, true, '2.0.0', null]]], 'approved, it loads')
+  } finally {
+    await a.close()
+  }
+}
+await check('D5 an extension that is off stays off, and a held update stays held, when a deleted profile is imported back in the same run', () => offAndHeld(false))
+await check('D6 the same with a relaunch between the deletion and the import', () => offAndHeld(true))
+
 if (failures.length) {
   console.log(`\n${failures.length} failed:\n  ` + failures.join('\n  '))
   process.exit(1)
