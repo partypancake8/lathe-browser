@@ -69,6 +69,11 @@ export function certificateLabel(c: Pick<Certificate, 'subjectName' | 'issuerNam
   return [who, by && `issued by ${by}`, until && `expires ${until}`].filter(Boolean).join(', ')
 }
 
+/** a deleted profile: the certificates chosen there are forgotten (an import can bring its session back) */
+export function forgetClientCertificates(ses: Session): void {
+  remembered.delete(ses)
+}
+
 /** an https or wss origin, the only ones a certificate is sent to */
 function originOf(url: string): string | null {
   const o = pageOrigin(url)

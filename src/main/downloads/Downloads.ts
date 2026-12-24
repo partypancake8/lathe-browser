@@ -502,6 +502,8 @@ export class Downloads {
   /** downloads that were cut or resumed at any time: what they end with may not be what they began with */
   private readonly restarted = new WeakSet<DownloadItem>()
   private readonly sessions = new WeakSet<Session>()
+  /** the profiles that are gone (forgetProfile): a download answered there late is refused */
+  private readonly forgotten = new Set<string>()
   /** where each download came from, for Retry */
   private readonly sources = new Map<string, Source>()
   /** links the person chose Save Link As for, and when: their download asks where to save */
@@ -561,6 +563,8 @@ export class Downloads {
   }
 
   attach(ses: Session, origin?: DownloadOrigin): void {
+    // also a deleted profile that an import brings back
+    if (origin) this.forgotten.delete(origin.profileId)
     if (this.sessions.has(ses)) return
     this.sessions.add(ses)
     ses.on('will-download', (event, item, page) => this.track(event, item, origin, ses, page))
@@ -584,11 +588,15 @@ export class Downloads {
     for (const r of [...this.restarting]) if (which(r.entry)) this.takeRestart(r.id)
   }
 
-  /** a private window closed: its downloads leave the list (finished files stay on disk, unfinished ones stop) */
+  /**
+   * a private window closed or a profile was deleted: its downloads leave the list (finished files stay on disk,
+   * unfinished ones stop)
+   */
   forgetProfile(profileId: string): number {
+    this.forgotten.add(profileId)
     // a Retry still waiting for its answer never puts its row back, and its answer is refused
-    runStep(() => this.dropRestarts((d) => d.incognito === true && d.profileId === profileId))
-    const gone = this.list.filter((d) => d.incognito && d.profileId === profileId)
+    runStep(() => this.dropRestarts((d) => d.profileId === profileId))
+    const gone = this.list.filter((d) => d.profileId === profileId)
     if (!gone.length) return 0
     for (const d of gone) {
       const item = this.items.get(d.id)
@@ -607,6 +615,12 @@ export class Downloads {
   }
 
   private track(event: Electron.Event, item: DownloadItem, origin: DownloadOrigin | undefined, ses: Session, page: WebContents | null | undefined): void {
+    // asked for before its profile was deleted and answered after: nothing is saved, and the cookies the answer set go
+    if (origin && this.forgotten.has(origin.profileId)) {
+      event.preventDefault()
+      ses.clearStorageData({ storages: ['cookies'] }).catch((err) => console.error('[swyr] clearing the cookies of a late download failed', err))
+      return
+    }
     const dir = this.directory()
     try {
       fs.mkdirSync(dir, { recursive: true })

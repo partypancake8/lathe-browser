@@ -62,6 +62,11 @@ function acceptedOf(ses: Session): Map<string, Set<string>> {
   return x
 }
 
+/** a deleted profile: the certificates accepted there are forgotten (an import can bring its session back) */
+export function forgetCertExceptions(ses: Session): void {
+  accepted.delete(ses)
+}
+
 /** whether the person let this session load the address's host and port despite a certificate error */
 export function certificateExceptionFor(ses: Session | undefined | null, url: string): boolean {
   const site = siteOf(url)
