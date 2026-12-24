@@ -1,9 +1,11 @@
-// An extension's download that overwrites a file (BUGS.md rows 2401 and 2422). Hidden launch with a temporary profile and
+// An extension's download that overwrites a file (BUGS.md rows 2401 and 2422), and partial files at a quit (row 2590). Hidden launch with a temporary profile and
 // folder, the test extension and a local server that cuts each download once after its first part.
 //   K1  the rest comes without a disposition and the older file began with other bytes: the new file is kept, with the
 //       older file's permissions; while it runs the older file is there and extensions read its path
 //   R1  started over, a sign-in page comes: refused, and the older file is as it was
 //   R2  the same when the older file is a web page and the page is sent under the file's type and disposition
+//   Q1  a quit while such a download runs leaves the older file and no hidden one
+//   Q2  the same quit removes the partial file of a failed download whose name an empty file held for a moment (stood in for)
 // DL109_ONLY=K1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -29,6 +31,7 @@ async function part(id, label, fn) {
 
 // an extension's download asks twice: once to check where the address leads (that answer's body is not read), then for the
 // file. Both get a first part, and the second is cut when cut() is called; asked again after that:
+// /cut/NAME is cut each time, and can be gone on with
 // /rest/NAME sends the rest without a disposition; /page/NAME a page; /typed/NAME a page under the file's type and disposition
 const HALF = 64 * 1024
 const FULL = 300 * 1024
@@ -44,8 +47,14 @@ const server = http.createServer((req, res) => {
   const attached = { ...type, 'content-disposition': `attachment; filename="${name}"` }
   const page = { 'content-type': 'text/html; charset=utf-8' }
   if (!name) return void (res.writeHead(200, page), res.end('<!doctype html><title>dl109</title>'))
-  const keeps = kind === 'rest' ? { 'accept-ranges': 'bytes', etag: '"dl109"' } : {}
+  const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0)
+  const keeps = kind === 'rest' || kind === 'cut' ? { 'accept-ranges': 'bytes', etag: '"dl109"' } : {}
   hits.push(pathname)
+  if (kind === 'cut') {
+    res.writeHead(from ? 206 : 200, { ...attached, ...keeps, 'content-length': FULL - from, ...(from ? { 'content-range': `bytes ${from}-${FULL - 1}/${FULL}` } : {}) })
+    res.write(NEW.subarray(from, from + (from ? 16 : HALF)))
+    return void setTimeout(() => req.socket.destroy(), 200)
+  }
   if (asked(pathname) <= 2) {
     res.writeHead(200, { ...attached, ...keeps, 'content-length': FULL })
     res.write(NEW.subarray(0, HALF))
@@ -54,7 +63,6 @@ const server = http.createServer((req, res) => {
   }
   if (kind === 'page') return void (res.writeHead(200, page), res.end(PAGE))
   if (kind === 'typed') return void (res.writeHead(200, attached), res.end(PAGE))
-  const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0)
   res.writeHead(from ? 206 : 200, { ...type, ...keeps, 'content-length': FULL - from, ...(from ? { 'content-range': `bytes ${from}-${FULL - 1}/${FULL}` } : {}) })
   res.end(NEW.subarray(from))
 })
@@ -75,6 +83,8 @@ const dir = tmpDir('swyr-dl109-dl-')
 const at = (name) => path.join(dir, name)
 const files = () => fs.readdirSync(dir).sort()
 let t = null
+/** the files after the quit of Q1 */
+let left = null
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const list = async () => (await t.state()).downloads
 
@@ -141,6 +151,46 @@ try {
   await part('R1', 'a page in place of the file is refused and the older file is as it was', () => refused('/page/older.bin', 'older'))
 
   await part('R2', 'a page under the type of the file is refused when the older file is a page too', () => refused('/typed/page.bin', '<!doctype html><title>older</title>'))
+  await part('Q1', 'a quit leaves the older file of a running download and no hidden file', async () => {
+    for (const f of files()) fs.unlinkSync(at(f))
+    // the failed download of Q2, which is looked at after the same quit
+    const failing = at('failing.bin')
+    const empty = path.join(tmpDir('swyr-dl109-empty-'), 'empty')
+    fs.writeFileSync(empty, '')
+    // the first look at the partial file's path finds another, empty file there, as when the engine moves its file there
+    await ev((_e, [file, empty]) => {
+      const fs = process.getBuiltinModule('node:fs')
+      const real = fs.lstatSync
+      let looks = 0
+      globalThis.__dl109Looks = () => looks
+      fs.lstatSync = (p, ...rest) => {
+        const st = real(p, ...rest)
+        if (p !== file || looks > 1) return st
+        if (!looks++) setImmediate(() => (looks = 2))
+        else looks = 1
+        return real(empty, ...rest)
+      }
+    }, [failing, empty])
+    await ev(({ webContents }, [from, u]) => void webContents.getAllWebContents().find((w) => w.getURL() === from).downloadURL(u), [A('/page'), A('/cut/failing.bin')])
+    await until(list, (l) => l[0]?.url === A('/cut/failing.bin') && l[0].state === 'interrupted', 'the failed download', 30000)
+    assert.equal(await ev(() => globalThis.__dl109Looks()), 2, 'the empty file was not seen')
+    fs.writeFileSync(at('running.bin'), 'older')
+    assert.equal((await call('download', { url: A('/rest/running.bin'), filename: 'running.bin', conflictAction: 'overwrite' })).err, undefined)
+    await until(list, (l) => l[0]?.url === A('/rest/running.bin') && l[0].receivedBytes === HALF, 'the first part')
+    const [hidden, ...others] = files()
+    assert.match(hidden, /^\.swyr-saving-/)
+    assert.deepEqual(others, ['failing.bin', 'running.bin'])
+    await t.close()
+    t = null
+    left = files()
+    assert.deepEqual(left.filter((f) => f !== 'failing.bin'), ['running.bin'])
+    assert.equal(fs.readFileSync(at('running.bin'), 'utf8'), 'older')
+  })
+
+  await part('Q2', 'the quit removed the partial file whose name an empty file held first', async () => {
+    assert.ok(left, 'Q1 did not come to its quit')
+    assert.ok(!left.includes('failing.bin'))
+  })
 } finally {
   if (t) await t.close().catch(() => undefined)
   server.close()

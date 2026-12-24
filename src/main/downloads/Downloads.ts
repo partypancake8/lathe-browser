@@ -723,7 +723,9 @@ export class Downloads {
       const now = fileStamp(hidden)
       const inode = now.split(' ')[0]
       if (!q) {
-        if (own === undefined && (inode || state === 'interrupted')) own = inode
+        // an empty file that the engine does not write to holds the name for a moment, until the partial file is moved there
+        const holdsName = (): boolean => now.split(' ')[1] === '0' && !isWrittenSince(hidden, 0)
+        if (own === undefined && (state === 'interrupted' || (inode && !holdsName()))) own = inode
         // made since then and written by the engine from its first byte. One it goes on with after some bytes can be a
         // file the person put there meanwhile.
         if (over && last === 0 && inode && inode !== own && isWrittenSince(hidden, over)) {
