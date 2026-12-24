@@ -2,7 +2,7 @@
 // local pages only.
 //   U01  a rename left as it was writes nothing: the tab keeps following its page title (sidebar field and tab.rename)
 //   U02  a note title typed just before the page goes (reload, close) is kept
-//   U04  the error page's Retry loads only http, https and file addresses
+//   U04  Retry on an error page address made by hand that names a javascript: address or swyr://settings does nothing
 //   U05  a page dialog (alert, sign in) ignores a click or key in the moment it appears
 //   U12  a link rule never saves a space deleted while the editor was open
 //   U18  an emptied sidebar width does not reset the sidebar
@@ -121,7 +121,7 @@ try {
     assert.equal(doc?.title, 'Kept title')
   })
 
-  await part('U04 Retry on the error page never loads a script or swyr address from its query', async () => {
+  await part('U04 Retry on an error page address made by hand that names a javascript: address or swyr://settings does nothing', async () => {
     const id = await open(A('/errorhost'))
     const wc = await find(A('/errorhost'))
     for (const target of ["javascript:document.title='retry-ran-script'", 'swyr://settings']) {
