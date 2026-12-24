@@ -6,6 +6,13 @@
 //   D3  a finished download still waiting for its save panel leaves no hidden file behind when swyr quits
 //   D4  the same when the whole file is there but the engine has not said that the download completed (held back here by
 //       a stand-in); the person's own files in the folder stay
+//   D5  the same once the panel was answered: the whole file, of a known size, is where the person chose, and marked
+//   D6  a whole file of a size the server did not announce, whose completed report comes after the quit's clean-up, is
+//       there too, though marking a file takes long
+//   D7  an extension's download that is to replace a file: the whole new file has replaced it after such a quit
+//   D8  a page sent in place of the file goes at such a quit, and a file at the chosen path stays
+//   D9  the same for an extension's download that is to replace a file
+//   D10 as D5, and the completed report comes right after the quit's clean-up: the file is put in its place once
 //   A1  Archive All with several hung pages checks them together: about one time limit, not one per page
 //   A2  a quit while an Archive All question is up, then Stay at the quit: the archive question is asked again
 //   P1  a click in a frame from another site whose page is slow to take the focus still lets that frame open a pop-up
@@ -49,7 +56,7 @@
 // MISC5_ONLY=D1[,A2] runs only those parts; every part runs even when an earlier one failed, and the run fails at the
 // end.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -87,6 +94,16 @@ const server = http.createServer((req, res) => {
   if (m) {
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="served-${m[1]}.txt"`, 'cache-control': 'no-store' })
     return res.end('file ' + m[1] + '\n')
+  }
+  // D5 to D7: a file with its size; D8, D9: cut after its first part, then a page, with its size too
+  const known = /^\/(sized|swap)\/([a-z0-9]+)/.exec(url)
+  if (known) {
+    const again = known[1] === 'swap' && fetched.filter((u) => u === url).length > 1
+    const body = again ? '<!doctype html><title>Sign in</title>' : 'file ' + known[2] + '\n' + 'x'.repeat(known[1] === 'swap' ? 100000 : 0)
+    res.writeHead(200, { 'content-type': again ? 'text/html' : 'application/octet-stream', 'content-length': body.length, 'cache-control': 'no-store', ...(again ? {} : { 'content-disposition': `attachment; filename="served-${known[2]}.txt"` }) })
+    if (known[1] === 'sized' || again) return res.end(body)
+    res.write(body.slice(0, 50000))
+    return void setTimeout(() => req.socket.destroy(), 800)
   }
   // GA4: an image document
   if (url.startsWith('/gimg')) {
@@ -369,6 +386,108 @@ await part('D4 the same when swyr quits before the engine calls the download com
   } finally {
     if (!closed) await t.close()
   }
+})
+
+/**
+ * a download whose file is whole while the engine's completed report is held back, then a quit; what is on disk after it.
+ * chosen: the panel is answered with this path in the folder; replace: an extension's download is to replace this file;
+ * late: the report comes right after the quit's clean-up (else not at all), and marking a file takes long
+ */
+async function quitBeforeReport({ url, name, chosen, replace, late, older }) {
+  const t = await launch({})
+  const h = bind(t)
+  const dir = tmpDir('swyr-misc5-dl-')
+  const all = () => fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile())
+  // in the order they come: each move of a hidden file, done or tried, and the completed report
+  const log = path.join(tmpDir('swyr-misc5-log-'), 'steps')
+  fs.writeFileSync(log, '')
+  const own = { 'notes.txt': 'own', 'my.swyr-saving-notes.txt': 'own too', ...older }
+  let closed = false
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'window')
+    await t.dispatch('settings.set', { downloadDirectory: dir, askDownloadLocation: chosen !== undefined })
+    await h.open(A('/' + name), name)
+    const wc = await h.find(A('/' + name))
+    await h.panels(true)
+    fs.mkdirSync(path.join(dir, 'chosen'))
+    for (const [f, text] of Object.entries(own)) fs.writeFileSync(path.join(dir, f), text)
+    await h.ev(({ app, webContents }, [id, late, log]) => {
+      const fs = process.getBuiltinModule('node:fs')
+      const rename = fs.renameSync
+      fs.renameSync = (from, to) => {
+        if (String(from).includes('/.swyr-saving-')) fs.appendFileSync(log, 'move\n')
+        return rename(from, to)
+      }
+      if (late) process.env.SWYR_TEST_QUARANTINE = 'slow'
+      webContents.fromId(id).session.on('will-download', (_e, item) => {
+        const state = item.getState.bind(item)
+        const emit = item.emit.bind(item)
+        let held = true
+        globalThis.__misc5Real = state
+        item.getState = () => (held && state() === 'completed' ? 'progressing' : state())
+        item.emit = (name, ...rest) => (held && name === 'done' ? true : emit(name, ...rest))
+        if (late)
+          app.on('will-quit', () =>
+            setImmediate(() => {
+              held = false
+              fs.appendFileSync(log, 'report\n')
+              item.emit('done', {}, 'completed')
+            })
+          )
+      })
+    }, [wc, late === true, log])
+    if (replace) {
+      await h.request({ url: A(url), filename: replace, conflict: 'overwrite' })
+      await h.sessionDownload(wc, A(url))
+    } else await h.pageDownload(wc, A(url))
+    await h.until(() => h.ev(() => globalThis.__misc5Real?.()), (s) => s === 'completed', 'the end of the download')
+    if (chosen) assert.equal(await h.answer(path.join(dir, chosen)), true)
+    assert.equal((await t.state()).downloads[0].state, 'progressing')
+    const before = all()
+    assert.equal(before.filter((f) => f.startsWith('.swyr-saving-')).length, 1, 'before the quit: ' + before)
+    for (const [f, text] of Object.entries(own)) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), text)
+    await t.close()
+    closed = true
+    const after = Object.fromEntries(all().sort().map((f) => [f.replace(/dl_\w+/, 'ID'), fs.readFileSync(path.join(dir, f), 'utf8')]))
+    return { own, after, steps: fs.readFileSync(log, 'utf8').trim().split('\n'), marked: (f) => execFileSync('/usr/bin/xattr', [path.join(dir, f)], { encoding: 'utf8' }).includes('com.apple.quarantine') }
+  } finally {
+    if (!closed) await t.close()
+  }
+}
+
+await part('D5 a quit before the engine calls an answered download completed: its whole file is where the person chose', async () => {
+  const { own, after, marked } = await quitBeforeReport({ url: '/sized/five', name: 'd5', chosen: 'chosen/kept.txt' })
+  assert.deepEqual(after, { ...own, 'chosen/kept.txt': 'file five\n' })
+  assert.ok(marked('chosen/kept.txt'), 'not marked as downloaded')
+})
+
+await part('D6 the same without a known size, when the engine calls it completed after the clean-up of the quit', async () => {
+  const { own, after, marked } = await quitBeforeReport({ url: '/file/six', name: 'd6', chosen: 'chosen/kept.txt', late: true })
+  assert.deepEqual(after, { ...own, 'chosen/kept.txt': 'file six\n' })
+  assert.ok(marked('chosen/kept.txt'), 'not marked as downloaded')
+})
+
+await part('D7 a quit before the engine calls a download that replaces a file completed: the whole new file replaced it', async () => {
+  const { own, after, marked } = await quitBeforeReport({ url: '/sized/seven', name: 'd7', replace: 'mine.txt', older: { 'mine.txt': 'older' } })
+  assert.deepEqual(after, { ...own, 'mine.txt': 'file seven\n' })
+  assert.ok(marked('mine.txt'), 'not marked as downloaded')
+})
+
+await part('D8 a page that came in place of the file goes at such a quit, and the file at the chosen path stays', async () => {
+  const { own, after } = await quitBeforeReport({ url: '/swap/eight', name: 'd8', chosen: 'chosen/kept.txt', older: { 'chosen/kept.txt': 'older' } })
+  assert.deepEqual(after, own)
+})
+
+await part('D9 the same for a download that is to replace a file: the older file stays', async () => {
+  const { own, after } = await quitBeforeReport({ url: '/swap/nine', name: 'd9', replace: 'mine.txt', older: { 'mine.txt': 'older' } })
+  assert.deepEqual(after, own)
+})
+
+await part('D10 the completed report of an answered download comes after the clean-up of the quit put its file in its place: it is put there once', async () => {
+  const { own, after, steps, marked } = await quitBeforeReport({ url: '/sized/ten', name: 'd10', chosen: 'chosen/kept.txt', late: true })
+  assert.deepEqual(after, { ...own, 'chosen/kept.txt': 'file ten\n' })
+  assert.ok(marked('chosen/kept.txt'), 'not marked as downloaded')
+  assert.deepEqual(steps, ['move', 'report'])
 })
 
 // ===================================================================================== A1 and A2: Archive All
