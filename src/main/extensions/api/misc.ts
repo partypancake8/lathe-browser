@@ -929,10 +929,14 @@ export class MiscApis {
         if (done) return
         done = true
         if (timer) clearTimeout(timer)
-        if (wc && !wc.isDestroyed()) {
-          if (interactive) this.host.closeTab(wc)
-          else wc.close()
-        }
+        // on a later turn: the redirect is caught inside an event the engine sends while it handles this page's load
+        // (the same kind of close as in bug 2540)
+        const page = wc
+        setImmediate(() => {
+          if (!page || page.isDestroyed()) return
+          if (interactive) this.host.closeTab(page)
+          else page.close()
+        })
         if (err) reject(new Error(err))
         else resolve(url!)
       }
