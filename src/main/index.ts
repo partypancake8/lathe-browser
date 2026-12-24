@@ -24,7 +24,7 @@ import { appQuitting, destroyEach, installQuitGuard, quitByCommand, quitUrgently
 import { runQuitCleanup } from './util/QuitCleanup'
 import { installNoFocus } from './test/NoFocus'
 import { abortQuitQuestions, askPagesBeforeQuit, installPageDialogs } from './dialogs/PageDialogs'
-import { openLocalFiles } from './commands/files'
+import { isLocalFile, openLocalFiles } from './commands/files'
 import { flushDocumentPages } from './commands/documents'
 import { sweepSaveStages } from './commands/savePage'
 import { documents } from './documents/DocumentStore'
@@ -150,10 +150,16 @@ const gotLock = TEST ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', (_e, argv) => {
+  // the program itself started a second time (open -n, or from a shell). A click on the Dock icon or in Finder starts
+  // nothing: macOS sends `activate` to the one that runs (below)
+  app.on('second-instance', (_e, argv, cwd) => {
     const url = argv.find((a) => /^https?:\/\//i.test(a))
+    // files named on the command line open as the ones Finder hands over do (the first arguments are the program, and
+    // in development its folder)
+    const files = argv.slice(1).filter((a) => !a.startsWith('-') && a !== process.argv[1]).map((a) => path.resolve(cwd, a)).filter(isLocalFile)
     if (url) openUrl(url)
-    // started again: a new window, as New Window opens it (never a private one, whichever window is in front)
+    else if (core && files.length && !appQuitting()) void openLocalFiles(core, files).catch((err) => console.error('[swyr] open file failed', err))
+    // nothing to open: a new window, as New Window opens it (never a private one, whichever window is in front)
     else if (core && !appQuitting()) {
       const open = core.regularWindows()
       const from = open.find((w) => w === core?.current()) ?? open[0]
