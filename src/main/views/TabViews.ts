@@ -10,6 +10,7 @@ import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { PAGE_UNRESPONSIVE, isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
+import { runStep } from '../util/errorLog'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
@@ -829,16 +830,21 @@ export class TabViews {
     this.w.core.scheduleBroadcast()
   }
 
-  /** close every view without touching the (already destroyed) window */
+  /**
+   * close every view without touching the (already destroyed) window. Each page on its own: an error in closing one is
+   * reported and the others still close
+   */
   releaseAll(): void {
     clearInterval(this.unloadTimer)
     for (const [id, v] of this.views) {
-      forgetBlocked(id)
+      runStep(() => forgetBlocked(id))
       // a page the quit's teardown already closed: its view has no webContents any more
       const wc = v.webContents as WebContents | undefined
       if (!wc) continue
-      extensionsService()?.tabRemoved(wc) // round 2c
-      if (!wc.isDestroyed()) wc.close()
+      runStep(() => extensionsService()?.tabRemoved(wc)) // round 2c
+      runStep(() => {
+        if (!wc.isDestroyed()) wc.close()
+      })
     }
     this.views.clear()
     this.runtime.clear()

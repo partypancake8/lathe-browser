@@ -16,6 +16,7 @@ import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissio
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
 import { appQuitting, urgentQuitReason } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
+import { rememberPrivateView } from '../security/IpcGuard'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
@@ -125,6 +126,7 @@ export class SwyrWindow {
     this.id = this.win.id
     this.shell = createShellView(bg)
     this.overlay = createOverlayView()
+    if (this.incognito) for (const v of [this.shell, this.overlay]) rememberPrivateView(v.webContents)
     this.media = new MediaTracker(this)
     this.tabs = new TabViews(this)
     this.win.contentView.addChildView(this.shell)
@@ -211,15 +213,14 @@ export class SwyrWindow {
       runStep(() => forgetPermissionPrompts(this))
       runStep(() => forgetDialogs(this))
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
-      try {
-        this.tabs.releaseAll()
-        // (a view whose page the quit's teardown already closed has no webContents any more)
-        for (const v of [this.shell, this.overlay]) {
+      // each page on its own too: one whose closing fails must not keep the others until the quit
+      runStep(() => this.tabs.releaseAll())
+      // (a view whose page the quit's teardown already closed has no webContents any more)
+      for (const v of [this.shell, this.overlay]) {
+        runStep(() => {
           const wc = v.webContents as WebContents | undefined
           if (wc && !wc.isDestroyed()) wc.close()
-        }
-      } catch (err) {
-        console.error('[swyr] window cleanup failed', err)
+        })
       }
       // round 5: a blank window's Today tabs go with it; spaces and other windows stay as they were
       runStep(() => {

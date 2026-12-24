@@ -3,10 +3,10 @@
 // console error of a built-in swyr:// page, at most 120 lines a minute, in <logs>/errors.jsonl (rotated at 2 MB, one old
 // file kept). It stays on this Mac: nothing is ever sent anywhere. Before a line is written, what looks like an address,
 // host name, path in the home folder, email address or query string is replaced with a placeholder; web pages' console
-// output is never read. An event of an open private window's own page, sidebar or overlay gives its kind, the time and the
-// app's version and build, and a failed IPC message from one also the handler's name and the type of the error; an
-// uncaught error or unhandled rejection in the main process outside of those is written with its scrubbed message and
-// stack, also when it came up while a private window was used or closed.
+// output is never read. An event of a private window's own page, sidebar or overlay (also one still there after its window
+// closed) gives its kind, the time and the app's version and build, and a failed IPC message from one also the handler's
+// name and the type of the error; an uncaught error or unhandled rejection in the main process outside of those is written
+// with its scrubbed message and stack, also when it came up while a private window was used or closed.
 import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
