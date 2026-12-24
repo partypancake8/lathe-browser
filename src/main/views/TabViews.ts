@@ -6,6 +6,7 @@ import { makePageView } from './SparePage'
 import { hasShownPage, shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
+import { hostOf } from '@shared/url'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
@@ -69,7 +70,7 @@ const UNLOAD_WAIT_MS = 3000
 const LATE_UNLOAD_MS = 60_000
 /** not a net error: the page's renderer kept crashing, so the tab shows the error page with Reload (swyr's own code) */
 const PAGE_CRASHED = 2
-/** the largest inline (data:) favicon a tab keeps, as Import lathe Data allows; a bigger one shows the default icon */
+/** the largest inline (data:) favicon a tab keeps, as Import lathe Data allows; a bigger one is not used */
 const MAX_FAVICON_DATA = 200_000
 /** the longest favicon address a tab keeps */
 const MAX_FAVICON_URL = 8192
@@ -195,7 +196,7 @@ export class TabViews {
     this.views.set(item.id, view)
     const wc = view.webContents
     this.runtime.set(item.id, {
-      loading: wc.isLoading(),
+      loading: wc.isLoadingMainFrame(),
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
       zoom: wc.getZoomLevel()
@@ -550,7 +551,9 @@ export class TabViews {
       if (!r || wc.isDestroyed()) return
       r.canGoBack = wc.navigationHistory.canGoBack()
       r.canGoForward = wc.navigationHistory.canGoForward()
-      r.loading = wc.isLoading()
+      // the page itself: a frame a finished page adds or loads again, and a pushState or #part change, count as loading
+      // in isLoading too, and a page that works that way would trade its icon for the loading mark every few seconds
+      r.loading = wc.isLoadingMainFrame()
       markCert(r, wc)
       core.scheduleBroadcast()
     }
@@ -593,6 +596,10 @@ export class TabViews {
       })
     })
     wc.on('did-start-loading', syncNav)
+    // a page load that begins while a frame still loads sends no did-start-loading
+    wc.on('did-start-navigation', (d) => {
+      if (d.isMainFrame && !d.isSameDocument) syncNav()
+    })
     wc.on('did-stop-loading', () => {
       syncNav()
       core.emitIdle()
@@ -602,6 +609,10 @@ export class TabViews {
     // pinch to zoom magnifies the page (Electron turns visual zoom off unless the limits are set); pinching back undoes it
     const pinch = (): void => void wc.setVisualZoomLevelLimits(1, 3).catch(() => undefined)
     pinch()
+    let iconAsk = 0
+    // the host of the page the tab shows, which its icon came from: the icon stays until that site has a newer one, and
+    // goes with the site (the tab's address may already be the next one, see tab.navigate)
+    let iconHost = item()?.faviconHost ?? hostOf(item()?.url ?? '')
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       committedInTab(wc, url)
@@ -609,6 +620,16 @@ export class TabViews {
       if (ended && failedUrlOf(url) !== ended.url) {
         clearTimeout(ended.timer)
         this.ended.delete(wc)
+      }
+      if (!isErrorPageUrl(url) && hasShownPage(wc) && hostOf(url) !== iconHost) {
+        iconHost = hostOf(url)
+        iconAsk++
+        const it = item()
+        if (it?.favicon) {
+          it.favicon = null
+          delete it.faviconHost
+          core.store.changed()
+        }
       }
       setUrl(url)
       pinch()
@@ -624,27 +645,30 @@ export class TabViews {
       }
       if (title) setTimeout(() => this.settle(id), 0)
     })
-    let iconAsk = 0
     wc.on('page-favicon-updated', (_e, favicons) => {
       const it = item()
       if (!it) return
-      // an inline icon over the import limit is not kept (state.json is written whole on every change): the default
-      // icon shows instead
-      const icon = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA)) ?? null
-      const next = icon ?? (favicons.some((f) => /^(https?|data):/.test(f)) ? null : it.favicon)
+      // an inline icon over the import limit is not kept (state.json is written whole on every change): the icon the
+      // tab has from this site stays, or the default icon shows
+      const next = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA))
+      if (!next) return
+      const host = iconHost
       const ask = ++iconAsk
       // a private tab's web icon is read here through its own session and shown inline (Profiles.privateIcon)
-      if (next && /^https?:/.test(next) && !wc.session.isPersistent()) {
+      if (/^https?:/.test(next) && !wc.session.isPersistent()) {
         void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
           const now = item()
-          if (ask !== iconAsk || !now || now.favicon === inline) return
+          // an icon that could not be read leaves the one the tab has
+          if (ask !== iconAsk || !now || !inline || (now.favicon === inline && now.faviconHost === host)) return
           now.favicon = inline
+          now.faviconHost = host
           core.store.changed()
         })
         return
       }
-      if (it.favicon !== next) {
+      if (it.favicon !== next || it.faviconHost !== host) {
         it.favicon = next
+        it.faviconHost = host
         core.store.changed()
       }
     })
