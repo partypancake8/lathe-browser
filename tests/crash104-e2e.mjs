@@ -8,6 +8,11 @@
 //      it
 //   W2 the same for a sign-in page out of sight, which also stays through a garbage collection in the app while its
 //      answer is awaited (5 sign-ins; bug 2611)
+//   W3 a sign-in under way, out of sight or in a tab, ends when its extension is turned off or removed
+//   W4 one out of sight ends when its profile is deleted, before the profile's cookies are cleared
+//   W5 one out of sight lasts a minute at most
+//   W6 the hidden view that stops an extension's worker stays through a garbage collection
+//      (a guard: this passed before swyr held that view too)
 //   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
@@ -246,6 +251,197 @@ try {
   await check('W1 a sign-in page in a tab closes on a later turn than the redirect that ends it', () => signInFlow(true))
   await check('W2 a sign-in page out of sight outlives a garbage collection, then closes on a later turn than the redirect', async () => {
     for (let i = 0; i < 5; i++) await signInFlow(false)
+  })
+
+  // ----- sign-ins still under way (bug 2611): a page that stays and asks the server for a cookie every 40 ms
+  let ticks = 0
+  const held = http.createServer((q, r) => {
+    if (q.url.startsWith('/tick')) {
+      ticks++
+      r.writeHead(200, { 'set-cookie': `tick${ticks}=1; Max-Age=3600; Path=/` })
+      return r.end()
+    }
+    r.writeHead(200, { 'content-type': 'text/html' })
+    r.end('<!doctype html><title>sign in</title><script>setInterval(() => fetch("/tick").catch(() => {}), 40)</script>')
+  })
+  await new Promise((r) => held.listen(0, '127.0.0.1', r))
+  const signInPage = `http://127.0.0.1:${held.address().port}/held`
+  /** starts a sign-in from a page of the extension that does not close with it, so the answer can still be read */
+  const startSignIn = (partition, id, details) =>
+    t.app.evaluate(
+      async ({ BrowserWindow }, { partition, id, details }) => {
+        const win = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true } })
+        win.on('close', (e) => e.preventDefault())
+        await win.loadURL(`chrome-extension://${id}/driver.html`)
+        const flow = { win, answer: null }
+        globalThis.__flow = flow
+        void win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify(details)}).then((u) => 'url: ' + u, (e) => 'error: ' + e.message)`, true).then(
+          (a) => (flow.answer = a),
+          (e) => (flow.answer = 'lost: ' + e.message)
+        )
+      },
+      { partition, id, details }
+    )
+  const answer = () => t.app.evaluate(() => globalThis.__flow.answer)
+  const endDriver = () => t.app.evaluate(() => globalThis.__flow?.win.destroy())
+  const partitionOf = (p) => p.partition || `persist:profile-${p.id}`
+  const LONG = { url: signInPage, interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 45000 }
+
+  for (const [how, interactive] of [['toggle', false], ['remove', false], ['toggle', true], ['remove', true]]) {
+    await check(`W3 a sign-in ${interactive ? 'in a tab' : 'out of sight'} ends when its extension is ${how === 'toggle' ? 'turned off' : 'removed'}: the page closes, the call fails`, async () => {
+      const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
+      const partition = partitionOf((await t.state()).profiles.find((p) => !p.incognito))
+      try {
+        await startSignIn(partition, ext.id, { ...LONG, interactive })
+        await until(async () => (await pagesAt(t, signInPage)) === 1, 'the sign-in page')
+        assert.equal(await answer(), null, 'the sign-in is under way')
+        assert.equal(await t.dispatch(`extensions.${how}`, how === 'toggle' ? { id: ext.id, enabled: false } : { id: ext.id }), true)
+        await until(async () => (await pagesAt(t, signInPage)) === 0, 'the sign-in page to close', 3000)
+        await until(async () => (await answer()) !== null, 'the answer', 3000)
+        assert.match(await answer(), /^error: The extension was turned off, removed or reloaded/)
+      } finally {
+        await endDriver()
+        // what a failed step left open
+        await t.app.evaluate(async ({ webContents }, u) => {
+          await new Promise((done) => setTimeout(done, 0))
+          for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL() === u) wc.close()
+        }, signInPage)
+        if (how === 'toggle') await t.dispatch('extensions.toggle', { id: ext.id, enabled: true })
+      }
+    })
+  }
+
+  await check('W4 a sign-in out of sight ends when its profile is deleted: the page is gone before the clearing, no cookie comes after, no new one starts', async () => {
+    const home = (await t.state()).windows[0].activeSpaceId
+    const id = await t.dispatch('profile.new', { name: 'Gone' })
+    await t.dispatch('space.new', { name: 'Gone', profileId: id })
+    await t.dispatch('space.switch', { id: home })
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY, profileId: id })
+    const partition = partitionOf((await t.state()).profiles.find((p) => p.id === id))
+    const cookies = () => t.app.evaluate(async ({ session }, p) => (await session.fromPartition(p).cookies.get({})).length, partition)
+    try {
+      await startSignIn(partition, ext.id, LONG)
+      await until(async () => (await cookies()) > 0, 'a cookie of the sign-in page')
+      await t.app.evaluate(({ session, webContents }, { partition, u }) => {
+        const ses = session.fromPartition(partition)
+        const clear = ses.clearStorageData
+        ses.clearStorageData = async function (...a) {
+          globalThis.__clearing = { open: webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).length, done: false }
+          await clear.apply(this, a)
+          globalThis.__clearing.done = true
+        }
+      }, { partition, u: signInPage })
+      assert.ok(await t.dispatch('profile.delete', { id }))
+      await until(() => t.app.evaluate(() => globalThis.__clearing?.done === true), 'the clearing')
+      const before = ticks
+      await sleep(1500)
+      const after = { openAtClearing: await t.app.evaluate(() => globalThis.__clearing.open), pages: await pagesAt(t, signInPage), cookies: await cookies(), requests: ticks - before }
+      assert.deepEqual(after, { openAtClearing: 0, pages: 0, cookies: 0, requests: 0 }, JSON.stringify(after))
+      assert.match((await answer()) ?? 'none', /^error: The profile was deleted/)
+      await endDriver()
+      await startSignIn(partition, ext.id, LONG)
+      await until(async () => (await answer()) !== null, 'the answer of a sign-in started afterwards', 3000)
+      assert.match(await answer(), /^error: The profile was deleted/)
+      assert.equal(ticks, before, 'nothing was asked of the server')
+    } finally {
+      await endDriver()
+      await t.app.evaluate(async ({ webContents }, u) => {
+        await new Promise((done) => setTimeout(done, 0))
+        for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL() === u) wc.close()
+      }, signInPage)
+    }
+  })
+
+  await check('W5 a sign-in out of sight lasts a minute at most, whatever time the extension asks for', async () => {
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
+    const partition = partitionOf((await t.state()).profiles.find((p) => !p.incognito))
+    for (const asked of [30 * 60000, 2 ** 40]) {
+      // the app's timers of 50 s or more are noted and run after 1.5 s instead
+      await t.app.evaluate(() => {
+        const real = globalThis.setTimeout
+        globalThis.__long = []
+        globalThis.__realTimeout = real
+        globalThis.setTimeout = (fn, ms, ...a) => {
+          if (!(ms >= 50000)) return real(fn, ms, ...a)
+          globalThis.__long.push(ms)
+          return real(fn, 1500, ...a)
+        }
+      })
+      try {
+        await startSignIn(partition, ext.id, { ...LONG, timeoutMsForNonInteractive: asked })
+        await until(async () => (await pagesAt(t, signInPage)) === 1, 'the sign-in page')
+        await until(async () => (await answer()) !== null, 'the answer', 5000)
+        assert.match(await answer(), /^error: User interaction required/)
+        const long = await t.app.evaluate(() => globalThis.__long)
+        assert.deepEqual(long, [60000], `asked for ${asked}, waits ${JSON.stringify(long)}`)
+        await until(async () => (await pagesAt(t, signInPage)) === 0, 'the page to close', 3000)
+      } finally {
+        await t.app.evaluate(() => (globalThis.setTimeout = globalThis.__realTimeout))
+        await endDriver()
+      }
+    }
+  })
+  held.close()
+
+  await check('W6 the hidden view that stops a worker outlives a garbage collection', async () => {
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
+    const partition = partitionOf((await t.state()).profiles.find((p) => !p.incognito))
+    await t.app.evaluate(
+      async ({ app, session }, { partition, id }) => {
+        const sw = session.fromPartition(partition).serviceWorkers
+        const scope = `chrome-extension://${id}/`
+        await sw.startWorkerForScope(scope)
+        // the worker as one that does not end by itself: it is still listed after the extension is turned off, so swyr stops it
+        const real = sw.getAllRunning
+        const mine = Object.entries(real.call(sw)).filter(([, v]) => v.scope === scope)
+        sw.getAllRunning = () => ({ ...real.call(sw), ...Object.fromEntries(mine) })
+        const seen = { listed: mine.length, collected: 0, goneAfter: 0, stopped: 0, failed: 0 }
+        process.getBuiltinModule('v8').setFlagsFromString('--expose-gc')
+        const gc = process.getBuiltinModule('vm').runInNewContext('gc')
+        const watch = (_e, wc) => {
+          const d = wc.debugger
+          const send = d.sendCommand
+          d.sendCommand = async function (name, ...a) {
+            if (name === 'ServiceWorker.stopWorker') {
+              try {
+                await send.call(this, name, ...a)
+                seen.stopped++
+              } catch (e) {
+                seen.failed++
+                seen.error = e.message
+                throw e
+              }
+              return
+            }
+            const r = await send.call(this, name, ...a)
+            if (name === 'ServiceWorker.enable') {
+              await new Promise((done) => setTimeout(done, 0))
+              gc()
+              await new Promise((done) => setTimeout(done, 50))
+              seen.collected++
+              if (wc.isDestroyed()) seen.goneAfter++
+            }
+            return r
+          }
+        }
+        app.on('web-contents-created', watch)
+        globalThis.__stops = seen
+        globalThis.__endStops = () => {
+          sw.getAllRunning = real
+          app.off('web-contents-created', watch)
+        }
+      },
+      { partition, id: ext.id }
+    )
+    try {
+      assert.equal(await t.dispatch('extensions.toggle', { id: ext.id, enabled: false }), true)
+      await until(() => t.app.evaluate(() => globalThis.__stops.stopped + globalThis.__stops.failed > 0), 'the stop of the worker', 5000).catch(() => undefined)
+      const seen = await t.app.evaluate(() => globalThis.__stops)
+      assert.deepEqual(seen, { listed: 1, collected: 1, goneAfter: 0, stopped: 1, failed: 0 }, JSON.stringify(seen))
+    } finally {
+      await t.app.evaluate(() => globalThis.__endStops())
+      await t.dispatch('extensions.toggle', { id: ext.id, enabled: true })
+    }
   })
 
   await check('L1 the start and the failure of a load are printed without the query string', async () => {
