@@ -281,7 +281,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
                   <FavoritesGrid vs={vs} space={space} />
                   <SpaceHeader space={space} />
                   <PinnedList vs={vs} space={space} />
-                  <Divider hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined)} />
+                  <Divider hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined && i.windowKey === win.windowKey)} />
                 </>
               )}
               <TodayList vs={vs} space={space} />

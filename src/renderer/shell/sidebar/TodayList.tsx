@@ -12,8 +12,8 @@ export function TodayList({ vs, space }: { vs: ViewState; space: Space }): React
   const data: DragData = { kind: 'zone', zone: 'today' }
   const zone = useDroppable({ id: zoneDndId('today'), data })
   const zoneOn = useDndUi((s) => s.indicator?.overId === zoneDndId('today'))
-  // round 5: a blank window lists only the tabs it owns
-  const today = vs.window.blank ? blankItems(vs.state, vs.window.id) : sectionItems(vs.state, space.id, 'today')
+  // a window lists only the tabs it owns
+  const today = vs.window.blank ? blankItems(vs.state, vs.window.id) : sectionItems(vs.state, space.id, 'today', vs.window.windowKey)
   return (
     <div ref={zone.setNodeRef} className={`sb-list min-h-16 flex-1 rounded-lg ${zoneOn ? 'bg-[var(--row-hover)]' : ''}`} data-section="today">
       <button

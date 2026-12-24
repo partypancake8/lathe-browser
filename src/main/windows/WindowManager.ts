@@ -1,16 +1,17 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
-import type { Rect, SavedWindow } from '@shared/types'
-import { regularSpaces, spaceById } from '@shared/ops'
+import type { Item, Rect, SavedWindow } from '@shared/types'
+import { isPrivateItem, regularSpaces, spaceById } from '@shared/ops'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
-import { registerBuiltins } from '../commands/builtins'
+import { openTabAt, registerBuiltins } from '../commands/builtins'
 import { Shortcuts } from '../shortcuts/Shortcuts'
 import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
 import { appQuitting, onUrgentMark, urgentQuitMarked } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
+import { newId } from '../util/id'
 import { SparePage } from '../views/SparePage'
 import { UNLOAD_RSS_MB } from '../views/TabViews'
 import { profileSession } from '../profiles/Profiles'
@@ -45,6 +46,8 @@ export class Core {
   /** the page made ahead for the next new tab */
   readonly spare = new SparePage(UNLOAD_RSS_MB)
   private broadcastQueued = false
+  /** at launch: the keys of the windows still to be made, whose Today items wait for them */
+  private coming = new Set<string>()
   private idleWaiters: Array<() => void> = []
 
   constructor() {
@@ -60,6 +63,7 @@ export class Core {
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)
     this.store.onChange(() => {
+      this.settleOwners()
       reconcileSplits(this)
       this.keepWindowsOnSpaces()
       this.scheduleBroadcast()
@@ -81,6 +85,46 @@ export class Core {
     return this.made.filter((w) => !w.closed && !w.win.isDestroyed())
   }
 
+  /** the open regular windows: no private and no blank one */
+  regularWindows(): SwyrWindow[] {
+    return this.windows.filter((w) => w.key !== undefined)
+  }
+
+  /** the key a Today item made or moved from `w` carries: that window's, or the front regular window's for one with no such list */
+  homeKey(w?: SwyrWindow): string | undefined {
+    if (w?.incognito) return undefined
+    if (w?.key) return w.key
+    return (this.focused?.key && !this.focused.gone() ? this.focused : this.regularWindows()[0])?.key
+  }
+
+  /** an item that belongs in a regular window's own list */
+  private ownable(item: Item): boolean {
+    return item.section === 'today' && item.blankWindow === undefined && !isPrivateItem(this.store.state, item)
+  }
+
+  /**
+   * every Today item is in the list of a window: one with no window (an import, a file of an older version) or whose
+   * window is gone goes to the front regular window, and nothing else carries a key. With no regular window open, and
+   * while windows close for a quit or an update, items keep the window they had
+   */
+  private settleOwners(): void {
+    const items = this.store.state.items
+    const open = new Set([...this.regularWindows().map((w) => w.key), ...this.coming])
+    const keep = appQuitting() || urgentQuitMarked()
+    const home = this.homeKey()
+    for (const it of items) {
+      if (!this.ownable(it)) {
+        if (it.windowKey !== undefined) delete it.windowKey
+      } else if (home && !(it.windowKey && (open.has(it.windowKey) || keep))) it.windowKey = home
+    }
+    // a split's panes are in the window of their split
+    const splits = new Map(items.filter((i) => i.kind === 'split').map((i) => [i.id, i]))
+    for (const it of items) {
+      const split = it.parentId ? splits.get(it.parentId) : undefined
+      if (split?.windowKey && it.windowKey !== split.windowKey && it.blankWindow === undefined) it.windowKey = split.windowKey
+    }
+  }
+
   systemDark(): boolean {
     return nativeTheme.shouldUseDarkColors
   }
@@ -93,30 +137,52 @@ export class Core {
     }
     // swyr goes on: windows closed under a mark that is over are forgotten
     if (!urgentQuitMarked()) this.atMark = null
+    const regular = !opts.blank && !spaceById(this.store.state, opts.spaceId)?.incognito
+    if (regular && !opts.key) {
+      // beside another regular window it starts with an empty list; the only one takes the Today tabs there are (those
+      // the last regular window left)
+      const key = newId('window')
+      const fresh = this.regularWindows().length > 0
+      if (!fresh) for (const it of this.store.state.items) if (this.ownable(it)) it.windowKey = key
+      opts = { ...opts, key, fresh }
+    }
     const w = new SwyrWindow(this, opts)
     this.made.push(w)
     this.focused = w
+    // (at launch the whole list is written once every window is there)
+    if (regular && !this.coming.size) this.rememberWindows()
     this.scheduleBroadcast()
     return w
   }
 
   /**
    * launch: every main window open at the last quit comes back, each with its own size, place and space (a window
-   * whose display is gone is moved onto one that is there); with none saved, one window as before
+   * whose display is gone is moved onto one that is there) and its own Today tabs; with none saved, one window as
+   * before. Tabs of no saved window go to the one in front: all of them, from a file of a version whose windows shared
+   * one list
    */
   restoreWindows(): SwyrWindow[] {
     const s = this.store.state
     const saved = (s.settings.windows ?? []).filter((x) => x && typeof x === 'object').slice(0, 20)
     const out: SwyrWindow[] = []
+    const keys: string[] = []
+    for (const x of saved) keys.push(typeof x.key === 'string' && x.key && !keys.includes(x.key) ? x.key : newId('window'))
+    if (keys.length) {
+      this.coming = new Set(keys)
+      for (const it of s.items) if (this.ownable(it) && !(it.windowKey && this.coming.has(it.windowKey))) it.windowKey = keys[0]
+    }
     // the window that was in front is made last, so it is in front again
-    for (const entry of [...saved].reverse()) {
+    for (const [i, entry] of [...saved.entries()].reverse()) {
       const bounds = validBounds(entry.bounds) ?? undefined
       const space = s.spaces.find((x) => x.id === entry.spaceId && !x.incognito)
-      const w = this.createWindow({ spaceId: space?.id, ...(bounds ? { bounds } : {}) })
+      const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}) })
       const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && i.spaceId === w.activeSpaceId) : undefined
-      if (item) w.activate(item.id, { focus: false })
+      if (item && w.lists(item)) w.activate(item.id, { focus: false })
+      // the tab it showed is in the front window now: it starts as a new window does
+      else if (item) openTabAt(this, w, 'swyr://newtab', { focus: false })
       out.push(w)
     }
+    this.coming = new Set()
     if (!out.length) out.push(this.createWindow())
     this.rememberWindows()
     return out
@@ -166,7 +232,7 @@ export class Core {
     const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
     const spaceId = keep ? before.spaceId : w.activeSpaceId
     const activeItemId = keep ? before.activeItemId : w.activeItemId
-    return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
+    return { ...(w.key ? { key: w.key } : {}), bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
   }
 
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */

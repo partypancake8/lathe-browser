@@ -325,7 +325,8 @@ function inFront(w: SwyrWindow, wc: WebContents): boolean {
 
 /**
  * the person can still bring this tab to the front in this window. Not once the tab went to another window (one of a
- * blank window moved to a space): that window loads the page anew, and the one left behind here is listed nowhere
+ * blank window moved to a space, a pinned tab unpinned in another window): that window loads the page anew, and the one
+ * left behind here is listed nowhere
  */
 function reachable(w: SwyrWindow, wc: WebContents): boolean {
   if (inFront(w, wc)) return true
@@ -334,7 +335,7 @@ function reachable(w: SwyrWindow, wc: WebContents): boolean {
   if (!item) return false
   // a blank window's sidebar lists no favorites, but its command bar offers them, and going there shows the question
   if (w.blank) return item.blankWindow === w.id || (item.section === 'favorites' && w.mayShowItem(item))
-  return item.blankWindow === undefined && w.mayShowItem(item)
+  return item.blankWindow === undefined && w.lists(item)
 }
 
 /** the person is in this window: it has the keyboard, or a window that hangs on it (an extension's popup) has */

@@ -177,7 +177,7 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   if (!w) return undefined
   const s = core.store.state
   const space = w.space()
-  const existing = s.items.find((i) => i.spaceId === space.id && i.url.startsWith(url))
+  const existing = s.items.find((i) => i.spaceId === space.id && i.url.startsWith(url) && w.lists(i))
   if (existing) {
     w.activate(existing.id)
     return existing.id
@@ -244,6 +244,7 @@ export function openTabAt(core: Core, w: SwyrWindow, url: string, p: Record<stri
     title: str(p.title) ?? ''
   })
   if (w.blank) item.blankWindow = w.id
+  else if (section === 'today' && w.key) item.windowKey = w.key
   if (section !== 'today') item.pinnedUrl = url
   core.store.update((st) => st.items.push(item))
   if (p.background === true) {
@@ -279,6 +280,18 @@ export function registerBuiltins(c: Commands): void {
   c.register('tab.activate', ({ core, w }, p) => {
     const item = findItem(core, p.id, w)
     if (!w || !item) return false
+    // a tab in another regular window's list is shown there; that window comes forward only when the person is in the
+    // one that asked
+    const home = w.lists(item) || !w.mayShowItem(item) ? undefined : core.regularWindows().find((x) => x.key === item.windowKey)
+    if (home) {
+      const person = personIn(w.win, core.test)
+      home.activate(item.id, { focus: person })
+      if (person) {
+        if (home.win.isMinimized()) home.win.restore()
+        home.win.focus()
+      }
+      return true
+    }
     // another blank window's own tab is never selected here (SwyrWindow.activate refuses it)
     if (item.blankWindow !== undefined && item.blankWindow !== w.id) return false
     w.activate(item.id)
@@ -423,7 +436,7 @@ export function registerBuiltins(c: Commands): void {
     if (!w) return 0
     // a page with unsaved work is asked first; one that gets a Stay keeps its tab, and the rest are archived
     // a blank window's Today list is its own tabs (as Next Tab and Close Tab see it), never the space it came from
-    const today = w.blank ? blankItems(core.store.state, w.id) : sectionItems(core.store.state, w.activeSpaceId, 'today')
+    const today = w.blank ? blankItems(core.store.state, w.id) : sectionItems(core.store.state, w.activeSpaceId, 'today', w.key)
     return (await archiveAsking(core, today, 'manual')).length
   })
 
@@ -645,6 +658,7 @@ export function registerBuiltins(c: Commands): void {
     // Open Link in New Window: the link opens as the new window's tab
     const url = str(p.url)
     if (url) await core.commands.run('tab.new', { url }, nw)
+    else if (!nw.incognito && !nw.activeItemId) await core.commands.run('tab.new', {}, nw)
     return nw.id
   })
   c.register('window.close', ({ w }) => {

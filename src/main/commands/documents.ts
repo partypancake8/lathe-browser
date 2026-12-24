@@ -166,6 +166,7 @@ function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, sp
   const blank = w?.blank ? w.id : undefined
   const space = (blank !== undefined && w ? w.space() : spaceById(s, spaceId)) ?? sortedSpaces(s)[0]
   const section: Section = blank !== undefined ? 'today' : asked
+  const windowKey = blank === undefined && section === 'today' && !space.incognito ? core.homeKey(w) : undefined
   const now = Date.now()
   const url = docUrl(doc.kind, doc.id)
   const item: Item = {
@@ -175,7 +176,7 @@ function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, sp
     parentId: null,
     section,
     kind: doc.kind,
-    order: nextOrder(blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })),
+    order: nextOrder(blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null, windowKey })),
     customTitle: null,
     pinnedUrl: section === 'today' ? null : url,
     url,
@@ -183,7 +184,8 @@ function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, sp
     favicon: null,
     createdAt: now,
     lastActiveAt: now,
-    ...(blank !== undefined ? { blankWindow: blank } : {})
+    ...(blank !== undefined ? { blankWindow: blank } : {}),
+    ...(windowKey !== undefined ? { windowKey } : {})
   }
   core.store.update((st) => st.items.push(item))
   if (w && activate) {
@@ -514,8 +516,8 @@ export function registerDocumentCommands(c: Commands): void {
     const doc = docOf(core, p, w)
     if (!doc || !w) return false
     const items = itemsFor(core.store.state, doc.id)
-    // an item this window lists: a blank window only its own, any other window none of a blank window's
-    const shown = items.filter((i) => w.mayShowItem(i) && i.blankWindow === (w.blank ? w.id : undefined))
+    // an item this window lists: a blank window only its own, any other window none of another window's
+    const shown = items.filter((i) => w.lists(i) && i.blankWindow === (w.blank ? w.id : undefined))
     const here = shown.find((i) => i.spaceId === w.activeSpaceId) ?? (w.incognito ? undefined : shown.find((i) => i.spaceId))
     if (here) {
       w.activate(here.id)

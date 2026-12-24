@@ -432,6 +432,7 @@ export function initPlatform(core: Core): void {
       const quiet = openingQuietly()
       const w = windowForExtension(core, space.id, quiet)
       if (url) await openForExtension(core, w, url, { focus: !quiet })
+      else if (!w.activeItemId) await core.commands.run('tab.new', { focus: !quiet }, w)
       return w.win
     },
     closeWindow: async (win) => core.windows.find((w) => w.win === win)?.closeForExtension() ?? true,
@@ -509,7 +510,7 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   const { core, w } = ctx
   if (!w) return undefined
   const space = w.space()
-  const existing = core.store.state.items.find((i) => i.spaceId === space.id && i.url.startsWith(url))
+  const existing = core.store.state.items.find((i) => i.spaceId === space.id && i.url.startsWith(url) && w.lists(i))
   if (existing) {
     w.activate(existing.id)
     return existing.id

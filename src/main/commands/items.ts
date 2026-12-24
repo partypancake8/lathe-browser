@@ -68,7 +68,7 @@ function settleWindows(core: Core, movedIds: Set<string>, reloadIds: Set<string>
     const id = w.activeItemId
     if (!id || !movedIds.has(id)) continue
     const item = core.store.state.items.find((i) => i.id === id)
-    if (item && itemVisibleInSpace(item, w.space()) && !(w.blank && w.id === leftBlank)) {
+    if (item && itemVisibleInSpace(item, w.space(), w.key) && !(w.blank && w.id === leftBlank)) {
       if (reloadIds.has(id)) w.activate(id, { focus: false })
       continue
     }
@@ -143,6 +143,8 @@ function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: Mov
   const oldProfile = item.profileId
   const oldSpaceId = item.spaceId
   const wasBlank = item.blankWindow
+  // a tab stays in the window it is in; one that comes from Pinned or Favorites goes to the window it is moved in
+  const key = section !== 'today' || isPrivateItem(s, item) ? undefined : (item.windowKey ?? core.homeKey(w))
   core.store.update((st: PersistedState) => {
     item.section = section
     item.parentId = parentId
@@ -159,6 +161,8 @@ function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: Mov
     // stays when the blank window closes
     const keepBlank = section === 'today' && !parentId && space.id === oldSpaceId ? item.blankWindow : undefined
     if (keepBlank === undefined) delete item.blankWindow
+    if (key && keepBlank === undefined) item.windowKey = key
+    else delete item.windowKey
     if (item.kind === 'split') {
       // split panes mirror their split's section, space and profile
       for (const pane of childrenOf(st, item.id)) {
@@ -185,7 +189,7 @@ function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: Mov
       }
     }
     // (a blank window's own tab is placed among that window's tabs, the positions its sidebar counts in)
-    const others = siblingsOf(st, { section, spaceId: item.spaceId, profileId: item.profileId, parentId, blankWindow: item.blankWindow }).filter((i) => i.id !== item.id)
+    const others = siblingsOf(st, { section, spaceId: item.spaceId, profileId: item.profileId, parentId, blankWindow: item.blankWindow, windowKey: item.windowKey }).filter((i) => i.id !== item.id)
     const index = Math.max(0, Math.min(others.length, Math.round(target.index ?? others.length)))
     others.splice(index, 0, item)
     renumber(others)
@@ -273,7 +277,7 @@ function runMenuEntry(core: Core, w: SwyrWindow, command: string, payload: unkno
 function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise<unknown> | unknown {
   const s = core.store.state
   const space = w.space()
-  const match = (i: Item): boolean => i.kind === 'tab' && i.url.startsWith(base) && w.mayShowItem(i)
+  const match = (i: Item): boolean => i.kind === 'tab' && i.url.startsWith(base) && w.lists(i)
   const existing = s.items.find((i) => match(i) && i.spaceId === space.id) ?? s.items.find((i) => match(i) && i.section !== 'favorites')
   if (existing) {
     if (existing.url !== url && url !== base) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
@@ -480,7 +484,8 @@ export function registerItemCommands(c: Commands): void {
     // back into its own space when this window may show it, else into this window's space (never across the private line)
     const space = w.blank ? w.space() : w.spaceFor(snap.spaceId)
     const section: Section = isFolder ? 'pinned' : 'today'
-    const siblings = blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null })
+    const windowKey = blank === undefined && !isFolder ? core.homeKey(w) : undefined
+    const siblings = blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null, windowKey })
     const now = Date.now()
     const used = new Set<string>()
     const freshId = (x: string, kind: Item['kind']): string => {
@@ -491,6 +496,8 @@ export function registerItemCommands(c: Commands): void {
     const mark = (it: Item): Item => {
       if (blank === undefined) delete it.blankWindow
       else it.blankWindow = blank
+      if (windowKey === undefined) delete it.windowKey
+      else it.windowKey = windowKey
       return it
     }
     const item: Item = mark({
@@ -562,8 +569,8 @@ export function registerItemCommands(c: Commands): void {
     core.store.update((st) => {
       st.archive = st.archive.filter((a) => a.id !== entry.id)
       // a tab closed a moment ago (Cmd+W, then Cmd+Shift+T) goes back to the place it was closed from
-      if (entry.reason === 'closed' && !isFolder && snap.section === 'today' && !snap.parentId && snap.spaceId === space.id && snap.blankWindow === blank) {
-        const list = (blank !== undefined ? blankItems(st, blank) : siblingsOf(st, { section, spaceId: space.id, profileId: space.profileId, parentId: null })).sort((a, b) => a.order - b.order)
+      if (entry.reason === 'closed' && !isFolder && snap.section === 'today' && !snap.parentId && snap.spaceId === space.id && snap.blankWindow === blank && snap.windowKey === windowKey) {
+        const list = (blank !== undefined ? blankItems(st, blank) : siblingsOf(st, { section, spaceId: space.id, profileId: space.profileId, parentId: null, windowKey })).sort((a, b) => a.order - b.order)
         list.splice(list.filter((i) => i.order < snap.order).length, 0, item)
         renumber(list)
       }

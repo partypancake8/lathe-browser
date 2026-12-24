@@ -69,6 +69,8 @@ function placeLike(target: Item, like: Item): void {
   target.profileId = like.profileId
   target.parentId = like.parentId
   target.order = like.order
+  if (like.windowKey === undefined) delete target.windowKey
+  else target.windowKey = like.windowKey
 }
 
 function attachPane(core: Core, split: SplitItem, pane: Item, position: 'start' | 'end'): void {
@@ -79,6 +81,8 @@ function attachPane(core: Core, split: SplitItem, pane: Item, position: 'start' 
   pane.section = split.section
   pane.spaceId = split.spaceId
   pane.profileId = split.profileId
+  if (split.windowKey === undefined) delete pane.windowKey
+  else pane.windowKey = split.windowKey
   pane.pinnedUrl = split.section === 'today' ? null : (pane.pinnedUrl ?? pane.url)
   const ids = split.panes.itemIds.filter((x) => x !== pane.id)
   if (position === 'start') ids.unshift(pane.id)
@@ -118,9 +122,9 @@ function joining(core: Core, w: SwyrWindow, itemId: string | undefined): { activ
   return { active, target, current, owner }
 }
 
-/** favorites stay favorites, and a tab of another list (a blank window's, or the space's when this split is a blank
+/** favorites stay favorites, and a tab of another list (another window's, or the space's when this split is a blank
  *  window's) stays in it: their page joins the split as a copy */
-const joinsAsCopy = (target: Item, owner: number | undefined): boolean => target.section === 'favorites' || target.blankWindow !== owner
+const joinsAsCopy = (w: SwyrWindow, target: Item, owner: number | undefined): boolean => target.section === 'favorites' || target.blankWindow !== owner || !w.lists(target)
 
 /**
  * addToSplit for the person: a tab whose page the split would load again in another profile is asked first, and a Stay
@@ -132,7 +136,7 @@ async function addAsking(core: Core, w: SwyrWindow, opts: AddOptions): Promise<s
   const { active, target, owner } = join
   const space = w.space()
   const profileId = !join.current && active.section === 'favorites' ? space.profileId : active.profileId
-  if (!target || joinsAsCopy(target, owner) || target.profileId === profileId) return addToSplit(core, w, opts)
+  if (!target || joinsAsCopy(w, target, owner) || target.profileId === profileId) return addToSplit(core, w, opts)
   if (!(await allMayClose(core, [target]))) return false
   // the question can have brought the tab to the front: back to the item it joins, if that is still there
   const s = core.store.state
@@ -165,6 +169,7 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
         favicon: from?.favicon ?? null
       })
       if (owner !== undefined) it.blankWindow = owner
+      else if (w.key) it.windowKey = w.key
       st.items.push(it)
       return it
     }
@@ -173,14 +178,14 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
       const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url : 'swyr://newtab'
       pane = fresh(isCodeUrl(url) ? 'swyr://newtab' : url)
     }
-    else if (joinsAsCopy(pane, owner)) pane = fresh(pane.url, pane)
+    else if (joinsAsCopy(w, pane, owner)) pane = fresh(pane.url, pane)
 
     let split = current
     if (!split) {
       let base = active
       if (active.section === 'favorites') {
         base = fresh(active.url, active)
-        base.order = nextOrder(sectionItems(st, space.id, 'today'))
+        base.order = nextOrder(sectionItems(st, space.id, 'today', w.key))
       }
       const made = makeItem(st, {
         url: base.url,
@@ -193,6 +198,7 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
       })
       split = { ...made, id: newId('split'), kind: 'split', order: base.order, panes: { itemIds: [base.id], layout: opts.layout ?? 'horizontal', ratios: [1], focused: 0 } } as SplitItem
       if (owner !== undefined) split.blankWindow = owner
+      if (base.windowKey !== undefined) split.windowKey = base.windowKey
       st.items.push(split)
       base.parentId = split.id
       base.order = 0
@@ -224,7 +230,7 @@ export function removePane(core: Core, pane: Item, keep = false): boolean {
       const siblings =
         split.section === 'favorites'
           ? favoritesFor(st, split.profileId)
-          : st.items.filter((i) => i.spaceId === split.spaceId && i.section === split.section && (i.parentId ?? null) === (split.parentId ?? null)).sort((a, b) => a.order - b.order)
+          : st.items.filter((i) => i.spaceId === split.spaceId && i.section === split.section && i.windowKey === split.windowKey && (i.parentId ?? null) === (split.parentId ?? null)).sort((a, b) => a.order - b.order)
       const others = siblings.filter((i) => i.id !== pane.id)
       others.splice(others.indexOf(split) + 1, 0, pane)
       others.forEach((it, i) => (it.order = i))
