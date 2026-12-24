@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "swyr request rules limited test",
   "version": "1.0",
-  "description": "The same kinds of rules and listeners, with access to one other host only.",
+  "description": "The same kinds of rules and listeners, with access to localhost and one other host only.",
   "permissions": ["declarativeNetRequestWithHostAccess", "webRequest"],
-  "host_permissions": ["http://swyr-elsewhere.invalid/*"],
+  "host_permissions": ["http://swyr-elsewhere.invalid/*", "http://localhost/*"],
   "background": { "service_worker": "sw.js" }
 }
