@@ -8,11 +8,14 @@
 //      it
 //   W2 the same for a sign-in page out of sight, which also stays through a garbage collection in the app while its
 //      answer is awaited (5 sign-ins; bug 2611)
-//   W3 a sign-in under way, out of sight or in a tab, ends when its extension is turned off or removed
-//   W4 one out of sight ends when its profile is deleted, before the profile's cookies are cleared
+//   W3 a sign-in under way, out of sight or in a tab, ends when its extension is turned off, removed or reloaded
+//   W4 one out of sight ends when its profile is deleted, before the profile's cookies are cleared (one in a tab closes
+//      with the profile's other tabs, before its sign-ins are ended: src/main/commands/platform.ts, profile.delete)
 //   W5 one out of sight lasts a minute at most
 //   W6 the hidden view that stops an extension's worker stays through a garbage collection
 //      (a guard: this passed before swyr held that view too)
+//   W7 a profile deleted and imported back in the same run can sign in again
+//   W8 a deleted profile's cookies are cleared even when ending its sign-in fails
 //   C1 the detach callback of the hidden view's client closes the view on a later turn
 //   L1 a test run prints the start and the failure of a page load, without the query string
 //   L2 the lines end at a limit
@@ -21,7 +24,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
-import { launch, repo, sleep } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('crash104-e2e', 18)
@@ -287,15 +290,26 @@ try {
   const partitionOf = (p) => p.partition || `persist:profile-${p.id}`
   const LONG = { url: signInPage, interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 45000 }
 
-  for (const [how, interactive] of [['toggle', false], ['remove', false], ['toggle', true], ['remove', true]]) {
-    await check(`W3 a sign-in ${interactive ? 'in a tab' : 'out of sight'} ends when its extension is ${how === 'toggle' ? 'turned off' : 'removed'}: the page closes, the call fails`, async () => {
+  const WAYS = { toggle: 'turned off', remove: 'removed', reload: 'reloaded' }
+  for (const [how, interactive] of [false, true].flatMap((i) => Object.keys(WAYS).map((h) => [h, i]))) {
+    await check(`W3 a sign-in ${interactive ? 'in a tab' : 'out of sight'} ends when its extension is ${WAYS[how]}: the page closes, the call fails`, async () => {
       const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
       const partition = partitionOf((await t.state()).profiles.find((p) => !p.incognito))
       try {
         await startSignIn(partition, ext.id, { ...LONG, interactive })
         await until(async () => (await pagesAt(t, signInPage)) === 1, 'the sign-in page')
         assert.equal(await answer(), null, 'the sign-in is under way')
-        assert.equal(await t.dispatch(`extensions.${how}`, how === 'toggle' ? { id: ext.id, enabled: false } : { id: ext.id }), true)
+        if (how === 'reload') {
+          // by the extension itself; the engine tells the session of an unload and a load
+          await t.app.evaluate(({ session }, partition) => {
+            const seen = (globalThis.__reload = [])
+            const exts = session.fromPartition(partition).extensions
+            for (const ev of ['extension-unloaded', 'extension-loaded']) exts.once(ev, (_e, x) => seen.push(`${ev} ${x.id}`))
+            void globalThis.__flow.win.webContents.executeJavaScript('setTimeout(() => chrome.runtime.reload(), 0), 0').catch(() => undefined)
+          }, partition)
+          await until(() => t.app.evaluate(() => globalThis.__reload.length === 2), 'the reload')
+          assert.deepEqual(await t.app.evaluate(() => globalThis.__reload), [`extension-unloaded ${ext.id}`, `extension-loaded ${ext.id}`])
+        } else assert.equal(await t.dispatch(`extensions.${how}`, how === 'toggle' ? { id: ext.id, enabled: false } : { id: ext.id }), true)
         await until(async () => (await pagesAt(t, signInPage)) === 0, 'the sign-in page to close', 3000)
         await until(async () => (await answer()) !== null, 'the answer', 3000)
         assert.match(await answer(), /^error: The extension was turned off, removed or reloaded/)
@@ -349,6 +363,90 @@ try {
         await new Promise((done) => setTimeout(done, 0))
         for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL() === u) wc.close()
       }, signInPage)
+    }
+  })
+
+  /** a second profile with a space of its own and the extension, away from the window in front */
+  const otherProfile = async (name) => {
+    const home = (await t.state()).windows[0].activeSpaceId
+    const id = await t.dispatch('profile.new', { name })
+    await t.dispatch('space.new', { name, profileId: id })
+    await t.dispatch('space.switch', { id: home })
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY, profileId: id })
+    return { id, ext, partition: partitionOf((await t.state()).profiles.find((p) => p.id === id)) }
+  }
+
+  await check('W7 a profile deleted and then imported back in the same run can sign in again', async () => {
+    const { id, ext, partition } = await otherProfile('Back')
+    const file = path.join(tmpDir('swyr-crash104-'), 'export.json')
+    assert.equal(await t.dispatch('data.export', { path: file }), file)
+    // the end of the clearing, so the import comes after the whole deletion
+    await t.app.evaluate(({ session }, partition) => {
+      const ses = session.fromPartition(partition)
+      const clear = ses.clearCache
+      globalThis.__cleared = false
+      ses.clearCache = async function (...a) {
+        await clear.apply(this, a)
+        ses.clearCache = clear
+        globalThis.__cleared = true
+      }
+    }, partition)
+    assert.ok(await t.dispatch('profile.delete', { id }))
+    await until(() => t.app.evaluate(() => globalThis.__cleared), 'the clearing')
+    const refusedThen = async () => {
+      await startSignIn(partition, ext.id, LONG)
+      await until(async () => (await answer()) !== null, 'the answer while the profile is gone', 3000)
+      const a = await answer()
+      await endDriver()
+      return a
+    }
+    assert.match(await refusedThen(), /^error: The profile was deleted/)
+    const r = await t.dispatch('data.import', { path: file })
+    assert.ok(!r.error, r.error)
+    assert.ok((await t.state()).profiles.some((p) => p.id === id), 'the profile is back')
+    // the person adds the extension there again (an import brings none)
+    assert.equal((await t.dispatch('extensions.loadUnpacked', { path: IDENTITY, profileId: id })).id, ext.id)
+    const back = `https://${ext.id}.chromiumapp.org/cb`
+    const server = http.createServer((_q, res) => {
+      res.writeHead(302, { location: back })
+      res.end()
+    })
+    await new Promise((done) => server.listen(0, '127.0.0.1', done))
+    try {
+      await startSignIn(partition, ext.id, { url: `http://127.0.0.1:${server.address().port}/auth`, interactive: false })
+      await until(async () => (await answer()) !== null, 'the answer after the import')
+      const a = await answer()
+      assert.equal(a, `url: ${back}`, `the answer: ${a}`)
+    } finally {
+      await endDriver()
+      server.close()
+      // the steps after this one mean the extension of the first profile
+      await t.dispatch('profile.delete', { id })
+    }
+  })
+
+  await check('W8 a deleted profile\'s cookies are cleared even when ending its sign-in fails', async () => {
+    const { id, ext, partition } = await otherProfile('Fails')
+    const cookies = () => t.app.evaluate(async ({ session }, p) => (await session.fromPartition(p).cookies.get({})).length, partition)
+    try {
+      await startSignIn(partition, ext.id, LONG)
+      await until(async () => (await cookies()) > 0, 'a cookie of the sign-in page')
+      // the first look at the page, made as the sign-in is ended, throws
+      await t.app.evaluate(({ session, webContents }, { partition, u }) => {
+        const ses = session.fromPartition(partition)
+        const wc = webContents.getAllWebContents().find((w) => w.session === ses && w.getURL() === u)
+        globalThis.__thrown = 0
+        wc.isDestroyed = () => {
+          delete wc.isDestroyed
+          globalThis.__thrown++
+          throw new Error('made to fail')
+        }
+      }, { partition, u: signInPage })
+      assert.ok(await t.dispatch('profile.delete', { id }))
+      assert.equal(await t.app.evaluate(() => globalThis.__thrown), 1, 'the ending failed')
+      await until(async () => (await cookies()) === 0, 'the cookies to be cleared', 5000)
+    } finally {
+      await endDriver()
     }
   })
 
