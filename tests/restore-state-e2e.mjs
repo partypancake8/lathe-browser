@@ -328,6 +328,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
         // reported on the console: the clearing of a session goes on after the window has closed
         'forgetting its kept cookies': { code: `replace(ses, 'getStoragePath', boom)` }
       }
+      const ERROR_WAIT_MS = 5000
       const kept = []
       for (const [step, { code, rowsStay = false, oneRuns = false }] of Object.entries(breaks)) {
         // the maps that hold a private profile's session and the profile (Profiles.ts), seen as they are filled
@@ -388,6 +389,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
             const seen = { flushed: false, atClose: false }
             // first, so that a throw further down leaves nothing replaced
             globalThis.__r2Break = {
+              reported: () => errors.length > 0,
               undo() {
                 for (const f of undos.splice(0).reverse()) f()
                 return { errors, written: seen.atClose }
@@ -438,6 +440,10 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
           )
           await dispatchIn(t, p1, 'window.close')
           s = await stateAfterClose(t, p1, 'the last private window closed')
+          // the session is cleared a few awaited steps after the window has gone (forgetProfileSession): what is broken
+          // stays broken until its error has come, or it could be whole again before swyr gets to it (row 2672)
+          const end = Date.now() + ERROR_WAIT_MS
+          while (!(await t.app.evaluate(() => globalThis.__r2Break.reported())) && Date.now() < end) await sleep(20)
         } finally {
           result = await t.app.evaluate(() => globalThis.__r2Break?.undo())
         }
@@ -465,7 +471,7 @@ await part('R1 tabs and favorites come back exactly after a restart; a private w
           cookie && 'a cookie',
           !rowsStay && rows(s).length && 'the download rows',
           !rowsStay && ended.slice(0, oneRuns ? -1 : undefined).some((x) => x !== 'cancelled') && 'a running download',
-          !(result.errors.length && result.errors.every((m) => m === 'r2 broken step')) && `the error not reported (${JSON.stringify(result.errors)})`
+          !(result.errors.length && result.errors.every((m) => m === 'r2 broken step')) && `the error not reported within ${ERROR_WAIT_MS} ms of the close (${JSON.stringify(result.errors)})`
         ].filter(Boolean)
         if (!left.length) continue
         kept.push(`${step}: ${left.join(', ')}`)
