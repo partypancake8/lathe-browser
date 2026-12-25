@@ -51,8 +51,11 @@ export class Core {
   /** the key of a Today item that comes with no regular window open: that of the last one, whose tabs are still there.
    *  The next window takes them all (createWindow) */
   private nextKey = newId('window')
-  /** pages of one item in several windows: the window whose page the item was last written from (see speaker) */
-  private readonly spoke = new Map<string, SwyrWindow>()
+  /**
+   * pages of one item in several windows: the window whose page the item was last written from (see speaker); null when
+   * that window closed and the item has not taken over another window's page yet (settleSpeaker)
+   */
+  private readonly spoke = new Map<string, SwyrWindow | null>()
   private straysQueued = false
   private idleWaiters: Array<() => void> = []
 
@@ -152,7 +155,7 @@ export class Core {
     const before = this.spoke.get(item.id)
     if (!w || w === before) return
     const several = this.windows.filter((x) => x.tabs.get(item.id)).length > 1
-    if (!before && !several) return
+    if (before === undefined && !several) return
     if (!w.tabs.loadedPage(item.id)) return
     if (several) this.spoke.set(item.id, w)
     else this.spoke.delete(item.id)
@@ -164,6 +167,20 @@ export class Core {
     if (shown.faviconHost === undefined) delete item.faviconHost
     else item.faviconHost = shown.faviconHost
     this.store.changed()
+  }
+
+  /** a closed window is let go of; what it wrote last goes over to another window's page of the item, if there is one */
+  private forgetSpeaker(w: SwyrWindow): void {
+    let left = false
+    for (const [id, last] of this.spoke) {
+      if (last !== w) continue
+      if (this.windows.some((x) => x.tabs.get(id))) {
+        this.spoke.set(id, null)
+        left = true
+      } else this.spoke.delete(id)
+    }
+    // (windows closing for a quit or an update leave the items as they are)
+    if (left && !appQuitting() && !urgentQuitMarked()) this.scheduleBroadcast()
   }
 
   private settleSpeakers(): void {
@@ -411,6 +428,7 @@ export class Core {
     if (this.focused === w) this.focused = this.first() ?? null
     if (w.key && !this.regularWindows().length) this.nextKey = w.key
     // an error in one of these steps must not keep a private window's entries, nor skip the write
+    runStep(() => this.forgetSpeaker(w))
     runStep(() => {
       if (!this.first()) this.spare.drop()
     })
