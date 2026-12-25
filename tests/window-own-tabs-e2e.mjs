@@ -37,14 +37,29 @@
 //   V9  two windows unpin the same tab at the same time: it goes to one, and the other says that it changed
 //   V10 a tab moved to another profile's space, or put into a pinned split of one, while its page asks: the tab is pinned
 //       and opened in the other window meanwhile, or the split's tab is unpinned; both are refused, and that page stays
+//   I1  the icon of a pinned tab two windows have on two hosts: each window shows its own page's, and the icon and host
+//       kept for the tab are those of the window that writes
+//   I2  a new icon in the window that does not write shows there with nothing else happening, and is not kept
+//   I3  a move to a third host in that window leaves the icon kept for the tab, also after going back
+//   I4  a reload and an address change within the page, on the same host, keep the icon in both windows
+//   I5  the window that writes closes (a regular one, then a blank one, then with a page that has no icon in the other):
+//       the tab takes over the other page's icon and host together
+//   I6  http and https of one host and port: a page that names no usable icon goes by the tab's, and keeps it at the takeover
+//   I7  a window that wrote a pinned tab is not noted for it any more once it closed, whether another window has the tab
+//       loaded or not
+//   I8  I2 in two private windows, whose icons are kept inline
 // The second start is a `second-instance` event sent to the app, not a second process, the File and Dock menu clicks are
 // calls of the menu items, the shutdown is the event
 // alone, and which window has the focus is a stand-in (isFocused, focus, a `focus` event sent to it): hidden windows
 // never get it.
 // WINTABS_ONLY=W3[,W4] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
 import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
@@ -1094,7 +1109,324 @@ await part('V10', 'what is shared changes while a page asks', async () => {
   }
 })
 
+// one port that answers http and https alike, so both have the same host and port: the first byte tells them apart
+const certDir = tmpDir('swyr-wintabs-cert-')
+const [keyFile, certFile] = [path.join(certDir, 'key.pem'), path.join(certDir, 'cert.pem')]
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', certFile, '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' })
+const cert = fs.readFileSync(certFile, 'utf8')
+process.env.SWYR_TEST_TRUST_CERT = 'sha256/' + crypto.createHash('sha256').update(new crypto.X509Certificate(cert).raw).digest('base64')
+/** each host serves /icon.svg and /new.svg; /huge names only an inline icon over the limit, which is not used */
+const iconPages = (req, res) => {
+  res.setHeader('cache-control', 'no-store')
+  if (req.url.endsWith('.svg')) {
+    const color = req.url === '/new.svg' ? 'green' : req.headers.host.startsWith('localhost') ? 'blue' : 'red'
+    res.setHeader('content-type', 'image/svg+xml')
+    return void res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="${color}"/></svg>`)
+  }
+  if (!/^\/(page|huge)/.test(req.url)) return void res.writeHead(404).end()
+  const icon = req.url.startsWith('/huge') ? `data:image/svg+xml,${'%20'.repeat(210_000)}` : '/icon.svg'
+  res.setHeader('content-type', 'text/html; charset=utf-8')
+  res.end(`<!doctype html><title>icons</title><link rel="icon" href="${icon}"><p>icons</p>`)
+}
+const [plainIcons, secureIcons] = [http.createServer(iconPages), https.createServer({ key: fs.readFileSync(keyFile, 'utf8'), cert }, iconPages)]
+const iconDoor = net.createServer((socket) => {
+  socket.on('error', () => undefined)
+  socket.once('data', (first) => {
+    socket.pause()
+    socket.unshift(first)
+    ;(first[0] === 22 ? secureIcons : plainIcons).emit('connection', socket)
+    process.nextTick(() => socket.resume())
+  })
+})
+await new Promise((r) => iconDoor.listen(0, '127.0.0.1', r))
+const [hostX, hostY, hostZ] = ['127.0.0.1', 'localhost', 'third.localhost'].map((n) => `${n}:${iconDoor.address().port}`)
+const [X, Y, Z] = [hostX, hostY, hostZ].map((host) => ({ host, page: `http://${host}/page`, huge: `http://${host}/huge`, icon: `http://${host}/icon.svg`, fresh: `http://${host}/new.svg` }))
+
+/** helpers for the icon of one pinned tab, selected in each window they are asked about */
+function iconsOf(t, h, id) {
+  const shell = (w, js) => h.ev((_e, [i, code]) => globalThis.__swyr.shellEvalIn(i, code), [w, js])
+  // the icon in the tab's row (a blank window has none for a pinned tab) and in the address field: its address,
+  // 'default', or 'none' (only the loading mark)
+  const look = `(() => {
+    const at = (el) => {
+      const icon = el?.querySelector('[data-favicon-kind]')
+      return !icon ? 'none' : icon.tagName === 'IMG' ? icon.src : 'default'
+    }
+    const row = document.querySelector('[data-item-id="${id}"]')
+    return [...(row ? [at(row)] : []), at(document.querySelector('[data-testid="url-field"]'))]
+  })()`
+  const x = {
+    /** the window shows this icon in both places */
+    async shown(w, icon, why, ms = 10000) {
+      let seen
+      await until(async () => (seen = await shell(w, look)).every((v) => v === icon), 'the icon', ms).catch(() => {
+        throw new Error(`${why}: ${JSON.stringify(seen)}, not ${icon}`)
+      })
+    },
+    /** what the tab keeps: its address, its icon and the host the icon is from */
+    async kept() {
+      const it = await h.item(id)
+      return [it.url, it.favicon ?? null, it.faviconHost ?? null]
+    },
+    async keeps(want, why) {
+      let seen
+      await until(async () => JSON.stringify((seen = await x.kept())) === JSON.stringify(want), 'the kept icon', 5000).catch(() => {
+        throw new Error(`${why}: the tab keeps ${JSON.stringify(seen)}, not ${JSON.stringify(want)}`)
+      })
+    },
+    /** the page a window shows goes to an address by itself */
+    async go(w, url) {
+      await h.js(await h.wcOf(w), `setTimeout(() => { location.href = ${JSON.stringify(url)} }, 0); 1`)
+      await h.shows(w, id, url, 'the page sent there')
+    },
+    setIcon: async (w, href) => h.js(await h.wcOf(w), `document.querySelector('link[rel=icon]').href = ${JSON.stringify(href)}; 1`),
+    /** every icon a window shows for the tab while fn runs, read at each change of its sidebar */
+    async during(windows, fn) {
+      for (const w of windows) {
+        await shell(w, `(() => {
+          const seen = (window.__icons = new Set())
+          const note = () => ${look}.forEach((v) => seen.add(v))
+          note()
+          window.__iconWatch = new MutationObserver(note)
+          window.__iconWatch.observe(document.documentElement, { subtree: true, childList: true, attributes: true })
+          return 1
+        })()`)
+      }
+      await fn()
+      const out = []
+      for (const w of windows) out.push(await shell(w, '(window.__iconWatch.disconnect(), [...window.__icons])'))
+      return out
+    }
+  }
+  return x
+}
+
+/** a pinned tab two windows show, on host X in the first and on host Y in the second, whose page writes the tab */
+async function twoHosts(second = async (h, A) => (await h.newWindow(A)).id) {
+  const { t, h, A } = await start()
+  try {
+    const id = await h.inWin(A, 'tab.new', { url: X.page, section: 'pinned' })
+    await h.shows(A, id, X.page, 'the first window')
+    const x = iconsOf(t, h, id)
+    await x.shown(A, X.icon, 'the first window alone')
+    const B = await second(h, A)
+    await h.inWin(B, 'tab.activate', { id })
+    await h.shows(B, id, X.page, 'the second window')
+    await x.shown(B, X.icon, 'the second window')
+    await x.go(B, Y.page)
+    await x.shown(B, Y.icon, 'the second window on its host')
+    await x.keeps([Y.page, Y.icon, Y.host], 'the window that shows it last writes')
+    return { t, h, A, B, id, x }
+  } catch (err) {
+    await t.close()
+    throw err
+  }
+}
+
+await part('I1', 'each window shows the icon of its own page', async () => {
+  const { t, h, A, B, id, x } = await twoHosts()
+  try {
+    await h.shows(A, id, X.page, 'the first window')
+    await x.shown(A, X.icon, 'the first window')
+    await x.shown(B, Y.icon, 'the second window')
+    // the first window comes to it again: its page writes now
+    await h.inWin(A, 'tab.activate', { id })
+    await x.keeps([X.page, X.icon, X.host], 'the first window writes')
+    await x.shown(A, X.icon, 'the first window, writing')
+    await x.shown(B, Y.icon, 'the second window, not writing')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I2', 'a new icon in the window that does not write', async () => {
+  const { t, A, B, x } = await twoHosts()
+  try {
+    await sleep(1500)
+    await x.setIcon(A, '/new.svg')
+    await x.shown(A, X.fresh, 'the window with the new icon', 3000)
+    await x.shown(B, Y.icon, 'the other window')
+    assert.deepEqual(await x.kept(), [Y.page, Y.icon, Y.host], 'the new icon was kept for the tab')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I3', 'a move to another host in the window that does not write', async () => {
+  const { t, h, A, B, id, x } = await twoHosts()
+  try {
+    const want = [Y.page, Y.icon, Y.host]
+    const [, seen] = await x.during([A, B], async () => {
+      await x.go(A, Z.huge)
+      await x.shown(A, 'default', 'a page with no usable icon on a third host')
+      assert.deepEqual(await x.kept(), want, 'the move changed what the tab keeps')
+      await h.js(await h.wcOf(A), 'setTimeout(() => history.back(), 0); 1')
+      await h.shows(A, id, X.page, 'the first window, back')
+      await x.shown(A, X.icon, 'the first window, back')
+      assert.deepEqual(await x.kept(), want, 'going back changed what the tab keeps')
+    })
+    assert.deepEqual(seen, [Y.icon], 'the icon of the other window changed')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I4', 'a reload and an address change on the same host', async () => {
+  const { t, h, A, B, x } = await twoHosts()
+  try {
+    const seen = await x.during([A, B], async () => {
+      for (const w of [A, B]) {
+        for (let i = 0; i < 3; i++) {
+          const wc = await h.wcOf(w)
+          await h.js(wc, 'window.__old = 1; setTimeout(() => location.reload(), 0); 1')
+          await until(() => h.js(wc, `!window.__old && document.readyState === 'complete'`).catch(() => false), 'the reloaded page')
+          await h.js(wc, `history.pushState(null, '', '/page?${i}'); location.hash = 'part${i}'; 1`)
+          await sleep(300)
+        }
+      }
+    })
+    // ('none': the loading mark alone)
+    assert.deepEqual(seen.map((s) => s.filter((v) => v !== 'none')), [[X.icon], [Y.icon]], 'an icon went out of view')
+    await x.shown(A, X.icon, 'the first window')
+    await x.shown(B, Y.icon, 'the second window')
+    assert.deepEqual((await x.kept()).slice(1), [Y.icon, Y.host])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I5', 'the window that writes closes', async () => {
+  const ways = [
+    ['a regular window', undefined, [X.page, X.icon, X.host]],
+    ['a blank window', (h, A) => h.inWin(A, 'window.newBlank'), [X.page, X.icon, X.host]],
+    ['a regular window, with no icon in the other', undefined, [Z.huge, null, null]]
+  ]
+  for (const [name, second, want] of ways) {
+    const { t, h, A, B, x } = await twoHosts(second)
+    try {
+      if (want[0] === Z.huge) {
+        await x.go(A, Z.huge)
+        await x.shown(A, 'default', name)
+      }
+      await sleep(1000)
+      const pairs = []
+      const before = await x.kept()
+      await h.inWin(B, 'window.close')
+      await t.waitFor((s) => s.windows.length === 1, 'the window closed')
+      await until(async () => {
+        const now = await x.kept()
+        pairs.push(now)
+        return JSON.stringify(now) === JSON.stringify(want)
+      }, 'the takeover', 5000).catch(() => {
+        throw new Error(`${name}: the tab keeps ${JSON.stringify(pairs.at(-1))}, not ${JSON.stringify(want)}`)
+      })
+      for (const p of pairs) assert.ok([before, want].some((w) => JSON.stringify(w) === JSON.stringify(p)), `${name}: a mixed icon and host ${JSON.stringify(p)}`)
+      await x.shown(A, want[1] ?? 'default', name)
+    } finally {
+      await t.close()
+    }
+  }
+})
+
+await part('I6', 'http and https of one host', async () => {
+  const { t, h, A } = await start()
+  try {
+    const id = await h.inWin(A, 'tab.new', { url: X.huge, section: 'pinned' })
+    await h.shows(A, id, X.huge, 'the first window')
+    const x = iconsOf(t, h, id)
+    const { id: B } = await h.newWindow(A)
+    await h.inWin(B, 'tab.activate', { id })
+    await h.shows(B, id, X.huge, 'the second window')
+    const secure = X.huge.replace('http:', 'https:')
+    await x.go(B, secure)
+    await x.shown(B, 'default', 'the second window, with no icon for the tab')
+    // the first window writes, and its page has an icon now
+    await h.inWin(A, 'tab.activate', { id })
+    await x.setIcon(A, '/icon.svg')
+    await x.keeps([X.huge, X.icon, X.host], 'the first window writes')
+    await x.shown(A, X.icon, 'the first window')
+    const why = []
+    await x.shown(B, X.icon, 'the second window', 3000).catch((err) => why.push(err.message))
+    await h.inWin(A, 'window.close')
+    await t.waitFor((s) => s.windows.length === 1, 'the first window closed')
+    await x.keeps([secure, X.icon, X.host], 'the takeover').catch((err) => why.push(err.message))
+    assert.deepEqual(why, [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I7', 'a closed window is let go of', async () => {
+  const { t, h, A } = await start()
+  try {
+    // every list by tab that a window is put into from here on (other parts of the browser may keep a closed window
+    // too, so that it is freed at once is not what this says)
+    await h.ev(() => {
+      const set = Map.prototype.set
+      globalThis.__lists = []
+      Map.prototype.set = function (key, value) {
+        if (typeof key === 'string' && value?.win && value.tabs?.views && !globalThis.__lists.includes(this)) globalThis.__lists.push(this)
+        return set.call(this, key, value)
+      }
+    })
+    const listed = (id, closed) => h.ev((_e, [i, c]) => globalThis.__lists.filter((m) => m.get(i) && m.get(i).closed === c).length, [id, closed])
+    // no other window has the tab loaded; then one has it
+    for (const both of [false, true]) {
+      const { id: B } = await h.newWindow(A)
+      const id = await h.inWin(B, 'tab.new', { url: X.page, section: 'pinned' })
+      await h.shows(B, id, X.page, 'the second window')
+      if (both) {
+        await h.inWin(A, 'tab.activate', { id })
+        await h.shows(A, id, X.page, 'the first window')
+      }
+      const url = `${X.page}?${both}`
+      await h.inWin(B, 'tab.navigate', { url })
+      await h.shows(B, id, url, 'the second window')
+      assert.equal(await listed(id, false), 1, 'the window that wrote the tab is not noted')
+      await h.inWin(B, 'window.close')
+      await t.waitFor((s) => s.windows.length === 1, 'the second window closed')
+      await sleep(500)
+      assert.equal(await listed(id, true), 0, 'the closed window is still noted')
+      await h.inWin(A, 'tab.activate', { id })
+      await h.shows(A, id, both ? X.page : url, 'the first window')
+      await iconsOf(t, h, id).shown(A, X.icon, 'the first window')
+      await iconsOf(t, h, id).keeps([both ? X.page : url, X.icon, X.host], 'the first window writes')
+    }
+  } finally {
+    await t.close()
+  }
+})
+
+await part('I8', 'a new icon in a private window that does not write', async () => {
+  const { t, h, A } = await start()
+  try {
+    const V = await h.inWin(A, 'window.newIncognito')
+    const id = await h.inWin(V, 'tab.new', { url: X.page, section: 'pinned' })
+    await h.shows(V, id, X.page, 'the private window')
+    const V2 = await h.inWin(V, 'window.new')
+    await h.inWin(V2, 'tab.activate', { id })
+    await h.shows(V2, id, X.page, 'the second private window')
+    const x = iconsOf(t, h, id)
+    const first = await until(async () => (await h.item(id)).favicon, 'the icon')
+    assert.match(first, /^data:/)
+    for (const w of [V, V2]) await x.shown(w, first, 'a private window')
+    await sleep(1500)
+    await x.setIcon(V, '/new.svg')
+    const green = await until(async () => {
+      const [src] = await h.ev((_e, [i, code]) => globalThis.__swyr.shellEvalIn(i, code), [V, `[...document.querySelectorAll('[data-item-id="${id}"] img')].map((i) => i.src)`])
+      return src !== first && src
+    }, 'the new icon in the private window', 3000)
+    assert.match(green, /^data:/)
+    await x.shown(V, green, 'the private window')
+    await x.shown(V2, first, 'the second private window')
+    assert.deepEqual(await x.kept(), [X.page, first, X.host], 'the new icon was kept for the tab')
+  } finally {
+    await t.close()
+  }
+})
+
 server.close()
+iconDoor.close()
 if (failed.length) {
   console.log(`window-own-tabs: failed ${failed.join(', ')}`)
   process.exit(1)

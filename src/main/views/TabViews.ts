@@ -667,9 +667,23 @@ export class TabViews {
       } else core.scheduleBroadcast()
       if (title) setTimeout(() => this.settle(id), 0)
     })
+    /** this page's icon: noted for this window, and kept in the item when this window's page writes it */
+    const setIcon = (icon: string, host: string): void => {
+      const had = this.icons.get(id)
+      this.icons.set(id, { icon, host })
+      const it = written()
+      if (!it) {
+        // nothing in the item changes, so this window is told of its own icon here
+        if (had?.icon !== icon || had.host !== host) core.scheduleBroadcast()
+        return
+      }
+      if (it.favicon === icon && it.faviconHost === host) return
+      it.favicon = icon
+      it.faviconHost = host
+      core.store.changed()
+    }
     wc.on('page-favicon-updated', (_e, favicons) => {
-      const it = item()
-      if (!it) return
+      if (!item()) return
       // an inline icon over the import limit is not kept (state.json is written whole on every change): the icon the
       // tab has from this site stays, or the default icon shows
       const next = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA))
@@ -680,22 +694,11 @@ export class TabViews {
       if (/^https?:/.test(next) && !wc.session.isPersistent()) {
         void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
           // an icon that could not be read leaves the one the tab has
-          if (ask !== iconAsk || !inline || this.views.get(id) !== view) return
-          this.icons.set(id, { icon: inline, host })
-          const now = written()
-          if (!now || (now.favicon === inline && now.faviconHost === host)) return
-          now.favicon = inline
-          now.faviconHost = host
-          core.store.changed()
+          if (ask === iconAsk && inline && this.views.get(id) === view) setIcon(inline, host)
         })
         return
       }
-      this.icons.set(id, { icon: next, host })
-      if ((it.favicon !== next || it.faviconHost !== host) && core.speaker(it) === this.w) {
-        it.favicon = next
-        it.faviconHost = host
-        core.store.changed()
-      }
+      setIcon(next, host)
     })
     // the address of the main-frame load under way when main itself started it (startLoad) for that very address; null
     // for everything else: a page's own navigation, and a reload, Back or Forward, whose entry a page may have chosen

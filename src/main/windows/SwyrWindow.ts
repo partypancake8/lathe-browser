@@ -3,6 +3,7 @@ import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
 import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
+import { hostOf } from '@shared/url'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowMayShowItem } from '@shared/ops'
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
@@ -24,7 +25,6 @@ import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 import { personIn } from '../extensions/api/personIn'
-import { originOf } from '../security/urlPolicy'
 import { failedUrlOf } from '../errorpage/ErrorPage'
 import { shownTitle, shownUrl } from '../views/spareMark'
 
@@ -616,8 +616,8 @@ export class SwyrWindow {
     const wc = this.tabs.get(item.id)?.webContents
     if (item.kind !== 'tab' || !url || !wc) return item
     const own = this.tabs.icons.get(item.id)
-    // (a page that named no icon of its own keeps the item's for the same site)
-    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : originOf(url) === originOf(item.url) ? item : { favicon: null, faviconHost: undefined }
+    // (a page that named no icon of its own goes by the item's when that is from the same host, as icons are kept)
+    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : hostOf(url) === (item.faviconHost ?? hostOf(item.url)) ? item : { favicon: null, faviconHost: undefined }
     return { ...item, url, title: shownTitle(wc) || (url === item.url ? item.title : ''), favicon, faviconHost }
   }
 
