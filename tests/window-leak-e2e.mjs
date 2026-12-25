@@ -1,0 +1,378 @@
+// A closed window is freed: its window object and the wrappers of its pages (sidebar, overlay, tabs) are collected.
+// Hidden launches, local pages. Each window is used first: a page, a pinned tab another window has loaded too, an alert,
+// the command bar, the find bar, a permission prompt, a reload, a link to a file (a download), a page menu, a split.
+//   L1  a window opened beside another, whose tab was the last one selected
+//   L2  the first window, whose page was the first of its profile, while a later one stays
+//   L3  a private window, then the second of two on one private space
+//   L4  a blank window
+//   L5  a window whose page asked to stay and was left, and one closed with an alert, a permission prompt and a sign-in up
+//   L6  the last window, with none open after it
+//   L7  a window that asked where to save files: one saved, one cancelled, two cut off while their panels waited
+// In every part a window that is still open is looked at the same way, and must still be there.
+// The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
+// WINLEAK_ONLY=L1[,L2] runs only those parts; WINLEAK_HEAP=<file> writes a heap snapshot at the first window that stays.
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('window-leak', 12)
+const only = (process.env.WINLEAK_ONLY || '').split(',').filter(Boolean)
+const failed = []
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/file') {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="leak.bin"' })
+    return res.end('file')
+  }
+  if (req.url === '/slow') {
+    // sent until the download is cancelled
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="slow.bin"', 'content-length': '1000000' })
+    return void res.write(Buffer.alloc(20000))
+  }
+  if (req.url === '/login') {
+    res.writeHead(401, { 'www-authenticate': 'Basic realm="leak"', 'content-type': 'text/html' })
+    return res.end('<title>login</title>')
+  }
+  const name = req.url.replace(/[^a-z0-9]/gi, '')
+  const stay = req.url.startsWith('/draft') ? '<script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = "x" }</script>' : ''
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(`<!doctype html><title>${name}</title><p>${name}</p><textarea></textarea>${stay}`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
+
+async function until(fn, label, ms = 10000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    const got = await fn()
+    if (got) return got
+    await sleep(100)
+  }
+  throw new Error('timeout waiting for ' + label)
+}
+
+function bind(t) {
+  const ev = (fn, arg) => t.app.evaluate(fn, arg)
+  const h = {
+    ev,
+    inWin: (w, command, payload = {}) => ev((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [w, command, payload]),
+    win: async (id) => (await t.state()).windows.find((w) => w.id === id),
+    /** the id of the page a window has on screen on this address, once it is loaded */
+    page: (id, url) =>
+      until(
+        () => ev(({ BaseWindow }, [i, u]) => BaseWindow.fromId(i).contentView.children.map((v) => v.webContents).find((w) => w && w.getURL() === u && !w.isLoading())?.id, [id, url]),
+        `${url} in window ${id}`
+      ),
+    js: (wc, code) => ev(({ webContents }, [i, c]) => webContents.fromId(i).executeJavaScript(c, true), [wc, code]),
+    overlay: (id, kind) => until(async () => { const o = (await h.win(id)).overlay; return o?.kind === kind && o }, `${kind} in window ${id}`),
+    noOverlay: (id) => until(async () => { const o = (await h.win(id)).overlay; return !o || o.kind === 'toast' }, `nothing over window ${id}`),
+    async press(wc) {
+      await ev(({ webContents }, i) => {
+        for (const type of ['mouseDown', 'mouseUp']) webContents.fromId(i).sendInputEvent({ type, x: 60, y: 60, button: 'left', clickCount: 1 })
+      }, wc)
+      await sleep(300)
+    },
+    /** the window a command opens */
+    async opens(w, command, payload) {
+      const before = (await t.state()).windows.map((x) => x.id)
+      await h.inWin(w, command, payload)
+      return (await t.waitFor((s) => s.windows.length === before.length + 1, 'a new window')).windows.find((x) => !before.includes(x.id)).id
+    },
+    /** weak references to a window and its pages, by name */
+    note: (id) =>
+      ev((_e, i) => {
+        const w = globalThis.__made.map((r) => r.deref()).find((x) => x?.id === i)
+        const refs = { window: w, 'native window': w.win, sidebar: w.shell.webContents, overlay: w.overlay.webContents }
+        for (const [k, v] of w.tabs.views) refs['tab ' + v.webContents.getURL().replace(/^.*\//, '') + ' ' + k] = v.webContents
+        globalThis.__noted ??= {}
+        globalThis.__noted[i] = Object.entries(refs).map(([name, x]) => [name, new WeakRef(x)])
+        return Object.keys(refs).length
+      }, id),
+    /** what of a noted window is still in memory, after a collection */
+    kept: (id) =>
+      ev(async (_e, i) => {
+        const node = (m) => process.getBuiltinModule(m)
+        if (!globalThis.__collect) {
+          node('v8').setFlagsFromString('--expose-gc')
+          globalThis.__collect = node('vm').runInNewContext('gc')
+        }
+        for (let n = 0; n < 3; n++) {
+          await new Promise((r) => setTimeout(r, 50))
+          globalThis.__collect()
+        }
+        return globalThis.__noted[i].filter(([, r]) => r.deref()).map(([name]) => name)
+      }, id),
+    /** the page menu, opened for a page (never on screen) */
+    menu: (wc) =>
+      ev(({ webContents }, i) => {
+        const c = webContents.fromId(i)
+        c.emit('context-menu', {}, { x: 5, y: 5, frame: c.mainFrame, linkURL: '', linkText: '', pageURL: c.getURL(), frameURL: '', srcURL: '', mediaType: 'none', selectionText: '', isEditable: false, misspelledWord: '', dictionarySuggestions: [], editFlags: {}, mediaFlags: {} })
+      }, wc),
+    /** closes a window. A test run keeps the last page menu it made, with its page (ContextMenus.last): one for a page of
+     *  the window that stays open takes its place */
+    close: async (id, open) => {
+      if (open) await h.menu(await until(() => ev(({ BaseWindow }, i) => BaseWindow.fromId(i).contentView.children.map((v) => v.webContents).find((w) => w && /^(http|swyr:..newtab)/.test(w.getURL()))?.id, open), 'a page of the open window'))
+      const n = (await t.state()).windows.length
+      await h.inWin(id, 'window.close').catch(() => undefined)
+      await t.waitFor((s) => s.windows.length === n - 1, `window ${id} to close`)
+    },
+    /** a closed window is collected, and one still open is not */
+    async freed(id, what, open) {
+      let left
+      await until(async () => !(left = await h.kept(id)).length, 'the collection', 10000).catch(async (err) => {
+        if (!left?.length) throw err
+        if (process.env.WINLEAK_HEAP) await ev((_e, f) => void process.getBuiltinModule('v8').writeHeapSnapshot(f), process.env.WINLEAK_HEAP)
+        throw new Error(`${what} is still in memory: ${left.join(', ')}`)
+      })
+      if (open !== undefined) for (const name of ['window', 'native window', 'sidebar', 'overlay']) assert.ok((await h.kept(open)).includes(name), `the open window lost its ${name}`)
+    }
+  }
+  return h
+}
+
+async function part(id, name, fn) {
+  if (only.length && !only.includes(id)) return
+  console.log(`step ${id} ${name}`)
+  try {
+    await fn()
+    console.log(`ok ${id}`)
+  } catch (err) {
+    failed.push(id)
+    console.log(`not ok ${id} ${err.stack ?? err}`)
+  }
+}
+
+async function start() {
+  const t = await launch()
+  try {
+    const h = bind(t)
+    const A = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].id
+    // nothing is saved outside a folder of this test's own
+    const folder = tmpDir('swyr-leak-dl-')
+    await t.dispatch('settings.set', { downloadDirectory: folder })
+    assert.equal((await t.state()).settings.downloadDirectory, folder, 'the downloads folder is not the temp one')
+    await h.inWin(A, 'tab.new', { url: at('/home') })
+    await h.page(A, at('/home'))
+    // the app filters its list of windows whenever it is asked for them: from here on a weak reference to each one seen
+    // there goes to __made
+    await h.ev(() => {
+      const made = (globalThis.__made = [])
+      const own = (x) => x?.win && x.tabs?.views && x.shell && x.overlay
+      const add = (x) => void (own(x) && !made.some((r) => r.deref() === x) && made.push(new WeakRef(x)))
+      const filter = Array.prototype.filter
+      Array.prototype.filter = function (...a) {
+        if (own(this[0])) for (const x of this) add(x)
+        return filter.apply(this, a)
+      }
+    })
+    await t.state()
+    return { t, h, A }
+  } catch (err) {
+    await t.close()
+    throw err
+  }
+}
+
+/** a window is used the way a person would */
+async function use(h, id, pinned, menu = true) {
+  await h.inWin(id, 'tab.new', { url: at('/one') })
+  await h.page(id, at('/one'))
+  if (pinned) {
+    await h.inWin(id, 'tab.activate', { id: pinned })
+    await h.page(id, at('/pinned'))
+  }
+  const two = await h.inWin(id, 'tab.new', { url: at('/two') })
+  const wc = await h.page(id, at('/two'))
+  await h.press(wc)
+  // an alert
+  await h.js(wc, 'setTimeout(() => alert("hello"), 0); 1')
+  const alert = await h.overlay(id, 'dialog')
+  await h.inWin(id, 'page.dialogRespond', { promptId: alert.promptId, ok: true })
+  await h.noOverlay(id)
+  // a permission prompt
+  await h.js(wc, 'void Notification.requestPermission(); 1')
+  const ask = await h.overlay(id, 'permission')
+  await h.inWin(id, 'permission.respond', { promptId: ask.promptId, allow: false, remember: false })
+  await h.noOverlay(id)
+  // the command bar and the find bar
+  await h.inWin(id, 'commandbar.open', {})
+  await h.overlay(id, 'commandbar')
+  await sleep(300)
+  await h.inWin(id, 'overlay.close')
+  await h.inWin(id, 'find.open')
+  await h.overlay(id, 'find')
+  await h.inWin(id, 'find.update', { query: 'two', text: 'two' })
+  await sleep(300)
+  await h.inWin(id, 'find.close')
+  // the page menu, a reload, a move and back, a download
+  if (menu) await h.menu(wc)
+  await h.inWin(id, 'tab.reload', { id: two })
+  await sleep(500)
+  await h.inWin(id, 'tab.navigate', { url: at('/three') })
+  await h.page(id, at('/three'))
+  await h.inWin(id, 'tab.back')
+  await h.page(id, at('/two'))
+  await h.js(wc, 'location.href = "/file"; 1')
+  await sleep(700)
+  // a split of two tabs, and the tab alone again
+  const three = await h.inWin(id, 'tab.new', { url: at('/four') })
+  await h.page(id, at('/four'))
+  await h.inWin(id, 'split.add', { itemId: two })
+  await sleep(500)
+  await h.inWin(id, 'tab.activate', { id: three })
+  await sleep(300)
+}
+
+const pin = (h, w) => h.inWin(w, 'tab.new', { url: at('/pinned'), section: 'pinned' })
+
+await part('L1', 'a window opened beside another', async () => {
+  const { t, h, A } = await start()
+  try {
+    const pinned = await pin(h, A)
+    await h.page(A, at('/pinned'))
+    const B = await h.opens(A, 'window.new')
+    await use(h, B, pinned)
+    for (const w of [A, B]) assert.ok((await h.note(w)) >= 5)
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L2', 'the first window, while a later one stays', async () => {
+  const { t, h, A } = await start()
+  try {
+    const pinned = await pin(h, A)
+    await use(h, A, pinned)
+    const B = await h.opens(A, 'window.new')
+    await use(h, B, pinned)
+    for (const w of [A, B]) assert.ok((await h.note(w)) >= 5)
+    await h.close(A, B)
+    await h.freed(A, 'the closed window', B)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L3', 'private windows', async () => {
+  const { t, h, A } = await start()
+  try {
+    const V = await h.opens(A, 'window.newIncognito')
+    await use(h, V, undefined)
+    const V2 = await h.opens(V, 'window.new')
+    await use(h, V2, undefined)
+    for (const w of [A, V, V2]) await h.note(w)
+    await h.close(V, V2)
+    await h.freed(V, 'the first private window', V2)
+    await h.close(V2, A)
+    await h.freed(V2, 'the last private window', A)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L4', 'a blank window', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await h.opens(A, 'window.newBlank')
+    await use(h, B, undefined)
+    for (const w of [A, B]) await h.note(w)
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L5', 'closed with questions up', async () => {
+  const { t, h, A } = await start()
+  try {
+    // the page asks to stay, and is left
+    const B = await h.opens(A, 'window.new')
+    await h.inWin(B, 'tab.new', { url: at('/draft') })
+    await h.press(await h.page(B, at('/draft')))
+    await h.ev(() => globalThis.__swyr.leaveAnswers(['leave']))
+    for (const w of [A, B]) await h.note(w)
+    await h.close(B, A)
+    await h.freed(B, 'the window whose page was left', A)
+    const up = {
+      'an alert': [(wc) => h.js(wc, 'setTimeout(() => alert("hello"), 0); 1'), 'dialog'],
+      'a permission prompt': [(wc) => h.js(wc, 'void Notification.requestPermission(); 1'), 'permission'],
+      'a sign-in': [(wc) => h.js(wc, 'location.href = "/login"; 1'), 'dialog']
+    }
+    for (const [what, [ask, kind]] of Object.entries(up)) {
+      const C = await h.opens(A, 'window.new')
+      await h.inWin(C, 'tab.new', { url: at('/two') })
+      const wc = await h.page(C, at('/two'))
+      await h.press(wc)
+      await ask(wc)
+      await h.overlay(C, kind)
+      await h.note(C)
+      await h.close(C, A)
+      await h.freed(C, `the window closed with ${what} up`, A)
+    }
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L6', 'the last window', async () => {
+  const { t, h, A } = await start()
+  try {
+    await use(h, A, await pin(h, A), false)
+    // a test run quits with its last window; the app as people have it stays
+    await h.ev(({ app }) => void app.removeAllListeners('window-all-closed').on('window-all-closed', () => undefined))
+    await h.note(A)
+    await h.close(A)
+    await h.freed(A, 'the last window')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L7', 'save panels', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await h.opens(A, 'window.new')
+    await h.inWin(B, 'tab.new', { url: at('/two') })
+    const wc = await h.page(B, at('/two'))
+    await h.inWin(A, 'settings.set', { askDownloadLocation: true })
+    await h.ev(() => globalThis.__swyr.savePanels(true))
+    const open = (n) => until(async () => (await h.ev(() => globalThis.__swyr.savePanels().open.length)) === n, `${n} save panels`)
+    const file = async (p) => {
+      await h.press(wc)
+      await h.js(wc, `location.href = "${p}"; 1`)
+    }
+    for (const answer of ['save', null]) {
+      await file('/file')
+      await open(1)
+      await h.ev((_e, a) => globalThis.__swyr.answerSavePanel(a), answer)
+      await open(0)
+    }
+    await file('/slow')
+    await open(1)
+    await file('/slow')
+    const listed = async (state) => (await t.state()).downloads.filter((d) => d.state === state)
+    const under = await until(async () => { const l = await listed('progressing'); return l.length === 2 && l }, 'two downloads under way')
+    for (const d of under) await h.inWin(A, 'downloads.cancel', { id: d.id })
+    await until(async () => !(await listed('progressing')).length, 'the downloads to end')
+    await h.ev(() => globalThis.__swyr.answerSavePanel(null))
+    await open(0)
+    await sleep(500)
+    for (const w of [A, B]) await h.note(w)
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+  } finally {
+    await t.close()
+  }
+})
+
+server.closeAllConnections()
+server.close()
+if (failed.length) {
+  console.log(`window-leak: failed ${failed.join(', ')}`)
+  process.exit(1)
+}
+console.log('window-leak: all parts passed')
