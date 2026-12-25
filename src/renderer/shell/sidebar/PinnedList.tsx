@@ -53,13 +53,13 @@ export function PinnedList({ vs, space }: { vs: ViewState; space: Space }): Reac
 }
 
 /** the line between Pinned and Today; Clear sits at its right end while there are Today tabs */
-export function Divider({ hasToday }: { hasToday: boolean }): ReactNode {
+export function Divider({ hasToday, line = true }: { hasToday: boolean; line?: boolean }): ReactNode {
   const data: DragData = { kind: 'zone', zone: 'divider' }
   const zone = useDroppable({ id: zoneDndId('divider'), data })
   const ind = useDndUi((s) => (s.indicator?.overId === zoneDndId('divider') ? s.indicator : null))
   return (
     <div ref={zone.setNodeRef} className="relative flex h-[18px] shrink-0 items-center gap-2.5 pr-2.5" style={{ paddingLeft: ROW_PAD }} data-divider>
-      <div className={`h-px flex-1 ${ind ? 'bg-[var(--accent)]' : 'bg-[var(--divider)]'}`} />
+      <div className={`h-px flex-1 ${ind ? 'bg-[var(--accent)]' : line ? 'bg-[var(--divider)]' : ''}`} />
       {hasToday && (
         <button
           data-no-dnd

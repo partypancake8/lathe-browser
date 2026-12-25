@@ -282,7 +282,10 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
                   <FavoritesGrid vs={vs} space={space} />
                   {on && <SpaceHeader space={space} />}
                   <PinnedList vs={vs} space={space} />
-                  <Divider hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined && i.windowKey === win.windowKey)} />
+                  <Divider
+                    hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined && i.windowKey === win.windowKey)}
+                    line={on || vs.state.items.some((i) => (i.section === 'pinned' && i.spaceId === space.id) || (i.section === 'favorites' && i.profileId === space.profileId))}
+                  />
                 </>
               )}
               <TodayList vs={vs} space={space} />
