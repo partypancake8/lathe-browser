@@ -88,19 +88,38 @@ test('ops: a private space is listed only in its own window', () => {
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
 })
 
-test('ops: spaces off show one space, and items in two turn them on', () => {
+test('ops: spaces are off only with one profile and one space in use', () => {
   const sp = (id, order, incognito) => ({ id, order, ...(incognito ? { incognito } : {}) })
-  const st = { settings: {}, spaces: [sp('a', 0), sp('b', 1), sp('priv', 2, true)], items: [{ spaceId: 'b' }, { spaceId: 'priv' }, { spaceId: null }, { spaceId: 'a', blankWindow: 3 }] }
+  const make = (more = {}) => ({
+    settings: {},
+    profiles: [{ id: 'p' }, { id: 'priv', incognito: true }],
+    spaces: [sp('a', 0), sp('b', 1), sp('priv', 2, true)],
+    items: [{ spaceId: 'b' }, { spaceId: 'priv' }, { spaceId: null }, { spaceId: 'a', blankWindow: 3 }],
+    archive: [{ item: { spaceId: 'b' } }, { item: { spaceId: 'priv' } }, { item: { spaceId: 'gone' } }],
+    ...more
+  })
+  const on = (st) => (settleSpaces(st), st.settings.spacesEnabled === true)
+  const st = make()
   assert.deepEqual(windowSpaces(st, 'b').map((x) => x.id), ['b'])
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
   assert.equal(onlySpace(st, 'a').id, 'b')
-  assert.equal(onlySpace({ ...st, items: [] }, 'b').id, 'b')
-  assert.equal(onlySpace({ ...st, items: [] }, 'priv').id, 'a')
-  assert.equal(settleSpaces(st), false)
-  assert.equal(st.settings.spacesEnabled, undefined)
+  assert.equal(onlySpace(make({ items: [] }), 'a').id, 'b')
+  assert.equal(onlySpace(make({ items: [], archive: [] }), 'b').id, 'b')
+  assert.equal(onlySpace(make({ items: [], archive: [] }), 'priv').id, 'a')
+  assert.equal(on(st), false)
+  assert.equal(on(make({ items: [{ spaceId: 'a' }, { spaceId: 'b' }] })), true)
+  assert.equal(on(make({ archive: [{ item: { spaceId: 'a' } }] })), true)
+  assert.equal(on(make({ profiles: [{ id: 'p' }, { id: 'q' }] })), true)
   st.items.push({ spaceId: 'a' })
-  assert.equal(settleSpaces(st), true)
+  assert.equal(on(st), true)
   assert.deepEqual(windowSpaces(st, 'b').map((x) => x.id), ['a', 'b'])
+})
+
+test('commands: a key of spaces given to another command stays with it when spaces return', () => {
+  const list = resolveBindings({ 'tab.next': 'Ctrl+2' })
+  assert.deepEqual(list.filter((b) => b.accelerator === 'Ctrl+2').map((b) => b.id), ['tab.next'])
+  assert.equal(list.find((b) => b.id === 'space.switch:2').accelerator, '')
+  assert.equal(list.find((b) => b.id === 'space.switch:3').accelerator, 'Ctrl+3')
 })
 
 test('ops: an item with a section no list shows goes back to its default section, at the end of that list', () => {

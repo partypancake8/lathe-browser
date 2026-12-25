@@ -5,7 +5,9 @@
 //   S3  tabs in two spaces turn spaces on: from a state file, a sidebar file and a data file; a sidebar file with one space
 //       goes into the space there is
 //   S4  one used and one empty space: spaces stay off, every window shows the used one, the empty one stays in the file
-//   S5  settings.set turns every entry back on, and off again only while no other space holds a tab
+//   S5  settings.set turns every entry back on, and off again only while no other space holds a tab or a closed one
+//   S7  a state with a second profile, or a closed tab in a second space, opens with spaces on and nothing moved: a closed tab
+//       goes back to its own space and profile, an extension's options open in its profile, the profile has its space
 //   S6  a second profile, made in Settings or brought by a data file, turns spaces on for good and has a space to go to
 // NOSPACES_ONLY=S3[,S4] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
@@ -15,7 +17,7 @@ import path from 'node:path'
 import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
-watchdog('no-spaces', 8)
+watchdog('no-spaces', 10)
 const only = (process.env.NOSPACES_ONLY || '').split(',').filter(Boolean)
 const failed = []
 const NAMES_SPACE = /\bspaces?\b/i
@@ -186,7 +188,7 @@ await part('S1', 'a new profile offers no spaces', async () => {
     // the pages
     for (const [url, ready] of [
       ['swyr://settings/#general', /Sidebar width/],
-      ['swyr://settings/#profiles', /Profile in use/],
+      ['swyr://settings/#profiles', /New profile/],
       ['swyr://settings/#linkrules', /Sidebar width/],
       ['swyr://settings/#shortcuts', /Next Tab/],
       ['swyr://settings/#advanced', /Reset settings/],
@@ -335,13 +337,11 @@ await part('S3', 'tabs in two spaces turn spaces on', async () => {
 
 await part('S4', 'an empty extra space stays out of the way', async () => {
   const { userData, file, ids } = await stateFile((s, i) => {
-    // and there is a profile no space uses
-    s.profiles.push({ ...s.profiles[0], id: 'profile_0123456789ab', name: 'Work' })
     // a second window was left on the empty one, and a link rule names it
     const w = s.settings.windows[0]
     s.settings.windows = [{ ...w, key: 'window_other', spaceId: i.other, activeItemId: undefined }, w]
     s.settings.linkRules = [{ id: 'rule_1', pattern: '127.0.0.1', spaceId: i.other, profileId: s.profiles[0].id }]
-    s.archive.push({ id: 'arch_1', archivedAt: Date.now(), reason: 'closed', item: { ...s.items.find((x) => x.id === i.one), id: 'tab_0123456789ab', url: at('/old'), spaceId: i.other } })
+    s.archive.push({ id: 'arch_1', archivedAt: Date.now(), reason: 'closed', item: { ...s.items.find((x) => x.id === i.one), id: 'tab_0123456789ab', url: at('/old') } })
   })
   const { t, h } = await start({ userData })
   try {
@@ -357,24 +357,12 @@ await part('S4', 'an empty extra space stays out of the way', async () => {
     assert.equal(await t.dispatch('space.switch', { id: ids.other }), false)
     const tab = `[data-item-id="${ids.pin}"]`
     noNames(await h.contextMenu(s.windows[0].id, tab), 'the menu of a tab')
-    // nothing goes to the hidden one: a closed tab, a link another app sends
+    // a closed tab comes back, and a link another app sends does not go to the hidden one
     const back = await t.dispatch('archive.restore', { id: 'arch_1' })
     const link = await t.dispatch('link.openExternal', { url: at('/link') })
     s = await t.state()
     for (const id of [back, link]) assert.equal(s.items.find((i) => i.id === id)?.spaceId, ids.home)
     assert.ok(s.windows.every((w) => w.activeSpaceId === ids.home) && !enabled(s))
-    // the other profile: Settings gives it to the one space, and back
-    await h.pageText('swyr://settings/#profiles', /Not in use/)
-    const first = s.spaces.find((x) => x.id === ids.home).profileId
-    for (const id of ['profile_0123456789ab', first]) {
-      await h.page(`(() => {
-        const e = document.querySelector('[aria-label="Profile in use"]')
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${JSON.stringify(id)})
-        e.dispatchEvent(new Event('change', { bubbles: true }))
-      })()`)
-      await t.waitFor((x) => x.items.find((i) => i.id === ids.pin).profileId === id, 'the tabs in the picked profile')
-      await until(() => h.page(`document.querySelector('[aria-label="Profile in use"]')?.value === ${JSON.stringify(id)}`).catch(() => false), 'the page after the switch')
-    }
     s = await t.state()
     assert.ok(s.spaces.length === 2 && !enabled(s), 'a space was made')
   } finally {
@@ -392,6 +380,12 @@ await part('S5', 'settings.set brings spaces back', async () => {
     const tab = await h.inWin(A, 'tab.new', { url: at('/one') })
     await until(async () => (await h.bar(A)).all.includes(tab), 'the row')
     await h.noSpaces(A, 'before')
+    // nothing is above the unpinned tabs: no line
+    const line = () => h.shell(A, `document.querySelector('[data-divider]').firstElementChild.className.includes('--divider')`)
+    assert.equal(await line(), false, 'a line under nothing')
+    await h.inWin(A, 'tab.pin', { id: tab })
+    await until(line, 'the line under a pinned tab')
+    await h.inWin(A, 'tab.unpin', { id: tab })
     await t.dispatch('settings.set', { spacesEnabled: true })
     const home = (await t.state()).spaces[0].id
     const other = await h.inWin(A, 'space.new', { name: 'Elsewhere', activate: false })
@@ -418,11 +412,100 @@ await part('S5', 'settings.set brings spaces back', async () => {
     assert.ok(enabled(await t.state()))
     await h.inWin(A, 'tab.close')
     await t.waitFor((s) => !s.items.some((i) => i.spaceId === other), 'the other space empty')
+    // the closed one belongs to that space too
+    await t.dispatch('settings.set', { spacesEnabled: false })
+    assert.ok(enabled(await t.state()), 'off with a closed tab of the other space')
+    for (const a of (await t.state()).archive) await t.dispatch('archive.delete', { id: a.id })
     await t.dispatch('settings.set', { spacesEnabled: false })
     const s = await t.state()
     assert.ok(!enabled(s) && s.windows[0].activeSpaceId === home && s.spaces.length === 2)
     await until(async () => (await h.bar(A)).all.includes(tab), 'the tab')
     await h.noSpaces(A, 'after')
+  } finally {
+    await t.close()
+  }
+})
+
+const WORK = 'profile_0123456789ab'
+/** as `stateFile`, with a second profile that has the space without tabs */
+const twoProfiles = (edit = () => {}) =>
+  stateFile((s, i) => {
+    s.profiles.push({ ...s.profiles[0], id: WORK, name: 'Work' })
+    s.spaces.find((x) => x.id === i.other).profileId = WORK
+    edit(s, i)
+  })
+const closedTab = (s, i, id, profileId) => ({ id, archivedAt: Date.now(), reason: 'closed', item: { ...s.items.find((x) => x.id === i.one), id: `tab_${id}`, url: at('/' + id), spaceId: i.other, profileId } })
+const owner = (s, id) => {
+  const i = s.items.find((x) => x.id === id)
+  return i && [i.spaceId, i.profileId]
+}
+
+await part('S7a', 'a closed tab of a second profile goes back to its space and profile', async () => {
+  const { userData, ids } = await twoProfiles((s, i) => s.archive.push(closedTab(s, i, 'arch1', WORK), closedTab(s, i, 'arch2', WORK)))
+  const { t, h, A } = await start({ userData })
+  try {
+    for (const [command, payload] of [['archive.restore', { id: 'arch1' }], ['tab.reopen', {}]]) {
+      const id = await h.inWin(A, command, payload)
+      assert.deepEqual(owner(await t.state(), id), [ids.other, WORK], command)
+    }
+    assert.ok(enabled(await t.state()))
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S7b', "an extension's options open in a space of its profile", async () => {
+  const { userData, ids } = await twoProfiles()
+  const { t, h, A } = await start({ userData })
+  try {
+    const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/ext-runtime'), profileId: WORK })
+    assert.ok(ext.id, JSON.stringify(ext))
+    await h.inWin(A, 'space.switch', { id: ids.home })
+    const id = await h.inWin(A, 'extensions.openOptions', { id: ext.id, profileId: WORK })
+    assert.deepEqual(owner(await t.state(), id), [ids.other, WORK])
+    assert.ok(enabled(await t.state()))
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S7c', 'a second profile from before keeps its space, and nothing is moved', async () => {
+  const { userData, ids } = await twoProfiles((s, i) => {
+    s.items.push({ ...s.items.find((x) => x.id === i.pin), id: 'tab_0123456789ab', section: 'favorites', spaceId: null, profileId: WORK, url: at('/fav') })
+  })
+  const { t, h, A } = await start({ userData })
+  try {
+    const first = (await t.state()).profiles[0].id
+    // to the other profile: its space is shown, the tabs of this one stay in theirs
+    await h.inWin(A, 'space.switch', { id: ids.home })
+    assert.equal(await h.inWin(A, 'profile.switch', { id: WORK }), ids.other)
+    let s = await t.state()
+    for (const id of [ids.pin, ids.one]) assert.deepEqual(owner(s, id), [ids.home, first])
+    assert.deepEqual(s.spaces.map((x) => [x.id, x.name, x.profileId]), [[ids.other, 'Elsewhere', WORK], [ids.home, 'Personal', first]])
+    assert.ok(enabled(s) && s.windows[0].activeSpaceId === ids.other)
+    await until(async () => {
+      const b = await h.bar(A)
+      return b.spaces > 0 && b.all.includes('tab_0123456789ab') && !b.all.includes(ids.pin)
+    }, 'the favorite of the other profile')
+    // and it does not go off while there are two
+    await t.dispatch('settings.set', { spacesEnabled: false })
+    s = await t.state()
+    assert.ok(enabled(s), 'off with two profiles')
+    assert.match(await h.pageText('swyr://settings/#profiles', /New profile/), /Elsewhere/)
+    assert.equal(await h.page(`document.querySelectorAll('[aria-label="Profile in use"]').length`), 0)
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S7d', 'a closed tab in a second space of the one profile goes back to it', async () => {
+  const { userData, ids } = await stateFile((s, i) => s.archive.push(closedTab(s, i, 'arch1', s.profiles[0].id)))
+  const { t, h, A } = await start({ userData })
+  try {
+    const id = await h.inWin(A, 'archive.restore', { id: 'arch1' })
+    const s = await t.state()
+    assert.deepEqual(owner(s, id), [ids.other, s.profiles[0].id])
+    assert.ok(enabled(s))
   } finally {
     await t.close()
   }
