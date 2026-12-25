@@ -10,6 +10,13 @@ export interface CommandContext {
   w: SwyrWindow | undefined
 }
 
+/** a tab of another profile was asked for while spaces are off (makeItem refuses it): the person sees the message */
+export class WrongProfile extends Error {
+  constructor() {
+    super('That tab belongs to another profile, so it was not opened.')
+  }
+}
+
 export type CommandHandler = (ctx: CommandContext, payload: Record<string, unknown>) => unknown | Promise<unknown>
 
 export class Commands {
@@ -67,6 +74,12 @@ export class Commands {
     if (win?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(name)) return false
     // a private window whose own space is gone makes nothing more (it would land in a regular space); it can only close
     if (win?.incognito && !spaceById(this.core.store.state, win.privateSpaceId) && name !== 'window.close') return false
-    return handler({ core: this.core, w: win }, p)
+    try {
+      return await handler({ core: this.core, w: win }, p)
+    } catch (err) {
+      if (!(err instanceof WrongProfile)) throw err
+      win?.toast(err.message)
+      return false
+    }
   }
 }
