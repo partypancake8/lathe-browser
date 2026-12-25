@@ -7,7 +7,7 @@
 //   S4  one used and one empty space: spaces stay off, every window shows the used one, the empty one stays in the file
 //   S5  settings.set turns every entry back on, and off again only while no other space holds a tab or a closed one
 //   S7  a state with a second profile, or a closed tab in a second space, opens with spaces on and nothing moved: a closed tab
-//       goes back to its own space and profile, an extension's options open in its profile, the profile has its space
+//       goes back to its own space and profile (also when nothing but the profile ids of the file can be read), an extension's options open in its profile, the profile has its space
 //   S6  a second profile, made in Settings or brought by a data file, turns spaces on for good and has a space to go to
 // NOSPACES_ONLY=S3[,S4] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
@@ -315,6 +315,12 @@ await part('S3', 'tabs in two spaces turn spaces on', async () => {
     const dataFile = path.join(dir, 'data.json')
     await t.dispatch('data.export', { path: dataFile })
     const data = JSON.parse(fs.readFileSync(dataFile, 'utf8'))
+    // (first as it is, with a key for a command of spaces that another command has: that key is left out)
+    data.settings.shortcuts = { 'space.next': 'Cmd+T', 'space.prev': 'Ctrl+Alt+Cmd+9' }
+    fs.writeFileSync(dataFile, JSON.stringify(data))
+    assert.deepEqual((await t.dispatch('data.import', { path: dataFile })).dropped.shortcuts, ['space.next'], 'the shortcuts left out')
+    s = await t.state()
+    assert.ok(!enabled(s) && s.settings.shortcuts['space.prev'] === 'Ctrl+Alt+Cmd+9')
     data.spaces.push({ ...data.spaces[0], id: 'space_0123456789ab', name: 'Elsewhere', order: 1 })
     data.items.push({ ...data.items.find((i) => i.kind === 'tab' && i.spaceId && !i.parentId), id: 'tab_0123456789ab', spaceId: 'space_0123456789ab' })
     fs.writeFileSync(dataFile, JSON.stringify(data))
@@ -506,6 +512,37 @@ await part('S7d', 'a closed tab in a second space of the one profile goes back t
     const s = await t.state()
     assert.deepEqual(owner(s, id), [ids.other, s.profiles[0].id])
     assert.ok(enabled(s))
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S7e', 'two profiles saved from a file nothing else can be read from', async () => {
+  const userData = tmpDir('swyr-nospaces-')
+  fs.writeFileSync(path.join(userData, 'state.json'), '{"profiles":[{"partition":"persist:profile-one"},{"partition":"persist:profile-two"}')
+  const { t } = await start({ userData })
+  try {
+    const s = await t.state()
+    assert.deepEqual(s.profiles.map((p) => p.id), ['one', 'two'])
+    assert.ok(enabled(s), 'the setting is off')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('S8', 'a blank window made from a private one takes the space the other windows show', async () => {
+  const { userData, ids } = await stateFile((s) => {
+    s.items = []
+    s.archive = []
+  })
+  const { t, h, A } = await start({ userData })
+  try {
+    assert.equal((await t.state()).windows.find((w) => w.id === A).activeSpaceId, ids.home)
+    const P = await t.dispatch('window.newIncognito')
+    const B = await h.inWin(P, 'window.newBlank')
+    const s = await t.state()
+    assert.ok(!enabled(s))
+    assert.equal(s.windows.find((w) => w.id === B).activeSpaceId, ids.home)
   } finally {
     await t.close()
   }
