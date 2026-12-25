@@ -179,7 +179,7 @@ export class Core {
         left = true
       } else this.spoke.delete(id)
     }
-    // (windows closing for a quit or an update leave the items as they are)
+    // (a window closing for a quit or under an urgent mark schedules no takeover here; another update may still make it)
     if (left && !appQuitting() && !urgentQuitMarked()) this.scheduleBroadcast()
   }
 
