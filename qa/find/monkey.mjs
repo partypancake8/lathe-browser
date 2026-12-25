@@ -265,7 +265,7 @@ class Session {
     })
     await this.t.waitFor((s) => s.windows?.length >= 1, 'first window', 45000)
     await this.installWatchers()
-    await this.call('settings.set', { downloadDirectory: path.join(this.profile, 'downloads'), askDownloadLocation: false })
+    await this.call('settings.set', { spacesEnabled: true, downloadDirectory: path.join(this.profile, 'downloads'), askDownloadLocation: false })
     fs.mkdirSync(path.join(this.profile, 'downloads'), { recursive: true })
     await this.leaveAnswers()
     await timed(this.t.waitIdle(), 20000)

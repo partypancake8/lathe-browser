@@ -6,7 +6,7 @@ import { app, dialog } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Bookmark, Item, PersistedState } from '@shared/types'
-import { itemTitle, sortedSpaces } from '@shared/ops'
+import { itemTitle, sortedSpaces, spacesOn } from '@shared/ops'
 import type { Commands } from './Commands'
 import { newId } from '../util/id'
 import { shownUrl } from '../views/spareMark'
@@ -69,7 +69,7 @@ export function renderBookmarksHtml(s: PersistedState): string {
       if (favorites.length) folder('Favorites', depth, Date.now(), () => level(favorites, depth + 1), n === 0)
       for (const space of sortedSpaces(s).filter((x) => x.profileId === profile.id && !x.incognito)) {
         const pinned = mine.filter((i) => i.spaceId === space.id && i.section === 'pinned' && !i.parentId)
-        if (pinned.length) folder(space.name, depth, Date.now(), () => level(pinned, depth + 1))
+        if (pinned.length) folder(spacesOn(s) ? space.name : 'Pinned', depth, Date.now(), () => level(pinned, depth + 1))
       }
       const saved = (s.bookmarks ?? []).filter((b) => b.profileId === profile.id)
       if (saved.length) {

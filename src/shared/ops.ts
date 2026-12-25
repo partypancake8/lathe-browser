@@ -50,13 +50,42 @@ export function sortedSpaces(s: PersistedState): Space[] {
   return [...s.spaces].sort((a, b) => a.order - b.order)
 }
 
+/** whether spaces are offered at all (Settings.spacesEnabled) */
+export function spacesOn(s: PersistedState): boolean {
+  return s.settings?.spacesEnabled === true
+}
+
+/** the regular spaces that hold an item, or had one that is in the archive (a favorite belongs to a profile, a blank window's tab to its window) */
+export function usedSpaces(s: PersistedState): Space[] {
+  const held = new Set(s.items.filter((i) => i.blankWindow === undefined).map((i) => i.spaceId))
+  for (const a of s.archive) held.add(a.item.spaceId)
+  return regularSpaces(s).filter((x) => held.has(x.id))
+}
+
+/** with spaces off, the space the windows show: the one with items, else the one asked for, else the first */
+export function onlySpace(s: PersistedState, asked?: string | null): Space | undefined {
+  const all = regularSpaces(s)
+  return usedSpaces(s)[0] ?? all.find((x) => x.id === asked) ?? all[0]
+}
+
+/**
+ * spaces are off only while there is one profile (private windows' aside) and at most one space in use: anything more
+ * turns them on, and they stay on. Store.ts asks at load and after every change
+ */
+export function settleSpaces(s: PersistedState): void {
+  if (spacesOn(s)) return
+  if (s.profiles.filter((p) => !p.incognito).length > 1 || usedSpaces(s).length > 1) s.settings.spacesEnabled = true
+}
+
 /**
  * the spaces one window lists (space switcher, Ctrl+1..9, next/prev, move-to-space menus):
- * a private window lists only its own space, and private spaces never show in any other window
+ * a private window lists only its own space, and private spaces never show in any other window. With spaces off it is
+ * the one the window shows
  */
 export function windowSpaces(s: PersistedState, activeSpaceId: string | null | undefined): Space[] {
   const active = spaceById(s, activeSpaceId)
   if (active?.incognito) return [active]
+  if (!spacesOn(s)) return active ? [active] : []
   return sortedSpaces(s).filter((x) => !x.incognito)
 }
 

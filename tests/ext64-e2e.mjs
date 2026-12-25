@@ -83,6 +83,7 @@ function outside(tag, name = crypto.randomUUID()) {
 }
 
 const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 try {
   const s0 = await t.waitFor((s) => s.windows?.length >= 1 && s.profiles?.length >= 1, 'started')

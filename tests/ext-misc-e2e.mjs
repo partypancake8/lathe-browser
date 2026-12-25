@@ -224,6 +224,7 @@ check('M4 resolved addresses: loopback, private, link-local, unique-local, CGNAT
 })
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const tabIdOf = (prefix) =>
   ev(({ webContents }, u) => {

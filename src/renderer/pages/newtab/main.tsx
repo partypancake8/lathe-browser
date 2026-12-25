@@ -7,7 +7,7 @@ import { Archive, Library, Search, Settings } from 'lucide-react'
 import '../../common/base.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../../common/theme'
-import { favoritesFor, itemTitle } from '@shared/ops'
+import { favoritesFor, itemTitle, spacesOn } from '@shared/ops'
 import { displayUrl } from '@shared/url'
 import type { ArchiveEntry } from '@shared/types'
 import { isComposingKey } from '@shared/keys'
@@ -78,7 +78,7 @@ function NewTab(): ReactNode {
         <div className="mb-7 text-center">
           <LatheMark kind="mark" size={56} className="mb-3 inline-block" />
           <div className="text-[40px] font-bold leading-none tracking-tight">lathe</div>
-          {space && (
+          {vs && space && spacesOn(vs.state) && (
             <div className="mt-2 flex items-center justify-center gap-1.5 text-[14px] font-semibold">
               <SpaceIcon name={space.icon} size={15} />
               {space.name}

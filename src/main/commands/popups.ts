@@ -9,7 +9,8 @@ import { makeItem } from './builtins'
 import { preloadPath } from '../views/ShellView'
 import { securePrefs } from '../security/Hardening'
 import { extensionsService } from '../extensions/Extensions'
-import type { Commands } from './Commands'
+import type { Item } from '@shared/types'
+import { WrongProfile, type Commands } from './Commands'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { decisions, originOf, setDecision } from '../sitesettings/SiteSettings'
 
@@ -40,13 +41,23 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
       const s = core.store.state
       const opener = s.items.find((i) => i.id === openerItemId)
       const space = w.space()
-      const item = makeItem(s, {
-        url,
-        section: 'today',
-        profileId: opener?.profileId ?? space.profileId,
-        spaceId: w.blank ? space.id : (opener?.section === 'today' && opener.spaceId ? opener.spaceId : space.id),
-        title: ''
-      })
+      let item: Item
+      try {
+        item = makeItem(s, {
+          url,
+          section: 'today',
+          profileId: opener?.profileId ?? space.profileId,
+          spaceId: w.blank ? space.id : (opener?.section === 'today' && opener.spaceId ? opener.spaceId : space.id),
+          title: ''
+        })
+      } catch (err) {
+        if (!(err instanceof WrongProfile)) throw err
+        w.toast(err.message)
+        setImmediate(() => {
+          if (!wc.isDestroyed()) wc.close()
+        })
+        return wc
+      }
       if (w.blank) item.blankWindow = w.id
       else if (w.key) item.windowKey = w.key
       core.store.update((st) => st.items.push(item))

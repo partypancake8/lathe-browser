@@ -350,6 +350,7 @@ await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter
 // ===================================================================================== W4: archive asks once
 await part('W4 Archive All Today Tabs keeps only a tab answered Stay, and a second archive while one asks does nothing', async () => {
   const t = await launch({})
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   const h = bind(t)
   try {
     const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')

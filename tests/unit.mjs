@@ -6,7 +6,7 @@ import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSugge
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
-import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel, isSection, repairSections } from '../src/shared/ops.ts'
+import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel, isSection, onlySpace, repairSections, settleSpaces } from '../src/shared/ops.ts'
 
 import { favoritesRows, favoritesPerRow } from '../src/shared/favoritesLayout.ts'
 import { addressParts, elideAddress, siteEnds } from '../src/shared/address.ts'
@@ -82,10 +82,44 @@ test('test switches: the data folder that is checked is the one swyr opens, link
 
 test('ops: a private space is listed only in its own window', () => {
   const sp = (id, order, incognito) => ({ id, name: id, icon: 'home', profileId: 'p', order, theme: { colors: ['#fff'], angle: 0, noise: 0, appearance: 'light' }, ...(incognito ? { incognito: true } : {}) })
-  const st = { spaces: [sp('a', 0), sp('priv', 1, true), sp('b', 2)] }
+  const st = { settings: { spacesEnabled: true }, spaces: [sp('a', 0), sp('priv', 1, true), sp('b', 2)] }
   assert.deepEqual(windowSpaces(st, 'a').map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, null).map((x) => x.id), ['a', 'b'])
   assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
+})
+
+test('ops: spaces are off only with one profile and one space in use', () => {
+  const sp = (id, order, incognito) => ({ id, order, ...(incognito ? { incognito } : {}) })
+  const make = (more = {}) => ({
+    settings: {},
+    profiles: [{ id: 'p' }, { id: 'priv', incognito: true }],
+    spaces: [sp('a', 0), sp('b', 1), sp('priv', 2, true)],
+    items: [{ spaceId: 'b' }, { spaceId: 'priv' }, { spaceId: null }, { spaceId: 'a', blankWindow: 3 }],
+    archive: [{ item: { spaceId: 'b' } }, { item: { spaceId: 'priv' } }, { item: { spaceId: 'gone' } }],
+    ...more
+  })
+  const on = (st) => (settleSpaces(st), st.settings.spacesEnabled === true)
+  const st = make()
+  assert.deepEqual(windowSpaces(st, 'b').map((x) => x.id), ['b'])
+  assert.deepEqual(windowSpaces(st, 'priv').map((x) => x.id), ['priv'])
+  assert.equal(onlySpace(st, 'a').id, 'b')
+  assert.equal(onlySpace(make({ items: [] }), 'a').id, 'b')
+  assert.equal(onlySpace(make({ items: [], archive: [] }), 'b').id, 'b')
+  assert.equal(onlySpace(make({ items: [], archive: [] }), 'priv').id, 'a')
+  assert.equal(on(st), false)
+  assert.equal(on(make({ items: [{ spaceId: 'a' }, { spaceId: 'b' }] })), true)
+  assert.equal(on(make({ archive: [{ item: { spaceId: 'a' } }] })), true)
+  assert.equal(on(make({ profiles: [{ id: 'p' }, { id: 'q' }] })), true)
+  st.items.push({ spaceId: 'a' })
+  assert.equal(on(st), true)
+  assert.deepEqual(windowSpaces(st, 'b').map((x) => x.id), ['a', 'b'])
+})
+
+test('commands: a key of spaces given to another command stays with it when spaces return', () => {
+  const list = resolveBindings({ 'tab.next': 'Ctrl+2' })
+  assert.deepEqual(list.filter((b) => b.accelerator === 'Ctrl+2').map((b) => b.id), ['tab.next'])
+  assert.equal(list.find((b) => b.id === 'space.switch:2').accelerator, '')
+  assert.equal(list.find((b) => b.id === 'space.switch:3').accelerator, 'Ctrl+3')
 })
 
 test('ops: an item with a section no list shows goes back to its default section, at the end of that list', () => {

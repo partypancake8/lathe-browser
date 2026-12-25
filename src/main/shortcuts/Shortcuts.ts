@@ -13,7 +13,8 @@
 // resets bindings (shortcuts.list / shortcuts.set / shortcuts.reset) with conflict checks.
 import { Menu, type Event, type Input, type MenuItem } from 'electron'
 import type { ShortcutEntry } from '@shared/types'
-import { DEFAULT_BINDINGS, MENU_ROLE_ACCELERATORS, bindingAction, bindingTitle, isReservedAccelerator, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
+import { spacesOn } from '@shared/ops'
+import { DEFAULT_BINDINGS, MENU_ROLE_ACCELERATORS, bindingAction, bindingTitle, isOffered, isSpaceCommand, isReservedAccelerator, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 
@@ -133,7 +134,9 @@ export class Shortcuts {
   }
 
   reloadBindings(): void {
-    this.bindings = resolveBindings(this.core.store.state.settings.shortcuts)
+    // the keys of spaces are free, and not listed, while spaces are off
+    const s = this.core.store.state
+    this.bindings = resolveBindings(s.settings.shortcuts).filter((b) => isOffered(b.command, spacesOn(s)))
     liveBindings = this.bindings
     this.raw = this.bindings
       .filter((b) => b.accelerator)
@@ -205,11 +208,13 @@ export class Shortcuts {
 
   /** the binding that already uses an accelerator (bindings of the same action do not conflict) */
   conflict(id: string, accelerator: string): Binding | undefined {
-    const target = this.bindings.find((b) => b.id === id)
+    // a key for a command of spaces is checked against every command, also while spaces are off (a data import has such keys)
+    const all = resolveBindings(this.core.store.state.settings.shortcuts)
+    const target = all.find((b) => b.id === id)
     const norm = normalizeAccelerator(accelerator)
     if (!target || !norm) return undefined
     const action = JSON.stringify(bindingAction(target))
-    return this.bindings.find(
+    return (isSpaceCommand(target.command) ? all : this.bindings).find(
       (b) =>
         b.id !== id &&
         normalizeAccelerator(b.accelerator) === norm &&

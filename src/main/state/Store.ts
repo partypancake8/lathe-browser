@@ -5,7 +5,7 @@ import path from 'node:path'
 import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
 import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
-import { rehomeOrphans, repairSections } from '@shared/ops'
+import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
@@ -195,6 +195,7 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     space.profileId = out.profiles[0].id
     out.spaces = [space]
   }
+  settleSpaces(out)
   return out
 }
 
@@ -208,6 +209,7 @@ function withSalvagedProfiles(state: PersistedState, text: string): PersistedSta
   const now = Date.now()
   state.profiles = ids.map((id, i) => ({ id, name: i === 0 ? 'Personal' : `Profile ${i + 1}`, partition: `persist:profile-${id}`, createdAt: now }))
   for (const sp of state.spaces) sp.profileId = ids[0]
+  settleSpaces(state)
   return state
 }
 
@@ -654,6 +656,8 @@ export class Store {
 
   /** persist and broadcast after a direct mutation */
   changed(): void {
+    // at once, not with the listeners: no code runs with spaces off and a second profile
+    settleSpaces(this.state)
     this.scheduleWrite()
     this.notify()
   }

@@ -2,7 +2,7 @@
 // Round 3c: every main-scope binding of the shortcut table appears here (or is handled by before-input-event),
 // the Help menu carries Keyboard Shortcuts, Report an Issue and About lathe, and the dock menu lives here too.
 import { Menu, type MenuItemConstructorOptions } from 'electron'
-import { windowSpaces } from '@shared/ops'
+import { spacesOn, windowSpaces } from '@shared/ops'
 import { NOT_IN_PRIVATE_WINDOWS, bindingAction } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
@@ -31,7 +31,7 @@ export class AppMenu {
     const register = Boolean(b && !b.raw && enabled)
     return {
       label,
-      accelerator: b?.accelerator,
+      accelerator: b?.accelerator || undefined,
       registerAccelerator: b ? register : undefined,
       enabled,
       click: () => this.run(action.command, action.payload)
@@ -45,6 +45,7 @@ export class AppMenu {
     const sig = JSON.stringify([
       s.spaces.map((x) => [x.id, x.name, x.order]),
       w?.activeSpaceId,
+      spacesOn(s),
       item?.section,
       s.settings.shortcuts,
       s.settings.sidebarVisible,
@@ -70,6 +71,7 @@ export class AppMenu {
     const w = this.core.current()
     const item = w?.activeItem()
     const pinned = item && item.section !== 'today'
+    const on = spacesOn(s)
     const spaces = windowSpaces(s, w?.activeSpaceId)
     const sep: MenuItemConstructorOptions = { type: 'separator' }
     return [
@@ -172,6 +174,7 @@ export class AppMenu {
           this.cmd(s.settings.sidebarVisible ? 'Hide Sidebar' : 'Show Sidebar', 'sidebar.toggle'),
           this.cmd('Move Focus to Sidebar or Page', 'sidebar.focus'),
           this.cmd('Reader Mode', 'page.readerMode'),
+          ...(on ? [] : [this.cmd('Edit Colours…', 'theme.edit')]),
           sep,
           this.cmd('Add Split View', 'split.add'),
           this.cmd('Close Split Pane', 'split.remove'),
@@ -203,7 +206,7 @@ export class AppMenu {
           }
         ]
       },
-      {
+      ...(on ? [{
         label: 'Spaces',
         submenu: [
           this.cmd('New Space', 'space.new'),
@@ -219,11 +222,12 @@ export class AppMenu {
           sep,
           this.cmd('Library', 'library.open')
         ]
-      },
+      }] : []),
       {
         label: 'Archive',
         submenu: [
           this.cmd('Open Archive', 'archive.open'),
+          ...(on ? [] : [this.cmd('Library', 'library.open')]),
           this.cmd('Reopen Closed Tab', 'tab.reopen'),
           sep,
           this.cmd('Archive All Today Tabs', 'tab.archiveAllToday'),

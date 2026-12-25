@@ -67,6 +67,7 @@ function shape(s) {
 await part('R1 tabs on a download address: quick quit, quick start, no second download, same session', async () => {
   const dir = tmpDir('swyr-restart-r1-')
   let t = await launch({ userData: dir })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   let t2 = null
   try {
     let s = await t.waitFor((x) => x.windows?.length === 1, 'started')

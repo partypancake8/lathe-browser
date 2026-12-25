@@ -1,7 +1,7 @@
 // Sidebar item commands: moving, pinning, favorites, rename, pinned-URL reset, folders, archive, library, menus.
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
 import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section, Space } from '@shared/types'
-import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
+import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById, spacesOn } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
@@ -681,15 +681,16 @@ export function registerItemCommands(c: Commands): void {
   // ----- library
   c.register('library.open', ({ core, w }, p) => {
     if (!w) return undefined
-    const section = str(p.section)
+    const asked = str(p.section)
+    const section = asked === 'spaces' && !spacesOn(core.store.state) ? undefined : asked
     const url = section && LIBRARY_SECTIONS.has(section) ? `swyr://library/#${section}` : 'swyr://library/'
     return openPage(core, w, 'swyr://library', url)
   })
 
   // ----- dialogs and native menus built by the renderer
-  c.register('dialog.open', ({ w }, p) => {
+  c.register('dialog.open', ({ core, w }, p) => {
     const dialog = str(p.dialog) as DialogKind | undefined
-    if (!w || !dialog || !DIALOGS.has(dialog)) return false
+    if (!w || !dialog || !DIALOGS.has(dialog) || (dialog === 'confirmDeleteSpace' && !spacesOn(core.store.state))) return false
     w.openOverlay({ kind: 'dialog', dialog, itemId: str(p.itemId), spaceId: str(p.spaceId) })
     return true
   })

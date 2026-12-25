@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Command } from 'cmdk'
 import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
-import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, shortcutLabels } from '@shared/commands'
-import { itemTitle, windowMayShowItem } from '@shared/ops'
+import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, isOffered, shortcutLabels } from '@shared/commands'
+import { itemTitle, spacesOn, windowMayShowItem } from '@shared/ops'
 import { displayUrl, resolveWithSettings, searchUrl } from '@shared/url'
 import { sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
 import { Favicon } from '../common/Favicon'
@@ -139,9 +139,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   }, [q, resolved?.kind])
   const suggestions = useMemo(() => (suggestRaw.q === q && resolved?.kind === 'search' ? suggestionRows(q, suggestRaw.list, 6) : []), [suggestRaw, q, resolved])
 
+  const spaces = spacesOn(state)
   const commands = useMemo(() => {
     // a private window offers no command that makes, orders or deletes regular spaces
-    const list = COMMANDS.filter((c) => c.palette && !(win.incognito && NOT_IN_PRIVATE_WINDOWS.includes(c.name)))
+    const list = COMMANDS.filter((c) => c.palette && isOffered(c.name, spaces) && !(win.incognito && NOT_IN_PRIVATE_WINDOWS.includes(c.name)))
     if (!q) return list.slice(0, 5)
     return list
       .map((c) => ({ c, s: fuzzyScore(q, c.title, c.name) }))
@@ -149,7 +150,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .sort((a, b) => b.s - a.s)
       .slice(0, 6)
       .map((x) => x.c)
-  }, [q, win.incognito])
+  }, [q, win.incognito, spaces])
 
   const archived = useMemo(() => {
     if (!q) return []

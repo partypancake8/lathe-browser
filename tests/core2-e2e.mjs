@@ -159,6 +159,7 @@ function bind(t) {
 // ===================================================================================== C07: archiving by hand asks
 await part('C07 Archive All Today Tabs and Delete Space ask a page with unsaved work; Stay keeps it', async () => {
   const t = await launch({})
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   const h = bind(t)
   try {
     const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')
@@ -248,6 +249,7 @@ await part('C10 a page that changes its address all the time leaves one history 
 await part('C11 deleting a profile removes its history file and visits', async () => {
   const userData = tmpDir('c11')
   const t = await launch({ userData })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   const h = bind(t)
   try {
     const s0 = await t.waitFor((s) => s.windows?.length === 1, 'window')

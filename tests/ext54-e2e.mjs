@@ -71,6 +71,7 @@ const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
 async function start() {
   const t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
   const s0 = await t.waitFor((s) => s.windows?.length >= 1 && s.profiles?.length >= 1, 'started')
   const profile = s0.profiles.find((p) => !p.incognito)

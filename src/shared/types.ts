@@ -574,6 +574,8 @@ export interface Settings {
   doNotTrack?: boolean
   /** other apps may read web pages through macOS accessibility, which slows every page (util/Accessibility.ts); unset is off */
   appsReadPages?: boolean
+  /** spaces are offered (switcher, menus, commands, shortcuts); off or unset, there is one profile and swyr shows its one space (shared/ops.ts settleSpaces, onlySpace) */
+  spacesEnabled?: boolean
 }
 
 /** something a page may share through getDisplayMedia: a screen or window (desktopCapturer id) or a tab */

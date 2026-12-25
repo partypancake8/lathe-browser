@@ -163,6 +163,7 @@ await part('S2 Split View in a regular window with a blank window tab leaves tha
 await part('S3 splits and folders stay in shape through closes, moves, pins and favorites, and come back the same', async () => {
   const dir = tmpDir('swyr-restore2-s3-')
   let t = await launch({ userData: dir })
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     let s = await t.waitFor((s) => s.windows?.length === 1, 'started')
     const home = s.windows[0].activeSpaceId

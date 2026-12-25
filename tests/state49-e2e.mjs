@@ -301,6 +301,7 @@ await part('C3 what played and suggestions go with history, each tab\'s under it
     const dir = tmpDir('swyr-state49-c3-')
     write(dir, 'state.json', baseState())
     const t = await launch({ userData: dir })
+    await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
     try {
       await firstWindow(t)
       const uiCookies = () => ev(t, async ({ session }) => (await session.defaultSession.cookies.get({})).length)
@@ -477,6 +478,7 @@ await part('P1 a private window\'s canvas, playing tab and find words stay in it
 // ===================================================================================== P2
 await part('P2 a link rule or bookmark of a private profile never reaches state.json', async () => {
   const t = await launch({})
+  await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
   try {
     const s = await firstWindow(t)
     const priv = await t.dispatch('window.newIncognito')
@@ -965,6 +967,7 @@ await part('S2 a damaged state.json that could not be copied at first is copied 
     assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), damaged, 'the only copy was overwritten')
     check(() => assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-')), [], 'a copy cut off half way was left'))
     await ev(t, () => (globalThis.__fail.corrupt = false))
+    await t.dispatch('settings.set', { spacesEnabled: true })
     await t.dispatch('space.new', { name: 'Made later' })
     await until(() => fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), (x) => x.includes('Made later'), 'the state is saved', 20000)
     const copies = fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt-'))

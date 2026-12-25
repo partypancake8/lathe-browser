@@ -1,7 +1,7 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
 import type { Item, Rect, SavedWindow } from '@shared/types'
-import { isPrivateItem, regularSpaces, spaceById } from '@shared/ops'
+import { isPrivateItem, onlySpace, regularSpaces, spaceById, spacesOn } from '@shared/ops'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
 import { openTabAt, registerBuiltins } from '../commands/builtins'
@@ -68,7 +68,12 @@ export class Core {
     this.shortcuts = new Shortcuts(this)
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)
+    let spaces = spacesOn(this.store.state)
     this.store.onChange(() => {
+      if (spaces !== spacesOn(this.store.state)) {
+        spaces = !spaces
+        this.shortcuts.reloadBindings()
+      }
       this.settleOwners()
       reconcileSplits(this)
       this.keepWindowsOnSpaces()
@@ -246,6 +251,17 @@ export class Core {
     }
   }
 
+  /** spaces were turned off: every regular and blank window goes to the one space left to show */
+  gatherWindows(): void {
+    const s = this.store.state
+    const home = spacesOn(s) ? undefined : onlySpace(s)
+    for (const w of home ? this.windows : []) {
+      if (w.incognito || w.activeSpaceId === home!.id) continue
+      if (w.blank) w.activeSpaceId = home!.id
+      else w.switchSpace(home!.id)
+    }
+  }
+
   systemDark(): boolean {
     return nativeTheme.shouldUseDarkColors
   }
@@ -256,6 +272,8 @@ export class Core {
       const saved = validBounds(this.store.state.settings.windowBounds)
       if (saved) opts = { ...opts, bounds: saved }
     }
+    // with spaces off a window that names no space shows the one there is (the one the other windows show, not a private window's)
+    if (!opts.spaceId && !spacesOn(this.store.state)) opts = { ...opts, spaceId: onlySpace(this.store.state, [this.current(), ...this.windows].find((w) => w && !w.incognito)?.activeSpaceId)?.id }
     // swyr goes on: windows closed under a mark that is over are forgotten
     if (!urgentQuitMarked()) this.atMark = null
     const regular = !opts.blank && !spaceById(this.store.state, opts.spaceId)?.incognito
@@ -295,7 +313,7 @@ export class Core {
     // the window that was in front is made last, so it is in front again
     for (const [i, entry] of [...saved.entries()].reverse()) {
       const bounds = validBounds(entry.bounds) ?? undefined
-      const space = s.spaces.find((x) => x.id === entry.spaceId && !x.incognito)
+      const space = spacesOn(s) ? s.spaces.find((x) => x.id === entry.spaceId && !x.incognito) : onlySpace(s, saved[0].spaceId)
       const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}) })
       const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && i.spaceId === w.activeSpaceId) : undefined
       if (item && w.lists(item)) w.activate(item.id, { focus: false })
@@ -422,7 +440,7 @@ export class Core {
         if (!w.win.isDestroyed()) w.win.destroy()
         continue
       }
-      const target = regularSpaces(s)[0]
+      const target = spacesOn(s) ? regularSpaces(s)[0] : onlySpace(s)
       if (!target) continue
       if (w.blank) w.activeSpaceId = target.id
       else w.switchSpace(target.id)

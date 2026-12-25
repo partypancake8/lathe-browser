@@ -51,6 +51,7 @@ const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
 const SET_VALUE = `(el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }`
 
 let t = await launch()
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows.find((w) => w.id === W) ?? s.windows[0]
 let W = 0

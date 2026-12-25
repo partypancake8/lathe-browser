@@ -85,6 +85,7 @@ process.env.SWYR_WARM_TABS ??= '2'
 // the extension store is opened to check the address of its tab: its load goes to this machine, not to the live site
 process.env.SWYR_TEST_HOST_RULES = 'MAP chromewebstore.google.com 127.0.0.1'
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const failed = []
 const passed = []

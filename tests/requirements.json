@@ -5,7 +5,7 @@
   "requirement": "Vertical sidebar",
   "priority": "P0",
   "status": "done",
-  "evidence": "Sidebar holds Favorites, the space's name, Pinned, Today and the space switcher on one row system (40 pt rows, 47 pt tiles, 14.5 pt titles); New Tab heads Today and Clear sits at the divider's right end; parity checks the shell DOM, the shared row height and inset, pane x >= sidebar width, capture r01-sidebar",
+  "evidence": "Sidebar holds Favorites, the space's name, Pinned, Today and the space switcher (the name and the switcher once spaces are shown, row 4) on one row system (40 pt rows, 47 pt tiles, 14.5 pt titles); New Tab heads Today and Clear sits at the divider's right end; parity checks the shell DOM, the shared row height and inset, pane x >= sidebar width, capture r01-sidebar",
   "check": "parity:1"
  },
  {
@@ -32,7 +32,7 @@
   "requirement": "Spaces",
   "priority": "P0",
   "status": "done",
-  "evidence": "space.new with own pinned tabs; Ctrl+1 / Ctrl+2 keys through the shell switch spaces and hide the other space rows",
+  "evidence": "space.new with own pinned tabs; Ctrl+1 / Ctrl+2 keys through the shell switch spaces and hide the other space rows; spaces are hidden until there is a second profile or a second space has tabs or closed tabs in it, and once shown they stay shown (tests/no-spaces-e2e.mjs)",
   "check": "parity:4"
  },
  {
@@ -41,7 +41,7 @@
   "requirement": "Space color / gradient",
   "priority": "P1",
   "status": "done",
-  "evidence": "space.edit with three colour stops at 135 deg; shell .space-bg computes a 3-stop linear-gradient(135deg), capture r05-gradient",
+  "evidence": "space.edit with three colour stops at 135 deg; shell .space-bg computes a 3-stop linear-gradient(135deg), capture r05-gradient; until spaces are shown (row 4) the colours are in Edit Colours",
   "check": "parity:5"
  },
  {
@@ -50,7 +50,7 @@
   "requirement": "Space icon",
   "priority": "P2",
   "status": "done",
-  "evidence": "space.new icon (a Lucide icon name such as briefcase) renders as an svg on its [data-space] switcher button; the space editor offers a searchable Lucide icon picker",
+  "evidence": "space.new icon (a Lucide icon name such as briefcase) renders as an svg on its [data-space] switcher button; the space editor offers a searchable Lucide icon picker; hidden until there is a second profile or a second space in use; once shown it stays",
   "check": "parity:6"
  },
  {
@@ -59,7 +59,7 @@
   "requirement": "Space swipe",
   "priority": "P1",
   "status": "done",
-  "evidence": "synthetic precise horizontal mouseWheel events on the sidebar switch the space; a real two-finger trackpad swipe is unverified headless",
+  "evidence": "synthetic precise horizontal mouseWheel events on the sidebar switch the space; a real two-finger trackpad swipe is unverified headless; hidden until there is a second profile or a second space in use; once shown it stays",
   "check": "parity:7"
  },
  {
@@ -68,7 +68,7 @@
   "requirement": "Next/prev space",
   "priority": "P1",
   "status": "done",
-  "evidence": "Cmd+Opt+Right / Left keys through the shell run space.next / space.prev",
+  "evidence": "Cmd+Opt+Right / Left keys through the shell run space.next / space.prev; hidden until there is a second profile or a second space in use; once shown it stays",
   "check": "parity:8"
  },
  {
@@ -77,7 +77,7 @@
   "requirement": "Per-space profile",
   "priority": "P1",
   "status": "done",
-  "evidence": "space.edit profileId links Work to the Alt profile; activePartition of its tab is persist:profile-<alt>; Favorites shared only within a profile",
+  "evidence": "space.edit profileId links Work to the Alt profile; activePartition of its tab is persist:profile-<alt>; Favorites shared only within a profile; a second profile shows hidden spaces for good",
   "check": "parity:9"
  },
  {
@@ -451,7 +451,7 @@
   "requirement": "Library",
   "priority": "P1",
   "status": "done",
-  "evidence": "library.open lists Archive, Spaces, Downloads, Notes, Canvases, Styles and Media; capture r50-library",
+  "evidence": "library.open lists Archive, Spaces, Downloads, Notes, Canvases, Styles and Media; capture r50-library; Spaces is left out until spaces are shown for good (row 4)",
   "check": "parity:50"
  },
  {
@@ -676,7 +676,7 @@
   "requirement": "Menu bar items",
   "priority": "P0",
   "status": "done",
-  "evidence": "application menu is lathe, File, Edit, View, Spaces, Archive, Tabs, Window, Help with Settings in the app menu",
+  "evidence": "application menu is lathe, File, Edit, View, Spaces, Archive, Tabs, Window, Help with Settings in the app menu; Spaces is left out until spaces are shown for good (row 4)",
   "check": "parity:76"
  },
  {
@@ -1593,7 +1593,7 @@
   "requirement": "A tab can be moved into a folder and to another space.",
   "priority": "P1",
   "status": "done",
-  "evidence": "qa behaviour check passes",
+  "evidence": "qa behaviour check passes; the move to a space is hidden until there is a second profile or a second space in use; once shown it stays",
   "check": "qa/behaviour.mjs: move tab: drag a Today tab onto a folder, then move it to another space"
  },
  {
@@ -1752,7 +1752,7 @@
   "requirement": "Default shortcuts follow Arc: Ctrl+1..9 switch spaces, Cmd+1..9 go to sidebar items, Cmd+S hides the sidebar, Cmd+D pins, Cmd+Opt+arrows step spaces.",
   "priority": "P1",
   "status": "done",
-  "evidence": "pass-1 A9 disproved: the same split as Arc (Opt+1..9 for favorites is an extra); parity rows 2, 4, 8, 12 and 67 prove the keys",
+  "evidence": "pass-1 A9 disproved: the same split as Arc (Opt+1..9 for favorites is an extra); parity rows 2, 4, 8, 12 and 67 prove the keys; the keys of spaces are free until spaces are shown for good (row 4)",
   "check": "parity:67"
  },
  {
@@ -1787,7 +1787,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "an import adds what the profile it goes into does not have, except tabs and folders in its archive, folders noted as deleted there (BUGS.md 2291) and folders whose contents have nothing to add (a space it adds again can bring these back), and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40)",
+  "evidence": "an import adds what the profile it goes into does not have, except tabs and folders in its archive, folders noted as deleted there (BUGS.md 2291) and folders whose contents have nothing to add (a space it adds again can bring these back), and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40); until spaces are shown (row 4), a file with one space that holds tabs goes into the space there is",
   "check": "tests/sec77-e2e.mjs: the same sidebar file imported again"
  },
  {

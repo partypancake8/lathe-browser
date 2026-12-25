@@ -404,6 +404,7 @@ if (!only.length || only.some((x) => /^S/.test(x))) {
       await t.dispatch('profile.new', { name: 'Other' })
       const other = (await t.waitFor((x) => x.profiles.some((p) => p.name === 'Other'), 'a second profile')).profiles.find((p) => p.name === 'Other').id
       const home = (await t.state()).windows[0].activeSpaceId
+      await t.dispatch('settings.set', { spacesEnabled: true })
       const space = await t.dispatch('space.new', { name: 'Other', profileId: other, activate: false })
       const before = await spare(t)
       await t.dispatch('tab.new', { url: at('four.example.com', '/other'), spaceId: space })

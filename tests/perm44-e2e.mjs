@@ -138,6 +138,7 @@ const file = (name, text) => {
   return f
 }
 const t = await launch({ require: [path.join(repo, 'tests/fixtures/permission-handlers.cjs')], log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const promptIn = (s, i = 0) => (s.windows[i]?.overlay?.kind === 'permission' ? s.windows[i].overlay : null)
 const pageJs = (prefix, js, gesture = false) =>

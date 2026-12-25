@@ -6,7 +6,7 @@ import { Archive, Bookmark, Clapperboard, Download, LayoutGrid, Paintbrush, Penc
 import '../../common/base.css'
 import '../page.css'
 import type { LibrarySection, Space, ViewState } from '@shared/types'
-import { spaceCounts, regularSpaces } from '@shared/ops'
+import { spaceCounts, spacesOn, regularSpaces } from '@shared/ops'
 import { NOISE_URL, gradientCss, isDark } from '@shared/theme'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
@@ -135,19 +135,21 @@ function LibraryPage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? false)
-  const [section, setSection] = useState<LibrarySection>(fromHash)
+  const [asked, setSection] = useState<LibrarySection>(fromHash)
   useEffect(() => {
     const on = (): void => setSection(fromHash())
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
   }, [])
-  const def = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]
+  const shown = SECTIONS.filter((s) => s.id !== 'spaces' || (vs && spacesOn(vs.state)))
+  const def = shown.find((s) => s.id === asked) ?? SECTIONS[0]
+  const section = def.id
   const counts: Partial<Record<LibrarySection, number>> = { archive: vs?.state.archive.length ?? 0, bookmarks: vs?.state.bookmarks?.length ?? 0, spaces: vs?.state.spaces.length ?? 0 }
   return (
     <div className="flex min-h-screen">
       <nav className="sticky top-0 flex h-screen w-[220px] shrink-0 flex-col gap-0.5 border-r border-[var(--card-border)] px-3 py-8" aria-label="Library sections">
         <div className="mb-4 px-2 text-[20px] font-bold">Library</div>
-        {SECTIONS.map((s) => {
+        {shown.map((s) => {
           const Icon = s.icon
           const on = s.id === section
           return (

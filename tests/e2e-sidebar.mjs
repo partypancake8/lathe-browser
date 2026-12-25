@@ -10,6 +10,7 @@ const frame = (name) => path.join(out, name + '.png')
 const page = (title) => `data:text/html,<title>${title}</title><h1>${title}</h1>`
 
 const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const step = (name) => console.log('step', name)
 
 /** run JS in the shell renderer */

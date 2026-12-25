@@ -124,6 +124,7 @@ const origin = `http://127.0.0.1:${server.address().port}`
 const A = (p) => origin + p
 
 const t = await launch({})
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const dispatchIn = (id, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.id, a.command, a.payload), { id, command, payload })
 const shellJs = (w, code) => ev((_e, [id, c]) => globalThis.__swyr.shellEvalIn(id, c), [w, code])

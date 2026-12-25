@@ -7,6 +7,7 @@
 // check changes nothing.
 import fs from 'node:fs'
 import type { ArchiveEntry, Bookmark, Item, LinkRule, PersistedState, Profile, Settings, SiteSearch, Space, SwyrDocument } from '@shared/types'
+import { spacesOn } from '@shared/ops'
 import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { normalizePattern } from '../linkrules/LinkRules'
@@ -109,8 +110,8 @@ function sanitizeProfile(v: unknown, current: Profile[]): Profile {
 const COLOR = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,\s%]+\)|hsla?\([0-9.,\s%deg]+\))$/
 const APPEARANCES = ['light', 'dark', 'auto'] as const
 
-function sanitizeSpace(v: unknown, profileIds: Set<string>): Space | null {
-  if (!isObj(v) || typeof v.id !== 'string' || !SPACE_ID.test(v.id)) throw new ImportRejected('That file has a space lathe did not make.')
+function sanitizeSpace(v: unknown, profileIds: Set<string>, spaces: boolean): Space | null {
+  if (!isObj(v) || typeof v.id !== 'string' || !SPACE_ID.test(v.id)) throw new ImportRejected(spaces ? 'That file has a space lathe did not make.' : NOT_AN_EXPORT)
   if (v.incognito || typeof v.profileId !== 'string' || !profileIds.has(v.profileId)) return null
   const theme = isObj(v.theme) ? v.theme : {}
   const colors = Array.isArray(theme.colors) ? theme.colors.filter((c): c is string => typeof c === 'string' && COLOR.test(c)).slice(0, 8) : []
@@ -428,8 +429,8 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
   if (!profiles.length) throw new ImportRejected('That file has no profiles.')
   if (new Set(profiles.map((p) => p.id)).size !== profiles.length) throw new ImportRejected(NOT_AN_EXPORT)
   const profileIds = new Set(profiles.map((p) => p.id))
-  const spaces = raw.spaces.map((s) => sanitizeSpace(s, profileIds)).filter((s): s is Space => s !== null)
-  if (!spaces.length) throw new ImportRejected('That file has no spaces.')
+  const spaces = raw.spaces.map((s) => sanitizeSpace(s, profileIds, spacesOn(cur))).filter((s): s is Space => s !== null)
+  if (!spaces.length) throw new ImportRejected(spacesOn(cur) ? 'That file has no spaces.' : NOT_AN_EXPORT)
   const spaceIds = new Set(spaces.map((s) => s.id))
   let droppedItems = 0
   const items: Item[] = []
@@ -482,11 +483,11 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
 }
 
 /** the question before anything is replaced: what goes, what comes, and what is never taken from a file */
-export function importQuestion(d: ImportedData): { message: string; detail: string } {
+export function importQuestion(d: ImportedData, spaces = true): { message: string; detail: string } {
   return {
     message: 'Replace your lathe data with this export?',
     detail:
-      `Your spaces, tabs, favorites, archive and settings${d.bookmarks ? ' and bookmarks' : ''} are replaced by the ${d.spaces.length} spaces and ${d.items.length} items in the file, and its ${d.documents.length} notes and canvases are restored. ` +
+      `Your ${spaces ? 'spaces, ' : ''}tabs, favorites, archive and settings${d.bookmarks ? ' and bookmarks' : ''} are replaced by the ${spaces ? `${d.spaces.length} spaces and ` : ''}${d.items.length} items in the file, and its ${d.documents.length} notes and canvases are restored. ` +
       'The file can change your search engine and its suggestions address, keyboard shortcuts and link rules. Page styles are not imported: the styles on this Mac stay as they are. ' +
       'Settings that grant sites or apps access (site permissions, app links, sites where the blocker is off, certificate decisions), installed extensions, history and passwords are not imported and stay as they are. ' +
       'A file can turn protections such as HTTPS-First and the blocker on, never off; the download folder, local file bookmarks, start at login and the default browser are not taken from it.'

@@ -16,7 +16,7 @@ import {
 } from '@dnd-kit/core'
 import { Download, Folder, History } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
-import { itemTitle, windowSpaces } from '@shared/ops'
+import { itemTitle, spacesOn, windowSpaces } from '@shared/ops'
 import { Favicon } from '../common/Favicon'
 import { SEP, showMenu } from '../common/menu'
 import { invoke, useView } from '../common/store'
@@ -59,6 +59,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
   const { state, window: win } = vs
   const space = activeSpace(vs)
   const blank = win.blank === true
+  const on = spacesOn(state)
   const spaces = windowSpaces(state, win.activeSpaceId)
   const spaceIndex = spaces.findIndex((s) => s.id === space?.id)
 
@@ -260,8 +261,8 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
                 { label: 'New Live Folder…', command: 'liveFolder.editor' },
                 SEP,
                 // a private window makes no spaces
-                ...(win.incognito ? [] : [{ label: 'New Space', command: 'space.new' }]),
-                { label: 'Edit Space…', command: 'space.edit', payload: { id: space?.id } },
+                ...(win.incognito || !on ? [] : [{ label: 'New Space', command: 'space.new' }]),
+                on ? { label: 'Edit Space…', command: 'space.edit', payload: { id: space?.id } } : { label: 'Edit Colours…', command: 'theme.edit' },
                 SEP,
                 { label: 'Archive All Today Tabs', command: 'tab.archiveAllToday' },
                 { label: 'Open Library', command: 'library.open' }
@@ -279,9 +280,12 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
               {!blank && (
                 <>
                   <FavoritesGrid vs={vs} space={space} />
-                  <SpaceHeader space={space} />
+                  {on && <SpaceHeader space={space} />}
                   <PinnedList vs={vs} space={space} />
-                  <Divider hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined && i.windowKey === win.windowKey)} />
+                  <Divider
+                    hasToday={vs.state.items.some((i) => i.spaceId === space.id && i.section === 'today' && i.blankWindow === undefined && i.windowKey === win.windowKey)}
+                    line={on || vs.state.items.some((i) => (i.section === 'pinned' && i.spaceId === space.id) || (i.section === 'favorites' && i.profileId === space.profileId))}
+                  />
                 </>
               )}
               <TodayList vs={vs} space={space} />
@@ -297,7 +301,7 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
           <button className="icon-btn" title="Archive" onClick={() => invoke('archive.open')} onContextMenu={(e) => showMenu([{ label: 'Open Library', command: 'library.open' }], e)}>
             <History size={16} strokeWidth={1.9} />
           </button>
-          {blank ? <div className="flex-1" /> : <SpaceSwitcher vs={vs} />}
+          {blank || !on ? <div className="flex-1" /> : <SpaceSwitcher vs={vs} />}
           <button className="icon-btn" title="Downloads" onClick={() => invoke('downloads.open')}>
             <Download size={16} strokeWidth={1.9} />
           </button>

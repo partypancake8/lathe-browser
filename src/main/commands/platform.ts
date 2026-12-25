@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, ImportSummary, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
-import { sortedSpaces, spaceById, favoritesFor, nextOrder, siblingsOf } from '@shared/ops'
+import { onlySpace, sortedSpaces, spaceById, spacesOn, favoritesFor, nextOrder, siblingsOf } from '@shared/ops'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
 import { newId } from '../util/id'
@@ -315,10 +315,20 @@ function normalizeSettings(core: Core): void {
   })
 }
 
+/** profiles were added while spaces are off (Store.changed then turns them on): one without a space gets one, named after it */
+function spacesForProfiles(st: PersistedState): void {
+  if (spacesOn(st)) return
+  for (const p of regularProfiles(st)) {
+    if (st.spaces.some((x) => x.profileId === p.id)) continue
+    st.spaces.push(makeSpace(p.name, p.id, st.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1))
+  }
+}
+
 /** a regular space of the profile an extension session belongs to (a private profile's extension has none) */
 function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space | undefined {
   const profile = profileOf(ses)
   if (!profile || profile.incognito) return undefined
+  if (!spacesOn(core.store.state)) return onlySpace(core.store.state, prefer)
   const spaces = sortedSpaces(core.store.state).filter((x) => !x.incognito && x.profileId === profile.id)
   return spaces.find((x) => x.id === prefer) ?? spaces[0]
 }
@@ -656,8 +666,13 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
     }
     const spaceTabs = (nodes: ImportedNode[]): string[] => nodes.flatMap((n) => (n.kind === 'tab' ? [n.url] : spaceTabs(n.children)))
 
-    for (const sp of sidebar.spaces) {
-      let space = st.spaces.find((x) => x.importId === sp.id && x.profileId === profileId)
+    // with spaces off, a file with one space that holds anything goes into the space there is
+    const held = sidebar.spaces.filter((x) => x.pinned.length || x.today.length)
+    const here = spacesOn(st) || held.length > 1 ? undefined : w && !w.incognito ? w.space() : onlySpace(st)
+    const into = here?.profileId === profileId ? here : undefined
+    if (into && held[0]) into.importId ??= held[0].id
+    for (const sp of into ? held : sidebar.spaces) {
+      let space = into ?? st.spaces.find((x) => x.importId === sp.id && x.profileId === profileId)
       if (!space) {
         const urls = [...spaceTabs(sp.pinned), ...sp.today.map((t) => t.url)]
         const at = olderSpaces.findIndex((x) => {
@@ -748,6 +763,7 @@ export function registerPlatformCommands(c: Commands): void {
       refused = applySettingsInput(s.settings, p)
     })
     if (refused.length && !core.test) console.warn('[swyr] settings.set refused', refused.join(', '))
+    if ('spacesEnabled' in p) core.gatherWindows()
     core.shortcuts.reloadBindings()
     if ('sidebarWidth' in p) for (const w of core.windows) w.layout()
     return core.store.state.settings
@@ -755,7 +771,7 @@ export function registerPlatformCommands(c: Commands): void {
 
   c.register('settings.reset', ({ core }) => {
     core.store.update((s) => {
-      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, appsReadPages: s.settings.appsReadPages }
+      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, appsReadPages: s.settings.appsReadPages, spacesEnabled: s.settings.spacesEnabled }
       s.settings = { ...defaultSettings(), adblockAllow: [], ...keep }
     })
     core.shortcuts.reloadBindings()
@@ -1021,7 +1037,8 @@ export function registerPlatformCommands(c: Commands): void {
       if (w && regular.includes(w)) return w
       return regular[0] ?? core.createWindow()
     }
-    const rule = matchRule(s.settings.linkRules, url, sourceFromPayload(p))
+    // a rule names a space: none applies while spaces are off
+    const rule = !spacesOn(s) ? undefined : matchRule(s.settings.linkRules, url, sourceFromPayload(p))
     const space = rule ? spaceById(s, rule.spaceId) : undefined
     let result: unknown
     if (space) {
@@ -1091,7 +1108,7 @@ export function registerPlatformCommands(c: Commands): void {
       return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
-      return { error: code === 'ENOENT' ? 'No sidebar file was found at that path.' : (err as Error).message }
+      return { error: code === 'ENOENT' ? 'No sidebar file was found at that path.' : spacesOn(core.store.state) ? (err as Error).message : (err as Error).message.replace(' (no spaces found)', '') }
     }
   })
 
@@ -1134,7 +1151,7 @@ export function registerPlatformCommands(c: Commands): void {
       if (err instanceof ImportRejected) return { error: err.message }
       throw err
     }
-    const question = importQuestion(next)
+    const question = importQuestion(next, spacesOn(core.store.state))
     if (!core.test) {
       const opts = { type: 'warning' as const, buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1, ...question }
       const r = w && !w.closed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
@@ -1168,6 +1185,7 @@ export function registerPlatformCommands(c: Commands): void {
       // page styles are never imported: this Mac's stay as they are
       if (next.bookmarks) st.bookmarks = next.bookmarks
       st.settings = settings as unknown as Settings
+      spacesForProfiles(st)
     })
     const store = documents()
     for (const doc of docList) {
@@ -1189,7 +1207,7 @@ export function registerPlatformCommands(c: Commands): void {
         win.layout()
         continue
       }
-      const keep = spaceById(core.store.state, win.activeSpaceId)
+      const keep = spacesOn(core.store.state) || win.incognito ? spaceById(core.store.state, win.activeSpaceId) : onlySpace(core.store.state, win.activeSpaceId)
       win.switchSpace(keep?.id ?? sortedSpaces(core.store.state).find((x) => !x.incognito)?.id ?? core.store.state.spaces[0].id)
       win.layout()
     }
@@ -1201,7 +1219,10 @@ export function registerPlatformCommands(c: Commands): void {
   // ----- profiles
   c.register('profile.new', ({ core }, p) => {
     const profile = makeProfile(str(p.name) ?? `Profile ${regularProfiles(core.store.state).length + 1}`)
-    core.store.update((s) => s.profiles.push(profile))
+    core.store.update((s) => {
+      s.profiles.push(profile)
+      spacesForProfiles(s)
+    })
     return profile.id
   })
   c.register('profile.rename', ({ core }, p) => {
@@ -1282,6 +1303,8 @@ export function registerPlatformCommands(c: Commands): void {
     const profile = profileById(core, str(p.id))
     if (!w || w.incognito || !profile || profile.incognito) return false
     const s = core.store.state
+    // with spaces off there is one profile, and the window shows its space already
+    if (!spacesOn(s)) return w.activeSpaceId
     let space = sortedSpaces(s).find((x) => x.profileId === profile.id)
     if (!space) {
       const order = s.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1

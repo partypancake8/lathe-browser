@@ -1,11 +1,11 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
 import { app, clipboard } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Space } from '@shared/types'
-import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
+import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, spacesOn, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { newId } from '../util/id'
-import type { CommandContext, Commands } from './Commands'
+import { WrongProfile, type CommandContext, type Commands } from './Commands'
 import { registerItemCommands } from './items'
 import { registerSpaceCommands } from './spaces'
 import { registerPlatformCommands } from './platform'
@@ -36,6 +36,8 @@ function findItem(core: Core, id: unknown, w?: SwyrWindow): Item | undefined {
 }
 
 export function makeItem(s: PersistedState, p: Partial<Item> & { url: string; section: Section; profileId: string }): Item {
+  // with spaces off there is one profile: a page of another one would load with the wrong sign-ins
+  if (!spacesOn(s) && !s.profiles.some((x) => x.id === p.profileId && (x.incognito || x === s.profiles.find((y) => !y.incognito)))) throw new WrongProfile()
   const now = Date.now()
   const siblings =
     p.section === 'favorites'

@@ -41,6 +41,7 @@ const P = (n) => `http://127.0.0.1:${server.address().port}/${n}`
 ensureBuilt()
 fs.mkdirSync(shots, { recursive: true })
 const t = await launch({ userData: tempProfile('sweep'), log: process.env.SWYR_QA_LOG === '1' })
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 
 const scan = async (prefix, root, exclude) => {
   const r = await jsIn(t, prefix, detectorSource(root, exclude))

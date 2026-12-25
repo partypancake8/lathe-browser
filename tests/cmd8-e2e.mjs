@@ -47,6 +47,7 @@ const blankOf = (s, winId) => s.items.filter((i) => i.blankWindow === winId && !
 const urlOf = (s, id) => s.items.find((i) => i.id === id)?.url
 
 const t = await launch({})
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 try {
   let s = await t.waitFor((s) => s.windows?.length === 1, 'started')
   const main = s.windows[0].id

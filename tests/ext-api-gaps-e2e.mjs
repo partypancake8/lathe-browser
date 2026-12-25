@@ -62,6 +62,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const at = (p) => `http://127.0.0.1:${server.address().port}${p}`
 
 const t = await launch()
+await t.waitFor((s) => s.windows?.length, 'window').then(() => t.dispatch('settings.set', { spacesEnabled: true }))
 const run = (driver, step, args) =>
   t.app.evaluate(
     (_e, [d, n, a]) => globalThis[d].webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true),

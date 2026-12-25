@@ -7,6 +7,7 @@ import '../page.css'
 import '../settings/settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
+import { spacesOn } from '@shared/ops'
 import type { ExtensionRuntime } from '@shared/types'
 import { usePlatformPage } from '../settings/usePlatformPage'
 import { Button, Card, Toggle } from '../settings/ui'
@@ -60,7 +61,7 @@ function ExtensionsPage(): ReactNode {
         </Button>
       </div>
       <p className="mb-5 text-[14px]">
-        Extensions belong to a profile and run in every space that uses {profiles.length > 1 ? 'that profile' : 'it'}. Extensions with a button show it under the address field in the sidebar.
+        {vs && spacesOn(vs.state) ? `Extensions belong to a profile and run in every space that uses ${profiles.length > 1 ? 'that profile' : 'it'}.` : 'Extensions belong to a profile and run while it is in use.'} Extensions with a button show it under the address field in the sidebar.
       </p>
       {error && (
         <div className="mb-4 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3 text-[13px] font-semibold text-[var(--danger)]">{error}</div>
