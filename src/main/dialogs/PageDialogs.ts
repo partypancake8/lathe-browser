@@ -612,6 +612,20 @@ const downloadSessions = new WeakSet<Electron.Session>()
 /** when each page last had a navigation turn into a download */
 const downloadedAt = new WeakMap<WebContents, number>()
 
+/**
+ * a navigation that turns into a download ends the watch of its page. One listener per session, which lives as long as
+ * the session: it is made here, where no page is in scope, as inside watchStart it would keep the first page and its window
+ */
+function watchDownloads(ses: Electron.Session): void {
+  if (downloadSessions.has(ses)) return
+  downloadSessions.add(ses)
+  ses.on('will-download', (_e, _item, source) => {
+    if (!source) return
+    downloadedAt.set(source, Date.now())
+    watches.get(source)?.()
+  })
+}
+
 /** resolves true when the page's main frame runs a script within ms (it is not busy in its own handlers) */
 function pageIdle(wc: WebContents, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -652,16 +666,7 @@ function watchStart(wc: WebContents, byPerson: boolean | 'button', load: Address
   watches.get(wc)?.()
   const token = (starts.get(wc) ?? 0) + 1
   starts.set(wc, token)
-  const ses = wc.session
-  if (!downloadSessions.has(ses)) {
-    downloadSessions.add(ses)
-    // a navigation that turns into a download ends the watch of its page
-    ses.on('will-download', (_e, _item, source) => {
-      if (!source) return
-      downloadedAt.set(source, Date.now())
-      watches.get(source)?.()
-    })
-  }
+  watchDownloads(wc.session)
   let check: ReturnType<typeof setTimeout> | undefined
   const off = (): void => {
     clearTimeout(check)
