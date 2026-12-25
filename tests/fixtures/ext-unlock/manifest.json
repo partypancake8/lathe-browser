@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "unlock stand-in",
+  "version": "1.0",
+  "permissions": ["nativeMessaging", "idle", "storage", "tabs", "debugger"],
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "action": { "default_title": "unlock stand-in", "default_popup": "popup.html" }
+}
