@@ -10,6 +10,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { callerIs, hasPermission, swyrCallbacks, type ApiEvent as CallerEvent } from './api/common'
+import { letWorkerRest, workerNumber } from './ExtensionPageIdentity'
+import { afterWork, beginWork } from './workerWork'
 import { onQuitCleanup } from '../util/QuitCleanup'
 
 export const NATIVE_ERROR_KEY = '__swyrNativeError'
@@ -41,6 +43,8 @@ const STOP_KILL_MS = 3000
  */
 const DRAIN_QUIET_MS = 2000
 const DRAIN_MAX_MS = 10_000
+/** how long a worker whose port's host went away has to connect again before it may go idle (letWorkerRest) */
+const RECONNECT_MS = 3000
 /** past the time limit, a host part way through its answer goes on while more of it comes at least this often */
 const ANSWER_STEP_MS = 5000
 
@@ -370,7 +374,6 @@ export class NativeHost {
 interface Sender {
   send(channel: string, ...args: unknown[]): void
   ipc: { on(channel: string, fn: (...args: unknown[]) => void): unknown; off(channel: string, fn: (...args: unknown[]) => void): unknown }
-  startTask?: () => { end(): void }
   isDestroyed?: () => boolean
   on?: (event: string, fn: (...args: unknown[]) => void) => unknown
   off?: (event: string, fn: (...args: unknown[]) => void) => unknown
@@ -458,6 +461,23 @@ export function installNativeMessaging(router: Router): void {
   }
   /** open ports: connection id -> the host and the context that opened it */
   const ports = new Map<string, { host: NativeHost; owner: string; extensionId: string }>()
+  /** extension id -> when its worker is let go, one at a time */
+  const resting = new Map<string, NodeJS.Timeout>()
+  /**
+   * a worker's port ended with its host: unless the worker connects again soon, it may go idle and start over at its
+   * next event, once nothing it waits for in swyr is open (a sendNativeMessage without its answer)
+   */
+  const restSoon = (extensionId: string, worker: number, wait = RECONNECT_MS): void => {
+    clearTimeout(resting.get(extensionId))
+    const timer = setTimeout(() => {
+      resting.delete(extensionId)
+      if (!ses || [...ports.values()].some((p) => p.extensionId === extensionId && p.owner.startsWith('sw:'))) return
+      if (afterWork(ses, extensionId, () => restSoon(extensionId, worker))) return
+      const again = letWorkerRest(ses, extensionId, worker)
+      if (again) restSoon(extensionId, worker, again)
+    }, wait).unref()
+    resting.set(extensionId, timer)
+  }
 
   handle(
     'runtime.sendNativeMessage',
@@ -471,12 +491,15 @@ export function installNativeMessaging(router: Router): void {
         let answered = false
         let timer: NodeJS.Timeout | undefined
         const watch: { stop?: () => void } = {}
+        // a service worker stays running until its answer is there, like Chrome
+        const over = beginWork(ses, event)
         const answer = (v: unknown): void => {
           if (answered) return
           answered = true
           clearTimeout(timer)
           watch.stop?.()
           resolve(v)
+          over()
         }
         const host = new NativeHost(found.manifest, origin, {
           message: (msg) => {
@@ -530,15 +553,13 @@ export function installNativeMessaging(router: Router): void {
       const origin = `chrome-extension://${event.extension.id}/`
       const channel = `crx-native-msg-${id}`
       const alive = (): boolean => !sender.isDestroyed?.()
-      const ref: { host?: NativeHost; unwatch?: () => void } = {}
+      const ref: { host?: NativeHost; unwatch?: () => void; over?: () => void } = {}
       const fromExtension = (_e: unknown, msg: unknown): void => ref.host?.post(msg)
-      let task: { end(): void } | undefined
       const disconnect = (error: string | undefined): void => {
         if (ref.host && ports.get(id)?.host === ref.host) ports.delete(id)
         sender.ipc.off(channel, fromExtension as (...a: unknown[]) => void)
         ref.unwatch?.()
-        task?.end()
-        task = undefined
+        ref.over?.()
         if (!alive()) return
         try {
           if (error) sender.send(channel, { [NATIVE_DISCONNECT_KEY]: error })
@@ -560,11 +581,8 @@ export function installNativeMessaging(router: Router): void {
       }
       sender.ipc.on(channel, fromExtension as (...a: unknown[]) => void)
       // a service worker stays running while its native port is open, like Chrome
-      try {
-        task = sender.startTask?.()
-      } catch {
-        task = undefined
-      }
+      ref.over = beginWork(ses, event)
+      const worker = ses ? workerNumber(ses, event.extension.id) : 0
       const h = new NativeHost(found.manifest, origin, {
         message: (msg) => {
           if (!alive()) return h.close()
@@ -574,7 +592,11 @@ export function installNativeMessaging(router: Router): void {
             h.close()
           }
         },
-        closed: (error) => disconnect(error)
+        closed: (error) => {
+          disconnect(error)
+          // a host that failed to start was never connected: the worker has no old connection to forget
+          if (error && error !== NativeErrors.failedToStart && event.type === 'service-worker') restSoon(event.extension.id, worker)
+        }
       })
       ref.host = h
       ports.set(id, { host: h, owner, extensionId: event.extension.id })
