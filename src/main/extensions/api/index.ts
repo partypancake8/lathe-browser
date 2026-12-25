@@ -31,6 +31,7 @@ import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
 import { TabsExtra } from './tabsExtra'
 import { UserActions } from './userActions'
+import { countCalls } from '../workerWork'
 import { ZoomApi } from './zoom'
 import { hasShownPage } from '../../views/spareMark'
 
@@ -311,6 +312,7 @@ export class ExtensionApis {
   install(library: unknown): void {
     const lib = library as LibraryInternals
     this.internals.set(lib.ctx.session, lib)
+    countCalls(lib.ctx.router, lib.ctx.session)
     this.sidePanels.install(lib.ctx)
     this.debugger.install(lib.ctx)
     this.tabGroups.install(lib.ctx)

@@ -19,6 +19,7 @@ import type { Session, WebContents } from 'electron'
 import { apiHandler, hostPermissionFor, hostPermissions, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
 import { authChallengeAnswer, credentialHeaderEntries, debuggerCommandRefusal, debuggerPayloadWithoutCredentials, mayDebugUrl, setsCredentialHeader } from './patterns'
+import { beginWork } from '../workerWork'
 import { ignoreInputWhileDebugged } from '../../security/UserGesture'
 import { shownTitle, shownUrl } from '../../views/spareMark'
 
@@ -176,6 +177,8 @@ export class DebuggerApi {
     wc.on('did-redirect-navigation', onNavigate)
     wc.on('did-navigate', onCommit)
     wc.once('destroyed', onGone)
+    // the extension's worker stays running while it debugs a tab, like Chrome
+    const over = beginWork(ctx.session, e)
     const a: Attachment = {
       extensionId,
       name: label.name,
@@ -187,6 +190,7 @@ export class DebuggerApi {
       recordAgain,
       gestures: 0,
       dispose: () => {
+        over()
         wc.debugger.off('message', onMessage)
         wc.debugger.off('detach', onDetach)
         if (!wc.isDestroyed()) {

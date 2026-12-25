@@ -155,6 +155,32 @@ function closeWorkerViews(): void {
 }
 let quitHooked = false
 
+/** how long the client leaves a worker alone: the engine ends one with nothing to do 30 s after its last event */
+const REST_MS = 40_000
+/** a worker that went on running after its rest gets no other one for this long */
+const REST_AGAIN_MS = 10 * 60_000
+/** per session and extension id: which worker runs (counted as they start), and letting that one go idle */
+const workerRests = new WeakMap<Session, Map<string, { worker(): number; rest(): number }>>()
+/** workers started so far, in any session: a number is never used again, also after the extension is loaded anew */
+let workersStarted = 0
+
+/** the extension's worker that runs now, for letWorkerRest */
+export const workerNumber = (ses: Session, extensionId: string): number => workerRests.get(ses)?.get(extensionId)?.worker() ?? 0
+
+/**
+ * An extension's worker lost its native messaging host. In Chrome such a worker ends once it has nothing to do, and the
+ * next event starts one that connects to its host again. The DevTools client that gives the worker its identity keeps
+ * it running instead, with what it remembers of the connection that is gone. So the client lets go of the worker for
+ * REST_MS; one that has work goes on, and gets its identity back after that (in between its https requests carry no
+ * client hint headers and its navigator.userAgentData does not name Google Chrome). Not for an extension that waits for
+ * something in swyr: the caller asks workerWork.ts first. worker: the one that lost its host (workerNumber); a later one
+ * is left alone. Returns 0, or in how many ms to ask again: this worker had its rest less than REST_AGAIN_MS ago.
+ */
+export function letWorkerRest(ses: Session, extensionId: string, worker: number): number {
+  const rests = workerRests.get(ses)?.get(extensionId)
+  return rests?.worker() === worker ? rests.rest() : 0
+}
+
 interface PausedRequest {
   requestId?: string
   request?: { url?: string; headers?: Record<string, string> }
@@ -183,6 +209,8 @@ export function installExtensionWorkerIdentity(ses: Session): void {
   }
   const views = new Map<string, WebContentsView>()
   workerViewsBySession.set(ses, views)
+  const rests = new Map<string, { worker(): number; rest(): number }>()
+  workerRests.set(ses, rests)
   const exts = ses.extensions
   const add = (ext: Electron.Extension): void => {
     if (views.has(ext.id) || !/^[a-p]{32}$/.test(ext.id) || !hasServiceWorker(ext)) return
@@ -201,8 +229,32 @@ export function installExtensionWorkerIdentity(ses: Session): void {
       return
     }
     const send = (method: string, params: Record<string, unknown>, sessionId?: string): Promise<unknown> => d.sendCommand(method, params, sessionId).catch(() => undefined)
-    d.on('message', (_e, method, params: { sessionId?: string; targetInfo?: { type?: string; url?: string } }, eventSession?: string) => {
+    /** the client's sessions on the extension's workers */
+    const held = new Set<string>()
+    let resting: NodeJS.Timeout | undefined
+    let restedAt = -Infinity
+    /** the number of the worker that runs now */
+    let born = ++workersStarted
+    const attachAll = (on: boolean): Promise<unknown> => send('Target.setAutoAttach', { autoAttach: on, waitForDebuggerOnStart: on, flatten: true })
+    const rest = (): number => {
+      if (!resting && !held.size) return 0
+      const wait = restedAt + REST_AGAIN_MS - performance.now()
+      if (wait > 0) return wait
+      restedAt = performance.now()
+      for (const sid of held) void send('Target.detachFromTarget', { sessionId: sid })
+      held.clear()
+      resting = setTimeout(() => {
+        resting = undefined
+        // the worker went on: it is reached again by attaching anew
+        if (held.size || wc.isDestroyed() || !d.isAttached()) return
+        void attachAll(false).then(() => attachAll(true))
+      }, REST_MS)
+      return 0
+    }
+    rests.set(ext.id, { worker: () => born, rest })
+    d.on('message', (_e, method, params: { sessionId?: string; waitingForDebugger?: boolean; targetInfo?: { type?: string; url?: string } }, eventSession?: string) => {
       if (method === 'Fetch.requestPaused') return void continueWithHints(params as unknown as PausedRequest, eventSession)
+      if (method === 'Target.detachedFromTarget' && params.sessionId) held.delete(params.sessionId)
       if (method !== 'Target.attachedToTarget' || !params.sessionId) return
       const sid = params.sessionId
       const info = params.targetInfo ?? {}
@@ -210,6 +262,14 @@ export function installExtensionWorkerIdentity(ses: Session): void {
       if (info.type !== 'service_worker' || !String(info.url ?? '').startsWith(`chrome-extension://${ext.id}/`)) {
         void send('Runtime.runIfWaitingForDebugger', {}, sid).then(() => send('Target.detachFromTarget', { sessionId: sid }))
         return
+      }
+      held.add(sid)
+      // held at its start: a new worker, which has had no rest yet, and the rest of the one before it is over
+      if (params.waitingForDebugger) {
+        clearTimeout(resting)
+        resting = undefined
+        restedAt = -Infinity
+        born = ++workersStarted
       }
       // the user agent override needs the network domain on; nothing is buffered (bodies are never read here). The
       // client hint headers go only on secure requests, as a page's do: the worker's https requests pause before they
@@ -239,7 +299,11 @@ export function installExtensionWorkerIdentity(ses: Session): void {
       void d.sendCommand('Fetch.continueRequest', { requestId, headers }, sid).catch(bare)
     }
     d.on('detach', () => {
-      if (views.get(ext.id) === view) views.delete(ext.id)
+      clearTimeout(resting)
+      if (views.get(ext.id) === view) {
+        views.delete(ext.id)
+        rests.delete(ext.id)
+      }
       // on a later turn: the engine can send this from inside its own work on the page (a precaution, bug 2540). Until
       // then the view is still in liveWorkerViews, so a normal quit in between closes it
       setImmediate(() => {
@@ -250,11 +314,12 @@ export function installExtensionWorkerIdentity(ses: Session): void {
     void wc
       .loadURL(`chrome-extension://${ext.id}/manifest.json`)
       .catch(() => undefined)
-      .then(() => (wc.isDestroyed() ? undefined : send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })))
+      .then(() => (wc.isDestroyed() ? undefined : attachAll(true)))
   }
   const remove = (id: string): void => {
     const view = views.get(id)
     views.delete(id)
+    rests.delete(id)
     if (view && !view.webContents.isDestroyed()) view.webContents.close()
   }
   exts.on('extension-loaded', (_e, ext) => add(ext))
