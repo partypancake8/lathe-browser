@@ -140,7 +140,7 @@
   "requirement": "Clear Today tabs",
   "priority": "P1",
   "status": "done",
-  "evidence": "tab.archiveAllToday (Cmd+Shift+K) archives every Today tab of the space, pinned tabs survive",
+  "evidence": "tab.archiveAllToday (Cmd+Shift+K) archives the Today tabs of the window in the space it shows; other windows' tabs and pinned tabs stay",
   "check": "parity:16"
  },
  {
@@ -622,7 +622,7 @@
   "requirement": "Reopen closed tab",
   "priority": "P0",
   "status": "done",
-  "evidence": "Cmd+Shift+T menu item restores the last archived tab",
+  "evidence": "Cmd+Shift+T brings the last closed tab back in the window asked, also one that went with a closed window (tests/window-own-tabs-e2e.mjs W4)",
   "check": "parity:70"
  },
  {
@@ -631,7 +631,7 @@
   "requirement": "New window",
   "priority": "P0",
   "status": "done",
-  "evidence": "window.new opens a second main window; closing it leaves one",
+  "evidence": "window.new opens a second main window with a new tab and none of the first one's unpinned tabs (tests/window-own-tabs-e2e.mjs W1); closing it leaves one",
   "check": "parity:71"
  },
  {
@@ -1608,10 +1608,10 @@
  {
   "id": "TAB-05",
   "area": "Tabs and windows",
-  "requirement": "Two windows keep separate active tabs, and closing one keeps the other's tabs.",
+  "requirement": "Two windows keep separate unpinned and active tabs, and closing one keeps the other's tabs.",
   "priority": "P1",
   "status": "done",
-  "evidence": "qa behaviour check passes (B-012)",
+  "evidence": "tests/window-own-tabs-e2e.mjs W2 and W4; qa behaviour check (B-012)",
   "check": "qa/behaviour.mjs: two windows keep separate active tabs"
  },
  {
@@ -1638,7 +1638,7 @@
   "requirement": "Every open window comes back after a restart, each with its own size and position.",
   "priority": "P1",
   "status": "done",
-  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (BUGS.md 2440 for the update restart, 2571 for the system shutdown, 2472 for how long the shutdown's mark holds); a window saved on a display that is gone comes back on a connected one (validBounds)",
+  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (BUGS.md 2440 for the update restart, 2571 for the system shutdown, 2472 for how long the shutdown's mark holds); a window saved on a display that is gone comes back on a connected one (validBounds); each window comes back with its own unpinned tabs (tests/window-own-tabs-e2e.mjs W5)",
   "check": "tests/p1-rows.mjs: TAB-08 every open window comes back after a restart with its own size, place and space"
  },
  {
@@ -2163,9 +2163,9 @@
   "area": "macOS fit",
   "requirement": "The Dock icon menu offers New Window and New Private Window, and the icon shows running downloads.",
   "priority": "P2",
-  "status": "missing",
-  "evidence": "no app.dock.setMenu or setBadge outside test code",
-  "route": "app.dock.setMenu, app.dock.setBadge and app.dock.downloadFinished"
+  "status": "partial",
+  "evidence": "the Dock menu has New Window and New Private Window (src/main/menu/Menu.ts dockMenu); the icon does not show running downloads",
+  "route": "app.dock.setBadge and app.dock.downloadFinished"
  },
  {
   "id": "MAC-05",
