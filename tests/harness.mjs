@@ -3,8 +3,8 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { ensureCopy } from './electron-copy.mjs'
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(repo, 'package.json'))
@@ -55,7 +55,8 @@ for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
 /**
  * The Electron binary test runs start: a copy-on-write clone of node_modules' Electron.app whose Info.plist says
  * LSUIElement, so macOS starts it without a Dock icon and without activating it, before any of swyr's code runs
- * (the test hook then makes it a "prohibited" app that can never activate). Cached per Electron build.
+ * (the test hook then makes it a "prohibited" app that can never activate). Cached per Electron build; a cached copy
+ * with a part missing is made again, and this throws, before anything starts, when no whole copy can be made.
  */
 export function testElectron() {
   const src = path.join(repo, 'node_modules/electron/dist/Electron.app')
@@ -64,24 +65,7 @@ export function testElectron() {
   const version = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/electron/package.json'), 'utf8')).version
   const dir = path.join(os.tmpdir(), 'swyr-test-electron', `${version}-${Math.round(fs.statSync(exe).mtimeMs)}`)
   const bin = path.join(dir, 'Electron.app/Contents/MacOS/Electron')
-  if (fs.existsSync(path.join(dir, 'ready'))) return bin
-  const tmp = `${dir}.${process.pid}`
-  fs.rmSync(tmp, { recursive: true, force: true })
-  fs.mkdirSync(tmp, { recursive: true })
-  try {
-    execFileSync('cp', ['-c', '-R', src, tmp]) // an APFS clone: no extra disk space
-  } catch {
-    fs.rmSync(tmp, { recursive: true, force: true })
-    fs.mkdirSync(tmp, { recursive: true })
-    execFileSync('cp', ['-R', src, tmp])
-  }
-  execFileSync('plutil', ['-replace', 'LSUIElement', '-bool', 'YES', path.join(tmp, 'Electron.app/Contents/Info.plist')])
-  fs.writeFileSync(path.join(tmp, 'ready'), version + '\n')
-  try {
-    fs.renameSync(tmp, dir)
-  } catch {
-    fs.rmSync(tmp, { recursive: true, force: true }) // another run made it first
-  }
+  ensureCopy(src, dir)
   return bin
 }
 

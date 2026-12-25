@@ -14,6 +14,7 @@ import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlet
 import { newRules } from '../src/main/adblock/newRules.ts'
 import { hostMatches as styleHostMatches } from '../src/main/styles/match.ts'
 import { limitTestSwitches } from '../src/main/test/testSwitches.ts'
+import { copyFault, ensureCopy } from './electron-copy.mjs'
 import vm from 'node:vm'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -49,6 +50,51 @@ test('test switches: a packaged app drops them, and has test mode only on an emp
   } finally {
     fs.rmSync(path.join(dir, 'state.json'), { force: true })
     fs.rmdirSync(dir)
+  }
+})
+
+if (process.platform === 'darwin') test('test copy of Electron: one with a part missing is found and made again, and it throws when that fails', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-unit-copy-')))
+  const src = path.join(root, 'src/Electron.app')
+  const dir = path.join(root, 'cache/1')
+  const at = (p) => path.join(dir, 'Electron.app/Contents', p)
+  try {
+    fs.mkdirSync(path.join(src, 'Contents/MacOS'), { recursive: true })
+    fs.mkdirSync(path.join(src, 'Contents/Frameworks/A.framework/Versions/A'), { recursive: true })
+    fs.writeFileSync(path.join(src, 'Contents/MacOS/Electron'), 'program')
+    fs.writeFileSync(path.join(src, 'Contents/Frameworks/A.framework/Versions/A/A'), 'library')
+    fs.symlinkSync('Versions/A/A', path.join(src, 'Contents/Frameworks/A.framework/A'))
+    const plist = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Electron</string></dict></plist>'
+    fs.writeFileSync(path.join(src, 'Contents/Info.plist'), plist)
+    ensureCopy(src, dir)
+    assert.equal(copyFault(src, dir), null)
+    const made = fs.statSync(dir).ino
+    ensureCopy(src, dir)
+    assert.equal(fs.statSync(dir).ino, made, 'a whole copy is used again')
+    const damage = {
+      'no program': () => fs.unlinkSync(at('MacOS/Electron')),
+      'no Info.plist': () => fs.unlinkSync(at('Info.plist')),
+      'an Info.plist that asks for a Dock icon': () => fs.writeFileSync(at('Info.plist'), plist),
+      'an Info.plist cut short': () => fs.writeFileSync(at('Info.plist'), plist.slice(0, 60)),
+      'no library': () => fs.unlinkSync(at('Frameworks/A.framework/Versions/A/A')),
+      'a library cut short': () => fs.writeFileSync(at('Frameworks/A.framework/Versions/A/A'), 'lib'),
+      'no link': () => fs.unlinkSync(at('Frameworks/A.framework/A')),
+      'no mark that it was finished': () => fs.unlinkSync(path.join(dir, 'ready'))
+    }
+    for (const [what, damageIt] of Object.entries(damage)) {
+      damageIt()
+      assert.notEqual(copyFault(src, dir), null, what)
+      ensureCopy(src, dir)
+      assert.equal(copyFault(src, dir), null, what + ': made again')
+      assert.deepEqual(fs.readdirSync(path.join(root, 'cache')), ['1'], what + ': nothing else left')
+    }
+    // a source whose Info.plist cannot be changed gives no whole copy
+    fs.writeFileSync(path.join(src, 'Contents/Info.plist'), 'not a list')
+    fs.unlinkSync(at('Info.plist'))
+    assert.throws(() => ensureCopy(src, dir))
+    assert.notEqual(copyFault(src, dir), null)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
