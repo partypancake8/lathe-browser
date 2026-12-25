@@ -709,6 +709,7 @@ await part('V1', 'a blank window keeps the pages of shared tabs', async () => {
     await h.shows(Z, mine, at('/mine'), 'the blank window')
     const wc = await h.wcOf(Z)
     await h.type(wc, 'typed')
+    await t.dispatch('settings.set', { spacesEnabled: true })
     const other = await h.inWin(A, 'space.new', { name: 'other', activate: false })
     await h.refused(Z, 'tab.move', { itemId: mine, section: 'today', spaceId: other }, RELOAD)
     await h.inWin(Z, 'tab.reload')

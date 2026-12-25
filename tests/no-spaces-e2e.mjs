@@ -252,8 +252,13 @@ await part('S2', 'tabs work in the one space, in two windows', async () => {
     await h.inWin(B, 'tab.close', { id: two })
     const back = await h.inWin(B, 'tab.reopen')
     await lists(B, back, one)
-    await h.inWin(B, 'tab.unpin', { id: pin })
-    await until(async () => (await h.bar(B)).today.includes(pin) && !(await h.bar(A)).all.includes(pin), 'the unpinned tab in its window')
+    // its page is open in the first window: the second one says why it stays pinned, without a word of spaces
+    assert.equal(await h.inWin(B, 'tab.unpin', { id: pin }), false)
+    const said = await until(async () => (await t.state()).windows.find((w) => w.id === B).overlay?.message, 'the notice')
+    assert.match(said, /open elsewhere/)
+    noNames([said], 'the notice')
+    await h.inWin(A, 'tab.unpin', { id: pin })
+    await until(async () => (await h.bar(A)).today.includes(pin) && !(await h.bar(B)).all.includes(pin), 'the unpinned tab in its window')
   } finally {
     await t.close()
   }
