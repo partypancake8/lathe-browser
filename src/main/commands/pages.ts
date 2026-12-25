@@ -123,7 +123,7 @@ function openPage(ctx: CommandContext, base: string, url = base): unknown {
   const { core, w } = ctx
   if (!w) return undefined
   const space = w.space()
-  const existing = core.store.state.items.find((i) => i.kind === 'tab' && i.spaceId === space.id && i.url.startsWith(base))
+  const existing = core.store.state.items.find((i) => i.kind === 'tab' && i.spaceId === space.id && i.url.startsWith(base) && w.lists(i))
   if (existing) {
     if (existing.url !== url) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
     w.activate(existing.id)

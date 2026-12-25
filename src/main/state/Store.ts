@@ -66,8 +66,10 @@ function cleanSpace(v: unknown, index: number): Space | null {
 /** a saved sidebar item, its missing fields filled in; null when it has no id, profile, kind or section */
 function cleanItem(v: unknown, now: number): Item | null {
   if (!isObj(v) || !isId(v.id) || !isId(v.profileId) || typeof v.kind !== 'string' || typeof v.section !== 'string') return null
+  const { windowKey, ...rest } = v as unknown as Item
   return {
-    ...(v as unknown as Item),
+    ...rest,
+    ...(isId(windowKey) ? { windowKey } : {}),
     spaceId: strOrNull(v.spaceId),
     parentId: strOrNull(v.parentId),
     order: numOr(v.order, 0),

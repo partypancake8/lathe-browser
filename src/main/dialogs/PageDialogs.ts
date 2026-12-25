@@ -316,7 +316,7 @@ function revertItemUrl(wc: WebContents): void {
   for (const w of core.windows) {
     const id = w.closed ? undefined : w.tabs.idOf(wc)
     const item = id ? core.store.state.items.find((i) => i.id === id) : undefined
-    if (item && item.url !== url) core.store.update(() => (item.url = url))
+    if (item && item.url !== url && core.speaker(item) === w) core.store.update(() => (item.url = url))
   }
 }
 
@@ -986,12 +986,15 @@ export async function mayObjectQuietly(wc: WebContents | undefined): Promise<boo
   return closesAsking(wc) && (await wouldObject(wc, CLOSE_WAIT_MS, Infinity, true).catch(() => true))
 }
 
-/** the pages of a window that may ask before they go: every tab page the person clicked or typed in since it loaded */
+/** whether a page may ask before it goes: the person clicked or typed in it since it loaded */
+export const actedIn = (wc: WebContents): boolean => closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)
+
+/** the pages of a window that may ask before they go (actedIn) */
 function askablePages(w: SwyrWindow, ids: Iterable<string>, into: WebContents[] = []): WebContents[] {
   if (w.closed || w.win.isDestroyed()) return into
   for (const id of ids) {
     const wc = w.tabs.get(id)?.webContents
-    if (wc && !into.includes(wc) && closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)) into.push(wc)
+    if (wc && !into.includes(wc) && actedIn(wc)) into.push(wc)
   }
   return into
 }
@@ -1140,11 +1143,12 @@ let quitDecision: Promise<boolean> | null = null
  * are asked. Each page is asked once at most. A Stay keeps only that tab, and the next tab is asked (with stopAtStay,
  * for a close of all or none, the first Stay ends it and every tab stays). A page that does not answer the check within
  * CLOSE_WAIT_MS (hung or busy) counts as one that does not ask, and its tab may go. A question taken down unanswered
- * (a quit, the window closed) ends it: nothing more is asked, and that tab and every tab after it stay.
+ * (a quit, the window closed) ends it: nothing more is asked, and that tab and every tab after it stay. `only`: the
+ * pages of this one window are asked.
  * Resolves the ids that stay (every other tab may go), or null when another archive is still asking its pages (the
  * person is answering that one: this one does nothing).
  */
-export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>, stopAtStay = false): Promise<Set<string> | null> {
+export async function askPagesBeforeArchive(core: Core, items: Array<{ id: string; pages: string[] }>, stopAtStay = false, only?: SwyrWindow): Promise<Set<string> | null> {
   if (archiveAskBusy) return null
   archiveAskBusy = true
   const stays = new Set<string>()
@@ -1166,14 +1170,15 @@ export async function askPagesBeforeArchive(core: Core, items: Array<{ id: strin
     return c
   }
   const all: WebContents[] = []
-  for (const it of items) for (const w of core.windows) askablePages(w, it.pages, all)
+  const asking = (): SwyrWindow[] => (only ? [only] : core.windows)
+  for (const it of items) for (const w of asking()) askablePages(w, it.pages, all)
   const deadline = Date.now() + ASK_ALL_MS
   for (const wc of all) if (closesAsking(wc)) void check(wc, deadline)
   try {
     for (let n = 0; n < items.length; n++) {
       const it = items[n]
       const pages: WebContents[] = []
-      for (const w of core.windows) askablePages(w, it.pages, pages)
+      for (const w of asking()) askablePages(w, it.pages, pages)
       for (const wc of pages) {
         const before = answered.get(wc)
         if (before === false) {

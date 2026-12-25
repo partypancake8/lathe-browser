@@ -131,7 +131,7 @@ export function registerAppCommands(c: Commands): void {
   c.register('shortcuts.open', ({ core, w }) => {
     if (!w) return null
     const url = 'swyr://settings#shortcuts'
-    const existing = core.store.state.items.find((i) => i.spaceId === w.activeSpaceId && i.url.startsWith('swyr://settings'))
+    const existing = core.store.state.items.find((i) => i.spaceId === w.activeSpaceId && i.url.startsWith('swyr://settings') && w.lists(i))
     if (existing) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
     return core.commands.run('tab.new', { url }, w)
   })

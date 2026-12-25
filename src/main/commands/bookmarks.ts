@@ -97,7 +97,8 @@ export function registerBookmarkCommands(c: Commands): void {
   /** save a page (the focused tab by default) as a bookmark; one per address and profile, saved again it moves */
   c.register('bookmark.add', ({ core, w }, p) => {
     const s = core.store.state
-    const item = w ? (str(p.itemId) ? s.items.find((i) => i.id === str(p.itemId)) : w.activeItem()) : undefined
+    const stored = w ? (str(p.itemId) ? s.items.find((i) => i.id === str(p.itemId)) : w.activeItem()) : undefined
+    const item = stored && w ? w.asShown(stored) : undefined
     const contents = w?.activeContents()
     const url = str(p.url) ?? (item?.kind === 'tab' ? item.url : undefined) ?? (contents && !contents.isDestroyed() ? shownUrl(contents) : undefined)
     if (!url || !WEB.test(url)) return false

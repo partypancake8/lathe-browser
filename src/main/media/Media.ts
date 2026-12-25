@@ -366,11 +366,10 @@ export function registerMediaCommands(c: Commands): void {
     if (!w || !id) return false
     return w.media.stop(id)
   })
-  c.register('media.activate', ({ w }, p) => {
+  c.register('media.activate', ({ core, w }, p) => {
     const id = str(p.itemId) ?? w?.media.current
     if (!w || !id) return false
-    w.activate(id)
-    return true
+    return core.commands.run('tab.activate', { id }, w)
   })
   c.register('tab.toggleMute', ({ w }, p) => {
     const id = str(p.id) ?? str(p.itemId) ?? w?.focusedItemId() ?? undefined

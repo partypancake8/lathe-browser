@@ -24,7 +24,7 @@ export function pinnedRows(vs: ViewState, space: Space): Row[] {
       if ((it.kind === 'folder' || it.kind === 'liveFolder') && !it.collapsed && depth < 16) walk(childrenOf(vs.state, it.id), depth + 1)
     }
   }
-  walk(sectionItems(vs.state, space.id, 'pinned'), 0)
+  walk(sectionItems(vs.state, space.id, 'pinned', undefined), 0)
   return out
 }
 

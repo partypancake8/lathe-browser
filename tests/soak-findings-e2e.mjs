@@ -199,7 +199,8 @@ if (['B1', 'B2', 'B3', 'B4', 'B5'].some(want)) {
     })
 
     await part('B3 split.add in one window leaves a second window on the same space on the split, not a pane', async () => {
-      const tab = await t.dispatch('tab.new', { url: A('/two-windows') })
+      // (a pinned tab: each window has its own unpinned ones)
+      const tab = await t.dispatch('tab.new', { url: A('/two-windows'), section: 'pinned' })
       const first = (await t.state()).windows[0].id
       const second = await t.dispatch('window.new', {})
       await dispatchIn(second, 'tab.activate', { id: tab })

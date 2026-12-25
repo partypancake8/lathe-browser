@@ -267,7 +267,11 @@ test('ops: sidebar order is favorites, pinned, today', () => {
   const space = { id: 's1', profileId: 'p1' }
   const it = (id, section, order, extra = {}) => ({ id, section, order, kind: 'tab', spaceId: section === 'favorites' ? null : 's1', profileId: 'p1', parentId: null, ...extra })
   const state = { items: [it('t2', 'today', 1), it('p1', 'pinned', 0), it('f1', 'favorites', 0), it('t1', 'today', 0), it('x', 'today', 0, { spaceId: 's2' })] }
-  assert.deepEqual(sidebarOrder(state, space).map((i) => i.id), ['f1', 'p1', 't1', 't2'])
+  assert.deepEqual(sidebarOrder(state, space, undefined).map((i) => i.id), ['f1', 'p1', 't1', 't2'])
+  // two windows: each its own Today tabs, the same favorites and pinned items
+  for (const i of state.items) if (i.section === 'today') i.windowKey = i.id === 't2' ? 'w2' : 'w1'
+  assert.deepEqual(sidebarOrder(state, space, 'w1').map((i) => i.id), ['f1', 'p1', 't1'])
+  assert.deepEqual(sidebarOrder(state, space, 'w2').map((i) => i.id), ['f1', 'p1', 't2'])
 })
 
 test('ops: pinned url, nesting helpers', () => {

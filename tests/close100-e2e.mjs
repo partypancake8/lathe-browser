@@ -1,5 +1,6 @@
 // Closing a tab that is loaded in two windows, each with its own page that asks to stay (beforeunload); hidden launch,
 // local pages:
+// (a pinned tab or a favorite: each window has its own unpinned tabs, so no other tab is loaded in two)
 //   D1  a tab: both pages are asked; a Stay in either window keeps the tab and both pages, Leave twice closes it
 //   D2  the same for a pane of a split, by Close Split Pane and by closing the tab, and for a whole split row
 //   D3  a tab loaded in one window, not the one the command runs in, asks its page there
@@ -58,9 +59,9 @@ async function touch(w, wc) {
     return js(wc, 'window.clicked === true')
   }, 'a click in the page')
 }
-/** a new tab on a page that asks to stay, in window A */
+/** a new pinned tab on a page that asks to stay, in window A */
 async function draft(url) {
-  const id = await dispatchIn(A, 'tab.new', { url })
+  const id = await dispatchIn(A, 'tab.new', { url, section: 'pinned' })
   const [wc] = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
   await touch(A, wc)
   return { id, url, pages: [wc] }
@@ -172,10 +173,10 @@ const focusedIn = async () => {
 }
 
 await part('D4', 'closing a tab two windows show focuses the window the person is in', async () => {
-  await dispatchIn(A, 'tab.new', { url: at('/next') })
+  await dispatchIn(A, 'tab.new', { url: at('/next'), section: 'pinned' })
   await noteFocus()
   const focusedBy = async (front, url, answers) => {
-    const id = await dispatchIn(A, 'tab.new', { url })
+    const id = await dispatchIn(A, 'tab.new', { url, section: 'pinned' })
     const [first] = await until(async () => ((x) => x.length && x)(await contentsOf(url)), 'the page')
     if (answers.length) await touch(A, first)
     const tab = { id, url, pages: [first] }
@@ -210,7 +211,7 @@ async function bothMovedOn(tab) {
 }
 
 await part('D5', 'closing a favorite two windows show moves both on', async () => {
-  await dispatchIn(A, 'tab.new', { url: at('/after5') })
+  await dispatchIn(A, 'tab.new', { url: at('/after5'), section: 'pinned' })
   await noteFocus()
   for (const [front, url, answers] of [[A, at('/fav5'), []], [A, at('/draft?d5a'), ['leave', 'leave']], [B, at('/draft?d5b'), ['leave', 'leave']]]) {
     const id = await dispatchIn(A, 'tab.new', { url, section: 'favorites' })
@@ -233,7 +234,7 @@ await part('D5', 'closing a favorite two windows show moves both on', async () =
 })
 
 await part('D6', 'a Leave for a favorite the other window was not showing', async () => {
-  const other = await dispatchIn(A, 'tab.new', { url: at('/after6') })
+  const other = await dispatchIn(A, 'tab.new', { url: at('/after6'), section: 'pinned' })
   await noteFocus()
   const url = at('/draft?d6')
   const id = await dispatchIn(A, 'tab.new', { url, section: 'favorites' })

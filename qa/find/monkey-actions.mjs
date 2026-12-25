@@ -62,7 +62,7 @@ const QUERIES = ['apple', 'page', 'form', 'river', 'zz', 'Long', 'set', 'p']
 export function view(s) {
   const w = s.windows?.[0]
   const space = s.spaces.find((x) => x.id === w?.activeSpaceId)
-  const visible = (i) => (i.section === 'favorites' ? i.profileId === space?.profileId : i.spaceId === space?.id && i.blankWindow === undefined)
+  const visible = (i) => (i.section === 'favorites' ? i.profileId === space?.profileId : i.spaceId === space?.id && i.blankWindow === undefined && (i.section !== 'today' || i.windowKey === w?.windowKey))
   const inSpace = space ? s.items.filter(visible) : []
   const tabs = inSpace.filter((i) => i.kind === 'tab')
   const allTabs = s.items.filter((i) => i.kind === 'tab')

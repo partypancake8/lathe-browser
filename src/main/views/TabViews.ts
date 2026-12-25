@@ -157,6 +157,9 @@ export class TabViews {
     }
   }
 
+  /** the icon each loaded page here named last and the host it came from (null: none since the page came to that host) */
+  readonly icons = new Map<string, { icon: string | null; host: string }>()
+
   visible(): string[] {
     return [...this.attached]
   }
@@ -171,8 +174,8 @@ export class TabViews {
     const profile = core.store.state.profiles.find((p) => p.id === item.profileId) ?? core.store.state.profiles[0]
     const ses = profileSession(profile)
     // a page made ahead saves the start of a renderer process; a tab coming back with its history needs a page that
-    // never loaded anything (the engine restores a history into no other)
-    const view = (this.saved.has(item.id) || this.seeded ? null : core.spare.take(ses)) ?? makePageView(ses)
+    // never loaded anything (the engine restores a history into no other), and a blob: address loads in no page made ahead
+    const view = (this.saved.has(item.id) || this.seeded || item.url.startsWith('blob:') ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
     this.views.set(item.id, view)
@@ -416,6 +419,8 @@ export class TabViews {
     clearTimeout(this.reviveLater.get(id))
     this.reviveLater.delete(id)
     this.settled.delete(id)
+    this.icons.delete(id)
+    this.w.shownAt.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
@@ -506,6 +511,12 @@ export class TabViews {
     }
   }
 
+  /** the page of a tab here, once it shows one and is not on its way to another */
+  loadedPage(id: string): WebContents | undefined {
+    const wc = this.views.get(id)?.webContents
+    return wc && !wc.isDestroyed() && hasShownPage(wc) && !wc.isLoading() ? wc : undefined
+  }
+
   /** a tab unloaded before its first page finished and before it had a title is named after its address */
   private nameIfUnsettled(id: string): void {
     // site and path, never the raw URL. Nothing is requested for it: the page loads, once, when the tab is selected,
@@ -545,6 +556,11 @@ export class TabViews {
       }
     })
     const item = (): Item | undefined => core.store.state.items.find((i) => i.id === id)
+    // the item, when this window's page is the one that writes it (Core.speaker): another window's page writes nothing
+    const written = (): Item | undefined => {
+      const it = item()
+      return it && core.speaker(it) === this.w ? it : undefined
+    }
     const rt = (): TabRuntime | undefined => this.runtime.get(id)
     const syncNav = (): void => {
       const r = rt()
@@ -562,7 +578,7 @@ export class TabViews {
       if (isErrorPageUrl(url)) return syncNav()
       // the blank document of a page made ahead is never the tab's address
       if (!hasShownPage(wc)) return syncNav()
-      const it = item()
+      const it = written()
       if (it && it.url !== url) {
         it.url = url
         core.store.changed()
@@ -583,6 +599,11 @@ export class TabViews {
       if (!chain.some((u) => u === wanted || u.replace(/^https:/, 'http:') === wanted)) return
       const shown = shownUrl(wc)
       if (shown === it.url || isErrorPageUrl(shown)) return
+      if (core.speaker(it) !== this.w) {
+        // another window's page writes the item: only this page goes to the new tab page, if it never showed one
+        if (!shown) setImmediate(() => !wc.isDestroyed() && !shownUrl(wc) && startLoad(wc, 'swyr://newtab', false))
+        return
+      }
       if (shown) {
         it.url = shown
         core.store.changed()
@@ -624,7 +645,8 @@ export class TabViews {
       if (!isErrorPageUrl(url) && hasShownPage(wc) && hostOf(url) !== iconHost) {
         iconHost = hostOf(url)
         iconAsk++
-        const it = item()
+        this.icons.set(id, { icon: null, host: iconHost })
+        const it = written()
         if (it?.favicon) {
           it.favicon = null
           delete it.faviconHost
@@ -638,11 +660,11 @@ export class TabViews {
       if (isMainFrame) setUrl(url)
     })
     wc.on('page-title-updated', (_e, title) => {
-      const it = item()
+      const it = written()
       if (it && title && it.title !== title && hasShownPage(wc)) {
         it.title = title
         core.store.changed()
-      }
+      } else core.scheduleBroadcast()
       if (title) setTimeout(() => this.settle(id), 0)
     })
     wc.on('page-favicon-updated', (_e, favicons) => {
@@ -657,16 +679,19 @@ export class TabViews {
       // a private tab's web icon is read here through its own session and shown inline (Profiles.privateIcon)
       if (/^https?:/.test(next) && !wc.session.isPersistent()) {
         void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
-          const now = item()
           // an icon that could not be read leaves the one the tab has
-          if (ask !== iconAsk || !now || !inline || (now.favicon === inline && now.faviconHost === host)) return
+          if (ask !== iconAsk || !inline || this.views.get(id) !== view) return
+          this.icons.set(id, { icon: inline, host })
+          const now = written()
+          if (!now || (now.favicon === inline && now.faviconHost === host)) return
           now.favicon = inline
           now.faviconHost = host
           core.store.changed()
         })
         return
       }
-      if (it.favicon !== next || it.faviconHost !== host) {
+      this.icons.set(id, { icon: next, host })
+      if ((it.favicon !== next || it.faviconHost !== host) && core.speaker(it) === this.w) {
         it.favicon = next
         it.faviconHost = host
         core.store.changed()
@@ -900,6 +925,8 @@ export class TabViews {
     clearTimeout(this.reviveLater.get(id))
     this.reviveLater.delete(id)
     this.settled.delete(id)
+    this.icons.delete(id)
+    this.w.shownAt.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
     this.mru = this.mru.filter((x) => x !== id)

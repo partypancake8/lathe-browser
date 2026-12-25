@@ -462,6 +462,9 @@ await part('W9 a window closed while an archive question is up archives nothing 
     const first = s0.windows[0].id
     await t.dispatch('window.new')
     const second = (await t.waitFor((s) => s.windows.length === 2, 'two windows')).windows.find((w) => w.id !== first).id
+    // the only window: beside another, its tabs would go to the archive with it, whatever Archive All does
+    await h.ev((_e, id) => globalThis.__swyr.dispatchIn(id, 'window.close'), first)
+    await t.waitFor((s) => s.windows.length === 1, 'one window')
     const openIn = async (url, title) => {
       const id = await h.ev((_e, a) => globalThis.__swyr.dispatchIn(a.id, 'tab.new', { url: a.url }), { id: second, url })
       await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === title && !s.windows.find((w) => w.id === second)?.tabs[id]?.loading, 'page ' + title)
@@ -494,7 +497,7 @@ await part('W9 a window closed while an archive question is up archives nothing 
     await h.ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.destroy(), second)
     const n = await h.ev(() => Promise.race([globalThis.__w9run.then((v) => v, (e) => 'threw ' + String(e)), new Promise((r) => setTimeout(() => r('still asking'), 8000))]))
     s = await t.state()
-    assert.equal(s.windows.length, 1, 'the window did not close')
+    assert.equal(s.windows.length, 0, 'the window did not close')
     const pos = (id) => order.indexOf(id)
     // the tabs before the unanswered question (the one answered Leave among them) go; it and every tab after it stay
     const go = order.filter((id) => pos(id) < pos(lastHost))
@@ -504,6 +507,7 @@ await part('W9 a window closed while an archive question is up archives nothing 
     for (const id of stay) assert.ok(s.items.some((i) => i.id === id), 'a tab from the unanswered question on was archived: ' + id)
     assert.equal(n, go.length, 'Archive All result after the window closed: ' + JSON.stringify(n))
     // the app still answers, and a new Archive All may start
+    await t.dispatch('window.new')
     assert.equal(typeof (await t.dispatch('tab.archiveAllToday')), 'number', 'a new Archive All after the window closed failed')
   } finally {
     await t.close()

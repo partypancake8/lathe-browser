@@ -145,6 +145,27 @@ export function pagesOf(item: Item): string[] {
   return item.kind === 'split' && item.panes ? [item.id, ...item.panes.itemIds] : [item.id]
 }
 
+/** the loaded pages of an item in these windows */
+export const pagesIn = (windows: SwyrWindow[], item: Item): Electron.WebContents[] =>
+  windows.flatMap((w) => pagesOf(item).flatMap((id) => w.tabs.get(id)?.webContents ?? []))
+
+/**
+ * the notice for a tab that stays shared (openElsewhere): the least that lets it go. A favorite can be unloaded (in every
+ * window at once); a pinned tab's page ends without its tab when its window closes, as Close Tab archives the tab
+ */
+export const openElsewhereNotice = (item: Item): string =>
+  item.section === 'favorites'
+    ? 'This favorite is also open in another window. Finish there, then choose Unload'
+    : 'This tab is also open elsewhere. Close every other window that has it open first'
+
+/**
+ * whether a window other than `w` has a page of this tab loaded (of a split: of the split or any pane). Such a tab does
+ * not stop being shared (Unpin, Remove from Favorites, a move to Today, a pinned tab put into a split of Today): its
+ * page there would end with whatever the person has in it
+ */
+export const openElsewhere = (core: Core, w: SwyrWindow | undefined, item: Item): boolean =>
+  pagesIn(core.windows.filter((x) => x !== w), item).some((wc) => !wc.isDestroyed())
+
 /**
  * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, in sidebar order,
  * the way closing a tab asks them; a Stay keeps only that tab, and every other one goes, all in one archive step
@@ -165,10 +186,11 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
 /**
  * whether every page of these tabs may go, for a close that takes all of them or none (a space, a profile or a Live
  * Folder deleted, a space or an item moved to another profile, a tab of another profile added to a split, a tab loaded
- * in another window closed, Import lathe Data): the pages are asked as in archiveAsking, and the first Stay ends it
+ * in another window closed, Import lathe Data): the pages are asked as in archiveAsking, and the first Stay ends it.
+ * only: the pages of this one window are asked
  */
-export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
-  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
+export async function allMayClose(core: Core, items: Item[], only?: SwyrWindow): Promise<boolean> {
+  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true, only)
   return stays !== null && stays.size === 0
 }
 
@@ -177,7 +199,7 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   if (!w) return undefined
   const s = core.store.state
   const space = w.space()
-  const existing = s.items.find((i) => i.spaceId === space.id && i.url.startsWith(url))
+  const existing = s.items.find((i) => i.spaceId === space.id && i.url.startsWith(url) && w.lists(i))
   if (existing) {
     w.activate(existing.id)
     return existing.id
@@ -244,6 +266,7 @@ export function openTabAt(core: Core, w: SwyrWindow, url: string, p: Record<stri
     title: str(p.title) ?? ''
   })
   if (w.blank) item.blankWindow = w.id
+  else if (section === 'today' && w.key) item.windowKey = w.key
   if (section !== 'today') item.pinnedUrl = url
   core.store.update((st) => st.items.push(item))
   if (p.background === true) {
@@ -279,8 +302,20 @@ export function registerBuiltins(c: Commands): void {
   c.register('tab.activate', ({ core, w }, p) => {
     const item = findItem(core, p.id, w)
     if (!w || !item) return false
+    // a tab in another regular window's list is shown there; that window comes forward only when the person is in the
+    // one that asked
+    const person = personIn(w.win, core.test)
+    const home = core.homeOf(item, w)
+    if (home) {
+      home.activate(item.id, { focus: person })
+      if (person) {
+        if (home.win.isMinimized()) home.win.restore()
+        home.win.focus()
+      }
+      return true
+    }
     // another blank window's own tab is never selected here (SwyrWindow.activate refuses it)
-    if (item.blankWindow !== undefined && item.blankWindow !== w.id) return false
+    if (!w.lists(item)) return false
     w.activate(item.id)
     return true
   })
@@ -362,8 +397,9 @@ export function registerBuiltins(c: Commands): void {
     if (!item || !w) return undefined
     // the copy keeps the tab's history (Back goes where the original's Back goes), as Chrome's Duplicate does
     const from = w.tabs.historyOf(item.id)
-    if (from) w.tabs.seedHistory(item.url, from)
-    return core.commands.run('tab.new', { url: item.url, spaceId: item.spaceId ?? w.activeSpaceId }, w)
+    const { url } = w.asShown(item)
+    if (from) w.tabs.seedHistory(url, from)
+    return core.commands.run('tab.new', { url, spaceId: item.spaceId ?? w.activeSpaceId }, w)
   })
 
   const withContents = (fn: (wc: Electron.WebContents, w: SwyrWindow) => void) => ({ w }: CommandContext) => {
@@ -422,7 +458,7 @@ export function registerBuiltins(c: Commands): void {
     if (!w) return 0
     // a page with unsaved work is asked first; one that gets a Stay keeps its tab, and the rest are archived
     // a blank window's Today list is its own tabs (as Next Tab and Close Tab see it), never the space it came from
-    const today = w.blank ? blankItems(core.store.state, w.id) : sectionItems(core.store.state, w.activeSpaceId, 'today')
+    const today = w.blank ? blankItems(core.store.state, w.id) : sectionItems(core.store.state, w.activeSpaceId, 'today', w.key)
     return (await archiveAsking(core, today, 'manual')).length
   })
 
@@ -610,9 +646,10 @@ export function registerBuiltins(c: Commands): void {
   c.register('page.copyUrl', ({ w }) => {
     const item = w?.activeItem()
     if (!item || !w) return false
-    clipboard.writeText(item.url)
+    const { url } = w.asShown(item)
+    clipboard.writeText(url)
     w.toast('Copied URL')
-    return item.url
+    return url
   })
   c.register('page.devtools', ({ core, w }) => {
     const wc = w?.activeContents()
@@ -643,6 +680,7 @@ export function registerBuiltins(c: Commands): void {
     // Open Link in New Window: the link opens as the new window's tab
     const url = str(p.url)
     if (url) await core.commands.run('tab.new', { url }, nw)
+    else if (!nw.incognito && !nw.activeItemId) await core.commands.run('tab.new', {}, nw)
     return nw.id
   })
   c.register('window.close', ({ w }) => {

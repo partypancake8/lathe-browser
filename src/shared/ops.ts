@@ -86,8 +86,9 @@ export function favoritesFor(s: PersistedState, profileId: string): Item[] {
   return s.items.filter((i) => i.section === 'favorites' && i.profileId === profileId && !i.parentId).sort(byOrder)
 }
 
-export function sectionItems(s: PersistedState, spaceId: string, section: Exclude<Section, 'favorites'>): Item[] {
-  return s.items.filter((i) => i.spaceId === spaceId && i.section === section && !i.parentId && i.blankWindow === undefined).sort(byOrder)
+/** a space's Pinned list (the same in every window), or one window's Today list in it (windowKey: that window's) */
+export function sectionItems(s: PersistedState, spaceId: string, section: Exclude<Section, 'favorites'>, windowKey: string | undefined): Item[] {
+  return s.items.filter((i) => i.spaceId === spaceId && i.section === section && !i.parentId && i.blankWindow === undefined && (section !== 'today' || i.windowKey === windowKey)).sort(byOrder)
 }
 
 /** round 5: the Today tabs a blank window owns */
@@ -118,18 +119,18 @@ export function isContainer(item: Item): boolean {
 }
 
 /** every activatable item in sidebar order: favorites, pinned, today */
-export function sidebarOrder(s: PersistedState, space: Space, visibleOnly = true): Item[] {
+export function sidebarOrder(s: PersistedState, space: Space, windowKey: string | undefined, visibleOnly = true): Item[] {
   return [
     ...favoritesFor(s, space.profileId),
-    ...flatten(s, sectionItems(s, space.id, 'pinned'), visibleOnly),
-    ...sectionItems(s, space.id, 'today')
+    ...flatten(s, sectionItems(s, space.id, 'pinned', undefined), visibleOnly),
+    ...sectionItems(s, space.id, 'today', windowKey)
   ].filter((i) => !isContainer(i))
 }
 
-/** items that belong to a space for the purpose of switching (favorites of its profile included) */
-export function itemVisibleInSpace(item: Item, space: Space): boolean {
+/** items the window with this key lists in a space, for the purpose of switching (favorites of its profile included) */
+export function itemVisibleInSpace(item: Item, space: Space, windowKey: string | undefined): boolean {
   if (item.section === 'favorites') return item.profileId === space.profileId
-  return item.spaceId === space.id && item.blankWindow === undefined
+  return item.spaceId === space.id && item.blankWindow === undefined && (item.section !== 'today' || item.windowKey === windowKey)
 }
 
 export function nextOrder(items: Item[]): number {
@@ -231,14 +232,14 @@ export function depthOf(s: PersistedState, item: Item): number {
 }
 
 /**
- * the items an item is ordered among: same section and parent, same space (or same profile for favorites); a blank
- * window's own Today tab among that window's tabs (the list it shows and Next Tab walks)
+ * the items an item is ordered among: same section and parent, same space (or same profile for favorites), and for
+ * Today the same window; a blank window's own Today tab among that window's tabs (the list it shows and Next Tab walks)
  */
-export function siblingsOf(s: PersistedState, where: { section: Section; spaceId: string | null; profileId: string; parentId: string | null; blankWindow?: number }): Item[] {
+export function siblingsOf(s: PersistedState, where: { section: Section; spaceId: string | null; profileId: string; parentId: string | null; blankWindow?: number; windowKey?: string }): Item[] {
   if (where.section === 'favorites') return favoritesFor(s, where.profileId)
   if (where.parentId) return childrenOf(s, where.parentId)
   if (where.section === 'today' && where.blankWindow !== undefined) return blankItems(s, where.blankWindow)
-  return sectionItems(s, where.spaceId ?? '', where.section)
+  return sectionItems(s, where.spaceId ?? '', where.section, where.windowKey)
 }
 
 /** URLs compare equal ignoring a trailing slash and the fragment */

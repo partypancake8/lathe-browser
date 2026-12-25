@@ -1,16 +1,17 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
-import type { Rect, SavedWindow } from '@shared/types'
-import { regularSpaces, spaceById } from '@shared/ops'
+import type { Item, Rect, SavedWindow } from '@shared/types'
+import { isPrivateItem, regularSpaces, spaceById } from '@shared/ops'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
-import { registerBuiltins } from '../commands/builtins'
+import { openTabAt, registerBuiltins } from '../commands/builtins'
 import { Shortcuts } from '../shortcuts/Shortcuts'
 import { ContextMenus } from '../menu/ContextMenus'
 import { AppMenu } from '../menu/Menu'
 import { SwyrWindow, type WindowOptions } from './SwyrWindow'
 import { appQuitting, onUrgentMark, urgentQuitMarked } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
+import { newId } from '../util/id'
 import { SparePage } from '../views/SparePage'
 import { UNLOAD_RSS_MB } from '../views/TabViews'
 import { profileSession } from '../profiles/Profiles'
@@ -45,6 +46,14 @@ export class Core {
   /** the page made ahead for the next new tab */
   readonly spare = new SparePage(UNLOAD_RSS_MB)
   private broadcastQueued = false
+  /** at launch: the keys of the windows still to be made, whose Today items wait for them */
+  private coming = new Set<string>()
+  /** the key of a Today item that comes with no regular window open: that of the last one, whose tabs are still there.
+   *  The next window takes them all (createWindow) */
+  private nextKey = newId('window')
+  /** pages of one item in several windows: the window whose page the item was last written from (see speaker) */
+  private readonly spoke = new Map<string, SwyrWindow>()
+  private straysQueued = false
   private idleWaiters: Array<() => void> = []
 
   constructor() {
@@ -60,8 +69,10 @@ export class Core {
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)
     this.store.onChange(() => {
+      this.settleOwners()
       reconcileSplits(this)
       this.keepWindowsOnSpaces()
+      this.queueStrays()
       this.scheduleBroadcast()
     })
     nativeTheme.on('updated', () => this.scheduleBroadcast())
@@ -81,6 +92,160 @@ export class Core {
     return this.made.filter((w) => !w.closed && !w.win.isDestroyed())
   }
 
+  /** the open regular windows: no private and no blank one */
+  regularWindows(): SwyrWindow[] {
+    return this.windows.filter((w) => w.key !== undefined)
+  }
+
+  /**
+   * the other regular window whose own list this item is in, if it is in one. The tabs the last regular window left
+   * (a blank window's command bar offers them) are in no open window: a regular one opens for them and has them all.
+   * One of a window closed under the mark of an update or a shutdown, which keeps its tabs for the next launch, joins
+   * the list of `w`, or of the window homeKey names for a blank one
+   */
+  homeOf(item: Item, w: SwyrWindow): SwyrWindow | undefined {
+    if (w.lists(item) || !w.mayShowItem(item) || item.blankWindow !== undefined) return undefined
+    const open = this.regularWindows()
+    const home = open.find((x) => x.key === item.windowKey)
+    if (home || appQuitting()) return home
+    if (open.length) {
+      const key = this.homeKey(w)
+      const root = this.store.state.items.find((i) => i.id === item.parentId) ?? item
+      for (const i of this.store.state.items) if (i === root || i.parentId === root.id) i.windowKey = key
+      this.store.changed()
+      return w.key === key ? undefined : open.find((x) => x.key === key)
+    }
+    return this.createWindow({ spaceId: item.spaceId ?? undefined })
+  }
+
+  /**
+   * the window whose page writes the address, title and icon kept in an item. A tab in one window's own list: that
+   * window. A pinned tab or a favorite (every window has its own page of it): a window with it on screen, and of
+   * several the one where the person last selected it, sent it somewhere or came to it; with none on screen, the one
+   * that wrote it last. The others keep their page and show its address and title themselves (SwyrWindow.asShown), and write nothing
+   */
+  speaker(item: Item): SwyrWindow | undefined {
+    if (item.blankWindow !== undefined) return this.windows.find((w) => w.id === item.blankWindow)
+    if (item.windowKey !== undefined) return this.windows.find((w) => w.key === item.windowKey)
+    const having = this.windows.filter((w) => w.tabs.get(item.id))
+    const seen = having.filter((w) => w.tabs.visible().includes(item.id))
+    const last = this.spoke.get(item.id)
+    if (!seen.length && last && having.includes(last)) return last
+    return (seen.length ? seen : having).sort((a, b) => (b.shownAt.get(item.id) ?? 0) - (a.shownAt.get(item.id) ?? 0))[0]
+  }
+
+  /** the person sent this window's page of an item somewhere: from now on the item follows that page */
+  speaksFor(w: SwyrWindow, item: Item): void {
+    w.noteShown(item.id)
+    this.spoke.set(item.id, w)
+  }
+
+  /** another window's page speaks for the item than before: the item takes over what that page shows, once it is loaded */
+  settleSpeaker(item: Item): void {
+    if (item.kind !== 'tab') return
+    const w = this.speaker(item)
+    const before = this.spoke.get(item.id)
+    if (!w || w === before) return
+    const several = this.windows.filter((x) => x.tabs.get(item.id)).length > 1
+    if (!before && !several) return
+    if (!w.tabs.loadedPage(item.id)) return
+    if (several) this.spoke.set(item.id, w)
+    else this.spoke.delete(item.id)
+    const shown = w.ownPage(item)
+    if (shown.url === item.url && shown.title === item.title && shown.favicon === item.favicon && shown.faviconHost === item.faviconHost) return
+    item.url = shown.url
+    item.title = shown.title
+    item.favicon = shown.favicon
+    if (shown.faviconHost === undefined) delete item.faviconHost
+    else item.faviconHost = shown.faviconHost
+    this.store.changed()
+  }
+
+  private settleSpeakers(): void {
+    if (this.windows.length < 2 && !this.spoke.size) return
+    const ids = new Set([...this.spoke.keys(), ...this.windows.flatMap((w) => [...w.tabs.views.keys()])])
+    const byId = new Map(this.store.state.items.map((i) => [i.id, i]))
+    for (const id of ids) {
+      const item = byId.get(id)
+      if (item) this.settleSpeaker(item)
+      else this.spoke.delete(id)
+    }
+  }
+
+  /**
+   * a page whose tab the window lists no more ends (one a blank window had of a tab unpinned or moved to a space
+   * there): nothing here would lead to it, and it would go on running and playing. A window that shows it goes on to
+   * another tab first. A pinned tab or a favorite another window has loaded stays shared (openElsewhere in builtins.ts),
+   * so its page there stays
+   */
+  endStrays(): void {
+    if (appQuitting()) return
+    const byId = new Map(this.store.state.items.map((i) => [i.id, i]))
+    for (const w of this.windows) {
+      for (const id of [...w.tabs.views.keys()]) {
+        const item = byId.get(id)
+        if (!item || w.lists(item)) continue
+        if (w.activeItemId && (w.activeItemId === id || w.activeItemId === item.parentId)) {
+          w.activeItemId = null
+          w.lastActiveBySpace.delete(w.activeSpaceId)
+          w.activate(w.pickItemForSpace(w.space())?.id ?? null, { focus: false })
+        }
+        w.tabs.destroy(id)
+        w.layout()
+      }
+    }
+  }
+
+  /** after a change of the state, once the command that made it is through */
+  private queueStrays(): void {
+    if (this.straysQueued) return
+    this.straysQueued = true
+    setImmediate(() => {
+      this.straysQueued = false
+      this.endStrays()
+    })
+  }
+
+  /** the key a Today item made or moved from `w` carries: that window's; for one with no such list that of the window in
+   *  front if it is a regular one, else of the regular window open longest; with none open, that of the next one. None
+   *  for a private window */
+  homeKey(w?: SwyrWindow): string | undefined {
+    if (w?.incognito) return undefined
+    if (w?.key) return w.key
+    return (this.focused?.key && !this.focused.gone() ? this.focused : this.regularWindows()[0])?.key ?? this.nextKey
+  }
+
+  /** an item that belongs in a regular window's own list */
+  private ownable(item: Item): boolean {
+    return item.section === 'today' && item.blankWindow === undefined && !isPrivateItem(this.store.state, item)
+  }
+
+  /**
+   * every Today item is in the list of a window: one with no window (an import, a file of an older version) or whose
+   * window is gone goes to the regular window homeKey names, and nothing else carries a key. With no regular window open, and
+   * while windows close for a quit or an update, items keep the window they had; one that had none waits for the next
+   */
+  private settleOwners(): void {
+    const items = this.store.state.items
+    // (a closing window keeps its tabs: it sends them to the archive itself, see the 'closed' handler of SwyrWindow)
+    const open = new Set([...this.made.map((w) => w.key), ...this.coming])
+    const keep = appQuitting() || urgentQuitMarked()
+    const home = this.homeKey()
+    const any = this.regularWindows().length > 0
+    for (const it of items) {
+      if (!this.ownable(it)) {
+        if (it.windowKey !== undefined) delete it.windowKey
+      } else if (!it.windowKey) it.windowKey = home
+      else if (any && !open.has(it.windowKey) && !keep) it.windowKey = home
+    }
+    // a split's panes are in the window of their split
+    const splits = new Map(items.filter((i) => i.kind === 'split').map((i) => [i.id, i]))
+    for (const it of items) {
+      const split = it.parentId ? splits.get(it.parentId) : undefined
+      if (split?.windowKey && it.windowKey !== split.windowKey && it.blankWindow === undefined) it.windowKey = split.windowKey
+    }
+  }
+
   systemDark(): boolean {
     return nativeTheme.shouldUseDarkColors
   }
@@ -93,30 +258,52 @@ export class Core {
     }
     // swyr goes on: windows closed under a mark that is over are forgotten
     if (!urgentQuitMarked()) this.atMark = null
+    const regular = !opts.blank && !spaceById(this.store.state, opts.spaceId)?.incognito
+    if (regular && !opts.key) {
+      // beside another regular window it starts with an empty list; the only one takes the Today tabs there are (those
+      // the last regular window left)
+      const key = newId('window')
+      const fresh = this.regularWindows().length > 0
+      if (!fresh) for (const it of this.store.state.items) if (this.ownable(it)) it.windowKey = key
+      opts = { ...opts, key, fresh }
+    }
     const w = new SwyrWindow(this, opts)
     this.made.push(w)
     this.focused = w
+    // (at launch the whole list is written once every window is there)
+    if (regular && !this.coming.size) this.rememberWindows()
     this.scheduleBroadcast()
     return w
   }
 
   /**
    * launch: every main window open at the last quit comes back, each with its own size, place and space (a window
-   * whose display is gone is moved onto one that is there); with none saved, one window as before
+   * whose display is gone is moved onto one that is there) and its own Today tabs; with none saved, one window as
+   * before. Tabs of no saved window go to the one in front: all of them, from a file of a version whose windows shared
+   * one list
    */
   restoreWindows(): SwyrWindow[] {
     const s = this.store.state
     const saved = (s.settings.windows ?? []).filter((x) => x && typeof x === 'object').slice(0, 20)
     const out: SwyrWindow[] = []
+    const keys: string[] = []
+    for (const x of saved) keys.push(typeof x.key === 'string' && x.key && !keys.includes(x.key) ? x.key : newId('window'))
+    if (keys.length) {
+      this.coming = new Set(keys)
+      for (const it of s.items) if (this.ownable(it) && !(it.windowKey && this.coming.has(it.windowKey))) it.windowKey = keys[0]
+    }
     // the window that was in front is made last, so it is in front again
-    for (const entry of [...saved].reverse()) {
+    for (const [i, entry] of [...saved.entries()].reverse()) {
       const bounds = validBounds(entry.bounds) ?? undefined
       const space = s.spaces.find((x) => x.id === entry.spaceId && !x.incognito)
-      const w = this.createWindow({ spaceId: space?.id, ...(bounds ? { bounds } : {}) })
+      const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}) })
       const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && i.spaceId === w.activeSpaceId) : undefined
-      if (item) w.activate(item.id, { focus: false })
+      if (item && w.lists(item)) w.activate(item.id, { focus: false })
+      // the tab it showed is in the front window now: it starts as a new window does
+      else if (item) openTabAt(this, w, 'swyr://newtab', { focus: false })
       out.push(w)
     }
+    this.coming = new Set()
     if (!out.length) out.push(this.createWindow())
     this.rememberWindows()
     return out
@@ -166,7 +353,7 @@ export class Core {
     const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
     const spaceId = keep ? before.spaceId : w.activeSpaceId
     const activeItemId = keep ? before.activeItemId : w.activeItemId
-    return { bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
+    return { ...(w.key ? { key: w.key } : {}), bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
   }
 
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */
@@ -191,6 +378,11 @@ export class Core {
 
   onWindowFocus(w: SwyrWindow): void {
     this.focused = w
+    const id = w.focusedItemId()
+    if (id) {
+      w.noteShown(id)
+      this.scheduleBroadcast()
+    }
     this.menu.refresh()
     this.wantSpare()
   }
@@ -199,6 +391,7 @@ export class Core {
     const i = this.made.indexOf(w)
     if (i >= 0) this.made.splice(i, 1)
     if (this.focused === w) this.focused = this.first() ?? null
+    if (w.key && !this.regularWindows().length) this.nextKey = w.key
     // an error in one of these steps must not keep a private window's entries, nor skip the write
     runStep(() => {
       if (!this.first()) this.spare.drop()
@@ -249,6 +442,7 @@ export class Core {
     this.broadcastQueued = true
     setImmediate(() => {
       this.broadcastQueued = false
+      this.settleSpeakers()
       for (const w of this.windows) {
         try {
           w.sendState()

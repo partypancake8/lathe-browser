@@ -14,13 +14,19 @@ import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
-import { appQuitting, urgentQuitReason } from '../util/QuitGuard'
+import { appQuitting, urgentQuitMarked, urgentQuitReason } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
+import { newId } from '../util/id'
+import { archiveItems } from '../commands/builtins'
 import { rememberPrivateView } from '../security/IpcGuard'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
+import { personIn } from '../extensions/api/personIn'
+import { originOf } from '../security/urlPolicy'
+import { failedUrlOf } from '../errorpage/ErrorPage'
+import { shownTitle, shownUrl } from '../views/spareMark'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -29,7 +35,14 @@ export interface WindowOptions {
   /** round 5: a blank window (no spaces, neutral theme, its own Today list) */
   blank?: boolean
   bounds?: { x?: number; y?: number; width: number; height: number }
+  /** a regular window's own key (a restored window keeps the one it had); a new one when missing */
+  key?: string
+  /** a window that opens beside others: it selects nothing by itself */
+  fresh?: boolean
 }
+
+/** counts what every window shows, so the latest can be told (SwyrWindow.shownAt) */
+let showCount = 0
 
 export class SwyrWindow {
   readonly win: BaseWindow
@@ -48,12 +61,16 @@ export class SwyrWindow {
   peeking = false
   fullscreen = false
   readonly lastActiveBySpace = new Map<string, string>()
+  /** when each tab was last selected here, sent somewhere from here, or in front when the person came here: a count */
+  readonly shownAt = new Map<string, number>()
   private overlayAttached = false
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
   private overlaySeq = 0
   private shown = false
   private toastTimer: NodeJS.Timeout | null = null
+  /** a notice that waits for the overlay in front to close */
+  private waiting: string | null = null
   private swipeTimer: NodeJS.Timeout | null = null
   closed = false
   // round 3c
@@ -71,6 +88,8 @@ export class SwyrWindow {
   private readonly closeHeard = new Set<(closed: boolean) => void>()
   // round 5
   readonly blank: boolean
+  /** a regular window's own key, which its Today items carry (Item.windowKey); none for a private or a blank window */
+  readonly key: string | undefined
   private boundsTimer: NodeJS.Timeout | null = null
   /** the extension side panel the shell draws (set by the side panel API at layout) */
   sidePanelRuntime: SidePanelRuntime | null = null
@@ -107,6 +126,7 @@ export class SwyrWindow {
     this.privateSpaceId = this.incognito ? space.id : null
     this.privateProfileId = this.incognito ? space.profileId : null
     this.blank = opts.blank === true && !this.incognito
+    this.key = this.incognito || this.blank ? undefined : (opts.key ?? newId('window'))
     const dark = this.blank ? core.systemDark() : isDark(space.theme, core.systemDark())
     const bg = this.blank ? baseColor(undefined, dark) : baseColor(space, dark)
     this.win = new BaseWindow({
@@ -204,6 +224,15 @@ export class SwyrWindow {
       this.closed = true
       // each step on its own: an error in one must not keep a private window's entries (onWindowClosed clears them)
       runStep(() => this.tellClose(true))
+      // a regular window's Today tabs go to the archive as closed tabs, while another regular window is open: the last
+      // one's stay, and the next regular window has them, as do the tabs of windows that come back after a quit
+      runStep(() => {
+        if (!this.key || appQuitting() || urgentQuitMarked() || !core.regularWindows().length) return
+        const own = core.store.state.items.filter((i) => i.windowKey === this.key && !i.parentId)
+        const empty = new Set(own.filter((i) => i.kind === 'tab' && i.url.startsWith('swyr://newtab')).map((i) => i.id))
+        if (empty.size) core.store.update((st) => (st.items = st.items.filter((i) => !empty.has(i.id))))
+        archiveItems(core, own.filter((i) => !empty.has(i.id)), 'closed', () => false)
+      })
       // a private window's notes and canvases go with the last window on its space (they were never written)
       const owner = this.privateProfileId
       runStep(() => {
@@ -231,7 +260,7 @@ export class SwyrWindow {
       core.onWindowClosed(this)
     })
 
-    const initial = this.blank ? undefined : this.pickItemForSpace(space)
+    const initial = this.blank || opts.fresh ? undefined : this.pickItemForSpace(space)
     if (initial) this.activate(initial.id, { focus: false })
     this.layout()
   }
@@ -280,6 +309,13 @@ export class SwyrWindow {
     return windowMayShowItem(this.core.store.state, { incognito: this.incognito, activeSpaceId: this.incognito ? this.privateSpaceId : this.activeSpaceId }, item)
   }
 
+  /** an item this window may select: one mayShowItem allows that is not in another window's own list */
+  lists(item: Item): boolean {
+    if (!this.mayShowItem(item)) return false
+    if (item.blankWindow !== undefined) return item.blankWindow === this.id
+    return item.windowKey === undefined || item.windowKey === this.key
+  }
+
   /** a space a command asked for, when this window may show it; else this window's own space */
   spaceFor(spaceId: string | null | undefined): Space {
     const asked = spaceById(this.core.store.state, spaceId)
@@ -309,11 +345,11 @@ export class SwyrWindow {
     const s = this.core.store.state
     if (this.blank) return blankItems(s, this.id).sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]
     const remembered = s.items.find((i) => i.id === this.lastActiveBySpace.get(space.id))
-    if (remembered && itemVisibleInSpace(remembered, space)) return remembered
+    if (remembered && itemVisibleInSpace(remembered, space, this.key)) return remembered
     const own = s.items
-      .filter((i) => i.spaceId === space.id && i.kind === 'tab')
+      .filter((i) => i.spaceId === space.id && i.kind === 'tab' && this.lists(i))
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-    return own[0] ?? sidebarOrder(s, space).find((i) => i.section !== 'favorites')
+    return own[0] ?? sidebarOrder(s, space, this.key).find((i) => i.section !== 'favorites')
   }
 
   activate(itemId: string | null, opts: { focus?: boolean } = {}): void {
@@ -324,9 +360,9 @@ export class SwyrWindow {
     const item = resolved?.item
     // never across the private line: a private window shows nothing regular, a regular window nothing private
     if (item && !this.mayShowItem(item)) return
-    // a blank window's own tab is shown only there: in another window no sidebar would list it, and it would go
-    // with its blank window
-    if (item && item.blankWindow !== undefined && item.blankWindow !== this.id) return
+    // a tab of another window's own list is shown only there: here no sidebar would list it, and it would go with
+    // that window
+    if (item && !this.lists(item)) return
     if (!item || item.kind === 'folder') {
       this.activeItemId = null
     } else {
@@ -334,6 +370,7 @@ export class SwyrWindow {
       this.activeItemId = item.id
       const now = Date.now()
       item.lastActiveAt = now
+      this.noteShown(item.id)
       this.lastActiveBySpace.set(this.activeSpaceId, item.id)
       if (isSplit(item)) {
         if (resolved?.focus !== undefined && resolved.focus >= 0) item.panes.focused = resolved.focus
@@ -341,6 +378,7 @@ export class SwyrWindow {
           const pane = s.items.find((i) => i.id === id)
           if (!pane) continue
           pane.lastActiveAt = now
+          this.noteShown(id)
           this.tabs.ensure(pane)
         }
       } else {
@@ -359,7 +397,7 @@ export class SwyrWindow {
   /** round 5: the activatable items of this window in sidebar order (a blank window has only its own Today tabs) */
   order(): Item[] {
     const s = this.core.store.state
-    return this.blank ? blankItems(s, this.id) : sidebarOrder(s, this.space())
+    return this.blank ? blankItems(s, this.id) : sidebarOrder(s, this.space(), this.key)
   }
 
   switchSpace(spaceId: string): boolean {
@@ -477,6 +515,22 @@ export class SwyrWindow {
     // a dismissed permission prompt denies once; one hidden behind another overlay comes back
     onPermissionOverlayClosed(this, closed.kind === 'permission' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
     onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
+    if (this.waiting !== null && !this.overlayState && !this.gone()) this.notice(this.waiting)
+  }
+
+  /**
+   * a toast that says why a command did nothing. The find bar and the sidebar shown over the page close for it; behind
+   * any other overlay (the command bar, a question) it waits, and shows when that closes
+   */
+  notice(message: string): void {
+    if (this.gone()) return
+    this.waiting = message
+    const kind = this.overlayState?.kind
+    // (the keyboard goes to the page then, if the person is still in this window)
+    if (kind === 'find' || kind === 'sidebar') return this.closeOverlay(personIn(this.win, this.core.test))
+    if (kind && kind !== 'toast') return
+    this.waiting = null
+    this.toast(message, { ms: 5000, wide: true })
   }
 
   /** wide: a whole sentence, on one line where the window has the room */
@@ -526,6 +580,7 @@ export class SwyrWindow {
       incognito: this.incognito,
       // round 5
       blank: this.blank,
+      ...(this.key ? { windowKey: this.key } : {}),
       sidePanel: this.sidePanelRuntime
     }
   }
@@ -546,8 +601,42 @@ export class SwyrWindow {
     this.core.store.update(() => (item.panes.focused = idx))
   }
 
+  /** the address of this window's own page of an item; '' with none loaded here, or none shown yet */
+  private pageAddress(itemId: string): string {
+    const wc = this.tabs.get(itemId)?.webContents
+    if (!wc || wc.isDestroyed()) return ''
+    const url = shownUrl(wc)
+    // the error page stands for the address that failed
+    return failedUrlOf(url) ?? url
+  }
+
+  /** an item with the address, title and icon of this window's own page of it; as it is with none loaded here */
+  ownPage(item: Item): Item {
+    const url = this.pageAddress(item.id)
+    const wc = this.tabs.get(item.id)?.webContents
+    if (item.kind !== 'tab' || !url || !wc) return item
+    const own = this.tabs.icons.get(item.id)
+    // (a page that named no icon of its own keeps the item's for the same site)
+    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : originOf(url) === originOf(item.url) ? item : { favicon: null, faviconHost: undefined }
+    return { ...item, url, title: shownTitle(wc) || (url === item.url ? item.title : ''), favicon, faviconHost }
+  }
+
+  /**
+   * an item as this window shows it: a pinned tab or a favorite has a page of its own in each window, and one of them
+   * writes the item (Core.speaker). The other windows go by their own page
+   */
+  asShown(item: Item): Item {
+    this.core.settleSpeaker(item)
+    return this.core.speaker(item) === this ? item : this.ownPage(item)
+  }
+
+  noteShown(id: string): void {
+    this.shownAt.set(id, ++showCount)
+  }
+
   viewState(): ViewState {
-    const state = this.core.store.state
+    const stored = this.core.store.state
+    const state = this.core.windows.length > 1 ? { ...stored, items: stored.items.map((i) => (this.tabs.views.has(i.id) ? this.asShown(i) : i)) } : stored
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

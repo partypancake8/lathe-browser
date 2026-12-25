@@ -63,6 +63,7 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
         i.section === item.section &&
         (i.parentId ?? null) === parent &&
         i.blankWindow === item.blankWindow &&
+        i.windowKey === item.windowKey &&
         (item.section === 'favorites' ? i.profileId === item.profileId : i.spaceId === item.spaceId)
       const rest = flat.filter((i) => i.id !== item.id)
       const group = rest.filter(together)

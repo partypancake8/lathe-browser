@@ -14,15 +14,17 @@ const OPEN_FILTERS = [
   { name: 'All Files', extensions: ['*'] }
 ]
 
+export function isLocalFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** open local files as tabs in the current window (a new one when none is open); returns the new tab ids */
 export async function openLocalFiles(core: Core, paths: string[]): Promise<string[]> {
-  const files = paths.map((p) => path.resolve(p)).filter((p) => {
-    try {
-      return fs.statSync(p).isFile()
-    } catch {
-      return false
-    }
-  })
+  const files = paths.map((p) => path.resolve(p)).filter(isLocalFile)
   if (!files.length) return []
   const w = core.windows.find((x) => x === core.current() && !x.closed && !x.space().incognito) ?? core.windows.find((x) => !x.closed && !x.space().incognito) ?? core.createWindow()
   const ids: string[] = []

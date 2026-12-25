@@ -48,6 +48,7 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
         title: ''
       })
       if (w.blank) item.blankWindow = w.id
+      else if (w.key) item.windowKey = w.key
       core.store.update((st) => st.items.push(item))
       w.tabs.adopt(item, view)
       extensionsService()?.tabAdded(wc, w.win)

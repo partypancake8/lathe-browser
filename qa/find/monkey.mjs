@@ -179,6 +179,7 @@ function invariants(s) {
       if (!it) bad('active-item-exists', 2, 'tabs', 'the active tab of a window no longer exists', { window: w.id })
       else if (it.blankWindow === undefined) {
         const visible = it.section === 'favorites' ? it.profileId === space.profileId : it.spaceId === space.id
+        if (it.windowKey !== undefined && it.windowKey !== w.windowKey) bad('active-item-window', 2, 'tabs', 'the active tab of a window is in the list of another window', { window: w.id })
         if (!visible) bad('active-item-in-space', 2, 'tabs', 'the active tab of a window belongs to another space', { window: w.id, section: it.section, kind: it.kind })
         if (it.kind === 'folder') bad('active-item-folder', 3, 'tabs', 'a folder is the active item of a window', { window: w.id })
         const parent = it.parentId ? byId.get(it.parentId) : undefined

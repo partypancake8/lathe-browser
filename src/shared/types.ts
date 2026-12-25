@@ -734,6 +734,8 @@ export interface Settings {
 }
 
 export interface SavedWindow {
+  /** the window's own key, which its Today items carry; none in a file of a version before windows had their own tabs */
+  key?: string
   bounds: Rect
   spaceId: string
   activeItemId?: string
@@ -769,6 +771,11 @@ export interface OnboardingCompletePayload {
 export interface Item {
   /** a Today tab owned by a blank window (Ctrl+Cmd+N); only that window lists it, and it goes when the window closes */
   blankWindow?: number
+  /**
+   * the regular window a Today item belongs to (WindowRuntime.windowKey): only that window lists it. Pinned items and
+   * favorites have none (every window lists them), nor have a private window's items
+   */
+  windowKey?: string
   /** the tab's or folder's own id in the sidebar file it was imported from (see Space.importId) */
   importId?: string
 }
@@ -776,6 +783,8 @@ export interface Item {
 export interface WindowRuntime {
   /** a blank window: no space switcher, no Favorites or Pinned, a neutral theme and its own Today list */
   blank?: boolean
+  /** a regular window's own key, kept across restarts: its Today list is the items with it */
+  windowKey?: string
 }
 
 export interface LinkRule {
