@@ -272,8 +272,8 @@ export class Core {
       const saved = validBounds(this.store.state.settings.windowBounds)
       if (saved) opts = { ...opts, bounds: saved }
     }
-    // with spaces off a window that names no space shows the one there is
-    if (!opts.spaceId && !spacesOn(this.store.state)) opts = { ...opts, spaceId: onlySpace(this.store.state, this.current()?.activeSpaceId)?.id }
+    // with spaces off a window that names no space shows the one there is (the one the other windows show, not a private window's)
+    if (!opts.spaceId && !spacesOn(this.store.state)) opts = { ...opts, spaceId: onlySpace(this.store.state, [this.current(), ...this.windows].find((w) => w && !w.incognito)?.activeSpaceId)?.id }
     // swyr goes on: windows closed under a mark that is over are forgotten
     if (!urgentQuitMarked()) this.atMark = null
     const regular = !opts.blank && !spaceById(this.store.state, opts.spaceId)?.incognito
