@@ -478,7 +478,7 @@
   "requirement": "Link previews (AI)",
   "priority": "P2",
   "status": "out of scope",
-  "evidence": "AI feature tied to the old vendor paid service; swyr ships no AI features by design"
+  "evidence": "AI feature tied to the old vendor paid service; lathe ships no AI features by design"
  },
  {
   "id": "54",
@@ -543,7 +543,7 @@
   "requirement": "Account sync",
   "priority": "P2",
   "status": "out of scope",
-  "evidence": "needs an account service; swyr is account-free and local only by design"
+  "evidence": "needs an account service; lathe is account-free and local only by design"
  },
  {
   "id": "62",
@@ -551,7 +551,7 @@
   "requirement": "Shared Spaces",
   "priority": "P2",
   "status": "out of scope",
-  "evidence": "needs a hosted sharing service; swyr is local only by design"
+  "evidence": "needs a hosted sharing service; lathe is local only by design"
  },
  {
   "id": "63",
@@ -738,7 +738,7 @@
   "requirement": "Find in page",
   "priority": "P0",
   "status": "done",
-  "evidence": "find.update counts matches, find.next / find.prev move; Find and Replace (Cmd+Opt+F, added this round) replaces one or all matches in editable fields; capture r83-find-replace. The find keys go to the page first as in Chrome: a page with its own find (Google Docs, also with focus in its iframe) keeps Cmd+F and Cmd+G, any other page gets swyr's bar through the menu accelerator; tests/find-page-first.mjs",
+  "evidence": "find.update counts matches, find.next / find.prev move; Find and Replace (Cmd+Opt+F, added this round) replaces one or all matches in editable fields; capture r83-find-replace. The find keys go to the page first as in Chrome: a page with its own find (Google Docs, also with focus in its iframe) keeps Cmd+F and Cmd+G, any other page gets lathe's bar through the menu accelerator; tests/find-page-first.mjs",
   "check": "parity:83"
  },
  {
@@ -764,7 +764,7 @@
   "requirement": "Onboarding",
   "priority": "P1",
   "status": "done",
-  "evidence": "swyr://onboarding steps Welcome, Import, Make it yours, Defaults (with the web app picker added this round), Done; onboarding.complete applies colours, archive timer, ad blocker and picked Favorites; no account step because swyr has no account",
+  "evidence": "swyr://onboarding steps Welcome, Import, Make it yours, Defaults (with the web app picker added this round), Done; onboarding.complete applies colours, archive timer, ad blocker and picked Favorites; no account step because lathe has no account",
   "check": "parity:86"
  },
  {
@@ -865,13 +865,13 @@
   "requirement": "Addresses and payment cards can be filled into checkout forms (built in, or through the password manager extension).",
   "priority": "P1",
   "status": "missing",
-  "evidence": "Electron has no autofill (electron issue 54142 open); swyr has no form filler. Not reached in pass b: the extension route uses the same fill path as SIGN-10's stand-in, but no check covers addresses or cards yet",
+  "evidence": "Electron has no autofill (electron issue 54142 open); lathe has no form filler. Not reached in pass b: the extension route uses the same fill path as SIGN-10's stand-in, but no check covers addresses or cards yet",
   "route": "fill identities and cards through a password manager extension; no built-in route in Electron"
  },
  {
   "id": "SIGN-12",
   "area": "Sign-in and identity",
-  "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after swyr restarts.",
+  "requirement": "Sign-ins survive quitting: a site's persistent cookie and localStorage are still there after lathe restarts.",
   "priority": "P0",
   "status": "done",
   "evidence": "tests/requirements-e2e.mjs restarts the app on the same profile and reads a persistent cookie and localStorage back; tests/session-cookies-e2e.mjs quits and relaunches with session-only cookies (plain, Secure HttpOnly host-only, domain, SameSite=None in a cross-site frame) and finds them sent again with their attributes, a cookie removed before the quit still gone, a partitioned one never set back unpartitioned, and nothing from a private window in the encrypted copy; tests/signin-2.mjs relaunches with a session-only partitioned cookie a third-party frame set over https and finds it sent to that frame again under the same top-level site only, with cookies set by responses to service worker requests and credentialed frame fetches back too (BUGS.md 170); a saved cookie partitioned under a plain http site is dropped on restore (BUGS.md 182)",
@@ -962,7 +962,7 @@
   "requirement": "Autoplay with sound waits for a click on the page unless the site is allowed in Site Settings.",
   "priority": "P2",
   "status": "missing",
-  "evidence": "qa behaviour \"autoplay with sound\" passes only because swyr has no autoplay setting; Electron's default policy lets every page autoplay with sound",
+  "evidence": "qa behaviour \"autoplay with sound\" passes only because lathe has no autoplay setting; Electron's default policy lets every page autoplay with sound",
   "route": "webPreferences.autoplayPolicy \"document-user-activation-required\" with a per-site override"
  },
  {
@@ -989,7 +989,7 @@
   "requirement": "After Allow, a video call site gets the camera.",
   "priority": "P0",
   "status": "done",
-  "evidence": "tests/p0-rows.mjs: getUserMedia({ video }) raises swyr's camera prompt and after Allow the page gets one live video track (test runs use Chromium's fake capture device, SWYR_FAKE_MEDIA, never the real camera); the camera entitlement and NSCameraUsageDescription are in the app; the first real use also shows macOS's own camera consent once",
+  "evidence": "tests/p0-rows.mjs: getUserMedia({ video }) raises lathe's camera prompt and after Allow the page gets one live video track (test runs use Chromium's fake capture device, SWYR_FAKE_MEDIA, never the real camera); the camera entitlement and NSCameraUsageDescription are in the app; the first real use also shows macOS's own camera consent once",
   "check": "tests/p0-rows.mjs: DEV-01 after Allow, a call site gets a live camera track"
  },
  {
@@ -1007,8 +1007,8 @@
   "requirement": "Screen, window or tab sharing works in Meet, Zoom web, Teams and Slack huddles (getDisplayMedia with a picker).",
   "priority": "P0",
   "status": "partial",
-  "evidence": "getDisplayMedia goes through setDisplayMediaRequestHandler on every profile session, private windows included (src/main/sitesettings/ScreenShare.ts): only a web page in a tab, after a real click or key press, on a site not set to Block; swyr:// pages and extensions never. tests/page-parity.mjs proves hidden: no click is refused, a click shows swyr's picker (tabs of the same profile with thumbnails), Cancel refuses (AbortError), a tab share gives one live video track plus the tab's audio track, the picker asks every time, Block in Site Settings refuses without asking, a private window gets its own picker with only its own tabs. Not provable headless: the macOS system picker (used on macOS 15+ outside tests), screens and windows through desktopCapturer and the first-use Screen Recording permission, and a real Meet/Zoom/Teams call",
-  "route": "confirm once on the real Mac: share a screen in Meet (macOS picker, Screen Recording grant on first use); SWYR_SCREEN_PICKER=swyr forces swyr's picker with screens and windows",
+  "evidence": "getDisplayMedia goes through setDisplayMediaRequestHandler on every profile session, private windows included (src/main/sitesettings/ScreenShare.ts): only a web page in a tab, after a real click or key press, on a site not set to Block; swyr:// pages and extensions never. tests/page-parity.mjs proves hidden: no click is refused, a click shows lathe's picker (tabs of the same profile with thumbnails), Cancel refuses (AbortError), a tab share gives one live video track plus the tab's audio track, the picker asks every time, Block in Site Settings refuses without asking, a private window gets its own picker with only its own tabs. Not provable headless: the macOS system picker (used on macOS 15+ outside tests), screens and windows through desktopCapturer and the first-use Screen Recording permission, and a real Meet/Zoom/Teams call",
+  "route": "confirm once on the real Mac: share a screen in Meet (macOS picker, Screen Recording grant on first use); SWYR_SCREEN_PICKER=swyr forces lathe's picker with screens and windows",
   "check": "tests/page-parity.mjs: DEV-03 Share gives the page a live video track of the chosen tab, with its sound"
  },
  {
@@ -1134,7 +1134,7 @@
   "requirement": "The macOS open panel appears for a file input and for showOpenFilePicker.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "not proven: the panel is a native window on screen; Electron shows NSOpenPanel by default and swyr does not override it"
+  "evidence": "not proven: the panel is a native window on screen; Electron shows NSOpenPanel by default and lathe does not override it"
  },
  {
   "id": "FILE-12",
@@ -1190,10 +1190,10 @@
  {
   "id": "FILE-18",
   "area": "Files",
-  "requirement": "Local files open in swyr: File > Open File… (Cmd+O), and double-clicking an .html or .pdf in Finder when swyr is its app.",
+  "requirement": "Local files open in lathe: File > Open File… (Cmd+O), and double-clicking an .html or .pdf in Finder when lathe is its app.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "File > Open File… (Cmd+O, file.open) picks files in the open panel and opens each as a tab; app.on(\"open-file\") opens a file Finder hands to swyr (also during launch). The check opens an .html through file.open and a PDF through the open-file event (the open panel itself is on screen and not driven). Remains: Info.plist declares only HTML documents, so Finder cannot make swyr the app for .pdf files; CFBundleDocumentTypes needs com.adobe.pdf (and public.plain-text, public.image if wanted)",
+  "evidence": "File > Open File… (Cmd+O, file.open) picks files in the open panel and opens each as a tab; app.on(\"open-file\") opens a file Finder hands to lathe (also during launch). The check opens an .html through file.open and a PDF through the open-file event (the open panel itself is on screen and not driven). Remains: Info.plist declares only HTML documents, so Finder cannot make lathe the app for .pdf files; CFBundleDocumentTypes needs com.adobe.pdf (and public.plain-text, public.image if wanted)",
   "check": "tests/p1-rows-c.mjs: FILE-18 File > Open File"
  },
  {
@@ -1220,7 +1220,7 @@
   "requirement": "Right-click on an image offers Open Image in New Tab, Save Image As, Copy Image and Copy Image Address.",
   "priority": "P0",
   "status": "done",
-  "evidence": "the page context menu on an image (src/main/menu/ContextMenus.ts) offers Open Image in New Tab (http/https only, background tab), Save Image (webContents.downloadURL into the downloads folder, dangerous names flagged), Copy Image (copyImageAt) and Copy Image Address; data: images get no Open item, script, file: and swyr:// sources on a web page get no image items. tests/page-parity.mjs checks every item: the address and the 4 x 3 picture on the clipboard, the saved bytes, a trick.command flagged dangerous, the background tab. Saved without a dialog, like every swyr download, so the label is Save Image",
+  "evidence": "the page context menu on an image (src/main/menu/ContextMenus.ts) offers Open Image in New Tab (http/https only, background tab), Save Image (webContents.downloadURL into the downloads folder, dangerous names flagged), Copy Image (copyImageAt) and Copy Image Address; data: images get no Open item, script, file: and swyr:// sources on a web page get no image items. tests/page-parity.mjs checks every item: the address and the 4 x 3 picture on the clipboard, the saved bytes, a trick.command flagged dangerous, the background tab. Saved without a dialog, like every lathe download, so the label is Save Image",
   "check": "tests/page-parity.mjs: PAGE-03 the image menu offers Open Image in New Tab, Save Image, Copy Image and Copy Image Address"
  },
  {
@@ -1316,7 +1316,7 @@
  {
   "id": "PAGE-14",
   "area": "Page interaction",
-  "requirement": "alert() is shown, and a page that loops alert() cannot lock swyr.",
+  "requirement": "alert() is shown, and a page that loops alert() cannot lock lathe.",
   "priority": "P0",
   "status": "done",
   "evidence": "qa behaviour check passes",
@@ -1328,7 +1328,7 @@
   "requirement": "confirm() asks and returns the answer the person gave.",
   "priority": "P1",
   "status": "done",
-  "evidence": "alert(), confirm() and prompt() go to swyr's own sheet on the tab's window (\"<site> says\"), from the page preload over a synchronous message; confirm returns true for OK and false for Cancel or Escape; a question waits for its own tab and never covers another; a page that asks again and again without the person acting is cut off after 30",
+  "evidence": "alert(), confirm() and prompt() go to lathe's own sheet on the tab's window (\"<site> says\"), from the page preload over a synchronous message; confirm returns true for OK and false for Cancel or Escape; a question waits for its own tab and never covers another; a page that asks again and again without the person acting is cut off after 30",
   "check": "tests/p1-rows.mjs: PAGE-15 confirm() asks and returns the answer given (OK true, Cancel false), and alert() waits for OK"
  },
  {
@@ -1337,7 +1337,7 @@
   "requirement": "prompt() asks for text and returns it instead of throwing.",
   "priority": "P1",
   "status": "done",
-  "evidence": "prompt() asks on swyr's sheet with the default text selected and returns what was typed, or null for Cancel (qa behaviour B-010 fixed). Left: a prompt() inside an iframe still uses the engine's (Electron has no prompt there)",
+  "evidence": "prompt() asks on lathe's sheet with the default text selected and returns what was typed, or null for Cancel (qa behaviour B-010 fixed). Left: a prompt() inside an iframe still uses the engine's (Electron has no prompt there)",
   "check": "tests/p1-rows.mjs: PAGE-16 prompt() asks on a sheet in the window and returns the text typed, or null for Cancel"
  },
  {
@@ -1355,7 +1355,7 @@
   "requirement": "Closing a window, quitting, or bulk closing tabs also asks pages with unsaved work.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, moving a space to another profile, moving a tab, folder or split to a space of another profile, adding a tab of another profile to a split, and Import lathe Data (BUGS.md 30, 400, 2420 and 2520, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3, tests/close97-e2e.mjs C2 to C4, tests/import101-e2e.mjs D1 and D2); not done: the question is the system sheet on the window, not swyr's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
+  "evidence": "quitting asks each page the person clicked or typed in, on its own tab, and Stay calls the quit off with every window left open (BUGS.md 156, tests/notes-3.mjs 4); closing a window asks them too, and Stay keeps the window (BUGS.md 29 and 302, tests/core-dataloss-e2e.mjs K3); so do Archive All Today Tabs, deleting a space, a profile or a Live Folder, moving a space to another profile, moving a tab, folder or split to a space of another profile, adding a tab of another profile to a split, and Import lathe Data (BUGS.md 30, 400, 2420 and 2520, tests/core2-e2e.mjs C07, tests/unload91-e2e.mjs U1 to U3, tests/close97-e2e.mjs C2 to C4, tests/import101-e2e.mjs D1 and D2); not done: the question is the system sheet on the window, not lathe's own sheet; a quit asked for again within 10 s of a Stay goes ahead, a system log out or restart and an update restart are not held up by a page's question, and an unanswered question at an ordinary quit waits for an answer with no time limit, while an urgent quit takes it down within 5 s (BUGS.md 173, 180 and 2421, tests/signin-2.mjs 5, tests/quit93-e2e.mjs R1 to R3)"
  },
  {
   "id": "PAGE-19",
@@ -1475,7 +1475,7 @@
  {
   "id": "PAGE-32",
   "area": "Page interaction",
-  "requirement": "A hung page shows a \"page is not responding\" notice with Wait and Close, and swyr stays usable.",
+  "requirement": "A hung page shows a \"page is not responding\" notice with Wait and Close, and lathe stays usable.",
   "priority": "P1",
   "status": "done",
   "evidence": "\"Page not responding\" sheet with Wait and Close Page on webContents unresponsive (cleared on responsive; asked again 30 s after Wait while still stuck; never for a page waiting on its own dialog); Close crashes that renderer only and the tab shows \"This page stopped responding\" with Reload instead of reloading. Chromium's hang monitor only watches pages on screen, so the check reports the hang with the page's own unresponsive event on a really stuck page",
@@ -1532,7 +1532,7 @@
   "requirement": "Scrolling past the top or bottom rubber-bands, and a flick keeps scrolling with momentum.",
   "priority": "P2",
   "status": "partial",
-  "evidence": "not proven: both come from Chromium's macOS scrolling, which swyr does not change; needs a real trackpad"
+  "evidence": "not proven: both come from Chromium's macOS scrolling, which lathe does not change; needs a real trackpad"
  },
  {
   "id": "INPUT-06",
@@ -1540,7 +1540,7 @@
   "requirement": "Force Touch (or three-finger tap) on a word shows the macOS Look Up panel.",
   "priority": "P2",
   "status": "partial",
-  "evidence": "not proven: Look Up is a system panel on screen; Chromium handles the event, swyr adds nothing"
+  "evidence": "not proven: Look Up is a system panel on screen; Chromium handles the event, lathe adds nothing"
  },
  {
   "id": "INPUT-07",
@@ -1787,7 +1787,7 @@
   "requirement": "Importing the old sidebar file again updates what is there instead of adding duplicate spaces and tabs.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "an import adds what the profile it goes into does not have, except tabs and folders in its archive, folders noted as deleted there (BUGS.md 2291) and folders whose contents have nothing to add (a space it adds again can bring these back), and leaves what it finds there as the person has it; spaces, folders and tabs swyr has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40); until spaces are shown (row 4), a file with one space that holds tabs goes into the space there is",
+  "evidence": "an import adds what the profile it goes into does not have, except tabs and folders in its archive, folders noted as deleted there (BUGS.md 2291) and folders whose contents have nothing to add (a space it adds again can bring these back), and leaves what it finds there as the person has it; spaces, folders and tabs lathe has without an id from the file, such as data restored with Import lathe Data, are looked for by name and address, so some can be added again (BUGS.md 40); until spaces are shown (row 4), a file with one space that holds tabs goes into the space there is",
   "check": "tests/sec77-e2e.mjs: the same sidebar file imported again"
  },
  {
@@ -1796,7 +1796,7 @@
   "requirement": "An extension installs from the Chrome Web Store's \"Add to Chrome\" button after a confirmation.",
   "priority": "P0",
   "status": "done",
-  "evidence": "electron-chrome-web-store installs from the store page; swyr asks first with a sheet on the tab's window naming the extension and the sites it can read. The question and every store channel (install, list, remove and the rest) answer only the store's own page: its exact origin, the top document, in an ordinary tab; the channels are registered already limited that way, and if that cannot be ensured the store is never set up and installs are unavailable (BUGS.md 99). tests/p0-standins.mjs serves a local copy of the store page at https://chromewebstore.google.com (a test-only protocol handler) and the download address from a local stand-in (a signed CRX3): a real click on Add asks, Cancel installs nothing, Add installs it, lists it as a store extension and tells the page; a lookalike host (chromewebstore.google.com.<other>) and a store-origin frame inside another site get no answer to install, list or remove; a launch where the guard is made to fail registers no store channel at any moment, also for a second profile, and installed store extensions still load. The real store page is not loaded by tests; its script is the library's contract",
+  "evidence": "electron-chrome-web-store installs from the store page; lathe asks first with a sheet on the tab's window naming the extension and the sites it can read. The question and every store channel (install, list, remove and the rest) answer only the store's own page: its exact origin, the top document, in an ordinary tab; the channels are registered already limited that way, and if that cannot be ensured the store is never set up and installs are unavailable (BUGS.md 99). tests/p0-standins.mjs serves a local copy of the store page at https://chromewebstore.google.com (a test-only protocol handler) and the download address from a local stand-in (a signed CRX3): a real click on Add asks, Cancel installs nothing, Add installs it, lists it as a store extension and tells the page; a lookalike host (chromewebstore.google.com.<other>) and a store-origin frame inside another site get no answer to install, list or remove; a launch where the guard is made to fail registers no store channel at any moment, also for a second profile, and installed store extensions still load. The real store page is not loaded by tests; its script is the library's contract",
   "check": "tests/p0-standins.mjs: EXT-01 the store page Add button asks first, Cancel installs nothing, Add installs a store extension, a lookalike host is refused"
  },
  {
@@ -1850,7 +1850,7 @@
   "requirement": "A declarativeNetRequest content blocker blocks what it should.",
   "priority": "P0",
   "status": "done",
-  "evidence": "with swyr's ad blocker and client hint headers on, a test content blocker's static, dynamic and session block rules block page requests, its redirect and modifyHeaders rules apply, and webRequest listeners see page requests; swyr's blocker still blocks; an extension without host access changes nothing and swyr:// pages and swyr's own requests are never touched (BUGS.md 74); a real store content blocker was not tried here",
+  "evidence": "with lathe's ad blocker and client hint headers on, a test content blocker's static, dynamic and session block rules block page requests, its redirect and modifyHeaders rules apply, and webRequest listeners see page requests; lathe's blocker still blocks; an extension without host access changes nothing and swyr:// pages and lathe's own requests are never touched (BUGS.md 74); a real store content blocker was not tried here",
   "check": "tests/ext-requests-e2e.mjs: 1 a static ruleset block rule blocks a page request"
  },
  {
@@ -1894,7 +1894,7 @@
   "requirement": "Extension keyboard shortcuts (chrome.commands) work.",
   "priority": "P2",
   "status": "done",
-  "evidence": "keys no swyr binding uses go to extension commands (onCommand, _execute_action, _execute_side_panel); app menu, Edit-menu, system, text-editing and input-source keys stay the app's and the page's",
+  "evidence": "keys no lathe binding uses go to extension commands (onCommand, _execute_action, _execute_side_panel); app menu, Edit-menu, system, text-editing and input-source keys stay the app's and the page's",
   "check": "tests/ext-apis-e2e.mjs: 12 keyboard commands"
  },
  {
@@ -1912,7 +1912,7 @@
   "requirement": "Extensions that sign in through chrome.identity (launchWebAuthFlow) work.",
   "priority": "P2",
   "status": "done",
-  "evidence": "identity.launchWebAuthFlow opens the sign-in page in a swyr tab (interactive, no window of its own) or a hidden page and returns the chromiumapp.org redirect; getAuthToken and getProfileUserInfo answer as Chrome does with no browser account signed in, so extensions fall back",
+  "evidence": "identity.launchWebAuthFlow opens the sign-in page in a lathe tab (interactive, no window of its own) or a hidden page and returns the chromiumapp.org redirect; getAuthToken and getProfileUserInfo answer as Chrome does with no browser account signed in, so extensions fall back",
   "check": "tests/ext-gaps-e2e.mjs: 9 launchWebAuthFlow opens the sign-in page in a swyr tab and catches the redirect"
  },
  {
@@ -1957,7 +1957,7 @@
   "requirement": "The bundled Chromium carries Chrome's security fixes within about two weeks, and a check fails when it falls behind.",
   "priority": "P0",
   "status": "done",
-  "evidence": "package.json pins Electron 45.8.1 (released 2026-12-17), the newest stable Electron on npm; tests/engine-age.mjs (in npm test) fails when npm has had a newer stable Electron of the pinned major for more than 14 days, when the major leaves the three Electron supports, or when node_modules runs another version than the pin (the decision is checked on fixed registry data too; with no network it says so); the bump itself is swyr-engine-update (outside the repo) or by hand",
+  "evidence": "package.json pins Electron 45.8.2; tests/engine-age.mjs (in npm test) fails when npm has had a newer stable Electron of the pinned major for more than 14 days, when the major leaves the three Electron supports, or when node_modules runs another version than the pin (the decision is checked on fixed registry data too; with no network it says so); the bump itself is made by hand or by a script outside the repo",
   "check": "tests/engine-age.mjs: SEC-01 the pinned Electron is the newest patch of its major, or behind by at most 14 days"
  },
  {
@@ -1975,8 +1975,8 @@
   "requirement": "A copy installed from a local build also gets engine updates, or says plainly that it never will.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "builds made with electron-builder --dir have no app-update.yml and do not update themselves (BUGS.md 3, UPD-03 says so plainly); swyr-engine-update (~/bin, not in the repo) is the rebuild step: when npm has a newer stable Electron it pins it in a temporary worktree, runs npm ci, build, npm test, behaviour and reliability (failures main already has do not count), commits, fast-forwards main and reinstalls with swyr-install only while swyr is closed or the Mac has been idle 5 minutes; its decisions are covered by swyr-engine-update --selftest, but its launchd job is not loaded yet and no end-to-end run is recorded",
-  "route": "load the launchd job (com.swyr.engine-update) and record one automatic bump from an older pin through to the installed app"
+  "evidence": "builds made with electron-builder --dir have no app-update.yml and do not update themselves (BUGS.md 3, UPD-03 says so plainly); such a copy gets a new engine when the Electron pin in package.json is raised and the app is built and installed again, by hand or by a script outside the repo; no end-to-end run of that is recorded",
+  "route": "record one engine bump from an older pin through to the installed app"
  },
  {
   "id": "SEC-04",
@@ -1993,7 +1993,7 @@
   "requirement": "From a certificate error page the person can proceed anyway for that host and session, behind a clear warning.",
   "priority": "P1",
   "status": "done",
-  "evidence": "A certificate error page has Advanced, which names the certificate (subject, issuer, SHA-256) and offers Proceed to <host> (unsafe) for a short list of errors only (authority, name, date, weak key or signature, non-unique name, revocation not checkable); any other or unknown error never. Proceed comes only from the error page itself, for the address and certificate it showed; the exception lasts until swyr quits, for that profile, host and port, and certificate (security/CertErrors.ts). HTTPS-only (HSTS) hosts get no Proceed: the check asks Chromium with an http://host:1/ request that is upgraded for an HTTPS-only host and refused before connecting for any other, so nothing is sent in clear text, and any other answer counts as HTTPS-only. The URL row says Not secure while an exception is on and opens Site Settings, which can turn the warning back on",
+  "evidence": "A certificate error page has Advanced, which names the certificate (subject, issuer, SHA-256) and offers Proceed to <host> (unsafe) for a short list of errors only (authority, name, date, weak key or signature, non-unique name, revocation not checkable); any other or unknown error never. Proceed comes only from the error page itself, for the address and certificate it showed; the exception lasts until lathe quits, for that profile, host and port, and certificate (security/CertErrors.ts). HTTPS-only (HSTS) hosts get no Proceed: the check asks Chromium with an http://host:1/ request that is upgraded for an HTTPS-only host and refused before connecting for any other, so nothing is sent in clear text, and any other answer counts as HTTPS-only. The URL row says Not secure while an exception is on and opens Site Settings, which can turn the warning back on",
   "check": "tests/p1-safety.mjs: SEC-05 a certificate error page offers Proceed behind Advanced"
  },
  {
@@ -2002,7 +2002,7 @@
   "requirement": "http:// addresses are tried over HTTPS first and fall back with a warning.",
   "priority": "P1",
   "status": "done",
-  "evidence": "a top-level http:// address on a public host, and an address typed with no scheme, is tried over https first (src/main/network/HttpsFirst.ts, on the built-in request extension's request path and the private sessions' hooks, or, where the blocker is off, failed to start or was never attached, before the navigation's request: a page's own navigation, a server redirect to http on any host, a page-opened tab's first load, and addresses swyr loads or restores from a tab's history or the last session, with only Back, Forward and Reload to an http entry replaced once started; tests/notes-3.mjs 1a to 1d); a connection or certificate error, no answer within 3 s, or a redirect back to http shows swyr's 'This site doesn't offer a secure connection' page in the tab before anything loads over http (an attempt that failed because the Mac is offline or the name did not resolve shows the ordinary error page instead), and Continue loads http and remembers the site for the session (per profile session); this machine, private and link-local addresses, single-label and reserved names (.local, .test) and ports other than 80 are never upgraded, sub-resources are untouched, private windows behave the same, and Settings > Network has the switch (on by default)",
+  "evidence": "a top-level http:// address on a public host, and an address typed with no scheme, is tried over https first (src/main/network/HttpsFirst.ts, on the built-in request extension's request path and the private sessions' hooks, or, where the blocker is off, failed to start or was never attached, before the navigation's request: a page's own navigation, a server redirect to http on any host, a page-opened tab's first load, and addresses lathe loads or restores from a tab's history or the last session, with only Back, Forward and Reload to an http entry replaced once started; tests/notes-3.mjs 1a to 1d); a connection or certificate error, no answer within 3 s, or a redirect back to http shows lathe's 'This site doesn't offer a secure connection' page in the tab before anything loads over http (an attempt that failed because the Mac is offline or the name did not resolve shows the ordinary error page instead), and Continue loads http and remembers the site for the session (per profile session); this machine, private and link-local addresses, single-label and reserved names (.local, .test) and ports other than 80 are never upgraded, sub-resources are untouched, private windows behave the same, and Settings > Network has the switch (on by default)",
   "check": "tests/https-first-e2e.mjs: https-first: passed"
  },
  {
@@ -2125,7 +2125,7 @@
  {
   "id": "SEC-21",
   "area": "Security and privacy",
-  "requirement": "A crash of swyr itself leaves a local crash report the owner can attach to a bug.",
+  "requirement": "A crash of lathe itself leaves a local crash report the owner can attach to a bug.",
   "priority": "P2",
   "status": "missing",
   "evidence": "crashReporter is never started",
@@ -2205,7 +2205,7 @@
  {
   "id": "A11Y-03",
   "area": "Accessibility",
-  "requirement": "With Reduce Motion on, swyr's animations stop, except the loading mark, which moves more calmly.",
+  "requirement": "With Reduce Motion on, lathe's animations stop, except the loading mark, which moves more calmly.",
   "priority": "P1",
   "status": "done",
   "evidence": "base.css has a prefers-reduced-motion rule (shell, overlay and every swyr:// page): animations and transitions stop, the loading mark turns slower (tests/brand107-e2e.mjs). The check emulates Reduce Motion through CDP and reads the computed styles before and after",
@@ -2226,12 +2226,12 @@
   "requirement": "Web pages are readable with VoiceOver.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "swyr turns the page accessibility tree on while VoiceOver runs (util/Accessibility.ts; tests/speed40-e2e.mjs S2: with a stand-in for VoiceOver another process reads the text of a page through the accessibility API); not proven with VoiceOver itself"
+  "evidence": "lathe turns the page accessibility tree on while VoiceOver runs (util/Accessibility.ts; tests/speed40-e2e.mjs S2: with a stand-in for VoiceOver another process reads the text of a page through the accessibility API); not proven with VoiceOver itself"
  },
  {
   "id": "PERF-01",
   "area": "Performance",
-  "requirement": "swyr starts to a usable window in under 1 s (cold, returning profile).",
+  "requirement": "lathe starts to a usable window in under 1 s (cold, returning profile).",
   "priority": "P1",
   "status": "done",
   "evidence": "qa/perf median 316 ms (qa/perf-baseline.json \"after\")",
@@ -2296,7 +2296,7 @@
   "requirement": "The whole profile (spaces, tabs, notes, canvases, settings) can be exported and restored from the export.",
   "priority": "P1",
   "status": "done",
-  "evidence": "Import lathe Data… (File menu, Settings > Advanced) restores a file from Export lathe Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, swyr's own partitions, site icons as inline images only)",
+  "evidence": "Import lathe Data… (File menu, Settings > Advanced) restores a file from Export lathe Data after a question that says what is replaced and what is never imported. It covers profiles, spaces, tabs, folders, favorites, archive, bookmarks (web addresses only), notes and canvases, and settings through the same rules as Settings: the search engine, keyboard shortcuts (through the same checks as Settings > Shortcuts), link rules, appearance and protections that only turn on. Page styles, the download folder and ask-where-to-save, site permissions, app links, blocker exceptions, certificate decisions, extensions, history and secrets are never taken from a file; this Mac's stay. The file comes only from the open panel, is capped at 20 MB and every field is checked (swyr-shaped profile and space ids or the whole file is refused, lathe's own partitions, site icons as inline images only)",
   "check": "tests/p1-safety.mjs: DATA-01 a file from Export lathe Data restores"
  },
  {
@@ -2358,7 +2358,7 @@
   "requirement": "Connecting or disconnecting a VPN, or switching Wi-Fi, does not break open tabs: new loads use the new route and a load cut by the change shows a page with Retry; the system DNS servers in force after the change are used.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "Chromium's network service watches interface changes and swyr maps ERR_NETWORK_CHANGED (-21) to a \"Your network changed\" error page with Retry (src/renderer/pages/error/messages.ts); src overrides no resolver, so the system DNS servers apply; not proven: a VPN or a DNS change cannot be made in a hidden run",
+  "evidence": "Chromium's network service watches interface changes and lathe maps ERR_NETWORK_CHANGED (-21) to a \"Your network changed\" error page with Retry (src/renderer/pages/error/messages.ts); src overrides no resolver, so the system DNS servers apply; not proven: a VPN or a DNS change cannot be made in a hidden run",
   "route": "Chromium covers it; prove it by hand with a VPN client and a DNS server switch, and with NET-07 for the error page"
  },
  {
@@ -2373,7 +2373,7 @@
  {
   "id": "NET-04",
   "area": "Network",
-  "requirement": "On public Wi-Fi with a sign-in page, swyr notices the captive portal and offers \"Sign in to network\".",
+  "requirement": "On public Wi-Fi with a sign-in page, lathe notices the captive portal and offers \"Sign in to network\".",
   "priority": "P0",
   "status": "done",
   "evidence": "src/main/network/Network.ts probes http://captive.apple.com/hotspot-detect.html at start, when the Mac comes back online (net.isOnline poll), after sleep (powerMonitor resume) and after a main-frame load fails with a network or certificate error (at most once a minute); a redirect, a 200 answer without Success or status 511 shows a quiet sidebar row, Sign in to network, that opens the sign-in page in an ordinary tab (never a pop-up or window), rechecks every 20 s and clears once open. tests/page-parity.mjs drives a local fake check page: a failed load finds a redirecting portal, the sidebar row opens the sign-in tab with no new window, a portal that answers itself is found, an open network clears it, Hide keeps it away. tests/p0-standins.mjs: waking from sleep (powerMonitor resume) probes and finds the portal. A captive portal is an HTTP server that redirects or answers the check page, which the local stand-in does; not yet seen on a real hotel or airport Wi-Fi",
@@ -2394,7 +2394,7 @@
   "requirement": "After the Mac sleeps and wakes, or the network changes, open tabs, downloads, WebSockets and calls recover on their own.",
   "priority": "P0",
   "status": "done",
-  "evidence": "Chromium re-opens sockets for new requests; when the Mac wakes (powerMonitor resume) or comes back online (net.isOnline poll), tabs on swyr's error page after a network failure load their address again as Retry does (certificate and other errors stay), and downloads the network cut resume with a range request (Downloads.resumeInterrupted, src/main/network/Network.ts onNetworkBack). tests/p0-rows.mjs: a refused connection's error tab loads once the server is up and a resume event arrives, and a download cut at 100 KB (Chromium's own retries also cut) finishes whole; real sleep and a real Wi-Fi or VPN switch are not run headless (the resume event is emitted), and WebSockets and calls reconnect through the site's own code",
+  "evidence": "Chromium re-opens sockets for new requests; when the Mac wakes (powerMonitor resume) or comes back online (net.isOnline poll), tabs on lathe's error page after a network failure load their address again as Retry does (certificate and other errors stay), and downloads the network cut resume with a range request (Downloads.resumeInterrupted, src/main/network/Network.ts onNetworkBack). tests/p0-rows.mjs: a refused connection's error tab loads once the server is up and a resume event arrives, and a download cut at 100 KB (Chromium's own retries also cut) finishes whole; real sleep and a real Wi-Fi or VPN switch are not run headless (the resume event is emitted), and WebSockets and calls reconnect through the site's own code",
   "check": "tests/p0-rows.mjs: NET-06 after wake or reconnect, tabs on a network error page load again and an interrupted download resumes"
  },
  {
@@ -2436,7 +2436,7 @@
  {
   "id": "UPD-01",
   "area": "Updates",
-  "requirement": "Settings shows the current version, when swyr last checked, and a Check for updates button that reports the result; the app menu has the same check.",
+  "requirement": "Settings shows the current version, when lathe last checked, and a Check for updates button that reports the result; the app menu has the same check.",
   "priority": "P0",
   "status": "done",
   "evidence": "tests/updater.mjs reads the Settings Updates row (data-setting=\"updates\"): \"lathe <version>\", the offered version's result and \"Last checked ...\"; its Check for updates button and the app menu's Check for Updates… each run a new check (checkedAt moves); the local-build text is qa/reliability.mjs",
@@ -2476,7 +2476,7 @@
   "requirement": "A smart card or hardware token certificate (PIV, CAC) works for sign-in at sites that ask for it.",
   "priority": "P0",
   "status": "partial",
-  "evidence": "tokens macOS exposes through the keychain reach Chromium like any client certificate and swyr changes nothing; not proven: needs a card reader and a server that asks",
+  "evidence": "tokens macOS exposes through the keychain reach Chromium like any client certificate and lathe changes nothing; not proven: needs a card reader and a server that asks",
   "route": "same chooser as CERT-01 (src/main/security/ClientCerts.ts) lists keychain token certificates; one hand check with a card reader and a site that asks"
  },
  {
@@ -2512,7 +2512,7 @@
   "requirement": "IME composition (Japanese, Chinese, Korean) works in a page's text field: composition events fire and the converted text lands in the field.",
   "priority": "P1",
   "status": "done",
-  "evidence": "parity sends Input.imeSetComposition then Input.insertText to a focused field: compositionstart, compositionupdate and compositionend reach the page and the field holds the converted text; swyr adds no key handling in tab views that could swallow composition keys",
+  "evidence": "parity sends Input.imeSetComposition then Input.insertText to a focused field: compositionstart, compositionupdate and compositionend reach the page and the field holds the converted text; lathe adds no key handling in tab views that could swallow composition keys",
   "check": "parity:TXT-01"
  },
  {
@@ -2530,7 +2530,7 @@
   "requirement": "Dictation (the dictation key) and the Emoji & Symbols panel (Fn or Ctrl+Cmd+Space) insert text into page fields and the command bar.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "both reach the focused Chromium field through the macOS text input system and swyr changes nothing; the text field menu now has Emoji & Symbols (PAGE-08, app.showEmojiPanel); the panel and dictation are system UI, not proven headless"
+  "evidence": "both reach the focused Chromium field through the macOS text input system and lathe changes nothing; the text field menu now has Emoji & Symbols (PAGE-08, app.showEmojiPanel); the panel and dictation are system UI, not proven headless"
  },
  {
   "id": "PASS-01",
@@ -2538,12 +2538,12 @@
   "requirement": "On a sign-up form, the password manager extension offers to save the new login and suggests a strong password.",
   "priority": "P1",
   "status": "partial",
-  "evidence": "built-in saving, a saved-logins list and generated passwords are ruled out by the owner (row 79, OOS-01) and stay out; what is left is the extension route (SIGN-10): the extension sees new-password fields in swyr; not proven headless against a real vault. Not reached in pass b"
+  "evidence": "built-in saving, a saved-logins list and generated passwords are ruled out by the owner (row 79, OOS-01) and stay out; what is left is the extension route (SIGN-10): the extension sees new-password fields in lathe; not proven headless against a real vault. Not reached in pass b"
  },
  {
   "id": "OPEN-01",
   "area": "Page interaction",
-  "requirement": "Before a link hands off to another app (Zoom, Slack, Spotify, Maps), swyr asks \"Open in <app>?\" and names the site.",
+  "requirement": "Before a link hands off to another app (Zoom, Slack, Spotify, Maps), lathe asks \"Open in <app>?\" and names the site.",
   "priority": "P1",
   "status": "partial",
   "evidence": "an app link with any other scheme an installed app handles (a sign-in app, maps and the like) asks in the window prompt (\"open <app>\", the site named) before the hand-off, with or without a click; Allow or Block is kept for the site and that link scheme, and a remembered Allow opens the app only after a click and the page is never navigated away (tests/app-links-e2e.mjs); a dismissed prompt stays down through the page's own reloads and same-site navigations (BUGS.md 172, tests/signin-2.mjs 4). The listed schemes (mailto, tel, sms, facetime, zoommtg, slack, spotify) still go to macOS straight after a click, with no prompt",
@@ -2580,7 +2580,7 @@
  {
   "id": "PRIV-01",
   "area": "Security and privacy",
-  "requirement": "swyr sends the Global Privacy Control signal (Sec-GPC: 1) on every request and exposes navigator.globalPrivacyControl; Do Not Track can be switched on.",
+  "requirement": "lathe sends the Global Privacy Control signal (Sec-GPC: 1) on every request and exposes navigator.globalPrivacyControl; Do Not Track can be switched on.",
   "priority": "P1",
   "status": "done",
   "evidence": "Every request carries Sec-GPC: 1 (a network rule of the built-in request extension in profiles, the session hook in private windows), pages see navigator.globalPrivacyControl; Settings > Privacy turns on Do Not Track (DNT: 1 and navigator.doNotTrack). The navigator properties are set in a tab's top document; frames get the headers",
@@ -2592,7 +2592,7 @@
   "requirement": "Fingerprinting surfaces (canvas readback, audio, fonts, hardware details) are limited for pages that read them.",
   "priority": "P1",
   "status": "missing",
-  "evidence": "no such code in src: swyr's identity layer only sets Chrome's UA string and client hint brands (installChromeIdentity); Electron exposes no fingerprint protection setting; tracker blocking itself is row 78; left open in pass b: spoofing these values breaks sites that rely on them, which is the owner's call",
+  "evidence": "no such code in src: lathe's identity layer only sets Chrome's UA string and client hint brands (installChromeIdentity); Electron exposes no fingerprint protection setting; tracker blocking itself is row 78; left open in pass b: spoofing these values breaks sites that rely on them, which is the owner's call",
   "route": "no known route short of preload spoofing, which breaks sites that rely on the real values"
  },
  {
@@ -2634,7 +2634,7 @@
  {
   "id": "TABS-02",
   "area": "Tabs and windows",
-  "requirement": "swyr shows how many tabs are open and gives an overview of all of them.",
+  "requirement": "lathe shows how many tabs are open and gives an overview of all of them.",
   "priority": "P1",
   "status": "done",
   "evidence": "Search Open Tabs (Cmd+Shift+A, Tabs menu, command bar) opens the command bar on every open tab of every space with the count (\"N open tabs\"), each named with its space, filtered as you type; Enter goes to the tab and its space",
@@ -2655,7 +2655,7 @@
   "requirement": "Site Settings shows how much storage a site uses (cookies, local storage, cache) and a quota that Chromium enforces.",
   "priority": "P1",
   "status": "done",
-  "evidence": "Site Settings shows what a site stores beside Clear: total size, cookie count and Chromium's quota for the origin (cookies, local storage, and Chromium's quota manager through Storage.getUsageAndQuota for a moment; nothing is read while another debugger is attached). swyr keeps Chromium's default quota",
+  "evidence": "Site Settings shows what a site stores beside Clear: total size, cookie count and Chromium's quota for the origin (cookies, local storage, and Chromium's quota manager through Storage.getUsageAndQuota for a moment; nothing is read while another debugger is attached). lathe keeps Chromium's default quota",
   "check": "tests/p1-safety.mjs: STOR-01 Site Settings shows how much a site stores"
  },
  {
@@ -2670,7 +2670,7 @@
  {
   "id": "LOGIN-01",
   "area": "macOS fit",
-  "requirement": "swyr can start at login, from a Settings toggle.",
+  "requirement": "lathe can start at login, from a Settings toggle.",
   "priority": "P1",
   "status": "done",
   "evidence": "Settings > Default browser > Open lathe when you log in (app.setOpenAtLogin, app.setLoginItemSettings), shown from app.getLoginItemSettings. Not proven: macOS registering the login item (hidden runs record the call; macOS 13 and later needs the signed app in /Applications)",
@@ -2679,10 +2679,10 @@
  {
   "id": "LOGIN-02",
   "area": "macOS fit",
-  "requirement": "swyr keeps being the default browser, and Settings offers the button again if another app took it.",
+  "requirement": "lathe keeps being the default browser, and Settings offers the button again if another app took it.",
   "priority": "P1",
   "status": "done",
-  "evidence": "the default browser is read again whenever swyr becomes active; once swyr has been the default, losing it shows a quiet sidebar row \"Make lathe the default browser again\" (with Not now) and Settings shows the button. Not proven: the real hand-over and macOS's own question (hidden runs record the call)",
+  "evidence": "the default browser is read again whenever lathe becomes active; once lathe has been the default, losing it shows a quiet sidebar row \"Make lathe the default browser again\" (with Not now) and Settings shows the button. Not proven: the real hand-over and macOS's own question (hidden runs record the call)",
   "check": "tests/p1-rows-c.mjs: LOGIN-02 after another app takes the default browser setting"
  },
  {
@@ -2696,7 +2696,7 @@
  {
   "id": "BATT-02",
   "area": "macOS fit",
-  "requirement": "An idle swyr with tabs open causes no wake-ups beyond the background tabs' one timer a second.",
+  "requirement": "An idle lathe with tabs open causes no wake-ups beyond the background tabs' one timer a second.",
   "priority": "P1",
   "status": "partial",
   "evidence": "PERF-05 proves tab throttling and qa/perf measures idle CPU with ten background tabs (idle_cpu_10_bg_tabs_shown_pct); the shell and overlay views are created with backgroundThrottling false (ShellView.ts, OverlayView.ts), so their timers run unthrottled while the window is hidden; wake-ups per second are not measured",
@@ -2722,7 +2722,7 @@
  {
   "id": "GFX-03",
   "area": "Media",
-  "requirement": "After the GPU process crashes, pages keep drawing and swyr stays usable.",
+  "requirement": "After the GPU process crashes, pages keep drawing and lathe stays usable.",
   "priority": "P2",
   "status": "partial",
   "evidence": "Chromium restarts the GPU process on its own; src handles only render-process-gone for tabs (PAGE-33) and has no child-process-gone handler; not proven: no hidden check crashes the GPU process",
@@ -2749,7 +2749,7 @@
  {
   "id": "MACI-01",
   "area": "macOS fit",
-  "requirement": "swyr offers actions to Spotlight and the Shortcuts app (open a link, new tab, search).",
+  "requirement": "lathe offers actions to Spotlight and the Shortcuts app (open a link, new tab, search).",
   "priority": "P2",
   "status": "missing",
   "evidence": "extendInfo has URL schemes, HTML document types and NSUserActivityTypes for browsing handoff (package.json) but no App Intents",
@@ -2758,7 +2758,7 @@
  {
   "id": "MACI-02",
   "area": "macOS fit",
-  "requirement": "swyr has an AppleScript dictionary (open URL, list tabs, run script in a tab).",
+  "requirement": "lathe has an AppleScript dictionary (open URL, list tabs, run script in a tab).",
   "priority": "P2",
   "status": "missing",
   "evidence": "no NSAppleScriptEnabled or OSAScriptingDefinition in extendInfo and no .sdef in resources",
@@ -2767,10 +2767,10 @@
  {
   "id": "MACI-03",
   "area": "macOS fit",
-  "requirement": "The Services menu works: the app menu lists other apps' services for selected text and swyr provides its own (open selection as a link, search).",
+  "requirement": "The Services menu works: the app menu lists other apps' services for selected text and lathe provides its own (open selection as a link, search).",
   "priority": "P2",
   "status": "partial",
-  "evidence": "parity MAC-01 checks that the app menu has Services (role services); swyr provides none of its own (no NSServices in extendInfo) and the page context menu has no Services (PAGE-06)",
+  "evidence": "parity MAC-01 checks that the app menu has Services (role services); lathe provides none of its own (no NSServices in extendInfo) and the page context menu has no Services (PAGE-06)",
   "check": "parity:MAC-01"
  }
 ]
