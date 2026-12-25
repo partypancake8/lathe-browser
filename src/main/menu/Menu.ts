@@ -31,7 +31,7 @@ export class AppMenu {
     const register = Boolean(b && !b.raw && enabled)
     return {
       label,
-      accelerator: b?.accelerator,
+      accelerator: b?.accelerator || undefined,
       registerAccelerator: b ? register : undefined,
       enabled,
       click: () => this.run(action.command, action.payload)

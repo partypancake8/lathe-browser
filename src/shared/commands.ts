@@ -403,6 +403,14 @@ export function pageFirstFor(b: Binding, accelerator: string): boolean {
 }
 
 export function resolveBindings(overrides: Record<string, string> | undefined): Binding[] {
+  const all = withOverrides(overrides)
+  if (!overrides || !Object.keys(overrides).length) return all
+  // a key of spaces that was given to another command while they were off stays with that command
+  const taken = new Set(all.filter((b) => !isSpaceCommand(b.command)).map((b) => normalizeAccelerator(b.accelerator)))
+  return all.map((b) => (isSpaceCommand(b.command) && taken.has(normalizeAccelerator(b.accelerator)) ? { ...b, accelerator: '' } : b))
+}
+
+function withOverrides(overrides: Record<string, string> | undefined): Binding[] {
   return DEFAULT_BINDINGS.map((b) => {
     if (!overrides || !overrides[b.id]) return b
     const accelerator = overrides[b.id]

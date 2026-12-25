@@ -67,7 +67,7 @@ export function ShortcutsPane({ vs }: { vs: ViewState }): ReactNode {
                   <kbd
                     className={`min-w-16 rounded-md px-2 py-0.5 text-center text-[13px] font-semibold ${recording === b.id ? 'bg-[var(--accent)] text-[var(--content)]' : 'bg-[var(--select)]'}`}
                   >
-                    {recording === b.id ? 'Press keys…' : acceleratorLabel(b.accelerator)}
+                    {recording === b.id ? 'Press keys…' : acceleratorLabel(b.accelerator) || 'None'}
                   </kbd>
                   <Button disabled={recording !== null} onClick={() => void record(b.id)}>
                     Change
