@@ -325,8 +325,8 @@ function inFront(w: SwyrWindow, wc: WebContents): boolean {
 
 /**
  * the person can still bring this tab to the front in this window. Not once the tab went to another window (one of a
- * blank window moved to a space, a pinned tab unpinned in another window): that window loads the page anew, and the one
- * left behind here is listed nowhere
+ * blank window moved to a space, a pinned tab unpinned in a blank window): that window loads the page anew, and the one
+ * left behind here is ended (Core.endStrays), or is in no sidebar list here (a blank window's tab that was pinned)
  */
 function reachable(w: SwyrWindow, wc: WebContents): boolean {
   if (inFront(w, wc)) return true

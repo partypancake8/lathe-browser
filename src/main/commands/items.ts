@@ -5,7 +5,8 @@ import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer
 import { resolveWithSettings } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
-import { allMayClose } from './builtins'
+import { allMayClose, openElsewhere, openElsewhereNotice, pagesIn, pagesOf } from './builtins'
+import { actedIn } from '../dialogs/PageDialogs'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -77,6 +78,7 @@ function settleWindows(core: Core, movedIds: Set<string>, reloadIds: Set<string>
     const pick = w.pickItemForSpace(w.space())
     w.activate(pick?.id ?? null, { focus: false })
   }
+  core.endStrays()
   for (const w of core.windows) w.layout()
   core.scheduleBroadcast()
 }
@@ -106,28 +108,95 @@ function reloadedBy(core: Core, item: Item, space: Space): Item[] {
 }
 
 /**
+ * the key of the window whose Today list a move puts an item in: a tab stays in the window it is in; one that comes from
+ * Pinned or Favorites goes to the window it is moved in, or to another for one with no such list (Core.homeKey)
+ */
+const destination = (core: Core, w: SwyrWindow | undefined, item: Item, section: Section): string | undefined =>
+  section !== 'today' || isPrivateItem(core.store.state, item) ? undefined : (item.windowKey ?? core.homeKey(w))
+
+/**
+ * whether a move takes the item out of the lists several windows have: a pinned tab or a favorite that becomes one
+ * window's own tab, or a blank window's own tab that goes to another list of Today tabs
+ */
+function leavesLists(item: Item, target: MoveTarget, space: Space): boolean {
+  if (target.section !== 'today' || space.incognito) return false
+  return item.blankWindow !== undefined ? Boolean(target.parentId) || space.id !== item.spaceId : item.section !== 'today'
+}
+
+/**
  * move an item for the person: pages the move loads again in another profile are asked first, as when a whole space
- * changes profile, and a Stay leaves the item where it was (false)
+ * changes profile, and a Stay leaves the item where it was (false). A shared tab that becomes one window's own is moved
+ * by unshare
  */
 async function moveAsking(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): Promise<boolean> {
   const space = moveSpace(core, w, item, target)
   if (!space) return false
   const asked = reloadedBy(core, item, space)
+  if (leavesLists(item, target, space) && !(item.blankWindow !== undefined && asked.length)) return unshare(core, w, item, target, space, asked)
   if (!asked.length) return moveItem(core, w, item, target)
   if (!(await allMayClose(core, asked))) return false
   // the item as it is now: the space may have gone meanwhile, or a tab that was not asked come into the folder
   const now = core.store.state.items.find((i) => i.id === item.id)
   if (!now || !core.store.state.spaces.includes(space)) return false
   if (reloadedBy(core, now, space).some((i) => !asked.some((a) => a.id === i.id))) return false
+  // (pinned while the question was up, it may be open in another window by now)
+  if (leavesLists(now, target, space) && openElsewhere(core, w, now)) {
+    w?.notice(openElsewhereNotice(now))
+    return false
+  }
   return moveItem(core, w, now, { ...target, spaceId: space.id })
+}
+
+/** the notice in a window whose command came after another window had changed the tab */
+const CHANGED_ELSEWHERE = 'This tab was changed in another window'
+/** the notice for a page of the window of the command that a move would end after the person clicked or typed in it */
+const RELOAD_FIRST = 'This page was used since it loaded. Reload it, then move the tab'
+
+/** whether the tab is in another open window's own list by now (it was unpinned there first): `w` says so */
+function takenElsewhere(core: Core, w: SwyrWindow | undefined, item: Item): boolean {
+  if (!w || item.section !== 'today' || item.windowKey === undefined || w.lists(item) || !w.mayShowItem(item)) return false
+  if (!core.regularWindows().some((x) => x.key === item.windowKey)) return false
+  w.notice(CHANGED_ELSEWHERE)
+  return true
+}
+
+/**
+ * a move that takes the item out of several windows' lists (leavesLists). With a page of it loaded in another window it
+ * stays where it is, and the window of the command says why; no page there is ended, asked or looked into. Decided and
+ * done in one step. A blank window does not list the tab afterwards, so its own page of it ends: not one the person has
+ * used since it loaded. reloads: the tabs loaded again in another profile; their pages in the window of the command are
+ * asked first, as in any such move, and the decision is made after the answer
+ */
+async function unshare(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget, space: Space, reloads: Item[]): Promise<boolean> {
+  const { section, blankWindow } = item
+  const key = destination(core, w, item, target.section)
+  const to = core.regularWindows().find((x) => x.key === key)
+  const here = w ?? to
+  const refuse = (why: string): false => {
+    here?.notice(why)
+    return false
+  }
+  if (openElsewhere(core, here, item)) return refuse(openElsewhereNotice(item))
+  if (reloads.length && here && !(await allMayClose(core, reloads, here))) return false
+  const s = core.store.state
+  const now = s.items.find((i) => i.id === item.id && i.section === section && i.blankWindow === blankWindow)
+  // (what the answer was for: the same tabs, in a space that is still there)
+  if (!now || !s.spaces.includes(space) || reloadedBy(core, now, space).some((i) => !reloads.some((r) => r.id === i.id))) return refuse(CHANGED_ELSEWHERE)
+  if (openElsewhere(core, here, now)) return refuse(openElsewhereNotice(now))
+  if (!reloads.length && here && here !== to && pagesIn([here], now).some(actedIn)) return refuse(RELOAD_FIRST)
+  // what other windows keep of the tab without a page (its history) goes
+  for (const x of core.windows) if (x !== here && x !== to) for (const id of pagesOf(now)) x.tabs.destroy(id)
+  const gone = to && !core.regularWindows().includes(to)
+  return moveItem(core, w, now, { ...target, spaceId: space.id }, gone ? destination(core, w, now, target.section) : key)
 }
 
 /**
  * Move an item to a section, folder, position and space.
  * pinned: pinnedUrl defaults to the current url. today: pinnedUrl and parentId cleared.
- * favorites: spaceId null, profileId from the space, pinnedUrl kept or set.
+ * favorites: spaceId null, profileId from the space, pinnedUrl kept or set. key: the window whose Today
+ * list it goes to (destination).
  */
-function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget): boolean {
+function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: MoveTarget, key = destination(core, w, item, target.section)): boolean {
   const s = core.store.state
   const section = target.section
   const space = moveSpace(core, w, item, target)
@@ -143,8 +212,7 @@ function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: Mov
   const oldProfile = item.profileId
   const oldSpaceId = item.spaceId
   const wasBlank = item.blankWindow
-  // a tab stays in the window it is in; one that comes from Pinned or Favorites goes to the window it is moved in
-  const key = section !== 'today' || isPrivateItem(s, item) ? undefined : (item.windowKey ?? core.homeKey(w))
+  const leavesBlank = w?.blank && wasBlank === undefined && w.activeItemId === item.id ? w : undefined
   core.store.update((st: PersistedState) => {
     item.section = section
     item.parentId = parentId
@@ -195,6 +263,8 @@ function moveItem(core: Core, w: SwyrWindow | undefined, item: Item, target: Mov
     renumber(others)
   })
   settleWindows(core, moved, reload, wasBlank !== undefined && item.blankWindow === undefined ? wasBlank : undefined)
+  // a pinned tab or a favorite a blank window shows, unpinned there, is a regular window's tab now: it goes on there
+  if (leavesBlank && !leavesBlank.lists(item)) void core.commands.run('tab.activate', { id: item.id }, leavesBlank)
   return true
 }
 
@@ -303,6 +373,7 @@ export function registerItemCommands(c: Commands): void {
     const item = findItem(core, p, w)
     if (!item) return false
     const section = isSection(p.section) ? p.section : item.section
+    if (section === 'today' && takenElsewhere(core, w, item)) return false
     const parentId = p.parentId === null ? null : str(p.parentId)
     return moveAsking(core, w, item, { section, spaceId: str(p.spaceId), parentId, index: num(p.index) })
   })
@@ -317,7 +388,7 @@ export function registerItemCommands(c: Commands): void {
   c.register('tab.unpin', ({ core, w }, p) => {
     const item = findItem(core, p, w)
     if (!item || item.kind === 'folder') return false
-    if (item.section === 'today') return true
+    if (item.section === 'today') return !takenElsewhere(core, w, item)
     return moveAsking(core, w, item, { section: 'today', spaceId: item.spaceId ?? w?.activeSpaceId, index: num(p.index) })
   })
 
@@ -341,7 +412,10 @@ export function registerItemCommands(c: Commands): void {
 
   c.register('tab.unfavorite', ({ core, w }, p) => {
     const item = findItem(core, p, w)
-    if (!item || item.section !== 'favorites') return false
+    if (!item || item.section !== 'favorites') {
+      if (item) takenElsewhere(core, w, item)
+      return false
+    }
     return moveAsking(core, w, item, { section: str(p.section) === 'pinned' ? 'pinned' : 'today', spaceId: str(p.spaceId) ?? w?.activeSpaceId, index: num(p.index) })
   })
 
@@ -369,9 +443,15 @@ export function registerItemCommands(c: Commands): void {
     noteTyped(typeof p.typed === 'string' ? p.typed : input, url)
     const item = splitTarget(core, findItem(core, p, w))
     if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url }, w)
+    // a tab in another window's own list goes there in that window, as Switch shows it there
+    const home = core.homeOf(item, w)
+    const at = home ?? w
+    if (!home && !w.lists(item)) return false
+    core.speaksFor(at, item)
     core.store.update(() => (item.url = url))
-    const view = w.tabs.get(item.id)
+    const view = at.tabs.get(item.id)
     if (view) loadAfterFirstCommit(view.webContents, url)
+    if (home) return core.commands.run('tab.activate', { id: item.id }, w)
     if (w.activeItemId !== item.id) w.activate(item.id)
     else w.focusContent()
     return true

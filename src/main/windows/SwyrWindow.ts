@@ -23,6 +23,7 @@ import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
+import { personIn } from '../extensions/api/personIn'
 import { originOf } from '../security/urlPolicy'
 import { failedUrlOf } from '../errorpage/ErrorPage'
 import { shownTitle, shownUrl } from '../views/spareMark'
@@ -39,6 +40,9 @@ export interface WindowOptions {
   /** a window that opens beside others: it selects nothing by itself */
   fresh?: boolean
 }
+
+/** counts what every window shows, so the latest can be told (SwyrWindow.shownAt) */
+let showCount = 0
 
 export class SwyrWindow {
   readonly win: BaseWindow
@@ -57,14 +61,16 @@ export class SwyrWindow {
   peeking = false
   fullscreen = false
   readonly lastActiveBySpace = new Map<string, string>()
-  /** tabs whose page here went apart from the item: another window's page moved the item on (asShown) */
-  private readonly apart = new Set<string>()
+  /** when each tab was last selected here, sent somewhere from here, or in front when the person came here: a count */
+  readonly shownAt = new Map<string, number>()
   private overlayAttached = false
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
   private overlaySeq = 0
   private shown = false
   private toastTimer: NodeJS.Timeout | null = null
+  /** a notice that waits for the overlay in front to close */
+  private waiting: string | null = null
   private swipeTimer: NodeJS.Timeout | null = null
   closed = false
   // round 3c
@@ -364,6 +370,7 @@ export class SwyrWindow {
       this.activeItemId = item.id
       const now = Date.now()
       item.lastActiveAt = now
+      this.noteShown(item.id)
       this.lastActiveBySpace.set(this.activeSpaceId, item.id)
       if (isSplit(item)) {
         if (resolved?.focus !== undefined && resolved.focus >= 0) item.panes.focused = resolved.focus
@@ -371,6 +378,7 @@ export class SwyrWindow {
           const pane = s.items.find((i) => i.id === id)
           if (!pane) continue
           pane.lastActiveAt = now
+          this.noteShown(id)
           this.tabs.ensure(pane)
         }
       } else {
@@ -507,6 +515,22 @@ export class SwyrWindow {
     // a dismissed permission prompt denies once; one hidden behind another overlay comes back
     onPermissionOverlayClosed(this, closed.kind === 'permission' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
     onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
+    if (this.waiting !== null && !this.overlayState && !this.gone()) this.notice(this.waiting)
+  }
+
+  /**
+   * a toast that says why a command did nothing. The find bar and the sidebar shown over the page close for it; behind
+   * any other overlay (the command bar, a question) it waits, and shows when that closes
+   */
+  notice(message: string): void {
+    if (this.gone()) return
+    this.waiting = message
+    const kind = this.overlayState?.kind
+    // (the keyboard goes to the page then, if the person is still in this window)
+    if (kind === 'find' || kind === 'sidebar') return this.closeOverlay(personIn(this.win, this.core.test))
+    if (kind && kind !== 'toast') return
+    this.waiting = null
+    this.toast(message, { ms: 5000, wide: true })
   }
 
   /** wide: a whole sentence, on one line where the window has the room */
@@ -586,31 +610,33 @@ export class SwyrWindow {
     return failedUrlOf(url) ?? url
   }
 
+  /** an item with the address, title and icon of this window's own page of it; as it is with none loaded here */
+  ownPage(item: Item): Item {
+    const url = this.pageAddress(item.id)
+    const wc = this.tabs.get(item.id)?.webContents
+    if (item.kind !== 'tab' || !url || !wc) return item
+    const own = this.tabs.icons.get(item.id)
+    // (a page that named no icon of its own keeps the item's for the same site)
+    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : originOf(url) === originOf(item.url) ? item : { favicon: null, faviconHost: undefined }
+    return { ...item, url, title: shownTitle(wc) || (url === item.url ? item.title : ''), favicon, faviconHost }
+  }
+
   /**
-   * an item as this window shows it. A tab loaded in several windows has a page of its own in each, while the item keeps
-   * one address and title, of the page that changed last: once the pages are on different addresses, each window goes by
-   * its own page, also after the other page is gone, until its page and the item agree again
+   * an item as this window shows it: a pinned tab or a favorite has a page of its own in each window, and one of them
+   * writes the item (Core.speaker). The other windows go by their own page
    */
   asShown(item: Item): Item {
-    const url = this.pageAddress(item.id)
-    if (!url || url === item.url) {
-      this.apart.delete(item.id)
-      return item
-    }
-    const differs = this.core.windows.some((w) => {
-      const other = w === this ? '' : w.pageAddress(item.id)
-      return other !== '' && other !== url
-    })
-    const wc = this.tabs.get(item.id)?.webContents
-    if (differs) this.apart.add(item.id)
-    if (!this.apart.has(item.id) || !wc) return item
-    // the stored icon is the other page's: it is kept only for the same site
-    return { ...item, url, title: shownTitle(wc), favicon: originOf(url) === originOf(item.url) ? item.favicon : null }
+    this.core.settleSpeaker(item)
+    return this.core.speaker(item) === this ? item : this.ownPage(item)
+  }
+
+  noteShown(id: string): void {
+    this.shownAt.set(id, ++showCount)
   }
 
   viewState(): ViewState {
     const stored = this.core.store.state
-    const state = this.core.windows.length > 1 || this.apart.size ? { ...stored, items: stored.items.map((i) => (this.tabs.views.has(i.id) ? this.asShown(i) : i)) } : stored
+    const state = this.core.windows.length > 1 ? { ...stored, items: stored.items.map((i) => (this.tabs.views.has(i.id) ? this.asShown(i) : i)) } : stored
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

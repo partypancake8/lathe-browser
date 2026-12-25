@@ -145,6 +145,27 @@ export function pagesOf(item: Item): string[] {
   return item.kind === 'split' && item.panes ? [item.id, ...item.panes.itemIds] : [item.id]
 }
 
+/** the loaded pages of an item in these windows */
+export const pagesIn = (windows: SwyrWindow[], item: Item): Electron.WebContents[] =>
+  windows.flatMap((w) => pagesOf(item).flatMap((id) => w.tabs.get(id)?.webContents ?? []))
+
+/**
+ * the notice for a tab that stays shared (openElsewhere): the least that lets it go. A favorite can be unloaded (in every
+ * window at once); a pinned tab's page ends without its tab when its window closes, as Close Tab archives the tab
+ */
+export const openElsewhereNotice = (item: Item): string =>
+  item.section === 'favorites'
+    ? 'This favorite is also open in another window. Finish there, then choose Unload'
+    : 'This tab is also open elsewhere. Close every other window that has it open first'
+
+/**
+ * whether a window other than `w` has a page of this tab loaded (of a split: of the split or any pane). Such a tab does
+ * not stop being shared (Unpin, Remove from Favorites, a move to Today, a pinned tab put into a split of Today): its
+ * page there would end with whatever the person has in it
+ */
+export const openElsewhere = (core: Core, w: SwyrWindow | undefined, item: Item): boolean =>
+  pagesIn(core.windows.filter((x) => x !== w), item).some((wc) => !wc.isDestroyed())
+
 /**
  * archive tabs the person asked to archive (Archive All Today Tabs): their pages are asked first, in sidebar order,
  * the way closing a tab asks them; a Stay keeps only that tab, and every other one goes, all in one archive step
@@ -165,10 +186,11 @@ export async function archiveAsking(core: Core, items: Item[], reason: ArchiveRe
 /**
  * whether every page of these tabs may go, for a close that takes all of them or none (a space, a profile or a Live
  * Folder deleted, a space or an item moved to another profile, a tab of another profile added to a split, a tab loaded
- * in another window closed, Import lathe Data): the pages are asked as in archiveAsking, and the first Stay ends it
+ * in another window closed, Import lathe Data): the pages are asked as in archiveAsking, and the first Stay ends it.
+ * only: the pages of this one window are asked
  */
-export async function allMayClose(core: Core, items: Item[]): Promise<boolean> {
-  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true)
+export async function allMayClose(core: Core, items: Item[], only?: SwyrWindow): Promise<boolean> {
+  const stays = await askPagesBeforeArchive(core, items.map((i) => ({ id: i.id, pages: pagesOf(i) })), true, only)
   return stays !== null && stays.size === 0
 }
 
@@ -282,9 +304,9 @@ export function registerBuiltins(c: Commands): void {
     if (!w || !item) return false
     // a tab in another regular window's list is shown there; that window comes forward only when the person is in the
     // one that asked
-    const home = w.lists(item) || !w.mayShowItem(item) ? undefined : core.regularWindows().find((x) => x.key === item.windowKey)
+    const person = personIn(w.win, core.test)
+    const home = core.homeOf(item, w)
     if (home) {
-      const person = personIn(w.win, core.test)
       home.activate(item.id, { focus: person })
       if (person) {
         if (home.win.isMinimized()) home.win.restore()
@@ -293,7 +315,7 @@ export function registerBuiltins(c: Commands): void {
       return true
     }
     // another blank window's own tab is never selected here (SwyrWindow.activate refuses it)
-    if (item.blankWindow !== undefined && item.blankWindow !== w.id) return false
+    if (!w.lists(item)) return false
     w.activate(item.id)
     return true
   })

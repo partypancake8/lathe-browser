@@ -5,7 +5,7 @@ import { nextOrder, sectionItems, favoritesFor, rehomeOrphans } from '@shared/op
 import { resolveWithSettings } from '@shared/url'
 import { MAX_PANES, normalizeRatios, ratiosForDrag, computeLayout } from '../layout/Layout'
 import { newId } from '../util/id'
-import { allMayClose, archiveItems, makeItem } from './builtins'
+import { allMayClose, archiveItems, makeItem, openElsewhere, openElsewhereNotice } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -101,8 +101,15 @@ interface AddOptions {
   focus?: boolean
 }
 
+interface Joining {
+  active: Item
+  target?: Item
+  current?: SplitItem
+  owner: number | undefined
+}
+
 /** what adding a tab (or a new one) to the window's active item starts from; null when it is refused */
-function joining(core: Core, w: SwyrWindow, itemId: string | undefined): { active: Item; target?: Item; current?: SplitItem; owner: number | undefined } | null {
+function joining(core: Core, w: SwyrWindow, itemId: string | undefined): Joining | null {
   const s = core.store.state
   const active = itemById(s, w.activeItemId)
   // only web tabs are panes: a note, canvas or folder as the active item has no split to join (a note made a pane was
@@ -128,21 +135,35 @@ const joinsAsCopy = (w: SwyrWindow, target: Item, owner: number | undefined): bo
 
 /**
  * addToSplit for the person: a tab whose page the split would load again in another profile is asked first, and a Stay
- * leaves it where it was (false)
+ * leaves it where it was (false). A pinned tab that joins a split in this window's own list is this window's from then
+ * on: with a page of it loaded in another window it stays where it was, and this window says why (openElsewhere)
  */
 async function addAsking(core: Core, w: SwyrWindow, opts: AddOptions): Promise<string | false> {
   const join = joining(core, w, opts.itemId)
   if (!join) return false
-  const { active, target, owner } = join
+  const { active, target } = join
   const space = w.space()
   const profileId = !join.current && active.section === 'favorites' ? space.profileId : active.profileId
-  if (!target || joinsAsCopy(w, target, owner) || target.profileId === profileId) return addToSplit(core, w, opts)
-  if (!(await allMayClose(core, [target]))) return false
+  if (!target || joinsAsCopy(w, target, join.owner)) return addToSplit(core, w, opts)
+  const reloads = target.profileId !== profileId
+  const unshared = (to: Joining): boolean => target.section === 'pinned' && (to.current ?? to.active).section !== 'pinned' && !space.incognito && !joinsAsCopy(w, target, to.owner)
+  const ownPageOnly = unshared(join)
+  const refused = (to: Joining): boolean => {
+    if (!(ownPageOnly || unshared(to)) || !openElsewhere(core, w, target)) return false
+    w.notice(openElsewhereNotice(target))
+    return true
+  }
+  if (refused(join)) return false
+  if (!reloads) return addToSplit(core, w, opts)
+  if (!(await allMayClose(core, [target], ownPageOnly ? w : undefined))) return false
   // the question can have brought the tab to the front: back to the item it joins, if that is still there
   const s = core.store.state
   if (w.gone() || !s.spaces.includes(space) || !itemById(s, active.id)) return false
   w.activeSpaceId = space.id
   w.activate(active.id, { focus: false })
+  // (what it joins as it is now: a pinned tab can have been unpinned while the question was up)
+  const now = joining(core, w, opts.itemId)
+  if (!now || refused(now)) return false
   // the person may have gone to another window meanwhile: focusing the page would bring this one forward
   return addToSplit(core, w, { ...opts, focus: personIn(w.win, core.test) })
 }
@@ -409,6 +430,7 @@ export function registerSplitCommands(c: Commands): void {
     if (itemId) {
       const it = itemById(s, itemId)
       if (!it) return false
+      if (!w.lists(it)) return core.commands.run('tab.activate', { id: it.id }, w)
       const parent = parentSplit(s, it)
       if (parent) return setFocus(core, w, parent, parent.panes.itemIds.indexOf(it.id))
       w.activate(it.id)
