@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release on the [releases page](https://github.com/partypancake8/swyr-browser/releases) gets security fixes. swyr updates itself, so a fix ships as a new release and reaches installed copies through the in-app updater. Older releases are not patched.
+Only the latest release on the [releases page](https://github.com/partypancake8/lathe-browser/releases) gets security fixes. swyr updates itself, so a fix ships as a new release and reaches installed copies through the in-app updater. Older releases are not patched.
 
 | Version | Supported |
 | --- | --- |

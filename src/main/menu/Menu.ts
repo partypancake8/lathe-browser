@@ -8,8 +8,8 @@ import type { Core } from '../windows/WindowManager'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
 
 /** where "Report an issue" goes (placeholder until the public repository is final) */
-export const ISSUES_URL = 'https://github.com/partypancake8/swyr-browser/issues'
-export const REPO_URL = 'https://github.com/partypancake8/swyr-browser'
+export const ISSUES_URL = 'https://github.com/partypancake8/lathe-browser/issues'
+export const REPO_URL = 'https://github.com/partypancake8/lathe-browser'
 
 export class AppMenu {
   private signature = ''

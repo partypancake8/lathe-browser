@@ -134,7 +134,7 @@ try {
 
   // release notes open the GitHub release page of the offered version in a tab
   await t.dispatch('update.openReleaseNotes')
-  await t.waitFor((s) => s.items.some((i) => (i.url || '').includes('/swyr-browser/releases/tag/v9.9.9') || (i.title || '').includes('v9.9.9')), 'release notes tab', 15000)
+  await t.waitFor((s) => s.items.some((i) => (i.url || '').includes('/lathe-browser/releases/tag/v9.9.9') || (i.title || '').includes('v9.9.9')), 'release notes tab', 15000)
   // update.install refuses until a download is ready
   assert.equal(await t.dispatch('update.install'), false)
 
