@@ -154,9 +154,9 @@ if (!gotLock) {
   // nothing: macOS sends `activate` to the one that runs (below)
   app.on('second-instance', (_e, argv, cwd) => {
     const url = argv.find((a) => /^https?:\/\//i.test(a))
-    // files named on the command line open as the ones Finder hands over do (the first arguments are the program, and
-    // in development its folder)
-    const files = argv.slice(1).filter((a) => !a.startsWith('-') && a !== process.argv[1]).map((a) => path.resolve(cwd, a)).filter(isLocalFile)
+    // files named on the command line open as the ones Finder hands over do (the first argument is the program;
+    // in development this file is one too)
+    const files = argv.slice(1).filter((a) => !a.startsWith('-')).map((a) => path.resolve(cwd, a)).filter((f) => f !== __filename && isLocalFile(f))
     if (url) openUrl(url)
     else if (core && files.length && !appQuitting()) void openLocalFiles(core, files).catch((err) => console.error('[swyr] open file failed', err))
     // nothing to open: a new window, as New Window opens it (never a private one, whichever window is in front)
