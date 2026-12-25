@@ -55,9 +55,10 @@ export function spacesOn(s: PersistedState): boolean {
   return s.settings?.spacesEnabled === true
 }
 
-/** the regular spaces that hold an item (a favorite belongs to a profile, a blank window's tab to its window) */
+/** the regular spaces that hold an item, or had one that is in the archive (a favorite belongs to a profile, a blank window's tab to its window) */
 export function usedSpaces(s: PersistedState): Space[] {
   const held = new Set(s.items.filter((i) => i.blankWindow === undefined).map((i) => i.spaceId))
+  for (const a of s.archive) held.add(a.item.spaceId)
   return regularSpaces(s).filter((x) => held.has(x.id))
 }
 
@@ -67,11 +68,13 @@ export function onlySpace(s: PersistedState, asked?: string | null): Space | und
   return usedSpaces(s)[0] ?? all.find((x) => x.id === asked) ?? all[0]
 }
 
-/** items in more than one space turn spaces on, so every tab can be reached; true when that changed the setting */
-export function settleSpaces(s: PersistedState): boolean {
-  if (spacesOn(s) || usedSpaces(s).length < 2) return false
-  s.settings.spacesEnabled = true
-  return true
+/**
+ * spaces are off only while there is one profile (private windows' aside) and at most one space in use: anything more
+ * turns them on, and they stay on. Store.ts asks at load and after every change
+ */
+export function settleSpaces(s: PersistedState): void {
+  if (spacesOn(s)) return
+  if (s.profiles.filter((p) => !p.incognito).length > 1 || usedSpaces(s).length > 1) s.settings.spacesEnabled = true
 }
 
 /**

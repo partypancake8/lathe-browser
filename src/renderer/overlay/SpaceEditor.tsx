@@ -1,5 +1,5 @@
 // The space editor: name, Lucide icon picker, up to three colour stops, angle, noise, appearance, profile, live preview.
-// With spaces off it is Edit Colours: no name, icon or Delete.
+// With spaces off it is Edit Colours: no name, icon, profile or Delete.
 import { useMemo, useState, type ReactNode } from 'react'
 import { Plus, Search, X } from 'lucide-react'
 import type { Appearance, Profile, Space, SpaceTheme } from '@shared/types'
@@ -115,8 +115,7 @@ export function SpaceEditor({ space, canDelete, profiles = [], spaces = true, sy
   const theme: SpaceTheme = { colors, angle, noise, appearance }
 
   const save = async (): Promise<void> => {
-    const profile = profileId !== space.profileId ? { profileId } : {}
-    await (spaces ? invoke('space.edit', { id: space.id, name, icon, theme, ...profile }) : invoke('theme.edit', { theme, ...profile }))
+    await (spaces ? invoke('space.edit', { id: space.id, name, icon, theme, ...(profileId !== space.profileId ? { profileId } : {}) }) : invoke('theme.edit', { theme }))
     await invoke('overlay.close')
   }
   const title = spaces ? 'Edit Space' : 'Edit Colours'
@@ -221,7 +220,7 @@ export function SpaceEditor({ space, canDelete, profiles = [], spaces = true, sy
         ))}
       </div>
 
-      {choices.length > 1 && (
+      {spaces && choices.length > 1 && (
         <label className="mb-4 flex items-center gap-3">
           <span className="w-14 shrink-0 text-[12px] font-semibold">Profile</span>
           <select value={profileId} onChange={(e) => setProfileId(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg bg-[var(--select)] px-2 text-[13px] outline-none" aria-label="Profile">

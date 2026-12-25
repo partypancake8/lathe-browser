@@ -114,8 +114,8 @@ export function registerSpaceCommands(c: Commands): void {
 
   c.register('space.edit', editSpace)
 
-  // the colours of the space the window shows (its appearance and profile too), for the time spaces are off
-  c.register('theme.edit', (ctx, p) => editSpace(ctx, 'theme' in p ? { theme: p.theme, ...('profileId' in p ? { profileId: p.profileId } : {}) } : {}))
+  // the colours and appearance of the space the window shows, for the time spaces are off
+  c.register('theme.edit', (ctx, p) => editSpace(ctx, 'theme' in p ? { theme: p.theme } : {}))
 
   c.register('space.reorder', ({ core, w }, p) => {
     const s = core.store.state

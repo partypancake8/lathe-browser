@@ -8,7 +8,7 @@ import '../page.css'
 import './settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { onlySpace, sortedSpaces, spacesOn } from '@shared/ops'
+import { sortedSpaces, spacesOn } from '@shared/ops'
 import { cleanSuggestTemplate } from '@shared/url'
 import { isCommitEnter } from '@shared/keys'
 import type { Appearance, ArchiveAfter, PlatformRuntime, SecureDnsChoice, Space, UpdateRuntime, ViewState } from '@shared/types'
@@ -470,7 +470,6 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
   const profiles = vs.state.profiles.filter((x) => !x.incognito)
   const spaces = sortedSpaces(vs.state).filter((x) => !x.incognito)
   const on = spacesOn(vs.state)
-  const only = on ? undefined : onlySpace(vs.state, vs.window.activeSpaceId)
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null)
   const [confirm, setConfirm] = useState<string | null>(null)
@@ -483,7 +482,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
     <Section
       setting="profiles"
       title="Your profiles"
-      note={`Each profile has its own cookies, logins, history, extensions and Favorites. ${on ? "Pick a space's profile in the space editor or below." : 'Pick the one your tabs use below.'}`}
+      note={`Each profile has its own cookies, logins, history, extensions and Favorites.${on ? " Pick a space's profile in the space editor or below." : ''}`}
     >
       {profiles.map((pr) => {
         const used = spaces.filter((sp) => sp.profileId === pr.id)
@@ -509,7 +508,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
                 pr.name
               )
             }
-            detail={only ? (only.profileId === pr.id ? 'In use' : 'Not in use') : used.length ? `Used by ${used.map((sp) => sp.name).join(', ')}` : 'No spaces use this profile yet.'}
+            detail={!on ? undefined : used.length ? `Used by ${used.map((sp) => sp.name).join(', ')}` : 'No spaces use this profile yet.'}
           >
             {editing?.id === pr.id ? (
               <Button
@@ -550,17 +549,6 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
           Add
         </Button>
       </Row>
-      {only && (
-        <Row setting="profileSpaces" label="Profile in use" detail="Open tabs load again in the profile you pick.">
-          <select className={selectClass} aria-label="Profile in use" value={only.profileId} onChange={(e) => invoke('profile.switch', { id: e.target.value })}>
-            {profiles.map((pr) => (
-              <option key={pr.id} value={pr.id}>
-                {pr.name}
-              </option>
-            ))}
-          </select>
-        </Row>
-      )}
       {on && (
         <div data-setting="profileSpaces" className="border-t border-[var(--card-border)] px-4 py-3">
           <div className="mb-2 text-[14px] font-semibold">Spaces</div>

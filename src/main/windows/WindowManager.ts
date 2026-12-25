@@ -1,8 +1,7 @@
 // The app core: owns the store, the windows and the shared services.
 import { nativeTheme, screen, type WebContents } from 'electron'
 import type { Item, Rect, SavedWindow } from '@shared/types'
-import { isPrivateItem, onlySpace, regularSpaces, settleSpaces, spaceById, spacesOn } from '@shared/ops'
-import { makeSpace } from '../state/defaults'
+import { isPrivateItem, onlySpace, regularSpaces, spaceById, spacesOn } from '@shared/ops'
 import { Store } from '../state/Store'
 import { Commands } from '../commands/Commands'
 import { openTabAt, registerBuiltins } from '../commands/builtins'
@@ -69,7 +68,12 @@ export class Core {
     this.shortcuts = new Shortcuts(this)
     this.contextMenus = new ContextMenus(this)
     this.menu = new AppMenu(this)
+    let spaces = spacesOn(this.store.state)
     this.store.onChange(() => {
+      if (spaces !== spacesOn(this.store.state)) {
+        spaces = !spaces
+        this.shortcuts.reloadBindings()
+      }
       this.settleOwners()
       reconcileSplits(this)
       this.keepWindowsOnSpaces()
@@ -245,30 +249,6 @@ export class Core {
       const split = it.parentId ? splits.get(it.parentId) : undefined
       if (split?.windowKey && it.windowKey !== split.windowKey && it.blankWindow === undefined) it.windowKey = split.windowKey
     }
-  }
-
-  /** after an import: tabs in more than one space turn spaces on, so nothing is out of reach */
-  settleSpaces(): void {
-    if (!settleSpaces(this.store.state)) return
-    this.shortcuts.reloadBindings()
-    this.store.changed()
-  }
-
-  /**
-   * a profile was added while spaces are off: they go on, and stay on, as the space switcher is the way to reach it.
-   * Each profile without a space gets one, named after it
-   */
-  spacesForProfiles(): void {
-    const s = this.store.state
-    if (spacesOn(s)) return
-    this.store.update((st) => {
-      st.settings.spacesEnabled = true
-      for (const p of st.profiles) {
-        if (p.incognito || st.spaces.some((x) => x.profileId === p.id)) continue
-        st.spaces.push(makeSpace(p.name, p.id, st.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1))
-      }
-    })
-    this.shortcuts.reloadBindings()
   }
 
   /** spaces were turned off: every regular and blank window goes to the one space left to show */

@@ -53,14 +53,13 @@ const STATIC: SettingEntry[] = [
 
 /** with spaces off: the entries that read otherwise; the panes and rows left out are in `offered` */
 const WITHOUT_SPACES: Record<string, Partial<SettingEntry>> = {
-  profileSpaces: { label: 'Profile in use', detail: 'Pick the profile your tabs use.', keywords: 'profile switch change assign' },
   import: { detail: 'Brings in your pinned tabs, folders and open tabs.' },
   export: { detail: 'Saves your tabs, archive and settings as one JSON file.' }
 }
 
-/** the entries there are with spaces on or off (Link Rules choose a space, so they go with them) */
+/** the entries there are with spaces on or off (Link Rules choose a space and Profiles > Spaces lists them, so they go with them) */
 function offered(list: SettingEntry[], spaces: boolean): SettingEntry[] {
-  return spaces ? list : list.filter((e) => e.pane !== 'linkrules').map((e) => ({ ...e, ...WITHOUT_SPACES[e.id] }))
+  return spaces ? list : list.filter((e) => e.pane !== 'linkrules' && e.id !== 'profileSpaces').map((e) => ({ ...e, ...WITHOUT_SPACES[e.id] }))
 }
 
 /** the row id a shortcut binding carries in the Shortcuts pane */

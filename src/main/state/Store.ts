@@ -195,7 +195,6 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     space.profileId = out.profiles[0].id
     out.spaces = [space]
   }
-  // tabs in more than one space: spaces are on, and stay on
   settleSpaces(out)
   return out
 }
@@ -656,6 +655,8 @@ export class Store {
 
   /** persist and broadcast after a direct mutation */
   changed(): void {
+    // at once, not with the listeners: no code runs with spaces off and a second profile
+    settleSpaces(this.state)
     this.scheduleWrite()
     this.notify()
   }

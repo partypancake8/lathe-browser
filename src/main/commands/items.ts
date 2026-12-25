@@ -561,9 +561,8 @@ export function registerItemCommands(c: Commands): void {
     // a blank window takes back a tab or split as one of its own; a folder goes to the space under it (a blank window
     // has no Pinned list), and every other window takes it into its space unmarked, so it is listed where it lands
     const blank = w.blank && !isFolder ? w.id : undefined
-    // back into its own space when this window may show it, else into this window's space (never across the private line, and with spaces off
-    // never into one no window shows)
-    const space = w.blank || !spacesOn(s) ? w.space() : w.spaceFor(snap.spaceId)
+    // back into its own space when this window may show it, else into this window's space (never across the private line)
+    const space = w.blank ? w.space() : w.spaceFor(snap.spaceId)
     const section: Section = isFolder ? 'pinned' : 'today'
     const windowKey = blank === undefined && !isFolder ? core.homeKey(w) : undefined
     const siblings = blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null, windowKey })

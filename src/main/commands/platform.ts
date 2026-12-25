@@ -32,7 +32,6 @@ import {
   regularProfiles
 } from '../profiles/Profiles'
 import { allMayClose, openTabAt } from './builtins'
-import { editSpace } from './spaces'
 import { openingQuietly, personIn } from '../extensions/api/personIn'
 import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
@@ -87,7 +86,6 @@ export const PLATFORM_PAGE_COMMANDS = [
   'browsingData.open',
   'profile.new',
   'profile.rename',
-  'profile.switch',
   'profile.delete',
   'browser.makeDefault',
   'browser.dismissDefault',
@@ -317,10 +315,20 @@ function normalizeSettings(core: Core): void {
   })
 }
 
+/** profiles were added while spaces are off (Store.changed then turns them on): one without a space gets one, named after it */
+function spacesForProfiles(st: PersistedState): void {
+  if (spacesOn(st)) return
+  for (const p of regularProfiles(st)) {
+    if (st.spaces.some((x) => x.profileId === p.id)) continue
+    st.spaces.push(makeSpace(p.name, p.id, st.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1))
+  }
+}
+
 /** a regular space of the profile an extension session belongs to (a private profile's extension has none) */
 function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space | undefined {
   const profile = profileOf(ses)
   if (!profile || profile.incognito) return undefined
+  if (!spacesOn(core.store.state)) return onlySpace(core.store.state, prefer)
   const spaces = sortedSpaces(core.store.state).filter((x) => !x.incognito && x.profileId === profile.id)
   return spaces.find((x) => x.id === prefer) ?? spaces[0]
 }
@@ -755,10 +763,7 @@ export function registerPlatformCommands(c: Commands): void {
       refused = applySettingsInput(s.settings, p)
     })
     if (refused.length && !core.test) console.warn('[swyr] settings.set refused', refused.join(', '))
-    if ('spacesEnabled' in p) {
-      core.settleSpaces()
-      core.gatherWindows()
-    }
+    if ('spacesEnabled' in p) core.gatherWindows()
     core.shortcuts.reloadBindings()
     if ('sidebarWidth' in p) for (const w of core.windows) w.layout()
     return core.store.state.settings
@@ -847,8 +852,6 @@ export function registerPlatformCommands(c: Commands): void {
     if (!url) return false
     // a window that cannot show the extension's profile (a private one) is refused the switch: no options page then
     if (w.space().profileId !== profile.id) {
-      // with spaces off the window stays as it is: that one tab uses the extension's profile
-      if (!spacesOn(core.store.state) && !w.incognito) return openTabAt(core, w, url, {}, { ...w.space(), profileId: profile.id })
       const switched = await core.commands.run('profile.switch', { id: profile.id }, w)
       if (switched === false || w.gone() || w.incognito || w.space().profileId !== profile.id) return false
     }
@@ -1101,7 +1104,6 @@ export function registerPlatformCommands(c: Commands): void {
       const summary = summarize(sidebar)
       if (p.dryRun === true) return { ...summary, dryRun: true }
       const { spaceIds, added } = applyImport(core, w, sidebar)
-      core.settleSpaces()
       if (!core.test) w?.toast(importToast(added, summary.skipped))
       return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
     } catch (err) {
@@ -1167,8 +1169,6 @@ export function registerPlatformCommands(c: Commands): void {
     const docList = next.documents
     const cur = core.store.state
     const priv = privateIds(cur)
-    // several profiles, of which this Mac does not have every one
-    const newProfiles = next.profiles.length > 1 && next.profiles.some((x) => !cur.profiles.some((y) => y.id === x.id))
     // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
     const settings = next.settings as unknown as Record<string, unknown>
     const kept = (x: Item): boolean => priv.has(x.profileId) || x.blankWindow !== undefined
@@ -1185,6 +1185,7 @@ export function registerPlatformCommands(c: Commands): void {
       // page styles are never imported: this Mac's stay as they are
       if (next.bookmarks) st.bookmarks = next.bookmarks
       st.settings = settings as unknown as Settings
+      spacesForProfiles(st)
     })
     const store = documents()
     for (const doc of docList) {
@@ -1199,8 +1200,6 @@ export function registerPlatformCommands(c: Commands): void {
       core.shortcuts.reset()
       for (const [id, accelerator] of next.shortcuts) if (!core.shortcuts.set(id, accelerator).ok) shortcutsSkipped.push(id)
     }
-    if (newProfiles) core.spacesForProfiles()
-    core.settleSpaces()
     core.shortcuts.reloadBindings()
     for (const win of core.windows) {
       if (win.closed) continue
@@ -1220,8 +1219,10 @@ export function registerPlatformCommands(c: Commands): void {
   // ----- profiles
   c.register('profile.new', ({ core }, p) => {
     const profile = makeProfile(str(p.name) ?? `Profile ${regularProfiles(core.store.state).length + 1}`)
-    core.store.update((s) => s.profiles.push(profile))
-    core.spacesForProfiles()
+    core.store.update((s) => {
+      s.profiles.push(profile)
+      spacesForProfiles(s)
+    })
     return profile.id
   })
   c.register('profile.rename', ({ core }, p) => {
@@ -1302,8 +1303,8 @@ export function registerPlatformCommands(c: Commands): void {
     const profile = profileById(core, str(p.id))
     if (!w || w.incognito || !profile || profile.incognito) return false
     const s = core.store.state
-    // with spaces off, the one there is takes the profile (its pages are asked first, as in the editor)
-    if (!spacesOn(s)) return editSpace({ core, w }, { profileId: profile.id }).then((r) => (r === true ? w.activeSpaceId : false))
+    // with spaces off there is one profile, and the window shows its space already
+    if (!spacesOn(s)) return w.activeSpaceId
     let space = sortedSpaces(s).find((x) => x.profileId === profile.id)
     if (!space) {
       const order = s.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
