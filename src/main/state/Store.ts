@@ -209,6 +209,7 @@ function withSalvagedProfiles(state: PersistedState, text: string): PersistedSta
   const now = Date.now()
   state.profiles = ids.map((id, i) => ({ id, name: i === 0 ? 'Personal' : `Profile ${i + 1}`, partition: `persist:profile-${id}`, createdAt: now }))
   for (const sp of state.spaces) sp.profileId = ids[0]
+  settleSpaces(state)
   return state
 }
 
