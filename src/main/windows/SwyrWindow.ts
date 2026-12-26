@@ -55,7 +55,7 @@ export class SwyrWindow {
   private paneRects: WindowRuntime['paneRects'] = []
   private dividers: WindowRuntime['dividers'] = []
   private spaceId: string
-  activeItemId: string | null = null
+  private shownItemId: string | null = null
   overlayState: OverlayState | null = null
   renamingItemId: string | null = null
   peeking = false
@@ -293,6 +293,15 @@ export class SwyrWindow {
     if (space && !space.incognito) this.spaceId = space.id
   }
 
+  /** the item in front. Every change goes through here: with the find bar open, the find of the page left behind ends */
+  get activeItemId(): string | null {
+    return this.shownItemId
+  }
+  set activeItemId(id: string | null) {
+    if (id !== this.shownItemId) this.endFind()
+    this.shownItemId = id
+  }
+
   space(): Space {
     const s = this.core.store.state
     return spaceById(s, this.activeSpaceId) ?? regularSpaces(s)[0] ?? sortedSpaces(s)[0]
@@ -363,6 +372,8 @@ export class SwyrWindow {
     // a tab of another window's own list is shown only there: here no sidebar would list it, and it would go with
     // that window
     if (item && !this.lists(item)) return
+    // (also for another pane of the split in front, or the same tab: the find bar closes below)
+    this.endFind()
     if (!item || item.kind === 'folder') {
       this.activeItemId = null
     } else {
@@ -504,9 +515,14 @@ export class SwyrWindow {
     this.core.scheduleBroadcast()
   }
 
+  /** with the find bar open: ends the find of the page in front, before the bar closes or another page comes in front */
+  private endFind(): void {
+    if (this.overlayState?.kind === 'find') this.activeContents()?.stopFindInPage('clearSelection')
+  }
+
   closeOverlay(refocus = true): void {
     if (!this.overlayState) return
-    if (this.overlayState.kind === 'find') this.activeContents()?.stopFindInPage('clearSelection')
+    this.endFind()
     const closed = this.overlayState
     this.overlayState = null
     this.layout()
