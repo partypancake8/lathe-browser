@@ -1101,7 +1101,10 @@ export class Downloads {
       const name = q.name ?? path.basename(q.target)
       if (tries > 20) {
         q.copy = undefined
-        return this.setPlace(q, from)
+        this.setPlace(q, from)
+        // the hidden name does not tell the type
+        q.entry.dangerous = isDangerousDownload(name)
+        return
       }
       // (with each name called taken, uniquePath gives the random ending)
       this.setPlace(q, tries < 20 ? freeIn(dir, name) : uniquePath(dir, name, () => true))
