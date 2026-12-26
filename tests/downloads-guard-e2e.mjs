@@ -3,7 +3,7 @@
 // Downloads folder is named in G2 only, where the app is expected to end before it makes a page; the steps after it use
 // a stand-in folder that the guard is told to treat as the real one.
 //   G1 a test app saves a file in its own data folder with no setting made, also when another folder was set before swyr
-//      ran (src/main/index.ts); a file may be opened for reading, and a folder named by number, there
+//      ran (src/main/index.ts); it may open /etc/hosts for reading, and make a folder in that data folder named by number
 //   G2 an app whose downloads folder is the real one is refused before a page is made
 //   G3 so is one whose saved settings name a folder outside the run's own folders
 //   G4 an app whose folder is changed to such a one while it runs is ended before the file is made, and the run fails

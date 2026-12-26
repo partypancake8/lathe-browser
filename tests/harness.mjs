@@ -250,9 +250,9 @@ process.prependListener('exit', () => {
 
 /**
  * Electron's arguments that load tests/downloads-guard.cjs, a net for some mistakes: its head says what it judges and
- * what not. Used by launch() below and by these files with launch code of their own: misc5, site-compat and unlock129 in
- * tests/, sitecheck and perf in qa/, feel, compare and speed in qa/find/. Not by the packaged tests (packaged-cdp.mjs):
- * a packaged app has its fuses set and takes no -r
+ * what not. Used by launch() below and by files with launch code of their own, among them misc5, site-compat, unlock129
+ * and downloads-guard-e2e in tests/, sitecheck and perf in qa/, feel, compare and speed in qa/find/. Not by the packaged
+ * tests (packaged-cdp.mjs): a packaged app has its fuses set and takes no -r
  */
 export const guardArgs = ['-r', path.join(repo, 'tests/downloads-guard.cjs')]
 

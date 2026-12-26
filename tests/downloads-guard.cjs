@@ -3,8 +3,8 @@
 //
 // It is loaded with -r before the app's own code, in the unpackaged apps started by tests/harness.mjs launch() and by the
 // files listed at guardArgs there. In the app's main process it judges, before they run:
-//   - the fs calls listed at WRITES below, by the paths they are given, and files opened for writing by path (fs.open,
-//     fs.createWriteStream)
+//   - the fs calls listed at WRITES below and mkdtempDisposable, by the paths they are given, and files opened for
+//     writing by path (fs.open, fs.createWriteStream)
 //   - the path a download is given to be saved at, and the app's downloads folder at the start, with the one in the
 //     saved settings
 // A refused path ends the app (SIGKILL) and is written to stderr and to the file named in SWYR_TEST_REFUSED.
@@ -22,7 +22,7 @@
 // Not judged:
 //   - other processes, those the app starts (native messaging hosts) among them, and worker threads
 //   - calls on a file that is already open (fchmod, fchown, futimes, the methods of a FileHandle)
-//   - node:sqlite, v8.writeHeapSnapshot, process.report.writeReport
+//   - node:sqlite, v8.writeHeapSnapshot, process.report.writeReport, fs.readFile called with a writing flag
 //   - a path given as a plain Uint8Array, and what is read or copied from
 //   - hard links: a file that has another name elsewhere is judged by the name used
 //   - files the engine writes itself, other than a download at the path it is given
