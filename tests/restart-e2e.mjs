@@ -6,6 +6,7 @@
 //       tab page), the quit finishes within 8 s, the next start comes up within 30 s without fetching the file
 //       again, and the windows, spaces, folders and tabs are the same as before the quit.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
@@ -71,6 +72,8 @@ await part('R1 tabs on a download address: quick quit, quick start, no second do
   let t2 = null
   try {
     let s = await t.waitFor((x) => x.windows?.length === 1, 'started')
+    // made first: the setting takes only a folder that exists
+    fs.mkdirSync(dir + '/downloads', { recursive: true })
     await t.dispatch('settings.set', { downloadDirectory: dir + '/downloads', askDownloadLocation: false })
     const main = s.windows[0].id
     // a tab that shows a page, then is sent to the file

@@ -57,6 +57,9 @@ if (!app.isPackaged) {
   }
 }
 if (TEST && process.env.SWYR_USER_DATA) app.setPath('userData', path.resolve(process.env.SWYR_USER_DATA))
+// a test run saves its downloads in its own data folder by default. A folder set in the settings or a path given to a
+// command is used instead of it
+if (TEST) app.setPath('downloads', path.join(app.getPath('userData'), 'downloads'))
 // a local error log (util/errorLog.ts): main errors, renderers and child processes that went away, built-in page errors
 installErrorLog()
 // headless test runs keep their renderer count small: same-site pages share a process past this limit
