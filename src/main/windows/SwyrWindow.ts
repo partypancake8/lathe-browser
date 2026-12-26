@@ -8,7 +8,7 @@ import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, 
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
 import { createOverlayView } from '../views/OverlayView'
-import { TabViews } from '../views/TabViews'
+import { hostlessPage, TabViews } from '../views/TabViews'
 import { offscreenWindowOptions, showOffscreen, shownTestWindows } from '../test/Offscreen'
 import type { Core } from './WindowManager'
 import { MediaTracker } from '../media/Media'
@@ -617,12 +617,12 @@ export class SwyrWindow {
     if (item.kind !== 'tab' || !url || !wc) return item
     const own = this.tabs.icons.get(item.id)
     // (a page that named no icon of its own goes by the item's when that is from the same host, as icons are kept; file:,
-    // data: and about:blank addresses have an empty host, so there it takes the address of the page that named the icon,
-    // the #part left out; when that is not known (an icon kept from before a restart), the item's address stands for it)
+    // data: and about:blank addresses have an empty host, so there it takes the page that named the icon (hostlessPage);
+    // when that is not known (an icon kept from before a restart), the item's address stands for it)
     const host = hostOf(url)
     const named = this.core.iconPage.get(item)
     const from = named && named.icon === item.favicon ? named.url : item.url
-    const same = host === (item.faviconHost ?? hostOf(item.url)) && (host !== '' || url.split('#')[0] === from.split('#')[0])
+    const same = host === (item.faviconHost ?? hostOf(item.url)) && (host !== '' || hostlessPage(url) === hostlessPage(from))
     const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : same ? item : { favicon: null, faviconHost: undefined }
     return { ...item, url, title: shownTitle(wc) || (url === item.url ? item.title : ''), favicon, faviconHost }
   }

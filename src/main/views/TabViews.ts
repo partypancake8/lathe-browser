@@ -76,6 +76,15 @@ const MAX_FAVICON_DATA = 200_000
 const MAX_FAVICON_URL = 8192
 
 /**
+ * what tells a page without an address host (file:, data:, about:blank) from another one: its address without the
+ * #part, and for a file: page without the query too, which the page itself can change (pushState) and leaves the file
+ */
+export function hostlessPage(url: string): string {
+  const page = url.split('#')[0]
+  return page.startsWith('file:') ? page.split('?')[0] : page
+}
+
+/**
  * whether a frame holds something a reload would lose, run in every frame of the page: a beforeunload handler that
  * asks to stay (however it was added: the handlers are asked with a beforeunload event made for the purpose, since
  * Chromium only lets a page that was clicked in hold up a real unload), edited form fields, a focused editor
@@ -637,6 +646,8 @@ export class TabViews {
     // the host of the page the tab shows, which its icon came from: the icon stays until that site has a newer one, and
     // goes with the site (the tab's address may already be the next one, see tab.navigate)
     let iconHost = item()?.faviconHost ?? hostOf(item()?.url ?? '')
+    // the page itself when that host is empty
+    let iconFrom = hostlessPage(item()?.url ?? '')
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       committedInTab(wc, url)
@@ -655,7 +666,13 @@ export class TabViews {
           delete it.faviconHost
           core.store.changed()
         }
+      } else if (!isErrorPageUrl(url) && hasShownPage(wc) && !iconHost && hostlessPage(url) !== iconFrom) {
+        // the icon noted was the page's before; with no note this window goes by the item's icon where that is for this
+        // page (SwyrWindow.ownPage). The item keeps its icon, which another window may still show at the page before
+        iconAsk++
+        this.icons.delete(id)
       }
+      if (!isErrorPageUrl(url) && hasShownPage(wc)) iconFrom = hostlessPage(url)
       setUrl(url)
       pinch()
     })
