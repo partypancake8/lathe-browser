@@ -646,6 +646,8 @@ export class TabViews {
     // the host of the page the tab shows, which its icon came from: the icon stays until that site has a newer one, and
     // goes with the site (the tab's address may already be the next one, see tab.navigate)
     let iconHost = item()?.faviconHost ?? hostOf(item()?.url ?? '')
+    // the page itself when that host is empty
+    let iconFrom = hostlessPage(item()?.url ?? '')
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       committedInTab(wc, url)
@@ -664,7 +666,13 @@ export class TabViews {
           delete it.faviconHost
           core.store.changed()
         }
+      } else if (!isErrorPageUrl(url) && hasShownPage(wc) && !iconHost && hostlessPage(url) !== iconFrom) {
+        // the icon noted was the page's before; with no note this window goes by the item's icon where that is for this
+        // page (SwyrWindow.ownPage). The item keeps its icon, which another window may still show at the page before
+        iconAsk++
+        this.icons.delete(id)
       }
+      if (!isErrorPageUrl(url) && hasShownPage(wc)) iconFrom = hostlessPage(url)
       setUrl(url)
       pinch()
     })
