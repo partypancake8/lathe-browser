@@ -673,8 +673,9 @@ export class TabViews {
       this.icons.set(id, { icon, host })
       const it = written()
       if (!it) {
-        // nothing in the item changes, so this window is told of its own icon here
-        if (had?.icon !== icon || had.host !== host) core.scheduleBroadcast()
+        // nothing in the item changes: this window is told of its own icon here (its sidebar shows it for a page out of
+        // sight too), and the other windows, which do not show it, are not
+        if (had?.icon !== icon || had.host !== host) this.w.sendState()
         return
       }
       if (it.favicon === icon && it.faviconHost === host) return

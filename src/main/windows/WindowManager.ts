@@ -169,11 +169,14 @@ export class Core {
     this.store.changed()
   }
 
-  /** a closed window is let go of; what it wrote last goes over to another window's page of the item, if there is one */
+  /**
+   * a closed window is let go of; what it wrote last goes over to another window's page of the item, if there is one. An
+   * item still waiting for that when no open window has a page of it any more waits no longer
+   */
   private forgetSpeaker(w: SwyrWindow): void {
     let left = false
     for (const [id, last] of this.spoke) {
-      if (last !== w) continue
+      if (last !== w && last !== null) continue
       if (this.windows.some((x) => x.tabs.get(id))) {
         this.spoke.set(id, null)
         left = true
