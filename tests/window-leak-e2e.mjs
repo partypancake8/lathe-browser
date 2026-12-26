@@ -1,14 +1,20 @@
 // A closed window is freed: its window object and the wrappers of its pages (sidebar, overlay, tabs) are collected.
-// Hidden launches, local pages. Each window is used first: a page, a pinned tab another window has loaded too, an alert,
-// the command bar, the find bar, a permission prompt, a reload, a link to a file (a download), a page menu, a split.
-//   L1  a window opened beside another, whose tab was the last one selected
-//   L2  the first window, whose page was the first of its profile, while a later one stays
-//   L3  a private window, then the second of two on one private space
-//   L4  a blank window
-//   L5  a window whose page asked to stay and was left, and one closed with an alert, a permission prompt and a sign-in up
-//   L6  the last window, with none open after it
-//   L7  a window that asked where to save files: one saved, one cancelled, two cut off while their panels waited
-// In every part a window that is still open is looked at the same way, and must still be there.
+// Hidden launches, local pages. use() has a window load pages, answer an alert and a permission prompt, open and close the
+// command bar and the find bar, reload, go to another page and back, save a file and make a split.
+//   L1  a window opened beside another, whose tab was the last one selected. use() in it, with a pinned tab the first window
+//       has loaded too, and a page menu
+//   L2  the first window, whose page was the first of its profile, while a later one stays. use() in both, with a pinned tab
+//       both load, and a page menu
+//   L3  a private window, then the second of two on one private space. use() in both, with a page menu, no pinned tab
+//   L4  a blank window. use() in it, with a page menu, no pinned tab
+//   L5  a window whose page asked to stay and was left, then three closed with an alert, a permission prompt and a sign-in up.
+//       No use(): each only loads its page
+//   L6  the last window, with none open after it. use() in it, with a pinned tab, no page menu
+//   L7  a window that asked where to save files: one saved, one cancelled in its panel, and two downloads cancelled before
+//       their panels were answered. No use(): it loads one page
+// In L1, L3, L4, L5 and L7 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
+// closed a page menu is opened in one that stays (see close; not in L6).
+// In every step but L6 a window that is still open is looked at the same way, and must still be there.
 // The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
 // WINLEAK_ONLY=L1[,L2] runs only those parts; WINLEAK_HEAP=<file> writes a heap snapshot at the first window that stays.
 import assert from 'node:assert/strict'
@@ -154,6 +160,8 @@ async function start() {
   const t = await launch({ require: [preload] })
   try {
     const h = bind(t)
+    /** how many whole files were saved */
+    h.saved = () => fs.readdirSync(folder).filter((f) => /^leak.*\.bin$/.test(f) && fs.readFileSync(path.join(folder, f), 'utf8') === 'file').length
     const A = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].id
     await t.dispatch('settings.set', { downloadDirectory: folder })
     assert.equal((await t.state()).settings.downloadDirectory, folder, 'the downloads folder is not the temp one')
@@ -180,7 +188,7 @@ async function start() {
   }
 }
 
-/** a window is used the way a person would */
+/** a window is used the way a person would (see the head of this file) */
 async function use(h, id, pinned, menu = true) {
   await h.inWin(id, 'tab.new', { url: at('/one') })
   await h.page(id, at('/one'))
@@ -219,8 +227,9 @@ async function use(h, id, pinned, menu = true) {
   await h.page(id, at('/three'))
   await h.inWin(id, 'tab.back')
   await h.page(id, at('/two'))
+  const saved = h.saved()
   await h.js(wc, 'location.href = "/file"; 1')
-  await sleep(700)
+  await until(() => h.saved() === saved + 1, 'the downloaded file')
   // a split of two tabs, and the tab alone again
   const three = await h.inWin(id, 'tab.new', { url: at('/four') })
   await h.page(id, at('/four'))
@@ -302,6 +311,8 @@ await part('L5', 'closed with questions up', async () => {
     await h.ev(() => globalThis.__swyr.leaveAnswers(['leave']))
     for (const w of [A, B]) await h.note(w)
     await h.close(B, A)
+    const asked = (await h.ev(() => globalThis.__swyr.leaveLog())).filter((x) => x.url === at('/draft') && x.asked && x.leave)
+    assert.equal(asked.length, 1, 'the page did not ask to stay before its window closed')
     await h.freed(B, 'the window whose page was left', A)
     const up = {
       'an alert': [(wc) => h.js(wc, 'setTimeout(() => alert("hello"), 0); 1'), 'dialog'],
