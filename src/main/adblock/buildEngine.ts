@@ -7,8 +7,8 @@ import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import workerPath from './engineWorker?modulePath'
 
 /**
- * how long the worker may take. It took under half a second where this was measured, so a worker that is still at it
- * after a minute hangs, also on a slow and busy computer
+ * how long the worker may take. Its own run time was not measured, but where launches were, the engine was in use within
+ * about 0.6 s of the first list's answer, so a worker that is still at it after a minute is taken to hang
  */
 const WORKER_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_WORKER_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_WORKER_MS) : 60_000
 
