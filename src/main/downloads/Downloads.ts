@@ -1030,8 +1030,13 @@ export class Downloads {
   private async askPanel(q: SaveQuestion): Promise<string | null | typeof CLOSED> {
     const win = q.win && !q.win.isDestroyed() ? q.win : null
     let onClosed = (): void => undefined
+    let closing = false
+    let stays: NodeJS.Timeout | undefined
     const closed = new Promise<typeof CLOSED>((resolve) => {
       onClosed = () => {
+        // a window that is destroyed closes without a close event
+        closing = true
+        clearTimeout(stays)
         if (appQuitting()) this.ending.add(q)
         else resolve(CLOSED)
       }
@@ -1041,8 +1046,6 @@ export class Downloads {
     // (concluded from its source, not observed). A path that comes within PANEL_END_MS after the close event is therefore
     // taken as CLOSED, also when swyr quits or the page then keeps the window open; one that comes before that event is
     // used, and an answer with no path is Cancel
-    let closing = false
-    let stays: NodeJS.Timeout | undefined
     const onClose = (): void => {
       closing = true
       clearTimeout(stays)
