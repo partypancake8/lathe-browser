@@ -460,6 +460,8 @@ try {
 
   await part('R12', 'the error log has no entry when the worker thread parsed the lists', async () => {
     await withLog({}, async (entries) => {
+      // there is no cache to look at before
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
       await settled()
       await refreshed('with the worker')
       assert.equal((await engineCalls()).parse, 0)
