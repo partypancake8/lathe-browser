@@ -322,7 +322,7 @@ function jsFrames(stack, message) {
   }
   return frames
 }
-const APP_LOG_SEVERITY = { 'main-uncaught': 2, 'main-rejection': 2, 'renderer-gone': 2, 'child-gone': 2, unresponsive: 3, 'renderer-console': 3, 'extension-gate': 4 }
+const APP_LOG_SEVERITY = { 'main-uncaught': 2, 'main-rejection': 2, 'renderer-gone': 2, 'child-gone': 2, unresponsive: 3, 'renderer-console': 3, 'adblock-fallback': 3, 'extension-gate': 4 }
 // a reason is free text of a few words: a name with a port in it is a host, whatever the name looks like
 const REASON_HOSTS = /(?<![\w.:-])[\w.-]+:\d+\b\S*/g
 /** one entry of the app's error log: kind, error name, process, reason and stack frames; never the message */

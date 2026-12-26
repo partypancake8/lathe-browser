@@ -17,6 +17,8 @@
 //       is made again and its rules block
 //   R9  the lists are used all the same when the worker thread that parses them does not start, or ends without an answer
 //   R10 the same when that worker hangs: it is ended after a time limit, and a later refresh works
+//   R11 when the main process parses the lists, the app's error log gets one entry a launch for each kind of reason
+//   R12 it gets none when the worker thread parsed them, on the first fetch and in a refresh
 // BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -103,12 +105,14 @@ FiltersEngine.prototype.serialize = function (...args) {
   return serialize.apply(this, args)
 }
 const threads = require('node:worker_threads')
-const broken = process.env.BLOCKER75_WORKER
-if (broken) {
+globalThis.__workerBreaks = process.env.BLOCKER75_WORKER
+if (globalThis.__workerBreaks) {
   const { Worker } = threads
   threads.Worker = function () {
+    const broken = globalThis.__workerBreaks
     if (broken === 'throws') throw new Error('no worker')
-    const code = { ends: 'process.exit(0)', fails: 'throw new Error("broken")', hangs: 'for (;;);' }[broken]
+    if (broken === 'no file') return new Worker(__filename + '.not-there.js')
+    const code = { garbage: 'require("node:worker_threads").parentPort.postMessage(new Uint8Array(64))', ends: 'process.exit(0)', fails: 'throw new Error("broken")', hangs: 'for (;;);' }[broken]
     const worker = new Worker(code, { eval: true })
     globalThis.__worker = 'running'
     worker.once('exit', () => (globalThis.__worker = 'ended'))
@@ -406,6 +410,64 @@ try {
       delete process.env.BLOCKER75_WORKER
       delete process.env.SWYR_ADBLOCK_WORKER_MS
     }
+  })
+
+  /** runs `fn` with the app's error log on; it gets a function that reads the entries, and the folder is this run's own */
+  async function withLog(env, fn) {
+    const dir = tmpDir('swyr-blocker75-log-')
+    const set = { SWYR_ERROR_LOG: '1', SWYR_ERROR_LOG_DIR: dir, ...env }
+    Object.assign(process.env, set)
+    try {
+      await (await start())()
+      assert.equal(await t.app.evaluate(() => typeof globalThis.__swyrErrorLog), 'object', 'the log is on')
+      const file = path.join(dir, 'errors.jsonl')
+      await fn(() => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []))
+    } finally {
+      for (const key of Object.keys(set)) delete process.env[key]
+    }
+  }
+  const refreshed = async (what) => {
+    version += 1
+    setDue()
+    await until(() => has('easylist', version), (v) => v === true, 'the refreshed lists: ' + what)
+    await settled()
+  }
+
+  await part('R11', 'the error log says that the main process parsed the lists, once for each reason', async () => {
+    const check = (cases) => async (entries) => {
+      // there is no cache to look at before
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
+      await settled()
+      const reasons = []
+      for (const [how, reason] of cases) {
+        await t.app.evaluate((_e, x) => void (globalThis.__workerBreaks = x), how)
+        const { parse } = await engineCalls()
+        for (const turn of [1, 2]) await refreshed(`${how} ${turn}`)
+        assert.ok((await engineCalls()).parse >= parse + 2, how + ': parsed in the main process')
+        if (!reasons.includes(reason)) reasons.push(reason)
+        assert.deepEqual(entries().map((e) => e.reason), reasons, how)
+      }
+      for (const { time, version: app, build, ...rest } of entries()) {
+        assert.ok(time && app && build, 'the fields of each entry')
+        assert.deepEqual(rest, { kind: 'adblock-fallback', reason: rest.reason, name: 'string', message: 'the ad blocker lists are parsed in the main process' })
+      }
+    }
+    // the app's own limit of a minute, so that a slow start of a worker is not taken for a hang
+    await withLog({ BLOCKER75_WORKER: 'no file' }, check([['no file', 'missing'], ['throws', 'missing'], ['fails', 'error'], ['ends', 'error'], ['garbage', 'bad engine']]))
+    // below the 2.4 s after which a set that is still due is fetched once more
+    await withLog({ BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' }, check([['hangs', 'time limit']]))
+  })
+
+  await part('R12', 'the error log has no entry when the worker thread parsed the lists', async () => {
+    await withLog({}, async (entries) => {
+      // there is no cache to look at before
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
+      await settled()
+      await refreshed('with the worker')
+      assert.equal((await engineCalls()).parse, 0)
+      await t.close()
+      assert.deepEqual(entries(), [])
+    })
   })
 } finally {
   await t?.close().catch((err) => failed.push('close: ' + err.message))
