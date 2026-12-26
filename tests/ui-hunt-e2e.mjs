@@ -142,22 +142,24 @@ try {
     const jsDialog = (s) => (win(s).overlay?.kind === 'dialog' && win(s).overlay.dialog === 'jsDialog' ? win(s).overlay : null)
     await open(A('/dialogs'))
     const wc = await find(A('/dialogs'))
-    await js(wc, `setTimeout(() => alert('Arm check'), 0); 1`)
-    await t.waitFor((s) => jsDialog(s)?.message === 'Arm check', 'the alert', 8000)
+    /** started before the dialog is asked for, so a slow test call cannot make the click late: resolves with 'early' when
+     *  the button was pressed before the dialog took input */
+    const clickAtDraw = (label) =>
+      overlayJs(`new Promise((resolve) => { const t0 = performance.now(); const tick = () => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (b) { const armed = b.closest('[data-armed]'); b.click(); resolve(armed ? 'late' : 'early') } else if (performance.now() - t0 > 20000) resolve('not drawn'); else setTimeout(tick, 5) }; tick() })`)
     // the click that was meant for the page arrives as the dialog is drawn
-    const clicked = await overlayJs(`new Promise((resolve) => { const t0 = performance.now(); const tick = () => { const ok = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'OK'); if (ok && document.querySelector('[data-js-message]')) { ok.click(); resolve(true) } else if (performance.now() - t0 > 4000) resolve(false); else setTimeout(tick, 5) }; tick() })`)
-    assert.equal(clicked, true, 'the dialog was drawn')
+    const clicking = clickAtDraw('OK')
+    await js(wc, `setTimeout(() => alert('Arm check'), 0); 1`)
+    assert.equal(await clicking, 'early', 'OK pressed as the dialog was drawn')
     await sleep(250)
-    assert.ok(jsDialog(await t.state()), 'a click in the first moment answered the alert')
+    assert.equal(jsDialog(await t.state())?.message, 'Arm check', 'a click in the first moment answered the alert')
     await sleep(500)
     await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'OK').click(); 1`)
     await t.waitFor((s) => !jsDialog(s), 'OK answers once armed', 5000)
     // the sign-in sheet: Sign In clicked as it appears does nothing
     const auth = (s) => (win(s).overlay?.dialog === 'httpAuth' ? win(s).overlay : null)
+    const signing = clickAtDraw('Sign In')
     await t.dispatch('tab.new', { url: A('/auth') })
-    await t.waitFor((s) => auth(s), 'the sign-in sheet', 15000)
-    const signed = await overlayJs(`new Promise((resolve) => { const t0 = performance.now(); const tick = () => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === 'Sign In'); if (b) { b.click(); resolve(true) } else if (performance.now() - t0 > 4000) resolve(false); else setTimeout(tick, 5) }; tick() })`)
-    assert.equal(signed, true, 'the sheet was drawn')
+    assert.equal(await signing, 'early', 'Sign In pressed as the sheet was drawn')
     await sleep(250)
     const still = auth(await t.state())
     assert.ok(still, 'a click in the first moment sent the empty sign-in')
