@@ -83,13 +83,67 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const PORT = server.address().port
 /** more origins for the permission prompt part (a site whose prompt was dismissed is not asked again straight away) */
 const extra = []
-for (let i = 0; i < 3; i++) {
+for (let i = 0; i < 7; i++) {
   const x = http.createServer((req, res) => server.emit('request', req, res))
   await new Promise((r) => x.listen(0, '127.0.0.1', r))
   extra.push(x)
 }
 const ORIGIN = (i) => `http://127.0.0.1:${extra[i].address().port}`
 const A = (p) => `http://127.0.0.1:${PORT}${p}`
+
+/** how long a question holds back clicks and keys (ARM_MS in src/renderer/common/armGuard.ts) */
+const GUARD_MS = 500
+/**
+ * Run in the overlay before a question is raised: notes in window.__sheet, on the overlay's own clock, when the question
+ * is drawn, when its guard lifts (data-armed; the permission prompt has no such mark) and when it is gone, and each key
+ * press that reaches it. `early` on a press or click: it came well inside the guard's time. window.__sheetReady resolves
+ * once it is drawn and `ready` holds. sheet, ready: code for the question's element and for what must hold before the
+ * input is sent. click: the label of a button pressed in the same moment the question is drawn.
+ */
+const recorder = ({ sheet, ready = 'true', click = null }) => `(() => {
+  window.__sheetStop?.()
+  const rec = (window.__sheet = { drawn: null, armed: null, gone: null, click: null, presses: [] })
+  const now = () => performance.now()
+  const early = () => rec.armed === null && now() - rec.drawn < ${GUARD_MS - 100}
+  const look = () => {
+    const el = ${sheet}
+    if (!el) {
+      if (rec.drawn !== null) rec.gone ??= now()
+      return
+    }
+    if (rec.gone !== null) return
+    const first = rec.drawn === null
+    rec.drawn ??= now()
+    if (el.matches('[data-armed]')) rec.armed ??= now()
+    const label = ${JSON.stringify(click)}
+    if (first && label) {
+      rec.click = { early: early() }
+      ;[...document.querySelectorAll('button')].find((b) => b.textContent === label).click()
+    }
+  }
+  const press = (e) => {
+    if (rec.drawn !== null && rec.gone === null) rec.presses.push({ key: e.key, repeat: e.repeat, at: now(), early: early() })
+  }
+  const seen = new MutationObserver(look)
+  seen.observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+  window.addEventListener('keydown', press, true)
+  let timer
+  window.__sheetStop = () => {
+    seen.disconnect()
+    window.removeEventListener('keydown', press, true)
+    clearTimeout(timer)
+  }
+  window.__sheetReady = new Promise((resolve) => {
+    const end = now() + 15000
+    const tick = () => {
+      if (rec.drawn !== null && (${ready})) resolve(true)
+      else if (now() > end) resolve(false)
+      else timer = setTimeout(tick, 5)
+    }
+    tick()
+  })
+  return true
+})()`
 
 /** helpers bound to one launch */
 function bind(t) {
@@ -123,6 +177,42 @@ function bind(t) {
         }
         return true
       }, [events, gap]),
+    /**
+     * Raises a question with `code` (in page `page`, or the active tab) and sends `keys` to it as soon as it is drawn,
+     * all in one call to the app: how long the test's own calls take does not matter. See recorder() above.
+     */
+    async atDraw({ page = null, code, keys = [], gap = 60, ...sheet }) {
+      await h.until(() => h.overlayJs(`!(${sheet.sheet})`), Boolean, 'no question left from before')
+      const drawn = await ev(async ({ webContents }, [script, id, c, evs, g]) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay'))
+        await wc.executeJavaScript(script, true)
+        const ready = wc.executeJavaScript('window.__sheetReady', true)
+        const raised = id === null ? globalThis.__swyr.evalInActiveTab(c) : webContents.fromId(id).executeJavaScript(c, true)
+        raised.catch(() => undefined)
+        if (!(await ready)) return false
+        for (const e of evs) {
+          wc.sendInputEvent(e)
+          await new Promise((r) => setTimeout(r, g))
+        }
+        return true
+      }, [recorder(sheet), page, code, keys, gap])
+      assert.ok(drawn, 'the question was not drawn')
+      return h.sheet()
+    },
+    /** what recorder() noted so far */
+    sheet: () => h.overlayJs('window.__sheet'),
+    /** the question went away before its guard lifted */
+    async goneEarly(label) {
+      const rec = await h.until(h.sheet, (v) => v.gone !== null, label + ' to close it', 3000).catch(() => {
+        throw new Error(`${label} did not close a question that had just appeared`)
+      })
+      assert.ok(rec.armed === null && rec.gone - rec.drawn < GUARD_MS, `${label} closed the question only after its guard lifted: ${JSON.stringify(rec)}`)
+    },
+    /** a key held down from before the guard lifted kept repeating after it lifted */
+    heldPast(rec) {
+      const lifted = rec.armed ?? rec.drawn + GUARD_MS
+      assert.ok(rec.presses.filter((p) => p.repeat && p.at > lifted).length >= 3, 'the key was not held past the guard: ' + JSON.stringify(rec))
+    },
     tabEval: (code) => ev((_e, c) => globalThis.__swyr.evalInActiveTab(c), code),
     async until(fn, pred, label, ms = 10000) {
       const t0 = Date.now()
@@ -250,11 +340,28 @@ await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter
   const h = bind(t)
   const jsDialog = (s) => (s.windows[0].overlay?.kind === 'dialog' && s.windows[0].overlay.dialog === 'jsDialog' ? s.windows[0].overlay : null)
   const armed = () => h.overlayJs(`Boolean(document.querySelector('[role="dialog"][data-armed]'))`)
-  /** a dialog from the page; resolves once its sheet is drawn (not yet armed) */
-  const raise = async (kind, label) => {
-    await h.tabEval(`window.__r = 'pending'; setTimeout(() => { window.__r = ${kind}(${JSON.stringify(label)}) }, 0); 1`)
-    await t.waitFor((s) => jsDialog(s)?.message === label, 'the dialog ' + label, 8000)
-    await h.until(() => h.overlayJs(`Boolean(document.querySelector('[role="dialog"]'))`), Boolean, 'the sheet drawn ' + label)
+  /** a dialog from the page, with a click or keys sent to it as it is drawn */
+  const raise = (kind, label, input = {}) =>
+    h.atDraw({
+      code: `window.__r = 'pending'; setTimeout(() => { window.__r = ${kind}(${JSON.stringify(label)}) }, 0); 1`,
+      sheet: `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector('[data-js-message]')?.textContent === ${JSON.stringify(label)})`,
+      ready: kind === 'prompt' ? `document.activeElement?.getAttribute('aria-label') === 'Answer'` : `document.activeElement?.textContent === 'OK'`,
+      ...input
+    })
+  /** the same for keys whose first press must come while the guard is up; a dialog it reached later is raised again */
+  const raiseEarly = async (kind, label, input) => {
+    for (let i = 0; i < 5; i++) {
+      const rec = await raise(kind, label, input)
+      if (rec.presses[0]?.early) return rec
+      await dismiss()
+    }
+    throw new Error('no key press reached a dialog while its guard was up, in 5 dialogs')
+  }
+  const dismiss = async () => {
+    if (!jsDialog(await t.state())) return
+    await h.until(armed, Boolean, 'armed').catch(() => undefined)
+    await h.overlayJs(`${okButton}?.click()`)
+    await closed(3000).catch(() => undefined)
   }
   const closed = (ms) => t.waitFor((s) => !jsDialog(s), 'the dialog closed', ms)
   const enter = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Enter', modifiers })
@@ -267,49 +374,40 @@ await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter
     } catch (err) {
       wrong.push(`${label}: ${String(err?.message ?? err).split('\n')[0]}`)
     }
-    if (jsDialog(await t.state())) {
-      await h.until(armed, Boolean, 'armed').catch(() => undefined)
-      await h.overlayJs(`${okButton}?.click()`)
-      await closed(3000).catch(() => undefined)
-    }
+    await dismiss()
   }
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
     await h.open(A('/dlg'), 'dlg')
     await check('Escape', async () => {
-      await raise('confirm', 'Escape early')
-      assert.equal(await armed(), false, 'the sheet was armed already: the check would prove nothing')
-      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
-      await closed(400).catch(() => {
-        throw new Error('Escape did not close a dialog that had just appeared')
-      })
+      await raiseEarly('confirm', 'Escape early', { keys: [{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], gap: 10 })
+      await h.goneEarly('Escape')
+      await closed(3000)
       assert.equal(await h.tabEval('window.__r'), false, 'Escape answered the confirm with OK')
     })
     await check('Cancel', async () => {
-      await raise('confirm', 'Cancel early')
-      assert.equal(await armed(), false, 'the sheet was armed already')
-      await h.overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Cancel').click()`)
-      await closed(400).catch(() => {
-        throw new Error('Cancel did not close a dialog that had just appeared')
-      })
+      const { click } = await raise('confirm', 'Cancel early', { click: 'Cancel', ready: 'true' })
+      assert.ok(click.early, 'Cancel was not pressed while the guard was up')
+      await h.goneEarly('Cancel')
+      await closed(3000)
       assert.equal(await h.tabEval('window.__r'), false, 'Cancel answered the confirm with OK')
     })
     await check('OK waits', async () => {
-      await raise('confirm', 'OK early')
-      await h.overlayJs(`${okButton}.click()`)
-      await sleep(300)
+      const { click } = await raise('confirm', 'OK early', { click: 'OK', ready: 'true' })
+      assert.ok(click.early, 'OK was not pressed while the guard was up')
+      const rec = await h.until(h.sheet, (v) => v.armed !== null || v.gone !== null, 'armed')
+      assert.equal(rec.gone, null, 'OK answered a dialog that had just appeared')
       assert.ok(jsDialog(await t.state()), 'OK answered a dialog that had just appeared')
-      await h.until(armed, Boolean, 'armed')
       await h.overlayJs(`${okButton}.click()`)
       await closed(3000)
       assert.equal(await h.tabEval('window.__r'), true)
     })
     await check('held Enter', async () => {
       // Enter held down from before the dialog: a press while the guard is up, then its auto-repeat past the guard
-      await raise('prompt', 'Held Enter')
-      await h.overlayKeys([enter(), ...Array.from({ length: 16 }, () => enter(['isAutoRepeat']))], 60)
-      assert.ok(jsDialog(await t.state()), 'a held-down Enter answered the dialog after the guard lifted')
-      assert.equal(await armed(), true, 'the guard did not lift during the held Enter')
+      const rec = await raiseEarly('prompt', 'Held Enter', { keys: [enter(), ...Array.from({ length: 16 }, () => enter(['isAutoRepeat']))] })
+      assert.ok(rec.gone === null && jsDialog(await t.state()), 'a held-down Enter answered the dialog')
+      assert.notEqual(rec.armed, null, 'the guard did not lift during the held Enter')
+      h.heldPast(rec)
     })
     await check('auto-repeat', async () => {
       // auto-repeat alone (the press itself went to the page) once the guard is down
@@ -329,12 +427,12 @@ await part('W3 a page dialog takes Escape and Cancel at once, never a held Enter
       // OK has focus; a Space held down from before the dialog (press while new, auto-repeat past the guard, then its
       // keyup) does not press it; a fresh Space once armed does
       const space = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Space', modifiers })
-      await raise('confirm', 'Held Space')
-      await h.until(() => h.overlayJs(`document.activeElement?.textContent`), (v) => v === 'OK', 'OK focused')
-      await h.overlayKeys([space(), ...Array.from({ length: 14 }, () => space(['isAutoRepeat'])), { type: 'keyUp', keyCode: 'Space' }], 60)
+      await raiseEarly('confirm', 'Held Space', { keys: [space(), ...Array.from({ length: 14 }, () => space(['isAutoRepeat'])), { type: 'keyUp', keyCode: 'Space' }] })
       await sleep(200)
-      assert.equal(await armed(), true, 'the guard did not lift during the held Space')
-      assert.ok(jsDialog(await t.state()), 'a held-down Space answered the dialog')
+      const rec = await h.sheet()
+      assert.ok(rec.gone === null && jsDialog(await t.state()), 'a held-down Space answered the dialog')
+      assert.notEqual(rec.armed, null, 'the guard did not lift during the held Space')
+      h.heldPast(rec)
       await h.overlayKeys([space(), { type: 'keyUp', keyCode: 'Space' }], 40)
       await closed(3000).catch(() => {
         throw new Error('a fresh Space once armed did not press OK')
@@ -561,46 +659,56 @@ await part('W7 a permission prompt denies at once on Escape and Block, and Allow
     } catch (err) {
       wrong.push(`${label}: ${String(err?.message ?? err).split('\n')[0]}`)
     }
-    if (prompt(await t.state())) {
-      await sleep(600)
-      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
-      await t.waitFor((s) => !prompt(s), 'the prompt closed', 3000).catch(() => undefined)
-    }
+    await dismiss()
   }
-  /** a notification request from a page of origin i; resolves with its tab's page once the prompt is drawn */
-  const raise = async (i) => {
+  let asked = 0
+  /** a notification request from a page of an origin not asked yet, with a click or keys sent to the prompt as it is drawn */
+  const raise = async (input) => {
+    const i = asked++
     const url = ORIGIN(i) + '/notify' + i
     await h.open(url, 'notify' + i)
     const wc = await h.waitContents(url)
-    await h.js(wc, `window.__perm = null; Notification.requestPermission().then((p) => (window.__perm = p)); 1`)
-    await t.waitFor((s) => prompt(s)?.permission === 'notifications', 'the prompt', 8000)
-    await h.until(() => h.overlayJs(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'Allow')`), Boolean, 'the prompt drawn')
-    return { wc, t0: Date.now() }
+    const rec = await h.atDraw({
+      page: wc,
+      code: `window.__perm = null; Notification.requestPermission().then((p) => (window.__perm = p)); 1`,
+      sheet: `[...document.querySelectorAll('button')].find((b) => b.textContent === 'Allow')`,
+      ...input
+    })
+    return { wc, rec }
   }
-  const button = (label) => h.overlayJs(`[...document.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`)
+  /** the same for keys whose first press must come while the guard is up; a prompt it reached later is raised again */
+  const raiseEarly = async (input) => {
+    for (let i = 0; i < 3; i++) {
+      const got = await raise(input)
+      if (got.rec.presses[0]?.early || (input.click && got.rec.gone !== null)) return got
+      await dismiss()
+    }
+    throw new Error('no key press reached a prompt while its guard was up, in 3 prompts')
+  }
+  const dismiss = async () => {
+    if (!prompt(await t.state())) return
+    await sleep(600)
+    await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
+    await t.waitFor((s) => !prompt(s), 'the prompt closed', 3000).catch(() => undefined)
+  }
   const enter = (modifiers = []) => ({ type: 'keyDown', keyCode: 'Enter', modifiers })
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
     await check('Escape', async () => {
-      const { wc, t0 } = await raise(0)
-      await h.overlayKeys([{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], 10)
-      assert.ok(Date.now() - t0 < 450, 'too slow to prove anything')
-      await t.waitFor((s) => !prompt(s), 'closed by Escape', 400).catch(() => {
-        throw new Error('Escape did not close a prompt that had just appeared')
-      })
+      const { wc } = await raiseEarly({ keys: [{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }], gap: 10 })
+      await h.goneEarly('Escape')
       await h.until(() => h.js(wc, 'window.__perm'), (v) => v !== null, 'the answer')
       assert.notEqual(await h.js(wc, 'window.__perm'), 'granted')
     })
     await check('Allow and Enter wait', async () => {
-      const { wc } = await raise(1)
-      await button('Allow')
-      await h.overlayKeys([enter(), { type: 'keyUp', keyCode: 'Enter' }], 20)
-      await sleep(300)
-      assert.ok(prompt(await t.state()), 'Allow or Enter answered a prompt that had just appeared')
-      // a held Enter: its press while the prompt is new, then auto-repeat well past the guard
-      await h.overlayKeys([enter(), ...Array.from({ length: 14 }, () => enter(['isAutoRepeat']))], 60)
+      // Allow and a short Enter while the guard is up, then a held Enter whose auto-repeat goes on well past the guard
+      // (its own press can come before or after the guard lifts): the prompt does not take Enter, early or late
+      const { wc } = await raiseEarly({ click: 'Allow', keys: [enter(), { type: 'keyUp', keyCode: 'Enter' }, enter(), ...Array.from({ length: 14 }, () => enter(['isAutoRepeat']))] })
       await sleep(200)
-      assert.ok(prompt(await t.state()), 'a held-down Enter answered the prompt')
+      const rec = await h.sheet()
+      assert.ok(rec.click.early, 'Allow was not pressed while the guard was up')
+      assert.ok(rec.gone === null && prompt(await t.state()), 'Allow or a held-down Enter answered a prompt that had just appeared')
+      h.heldPast(rec)
       assert.equal(await h.js(wc, 'window.__perm'), null, 'the page got an answer')
       // a fresh Enter after the guard does not allow either
       await h.overlayKeys([{ type: 'keyUp', keyCode: 'Enter' }, enter(), { type: 'keyUp', keyCode: 'Enter' }], 30)
@@ -608,11 +716,9 @@ await part('W7 a permission prompt denies at once on Escape and Block, and Allow
       assert.ok(prompt(await t.state()), 'Enter answered the prompt')
     })
     await check('Block', async () => {
-      const { wc } = await raise(2)
-      await button('Block')
-      await t.waitFor((s) => !prompt(s), 'closed by Block', 400).catch(() => {
-        throw new Error('Block did not answer a prompt that had just appeared')
-      })
+      const { wc, rec } = await raise({ click: 'Block' })
+      assert.ok(rec.click.early, 'Block was not pressed while the guard was up')
+      await h.goneEarly('Block')
       await h.until(() => h.js(wc, 'window.__perm'), (v) => v !== null, 'the answer')
       assert.equal(await h.js(wc, 'window.__perm'), 'denied')
     })
