@@ -12,7 +12,9 @@
 // The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
 // WINLEAK_ONLY=L1[,L2] runs only those parts; WINLEAK_HEAP=<file> writes a heap snapshot at the first window that stays.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
@@ -144,14 +146,18 @@ async function part(id, name, fn) {
 }
 
 async function start() {
-  const t = await launch()
+  // nothing is saved outside a folder of this test's own: the downloads folder swyr uses, and the engine's own default one,
+  // where it makes and removes an empty file to see whether it can write there (so that one is set before the app starts)
+  const folder = tmpDir('swyr-leak-dl-')
+  const preload = path.join(tmpDir('swyr-leak-pre-'), 'downloads.cjs')
+  fs.writeFileSync(preload, `require('electron').app.setPath('downloads', ${JSON.stringify(folder)})`)
+  const t = await launch({ require: [preload] })
   try {
     const h = bind(t)
     const A = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].id
-    // nothing is saved outside a folder of this test's own
-    const folder = tmpDir('swyr-leak-dl-')
     await t.dispatch('settings.set', { downloadDirectory: folder })
     assert.equal((await t.state()).settings.downloadDirectory, folder, 'the downloads folder is not the temp one')
+    assert.equal(await h.ev(({ app }) => app.getPath('downloads')), folder, "the engine's downloads folder is not the temp one")
     await h.inWin(A, 'tab.new', { url: at('/home') })
     await h.page(A, at('/home'))
     // the app filters its list of windows whenever it is asked for them: from here on a weak reference to each one seen
