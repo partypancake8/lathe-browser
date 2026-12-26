@@ -7,10 +7,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
-import { ElectronBlocker, fromElectronDetails } from '@ghostery/adblocker-electron'
+import { adsAndTrackingLists, ElectronBlocker, fetchLists as fetchTexts, fetchResources, fromElectronDetails } from '@ghostery/adblocker-electron'
 import { parse } from 'tldts-experimental'
 import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
+import { buildEngine } from './buildEngine'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { newRules } from './newRules'
 import { RequestExtension, type ExtRequest, type RequestHandlers, type RequestState } from './requestExtension'
@@ -324,7 +325,12 @@ export class Adblock {
    * that got a bad answer, as long as there is another, and any other file without a copy makes the fetch fail. The
    * bundled list is then written as that list's copy, so a refresh can go on while the list still fails.
    */
-  private fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
+  private async fetchLists(read: (p: string) => Promise<Uint8Array>, first: boolean): Promise<ElectronBlocker> {
+    try {
+      return ElectronBlocker.deserialize(await read(this.cachePath()))
+    } catch {
+      // no cache, a damaged one or one of another version of the package: made again from the lists
+    }
     /** files that came, lists among them, files something stands in for, and lists the bundled one stands in for */
     let came = 0
     let listsCame = 0
@@ -363,26 +369,23 @@ export class Adblock {
       return all
     }
     // the tries and the time limit are download's, so the package's own tries have nothing to do
-    const fetchImpl = async (url: string): Promise<{ text: () => Promise<string> }> => ({ text: () => text(url) })
-    return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl as unknown as typeof fetch, {
-      path: this.cachePath(),
-      read,
+    const fetchImpl = (async (url: string) => ({ text: () => text(url) })) as unknown as typeof fetch
+    const [texts, resources] = await Promise.all([fetchTexts(fetchImpl, adsAndTrackingLists), fetchResources(fetchImpl)])
+    if (first ? !lists : !came || (bundled && !listsCame)) throw new Error('no list came')
+    const { engine, bytes } = await buildEngine(texts, resources)
+    // before the writes, which can fail
+    if (missing) this.partial = true
+    try {
       // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
-      write: async (p: string, buf: Uint8Array) => {
-        if (first ? !lists : !came || (bundled && !listsCame)) throw new Error('no list came')
-        // before the writes, which can fail
-        if (missing) this.partial = true
-        try {
-          await writeFileAtomic(p, buf)
-          if (missing) await fs.promises.utimes(p, new Date(), new Date(0))
-          else this.partial = false
-        } catch (err) {
-          // a refresh fails; on the first fetch the new engine is used all the same
-          if (!first) throw err
-          console.warn('[swyr] ad blocker: the lists could not be written to the cache', (err as Error).message)
-        }
-      }
-    })
+      await writeFileAtomic(this.cachePath(), bytes)
+      if (missing) await fs.promises.utimes(this.cachePath(), new Date(), new Date(0))
+      else this.partial = false
+    } catch (err) {
+      // a refresh fails; on the first fetch the new engine is used all the same
+      if (!first) throw err
+      console.warn('[swyr] ad blocker: the lists could not be written to the cache', (err as Error).message)
+    }
+    return engine
   }
 
   /** the scriptlets and redirects of the engine in hand, in the form of the resources file */

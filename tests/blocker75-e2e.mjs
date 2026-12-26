@@ -1,4 +1,4 @@
-// Refreshing the content blocker's filter lists when some of their files do not come (BUGS rows 1753, 1765 and 2270), in
+// Refreshing the content blocker's filter lists when some of their files do not come (BUGS rows 1753, 1765, 2270 and 2713), in
 // hidden launches with temporary profiles. The lists are a few lines of text served from 127.0.0.1 by this file: the
 // app's requests for the live list servers are sent there instead.
 //   R1  a list, or the resources file, that gets an error status or no answer keeps its previous copy in a refresh,
@@ -12,12 +12,17 @@
 //       (404, 410), and with the scriptlets in hand when the resources file is; without any list it changes nothing
 //   R6  the same lists, and a file that does not come for another reason: the engine and the cache are left as they
 //       are, the files that came are kept as copies, and the set stays due
+//   R7  the engine is not parsed or serialized in the main process, on the first fetch and in a refresh
+//   R8  a later launch reads the cache and asks for no file; a damaged cache, or one of another version of the package,
+//       is made again and its rules block
+//   R9  the lists are used all the same when the worker thread that parses them does not start, or ends without an answer
+//   R10 the same when that worker hangs: it is ended after a time limit, and a later refresh works
 // BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('blocker75', 8)
@@ -79,6 +84,37 @@ const stand = path.join(tmpDir('swyr-blocker75-'), 'lists.cjs')
 fs.writeFileSync(
   stand,
   `const { net } = require('electron')
+// what the main process does with the text of the lists (each holds "! Title:"; the small bundled list does not)
+const { FiltersEngine } = require('node:module').createRequire(${JSON.stringify(path.join(repo, 'package.json'))})('@ghostery/adblocker')
+const calls = (globalThis.__engineCalls = { parse: 0, serialize: 0, deserialize: 0 })
+const { parse, deserialize } = FiltersEngine
+const { serialize } = FiltersEngine.prototype
+FiltersEngine.parse = function (text, ...rest) {
+  if (text.includes('! Title:')) calls.parse += 1
+  return parse.call(this, text, ...rest)
+}
+FiltersEngine.deserialize = function (...args) {
+  const engine = deserialize.apply(this, args)
+  calls.deserialize += 1
+  return engine
+}
+FiltersEngine.prototype.serialize = function (...args) {
+  calls.serialize += 1
+  return serialize.apply(this, args)
+}
+const threads = require('node:worker_threads')
+const broken = process.env.BLOCKER75_WORKER
+if (broken) {
+  const { Worker } = threads
+  threads.Worker = function () {
+    if (broken === 'throws') throw new Error('no worker')
+    const code = { ends: 'process.exit(0)', fails: 'throw new Error("broken")', hangs: 'for (;;);' }[broken]
+    const worker = new Worker(code, { eval: true })
+    globalThis.__worker = 'running'
+    worker.once('exit', () => (globalThis.__worker = 'ended'))
+    return worker
+  }
+}
 const ask = net.fetch.bind(net)
 net.fetch = (url, init) => ask(/^https:\\/\\/raw\\.githubusercontent\\.com\\//.test(String(url)) ? ${JSON.stringify(at('/lists/'))} + String(url).split('/').pop() : url, init)
 `
@@ -287,6 +323,88 @@ try {
       assert.equal(fs.existsSync(copyOf(name)), false, what + 'a copy of the file that did not come')
       assert.match(fs.readFileSync(copyOf('easyprivacy.txt'), 'utf8'), new RegExp(`-v${version}\\.js`), what + 'the copy of a list that came')
       await comes()
+    }
+  })
+  const engineCalls = () => t.app.evaluate(() => globalThis.__engineCalls)
+  await part('R7', 'the lists are not parsed in the main process', async () => {
+    await (await start())()
+    await settled()
+    assert.equal(await has('easylist', 1), true)
+    assert.deepEqual(await engineCalls(), { parse: 0, serialize: 0, deserialize: 1 }, 'the first fetch')
+    version = 2
+    setDue()
+    await until(() => has('easylist', 2), (v) => v === true, 'the refreshed lists')
+    assert.equal(await marked(), 2)
+    const after = await engineCalls()
+    assert.equal(after.parse + after.serialize, 0, 'the refresh: ' + JSON.stringify(after))
+  })
+
+  await part('R8', 'a later launch uses the cache, and a bad cache is made again', async () => {
+    const run = await start()
+    await run()
+    await settled()
+    const good = fs.readFileSync(cache)
+    await t.close()
+    asks.clear()
+    await run()
+    await until(() => has('easylist', 1), (v) => v === true, 'the lists of the cache')
+    assert.deepEqual(await engineCalls(), { parse: 0, serialize: 0, deserialize: 1 })
+    assert.equal(asks.size, 0, 'files were asked for: ' + [...asks.keys()])
+    const changed = Buffer.from(good)
+    changed[good.length >> 1] ^= 0xff
+    const otherVersion = Buffer.from(good)
+    otherVersion[1] ^= 0xff
+    for (const [what, bytes] of Object.entries({ 'a changed byte': changed, 'another version': otherVersion, 'cut short': good.subarray(0, good.length >> 1), empty: Buffer.alloc(0) })) {
+      await t.close()
+      fs.writeFileSync(cache, bytes)
+      version += 1
+      await run()
+      await until(() => has('easylist', version), (v) => v === true, 'the lists after a cache with ' + what)
+      assert.equal(await marked(), version, what)
+      await until(() => fs.readFileSync(cache), (now) => now.length === good.length && !now.equals(bytes), 'a whole cache after ' + what)
+      // the servers do not answer either: the kept copies of the files are used
+      await t.close()
+      fs.writeFileSync(cache, bytes)
+      everyList = 'cut'
+      bad.set('resources.json', 'cut')
+      await run()
+      await until(() => has('easylist', version), (v) => v === true, 'the kept copies after a cache with ' + what)
+      everyList = undefined
+      bad.clear()
+    }
+  })
+
+  await part('R9', 'the lists are used without the worker thread', async () => {
+    for (const how of ['throws', 'ends', 'fails']) {
+      process.env.BLOCKER75_WORKER = how
+      try {
+        await (await start())()
+        await settled()
+        assert.equal(await has('easylist', 1), true, how)
+        assert.equal(await marked(), 1, how)
+        assert.equal((await engineCalls()).parse, 1, how)
+      } finally {
+        delete process.env.BLOCKER75_WORKER
+      }
+    }
+  })
+
+  await part('R10', 'a worker thread that hangs is ended and the lists are used', async () => {
+    Object.assign(process.env, { BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' })
+    try {
+      await (await start())()
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
+      assert.equal(await marked(), 1)
+      assert.equal((await engineCalls()).parse, 1)
+      await until(() => t.app.evaluate(() => globalThis.__worker), (v) => v === 'ended', 'the end of the worker')
+      await settled()
+      version = 2
+      setDue()
+      await until(() => has('easylist', 2), (v) => v === true, 'the refreshed lists')
+      assert.equal((await engineCalls()).parse, 2)
+    } finally {
+      delete process.env.BLOCKER75_WORKER
+      delete process.env.SWYR_ADBLOCK_WORKER_MS
     }
   })
 } finally {
