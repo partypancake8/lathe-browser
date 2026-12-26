@@ -13,6 +13,10 @@
 //       the default icon
 //   S6  many icon changes at once of a page that does not write the tab make few sends to its window, and one that fails
 //       reaches neither the page's event nor the sends after it
+//   S7  the file: page that writes the tab names an icon and changes its query with pushState: a new window at the new
+//       address, whose page names no icon, shows the kept icon and keeps it for the tab
+//   S8  a page that does not write the tab names an icon and moves to another address without a host that names none: its
+//       window shows the default icon there, and the icon of the tab again back at the file: page it came from
 // WINICONS2_ONLY=S1[,S2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -419,6 +423,82 @@ await part('S6', 'many icon changes at once', async () => {
   } finally {
     await h.t.close()
   }
+})
+
+await part('S7', 'the file: page that names the icon changes its query', async () => {
+  const file = path.join(fs.realpathSync(tmpDir('swyr-winicons2-')), 'one.html')
+  fs.writeFileSync(file, '<!doctype html><title>one</title><p>one</p>')
+  const one = pathToFileURL(file).href
+  const ICON = 'data:image/svg+xml,' + encodeURIComponent(svg('red'))
+  const h = await start(one)
+  try {
+    const { A, id } = h
+    await h.js(A, `document.head.insertAdjacentHTML('beforeend', '<link rel="icon">'); document.querySelector('link').href = ${JSON.stringify(ICON)}; 1`)
+    await until(async () => String(await h.kept()) === String([one, ICON, '']), 'the kept icon')
+    await h.js(A, `history.pushState(null, '', '?q'); 1`)
+    await until(async () => String(await h.kept()) === String([`${one}?q`, ICON, '']), 'the address kept')
+    const wrong = []
+    const B = await h.newWindow()
+    await h.run(B, 'tab.activate', { id })
+    await h.shows(B, `${one}?q`)
+    await h.settled(B)
+    await h.icon(B, ICON, 'the second window').catch((err) => wrong.push(err.message))
+    const seen = await h.kept()
+    if (String(seen) !== String([`${one}?q`, ICON, ''])) wrong.push(`the tab keeps ${JSON.stringify(seen).slice(0, 200)}`)
+    assert.deepEqual(wrong, [])
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('S8', 'a page that does not write moves on from the page that named its icon', async () => {
+  const dir = fs.realpathSync(tmpDir('swyr-winicons2-'))
+  const [one, two] = ['one', 'two'].map((name) => {
+    const file = path.join(dir, `${name}.html`)
+    fs.writeFileSync(file, `<!doctype html><title>${name}</title><p>${name}</p>`)
+    return pathToFileURL(file).href
+  })
+  const [RED, GREEN] = ['red', 'green'].map((c) => 'data:image/svg+xml,' + encodeURIComponent(svg(c)))
+  const name = (icon) => `document.head.insertAdjacentHTML('beforeend', '<link rel="icon">'); document.querySelector('link').href = ${JSON.stringify(icon)}; 1`
+  const wrong = []
+  for (const to of [two, 'about:blank']) {
+    const at = to.replace(/.*\//, '')
+    const h = await start(one)
+    try {
+      const { A, id } = h
+      const B = await h.newWindow()
+      await h.run(B, 'tab.activate', { id })
+      await h.shows(B, one)
+      // the first window writes the tab from here on
+      await h.run(A, 'tab.activate', { id })
+      await h.js(A, name(RED))
+      await until(async () => String(await h.kept()) === String([one, RED, '']), 'the kept icon')
+      await h.js(B, name(GREEN))
+      await h.icon(B, GREEN, 'the second window at the start')
+      const go = async (url) => {
+        await h.js(B, `setTimeout(() => (location.href = ${JSON.stringify(url)}), 0); 1`)
+        await h.shows(B, url)
+        await h.settled(B)
+      }
+      // the same file with another query, loaded anew, keeps the icon it named
+      await go(`${one}?2`)
+      await h.icon(B, GREEN, 'the same file').catch((err) => wrong.push(err.message))
+      await go(to)
+      await h.icon(B, 'default', at).catch((err) => wrong.push(err.message))
+      assert.deepEqual(await h.kept(), [one, RED, ''], 'the second window wrote the tab')
+      if (to === two) {
+        await go(one)
+        await h.icon(B, RED, 'back at the first file').catch((err) => wrong.push(err.message))
+        await go(two)
+      }
+      await h.close(A)
+      let seen
+      await until(async () => String((seen = await h.kept())) === String([to, null, null]), 'the takeover', 5000).catch(() => wrong.push(`${at}: the tab keeps ${JSON.stringify(seen).slice(0, 200)}`))
+    } finally {
+      await h.t.close()
+    }
+  }
+  assert.deepEqual(wrong, [])
 })
 
 server.closeAllConnections()
