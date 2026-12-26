@@ -6,13 +6,26 @@ import { Worker } from 'node:worker_threads'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import workerPath from './engineWorker?modulePath'
 
+/**
+ * how long the worker may take. It took under half a second where this was measured, so a worker that is still at it
+ * after a minute hangs, also on a slow and busy computer
+ */
+const WORKER_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_WORKER_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_WORKER_MS) : 60_000
+
 function inWorker(lists: string[], resources: string): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerPath, { workerData: { lists, resources } })
+    // the first of these settles the promise, and what comes after it changes nothing: an answer after the time is up too
+    const timer = setTimeout(() => {
+      reject(new Error('the worker gave no answer in time'))
+      void worker.terminate()
+    }, WORKER_LIMIT_MS)
     worker.once('message', resolve)
     worker.once('error', reject)
-    // after an answer or an error this changes nothing
-    worker.once('exit', (code) => reject(new Error(`the worker ended without an engine (code ${code})`)))
+    worker.once('exit', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`the worker ended without an engine (code ${code})`))
+    })
   })
 }
 
