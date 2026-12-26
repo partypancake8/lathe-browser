@@ -70,6 +70,16 @@ function windowOf(wc: WebContents): BaseWindow | undefined {
   return BaseWindow.getAllWindows().find((w) => !w.isDestroyed() && containsContents(w.contentView, wc))
 }
 
+/** printing never opens the print panel (on its own, so that the patched method does not keep the first page and its window) */
+function quietPrint(proto: object): void {
+  patch([proto], 'print', () =>
+    function (this: unknown, _opts: unknown, callback: unknown) {
+      note('print panel')
+      if (typeof callback === 'function') setImmediate(() => (callback as (ok: boolean, reason: string) => void)(false, 'Print job canceled'))
+    }
+  )
+}
+
 /** installed from the top of the main script, before the app is ready; does nothing outside test mode */
 export function installNoFocus(): void {
   if (!testMode()) return
@@ -164,12 +174,7 @@ export function installNoFocus(): void {
   app.on('web-contents-created', (_e, wc) => {
     if (!patchedContents) {
       patchedContents = true
-      patch([Object.getPrototypeOf(wc) as object], 'print', () =>
-        function (this: unknown, _opts: unknown, callback: unknown) {
-          note('print panel')
-          if (typeof callback === 'function') setImmediate(() => (callback as (ok: boolean, reason: string) => void)(false, 'Print job canceled'))
-        }
-      )
+      quietPrint(Object.getPrototypeOf(wc) as object)
     }
     wc.on('enter-html-full-screen', () => {
       const win = windowOf(wc)

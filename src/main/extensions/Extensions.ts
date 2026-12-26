@@ -1660,6 +1660,8 @@ export class Extensions {
   }
 
   tabRemoved(wc: WebContents): void {
+    // a page that is gone is no tab to select again (tabAdded), and would keep its window in memory
+    if (this.lastSelected === wc) this.lastSelected = null
     this.releasing.add(wc)
     try {
       const ext = wc.isDestroyed() ? undefined : ElectronChromeExtensions.fromSession(wc.session)

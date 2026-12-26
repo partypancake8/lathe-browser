@@ -246,6 +246,15 @@ interface SaveQuestion {
   log: (typeof saveAsTest.log)[number]
 }
 
+/**
+ * its panel was answered, or is not shown any more. The question can outlive its window: the download's own listeners refer
+ * to it, and the downloads extensions are told of (extensions/api/misc.ts) keep the download
+ */
+function letGoOfWindow(q: SaveQuestion): void {
+  q.win = null
+  q.key = 'app'
+}
+
 /** whether a finished download was refused (or could not be put in its place): the engine still calls it completed */
 const refusals = new WeakMap<DownloadItem, () => boolean>()
 /** the engine completed it, but swyr did not keep the file: to extensions it is an interrupted download without a file */
@@ -898,6 +907,7 @@ export class Downloads {
       }
     }
     if (q.target === undefined) this.answer(q, answer)
+    letGoOfWindow(q)
     if (queue[0] === q) queue.shift()
     if (queue.length) void this.nextPanel(key)
     else if (this.panels.get(key) === queue) this.panels.delete(key)
@@ -1169,7 +1179,10 @@ export class Downloads {
     const queue = this.panels.get(q.key)
     const i = queue ? queue.indexOf(q) : -1
     // the one on screen is taken down by its own answer; one still waiting leaves the queue
-    if (queue && i > 0) queue.splice(i, 1)
+    if (queue && i > 0) {
+      queue.splice(i, 1)
+      letGoOfWindow(q)
+    }
   }
 
   /** a download is given a path: the other rows of that path are told apart from it from now on */

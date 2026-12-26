@@ -20,6 +20,11 @@ export class AppMenu {
     void this.core.commands.run(command, payload, this.core.current()).catch((err) => console.error('[swyr]', err))
   }
 
+  /** opens an address when chosen. Not written inside template(): the menu in use would then keep the window it was made for */
+  private opens(url: string): () => void {
+    return () => this.run('tab.new', { url })
+  }
+
   /** a menu item for a command; its accelerator comes from the binding of that command (and payload) */
   private cmd(label: string, command: string, payload?: unknown, bindingId?: string): MenuItemConstructorOptions {
     const b = bindingId ? this.core.shortcuts.byId(bindingId) : this.core.shortcuts.accelerator(command, payload)
@@ -286,7 +291,7 @@ export class AppMenu {
         submenu: [
           this.cmd('Keyboard Shortcuts', 'shortcuts.open'),
           this.cmd('Report an Issue', 'help.reportIssue'),
-          { label: 'lathe on GitHub', click: () => this.run('tab.new', { url: REPO_URL }) },
+          { label: 'lathe on GitHub', click: this.opens(REPO_URL) },
           sep,
           this.cmd('About lathe', 'app.about')
         ]
