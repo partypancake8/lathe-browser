@@ -1,12 +1,13 @@
 // A local error log: one JSON line per uncaught error, unhandled rejection or failed one-way IPC message in the main
-// process, renderer or child process that went away, page that stopped answering, problem with an extension API gate, and
-// console error of a built-in swyr:// page, at most 120 lines a minute, in <logs>/errors.jsonl (rotated at 2 MB, one old
-// file kept). It stays on this Mac: nothing is ever sent anywhere. Before a line is written, what looks like an address,
+// process, renderer or child process that went away, page that stopped answering, problem with an extension API gate,
+// and console error of a built-in swyr:// page, and one a launch for each kind of reason why the ad blocker's lists
+// were left to the main process, at most 120 lines a minute, in <logs>/errors.jsonl (rotated at 2 MB, one old file
+// kept). It stays on this Mac: nothing is ever sent anywhere. Before a line is written, what looks like an address,
 // host name, path in the home folder, email address or query string is replaced with a placeholder; web pages' console
-// output is never read. An event of a private window's own page, sidebar or overlay (also one still there after its window
-// closed) gives its kind, the time and the app's version and build, and a failed IPC message from one also the handler's
-// name and the type of the error; an uncaught error or unhandled rejection in the main process outside of those is written
-// with its scrubbed message and stack, also when it came up while a private window was used or closed.
+// output is never read. An event of a private window's own page, sidebar or overlay (also one still there after its
+// window closed) gives its kind, the time and the app's version and build, and a failed IPC message from one also the
+// handler's name and the type of the error; an uncaught error or unhandled rejection in the main process outside of
+// those is written with its scrubbed message and stack, also when it came up while a private window was used or closed.
 import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -21,7 +22,7 @@ const OLD = 'errors.1.jsonl'
 const PER_MINUTE = 120
 const MAX_TEXT = 4000
 
-export type ErrorKind = 'main-uncaught' | 'main-rejection' | 'renderer-gone' | 'child-gone' | 'unresponsive' | 'renderer-console' | 'extension-gate'
+export type ErrorKind = 'main-uncaught' | 'main-rejection' | 'renderer-gone' | 'child-gone' | 'unresponsive' | 'renderer-console' | 'extension-gate' | 'adblock-fallback'
 
 interface Extra {
   reason?: string

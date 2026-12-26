@@ -448,7 +448,7 @@ try {
       }
       for (const { time, version: app, build, ...rest } of entries()) {
         assert.ok(time && app && build, 'the fields of each entry')
-        assert.deepEqual(rest, { kind: 'child-gone', reason: rest.reason, process: 'ad blocker worker', name: 'string', message: 'the ad blocker lists are parsed in the main process' })
+        assert.deepEqual(rest, { kind: 'adblock-fallback', reason: rest.reason, name: 'string', message: 'the ad blocker lists are parsed in the main process' })
       }
     })
   })
