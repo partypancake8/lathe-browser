@@ -12,7 +12,16 @@
 //   L6  the last window, with none open after it. use() in it, with a pinned tab, no page menu
 //   L7  a window that asked where to save files: one saved, one cancelled in its panel, and two downloads cancelled before
 //       their panels were answered. No use(): it loads one page
-// In L1, L3, L4, L5 and L7 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
+//   L8  a window whose save panel is up, unanswered, as it closes: its finished file is saved at the path suggested
+//   L9  the same with the download already cancelled: no file is left
+//   L10 the same with a second download waiting behind the panel: it is asked about without a window, and saved
+//   L11 a private window whose save panel is up over a finished file: the file goes with it
+//   L12 as L8, and another program put a file at the suggested path while the panel was up: that file stays, and the
+//      download gets a free name
+//   L13 the same for a file put there after the window closed, before the download ended, also when the download is
+//      copied as to another disk
+//   L14 the same for a file put there after the window closed, when swyr quits before the download is in its place
+// In L1, L3, L4, L5 and L7 to L14 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
 // closed a page menu is opened in one that stays (see close; not in L6).
 // In every step but L6 a window that is still open is looked at the same way, and must still be there.
 // The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
@@ -28,10 +37,17 @@ watchdog('window-leak', 12)
 const only = (process.env.WINLEAK_ONLY || '').split(',').filter(Boolean)
 const failed = []
 
+const held = []
 const server = http.createServer((req, res) => {
   if (req.url === '/file') {
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="leak.bin"' })
     return res.end('file')
+  }
+  if (req.url === '/held') {
+    // ended by the test (nosniff: the engine does not wait for more bytes before it calls it a download)
+    res.writeHead(200, { 'x-content-type-options': 'nosniff', 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="leak.bin"' })
+    res.write('fi')
+    return void held.push(() => res.end('le'))
   }
   if (req.url === '/slow') {
     // sent until the download is cancelled
@@ -160,6 +176,12 @@ async function start() {
     const h = bind(t)
     /** how many whole files were saved */
     h.saved = () => fs.readdirSync(folder).filter((f) => /^leak.*\.bin$/.test(f) && fs.readFileSync(path.join(folder, f), 'utf8') === 'file').length
+    h.folder = folder
+    h.files = () => fs.readdirSync(folder)
+    /** the hidden files that wait for a save panel's answer */
+    h.hidden = () => h.files().filter((f) => f.startsWith('.swyr-saving-')).map((name) => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8') }))
+    /** the save panels up now */
+    h.panels = () => h.ev(() => globalThis.__swyr.savePanels().open)
     const A = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].id
     await t.dispatch('settings.set', { downloadDirectory: folder })
     assert.equal((await t.state()).settings.downloadDirectory, folder, 'the downloads folder is not the temp one')
@@ -383,6 +405,146 @@ await part('L7', 'save panels', async () => {
   } finally {
     await t.close()
   }
+})
+
+/** a window (a private one) whose page asked for these files, with save panels on; the first panel is up */
+async function asking(h, A, command, files) {
+  const B = await h.opens(A, command)
+  await h.inWin(B, 'tab.new', { url: at('/two') })
+  const wc = await h.page(B, at('/two'))
+  await h.inWin(A, 'settings.set', { askDownloadLocation: true })
+  await h.ev(() => globalThis.__swyr.savePanels(true))
+  for (const [i, p] of files.entries()) {
+    await h.press(wc)
+    await h.js(wc, `location.href = "${p}"; 1`)
+    await until(async () => (await h.ev(() => globalThis.__swyr.savePanels().log.length)) === i + 1, 'the download to ask')
+  }
+  assert.deepEqual((await h.panels()).map((p) => p.window), [B], 'one panel is up, on the window')
+  for (const w of [A, B]) await h.note(w)
+  return B
+}
+
+await part('L8', 'closed with a save panel up', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+    await until(() => h.saved() === 1 && !h.hidden().length, 'the saved file')
+    assert.deepEqual(await h.panels(), [])
+    assert.deepEqual((await t.waitFor((s) => s.downloads[0]?.state === 'completed', 'the row')).downloads.map((d) => path.basename(d.path)), ['leak.bin'])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L9', 'closed with the save panel of a cancelled download up', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/slow'])
+    const [d] = (await t.state()).downloads
+    await h.inWin(A, 'downloads.cancel', { id: d.id })
+    await t.waitFor((s) => s.downloads[0]?.state === 'cancelled', 'the download to end')
+    assert.equal((await h.panels()).length, 1, 'the panel stays up')
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+    assert.deepEqual(await h.panels(), [])
+    assert.equal((await t.state()).downloads[0].state, 'cancelled')
+    assert.deepEqual(h.files(), [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L10', 'closed with a second download waiting behind the save panel', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file', '/file'])
+    await h.close(B, A)
+    await h.freed(B, 'the closed window', A)
+    await until(() => h.saved() === 1, 'the first file')
+    assert.deepEqual((await h.panels()).map((p) => p.window), [0], 'the second one is asked about without a window')
+    await h.ev(() => globalThis.__swyr.answerSavePanel('save'))
+    await until(() => h.saved() === 2 && !h.hidden().length, 'the second file')
+    assert.deepEqual(await h.panels(), [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L11', 'a private window closed with a save panel up', async () => {
+  const { t, h, A } = await start()
+  try {
+    const V = await asking(h, A, 'window.newIncognito', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    await h.close(V, A)
+    await h.freed(V, 'the private window', A)
+    await until(() => !h.files().length, 'the file to go')
+    assert.deepEqual(await h.panels(), [])
+  } finally {
+    await t.close()
+  }
+})
+
+/** the other program's file is there with its own content, and the download beside it; nothing else is left */
+function bothThere(folder) {
+  const read = (f) => fs.readFileSync(path.join(folder, f), 'utf8')
+  assert.deepEqual(fs.readdirSync(folder).sort().map((f) => [f, read(f)]), [['leak (1).bin', 'file'], ['leak.bin', 'of another program']])
+}
+
+await part('L12', 'a file put at the suggested path while the panel is up stays', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    fs.writeFileSync(path.join(h.folder, 'leak.bin'), 'of another program')
+    await h.close(B, A)
+    const s = await t.waitFor((x) => x.downloads[0]?.state === 'completed', 'the download to end')
+    bothThere(h.folder)
+    assert.equal(s.downloads[0].path, path.join(h.folder, 'leak (1).bin'))
+    assert.equal(s.downloads[0].filename, 'leak (1).bin')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L13', 'a file put at the suggested path before the download ends stays', async () => {
+  for (const otherDisk of ['', '1']) {
+    const { t, h, A } = await start()
+    try {
+      await h.ev((_e, v) => void (process.env.SWYR_TEST_OTHER_DISK = v), otherDisk)
+      const B = await asking(h, A, 'window.new', ['/held'])
+      await h.close(B, A)
+      await t.waitFor((x) => x.downloads[0]?.state === 'progressing' && x.downloads[0].path === path.join(h.folder, 'leak.bin'), 'the suggested path')
+      await until(async () => !(await h.panels()).length, 'the panel to go')
+      fs.writeFileSync(path.join(h.folder, 'leak.bin'), 'of another program')
+      held.pop()()
+      const s = await t.waitFor((x) => x.downloads[0]?.state === 'completed', 'the download to end')
+      bothThere(h.folder)
+      assert.equal(s.downloads[0].path, path.join(h.folder, 'leak (1).bin'))
+    } finally {
+      await t.close()
+    }
+  }
+})
+
+await part('L14', 'a file put at the suggested path before a quit stays', async () => {
+  const { t, h, A } = await start()
+  try {
+    // marking the finished file takes a while, so that it is not in its place yet
+    await h.ev(() => void (process.env.SWYR_TEST_QUARANTINE = 'slow'))
+    const B = await asking(h, A, 'window.new', ['/held'])
+    await h.close(B, A)
+    await until(async () => !(await h.panels()).length, 'the panel to go')
+    held.pop()()
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    fs.writeFileSync(path.join(h.folder, 'leak.bin'), 'of another program')
+    assert.equal((await t.state()).downloads[0].state, 'progressing', 'the test came too late')
+  } finally {
+    await t.close()
+  }
+  bothThere(h.folder)
 })
 
 server.closeAllConnections()

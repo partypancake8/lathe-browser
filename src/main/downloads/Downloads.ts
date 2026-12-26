@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
 import { onQuitCleanup } from '../util/QuitCleanup'
+import { appQuitting, urgentQuitMarked } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
@@ -213,8 +214,31 @@ export const saveAsTest = {
     if (!p) return false
     p.resolve(a === 'save' ? p.suggested : a)
     return true
+  },
+  /** puts a stand-in panel up; takeDown: it is gone without an answer, as a panel goes with its window */
+  show(window: number, suggested: string): { answer: Promise<string | null>; takeDown: () => void } {
+    let resolve: (a: string | null) => void = () => undefined
+    const answer = new Promise<string | null>((r) => (resolve = r))
+    const p = { window, suggested, resolve }
+    saveAsTest.open.push(p)
+    return {
+      answer,
+      takeDown: () => {
+        const i = saveAsTest.open.indexOf(p)
+        if (i >= 0) saveAsTest.open.splice(i, 1)
+      }
+    }
   }
 }
+
+/** the system's save panel, on a window or on its own; null: cancelled. (Not async: one left open would keep the window) */
+function showSavePanel(win: BaseWindow | null, defaultPath: string): Promise<string | null> {
+  const shown = win ? dialog.showSaveDialog(win as Electron.BrowserWindow, { defaultPath }) : dialog.showSaveDialog({ defaultPath })
+  return shown.then((r) => (r.canceled || !r.filePath ? null : r.filePath))
+}
+
+/** in place of a panel's answer: its window closed first */
+const CLOSED = Symbol('window closed')
 
 /** a download waiting for its save panel's answer: it runs meanwhile into a hidden file that is moved once answered */
 interface SaveQuestion {
@@ -232,6 +256,8 @@ interface SaveQuestion {
   target?: string | null
   /** a file was at the path answered when the answer came */
   replaces?: boolean
+  /** its window closed before the answer: nobody was asked about replacing a file, so it only ever takes a free name */
+  unconfirmed?: boolean
   release: () => void
   /** lets go of the suggested path, held until the answer so that no other download takes or suggests it */
   releaseSuggested: () => void
@@ -400,6 +426,32 @@ function replaceFile(from: string, to: string): boolean {
   } catch {
     return false
   }
+}
+
+/** a free name beside a path at which something is (a link that leads nowhere counts too) */
+const freeBeside = (p: string): string => uniquePath(path.dirname(p), path.basename(p), (x) => isReserved(x) || fileStamp(x) !== '')
+
+/**
+ * moves a file to a path where nothing is; false when something is there, which stays as it is. A second name is made and
+ * the first one removed, as a rename would replace a file that came just before; a disk without second names gets a rename
+ * right after a look.
+ */
+function moveIfFree(from: string, to: string): boolean {
+  try {
+    fs.linkSync(from, to)
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException
+    if (code === 'EXDEV') throw err
+    if (code === 'EEXIST' || fileStamp(to)) return false
+    fs.renameSync(from, to)
+    return true
+  }
+  try {
+    fs.unlinkSync(from)
+  } catch {
+    /* it is in its place; only its hidden name is left too */
+  }
+  return true
 }
 
 /** whether a file was made since a time and this process has it open for writing: the engine writes its downloads from here */
@@ -890,7 +942,10 @@ export class Downloads {
     entry.dangerous = true
   }
 
-  /** the save panel next in a window's queue: shown (a test run with hold: waits for answer()), then the next */
+  /**
+   * the save panel next in a window's queue: shown (a test run with hold: waits for answer()), then the next. Once the
+   * window has closed, the ones still waiting are asked without a window
+   */
   private async nextPanel(key: BaseWindow | 'app'): Promise<void> {
     const queue = this.panels.get(key)
     const q = queue?.[0]
@@ -898,58 +953,110 @@ export class Downloads {
       this.panels.delete(key)
       return
     }
-    let answer: string | null = null
-    if (q.target === undefined) {
+    let answer: string | null | typeof CLOSED = null
+    // (false: its row was dropped with its private window or profile, and its file with it)
+    const wanted = (): boolean => q.target === undefined && this.hiddenFiles.has(q.entry.id)
+    if (wanted()) {
       try {
         answer = await this.askPanel(q)
       } catch {
         answer = null
       }
     }
-    if (q.target === undefined) this.answer(q, answer)
+    if (q.target === undefined) this.answer(q, wanted() ? answer : null)
     letGoOfWindow(q)
     if (queue[0] === q) queue.shift()
+    if (key !== 'app' && key.isDestroyed()) return this.askWithoutWindow(key, queue)
     if (queue.length) void this.nextPanel(key)
     else if (this.panels.get(key) === queue) this.panels.delete(key)
   }
 
-  private async askPanel(q: SaveQuestion): Promise<string | null> {
-    if (process.env.SWYR_TEST === '1') return new Promise<string | null>((resolve) => saveAsTest.open.push({ window: q.log.window, suggested: q.suggested, resolve }))
-    const opts = { defaultPath: q.suggested }
-    const r = q.win && !q.win.isDestroyed() ? await dialog.showSaveDialog(q.win as Electron.BrowserWindow, opts) : await dialog.showSaveDialog(opts)
-    return r.canceled || !r.filePath ? null : r.filePath
+  /** the questions left in a closed window's queue: asked one at a time without a window, after those already asked so (when swyr quits they stay for dropWaitingFiles) */
+  private askWithoutWindow(win: BaseWindow, left: SaveQuestion[]): void {
+    if (left.length && appQuitting()) return
+    this.panels.delete(win)
+    if (!left.length) return
+    for (const q of left) letGoOfWindow(q)
+    const queue = this.panels.get('app')
+    if (queue) return void queue.push(...left)
+    this.panels.set('app', left)
+    void this.nextPanel('app')
   }
 
-  /** a panel's answer: Cancel stops the download; a path becomes its place (the suggested one: its folders made now) */
-  private answer(q: SaveQuestion, answer: string | null): void {
-    q.log.answer = answer
+  /**
+   * a panel's answer, or CLOSED when its window closes first. Not when swyr quits, where dropWaitingFiles sees to the file.
+   */
+  private async askPanel(q: SaveQuestion): Promise<string | null | typeof CLOSED> {
+    const win = q.win && !q.win.isDestroyed() ? q.win : null
+    let onClosed = (): void => undefined
+    const closed = new Promise<typeof CLOSED>((resolve) => {
+      onClosed = () => {
+        if (!appQuitting() && !urgentQuitMarked()) resolve(CLOSED)
+      }
+    })
+    win?.once('closed', onClosed)
+    const held = process.env.SWYR_TEST === '1' ? saveAsTest.show(win?.id ?? 0, q.suggested) : null
+    try {
+      return await Promise.race([held ? held.answer : showSavePanel(win, q.suggested), closed])
+    } finally {
+      held?.takeDown()
+      win?.removeListener('closed', onClosed)
+    }
+  }
+
+  /**
+   * a panel's answer: Cancel stops the download; a path becomes its place (the suggested one: its folders made now).
+   * CLOSED: the person asked for the file and did not cancel it, so it goes to the suggested path, or a free name beside it
+   */
+  private answer(q: SaveQuestion, answer: string | null | typeof CLOSED): void {
+    q.unconfirmed = answer === CLOSED
+    let target = answer === CLOSED ? q.suggested : answer
+    q.log.answer = target
     q.releaseSuggested()
-    let target: string | null = answer
     if (target !== null && path.resolve(target) === path.resolve(q.suggested)) {
       const dir = this.directory()
       target = q.ext ? requestedSavePath(dir, q.ext, q.fallback, true) : target
     }
     // the path another download under way is saved to (its file may not be there yet): a free name beside it
     if (target !== null && isReserved(target)) target = uniquePath(path.dirname(target), path.basename(target))
-    q.target = target
+    if (target !== null && q.unconfirmed && fileStamp(target)) target = freeBeside(target)
     if (target === null) {
+      q.target = null
       q.release()
       this.endCancelled(q)
       return
     }
-    q.replaces = fs.existsSync(target)
+    q.replaces = !q.unconfirmed && fs.existsSync(target)
+    this.setPlace(q, target)
+    if (q.item.getState() === 'completed') void this.settleFile(q)
+    this.changed()
+  }
+
+  /** the path a download is to be saved at, for its row too, and held so that no other download takes it before the file is there */
+  private setPlace(q: SaveQuestion, target: string): void {
+    q.target = target
     q.entry.path = target
     q.entry.filename = path.basename(target)
     q.entry.dangerous = isDangerousDownload(q.entry.filename)
-    // held so that no other download takes it before the file is there
     const hold = reservePath(target)
     const done = q.release
     q.release = () => {
       done()
       hold()
     }
-    if (q.item.getState() === 'completed') void this.settleFile(q)
-    this.changed()
+  }
+
+  /**
+   * moves the file of an `unconfirmed` download to its place, in one step. Something put there meanwhile stays: the
+   * download gets a free name beside it
+   */
+  private moveToFree(q: SaveQuestion, from: string): void {
+    for (let tries = 0; typeof q.target === 'string'; tries++) {
+      if (moveIfFree(from, q.target)) return
+      if (tries >= 20) throw new Error('no free name')
+      this.setPlace(q, freeBeside(q.target))
+      this.takeOver(q.target, q.entry)
+    }
   }
 
   /** a download cancelled in its save panel, or finished and cancelled by cancelWaiting: its file goes, its row says cancelled and extensions are told */
@@ -1015,13 +1122,18 @@ export class Downloads {
    * copied under a hidden name first, and marked again: a copy does not keep the mark.
    */
   private async settleFile(q: SaveQuestion): Promise<void> {
-    const target = q.target
+    let target = q.target
     if (typeof target !== 'string') return
+    const place = target
     // right before a move, in the same step: a cancel does nothing while it runs, so no move is stopped halfway
     const startMove = (): void => {
       if (q.target === null || q.left) throw new Error('cancelled')
       q.stoppable = false
-      this.takeOver(target, q.entry)
+      this.takeOver(place, q.entry)
+    }
+    const move = async (from: string): Promise<void> => {
+      if (q.unconfirmed) this.moveToFree(q, from)
+      else await fs.promises.rename(from, place)
     }
     q.stoppable = true
     try {
@@ -1029,18 +1141,19 @@ export class Downloads {
       startMove()
       try {
         testOtherDisk()
-        await fs.promises.rename(q.hidden, target)
+        await move(q.hidden)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
         q.stoppable = true
-        q.copy = path.join(path.dirname(target), `.swyr-saving-${newId('dl')}`)
+        q.copy = path.join(path.dirname(place), `.swyr-saving-${newId('dl')}`)
         await copyInSteps(q.hidden, q.copy, () => q.target !== null && !q.left)
         await quarantineFile(q.copy)
         startMove()
-        await fs.promises.rename(q.copy, target)
+        await move(q.copy)
         await fs.promises.unlink(q.hidden).catch(() => undefined)
         q.copy = undefined
       }
+      target = q.target ?? place
       placed.set(q.item, { path: target, stamp: fileStamp(target) })
       // whatever way it came, the file in its place is the one that has to be marked
       this.marking.set(q.entry.id, { item: q.item, q })
@@ -1139,7 +1252,8 @@ export class Downloads {
     quarantineFileNow(q.hidden)
     try {
       testOtherDisk()
-      fs.renameSync(q.hidden, q.target)
+      if (q.unconfirmed) this.moveToFree(q, q.hidden)
+      else fs.renameSync(q.hidden, q.target)
     } catch {
       try {
         fs.renameSync(q.hidden, uniquePath(path.dirname(q.hidden), path.basename(q.target)))
