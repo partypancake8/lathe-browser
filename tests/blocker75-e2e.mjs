@@ -435,6 +435,8 @@ try {
 
   await part('R11', 'the error log says that the main process parsed the lists, once for each reason', async () => {
     const check = (cases) => async (entries) => {
+      // there is no cache to look at before
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
       await settled()
       const reasons = []
       for (const [how, reason] of cases) {
