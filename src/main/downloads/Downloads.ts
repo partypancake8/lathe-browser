@@ -1265,10 +1265,11 @@ export class Downloads {
   }
 
   /**
-   * swyr quits: a file still waiting for its save panel's answer is removed. When the quit closed the panel's window, the
-   * answer may be on its way: the quit is held once for QUIT_ANSWER_MS, and the file removed after it if there is still no
-   * answer. Removed too is that of a download not called completed yet: the engine can leave it there when it ends during the quit. A file that is
-   * whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it is
+   * swyr quits: a file still waiting for its save panel's answer is removed. Outside a private space, when the quit
+   * closed the panel's window, the answer may be on its way: the quit is held once for QUIT_ANSWER_MS (not one the
+   * watchdog ends), and the file removed after it if there is still no answer. In a private space the file went already as
+   * its last window closed (forgetProfile). Removed too is that of a download not called completed yet: the engine can
+   * leave it there when it ends during the quit. A file that is whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it is
    * to replace a file; the parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(forced: boolean): void {
