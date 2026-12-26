@@ -433,12 +433,11 @@ try {
     await settled()
   }
 
-  // the time limit is below the 2.4 s after which a set that is still due is fetched once more
   await part('R11', 'the error log says that the main process parsed the lists, once for each reason', async () => {
-    await withLog({ BLOCKER75_WORKER: 'no file', SWYR_ADBLOCK_WORKER_MS: '1000' }, async (entries) => {
+    const check = (cases) => async (entries) => {
       await settled()
       const reasons = []
-      for (const [how, reason] of [['no file', 'missing'], ['throws', 'missing'], ['fails', 'error'], ['ends', 'error'], ['garbage', 'bad engine'], ['hangs', 'time limit']]) {
+      for (const [how, reason] of cases) {
         await t.app.evaluate((_e, x) => void (globalThis.__workerBreaks = x), how)
         const { parse } = await engineCalls()
         for (const turn of [1, 2]) await refreshed(`${how} ${turn}`)
@@ -450,7 +449,11 @@ try {
         assert.ok(time && app && build, 'the fields of each entry')
         assert.deepEqual(rest, { kind: 'adblock-fallback', reason: rest.reason, name: 'string', message: 'the ad blocker lists are parsed in the main process' })
       }
-    })
+    }
+    // the app's own limit of a minute, so that a slow start of a worker is not taken for a hang
+    await withLog({ BLOCKER75_WORKER: 'no file' }, check([['no file', 'missing'], ['throws', 'missing'], ['fails', 'error'], ['ends', 'error'], ['garbage', 'bad engine']]))
+    // below the 2.4 s after which a set that is still due is fetched once more
+    await withLog({ BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' }, check([['hangs', 'time limit']]))
   })
 
   await part('R12', 'the error log has no entry when the worker thread parsed the lists', async () => {
