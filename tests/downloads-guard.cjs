@@ -7,6 +7,10 @@
 //     writing by path (fs.open, fs.createWriteStream)
 //   - the path a download is given to be saved at, and the app's downloads folder at the start, with the one in the
 //     saved settings
+// Judged is the place the system goes to, links followed. For fs.cp, cpSync and promises.cp also a link at the path itself,
+// and the place the text of the path names: the files of a copied folder can go there ("link/../x").
+// A path is refused also when a name in it, where a link would be followed, cannot be looked up (it is too long, or in a
+// folder with no access).
 // A refused path ends the app (SIGKILL) and is written to stderr and to the file named in SWYR_TEST_REFUSED.
 //
 // Allowed for downloads, for a file moved out of these folders (Save As), and for a name that starts with
@@ -22,7 +26,9 @@
 // Not judged:
 //   - other processes, those the app starts (native messaging hosts) among them, and worker threads
 //   - calls on a file that is already open (fchmod, fchown, futimes, the methods of a FileHandle)
-//   - node:sqlite, v8.writeHeapSnapshot, process.report.writeReport, fs.readFile called with a writing flag
+//   - node:sqlite, v8.writeHeapSnapshot, process.report.writeReport
+//   - fs.readFile called with a writing flag, and fs.readFileSync called with one and utf8 as its encoding
+//   - links inside a folder that fs.cpSync copies into, when Node copies without the calls above (as it does with no filter)
 //   - a path given as a plain Uint8Array, and what is read or copied from
 //   - hard links: a file that has another name elsewhere is judged by the name used
 //   - files the engine writes itself, other than a download at the path it is given
@@ -54,16 +60,20 @@ function named(full) {
 }
 
 const parts = (p) => p.split('/').filter((c) => c && c !== '.')
+/** what reading a link says of a name that is no link, that is not there, or that is in something that is no folder */
+const NO_LINK = ['EINVAL', 'ENOENT', 'ENOTDIR']
 /**
  * the place a path names: from the root, one name at a time, each link followed before the next name, so ".." after a
  * link is the parent of where the link points. What is not there yet is added as it is written: a link to something not
  * made counts as where it points. `last` false: a link that is the last name is not followed, unless the path ends in
- * "/" or "/."
+ * "/" or "/.". `unread`: the error for a name that could not be looked up (too long, in a folder with no access), so that
+ * a link there would not have been seen; the name is then added as it is written
  */
-function real(p, last = true) {
+function walk(p, last = true) {
   const todo = parts(p.startsWith('/') ? p : process.cwd() + '/' + p)
   if (/\/\.?$/.test(p)) last = true
   let at = '/'
+  let unread
   for (let links = 0; todo.length; ) {
     const name = todo.shift()
     if (name === '..') {
@@ -74,8 +84,8 @@ function real(p, last = true) {
     let to
     try {
       if (links < 64 && (todo.length || last)) to = readlinkSync(next)
-    } catch {
-      // no link, or nothing there
+    } catch (err) {
+      if (!NO_LINK.includes(err.code)) unread ??= err.code ?? String(err)
     }
     if (to === undefined) at = next
     else {
@@ -84,8 +94,9 @@ function real(p, last = true) {
       todo.unshift(...parts(to))
     }
   }
-  return at
+  return { at, unread }
 }
+const real = (p, last) => walk(p, last).at
 const inside = (p, dir) => (p + path.sep).toLowerCase().startsWith((dir + path.sep).toLowerCase())
 
 // SWYR_TEST_STAND_IN: a folder treated as the real one is, next to it, for the guard's own test
@@ -96,10 +107,10 @@ const out = [path.join(__dirname, '..'), '/dev', ...(process.env.SWYR_TEST_OUT ?
 
 if (process.env.SWYR_USER_DATA) app.setPath('downloads', path.resolve(process.env.SWYR_USER_DATA, 'downloads'))
 
-/** ends the app, unless `p` may be written: in one of `allowed` and not in the real Downloads folder */
+/** ends the app, unless `p` may be written: each part could be looked up, in one of `allowed`, not in the real Downloads folder */
 function check(what, p, allowed, last) {
-  const at = real(p, last)
-  const why = downloads.some((dir) => inside(at, dir)) ? 'is the real Downloads folder' : allowed.some((dir) => inside(at, dir)) ? '' : "is outside this run's folders"
+  const { at, unread } = walk(p, last)
+  const why = downloads.some((dir) => inside(at, dir)) ? 'is the real Downloads folder' : unread ? `has a part that cannot be looked up (${unread})` : allowed.some((dir) => inside(at, dir)) ? '' : "is outside this run's folders"
   if (!why) return
   const line = `refused: ${what} ${p} ${why}`
   try {
@@ -132,6 +143,11 @@ const SECOND = { at: [1] }
 /** the same, for calls that act on a link itself, not on what it points to */
 const FIRST_LINK = { at: [0], last: false }
 const SECOND_LINK = { at: [1], last: false }
+/**
+ * fs.cp: a link at the path given can be replaced or followed, and Node joins the names in a copied folder to the text of
+ * the path, which takes "link/.." out, after it made the folder itself where the system goes
+ */
+const COPIED = { at: [1], copied: true }
 const WRITES = {
   mkdir: FIRST,
   mkdtemp: FIRST,
@@ -149,7 +165,7 @@ const WRITES = {
   unlink: FIRST_LINK,
   rename: { at: [0, 1], last: false },
   copyFile: SECOND,
-  cp: SECOND,
+  cp: COPIED,
   link: SECOND_LINK,
   symlink: SECOND_LINK
 }
@@ -162,11 +178,17 @@ function wrap(on, name, judge) {
     return call.apply(this, args)
   }
 }
-for (const [name, { at, last }] of Object.entries(WRITES)) {
+for (const [name, { at, last, copied }] of Object.entries(WRITES)) {
   const judge = (args) => {
     // a file moved out of the run's own folders: Save As moves a finished download to the chosen place
     const out = name === 'rename' && typeof text(args[0]) === 'string' && own.some((dir) => inside(real(text(args[0]), false), dir))
-    for (const i of at) checkFs(name, args[i], last, out ? own : everywhere)
+    for (const i of at) {
+      if (!copied) checkFs(name, args[i], last, out ? own : everywhere)
+      else {
+        const p = text(args[i])
+        for (const to of typeof p === 'string' ? [p, path.normalize(p)] : []) for (const follow of [true, false]) checkFs(name, to, follow)
+      }
+    }
   }
   for (const [on, as] of [[fs, name], [fs, name + 'Sync'], [fs.promises, name]]) wrap(on, as, judge)
 }

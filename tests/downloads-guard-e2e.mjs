@@ -16,6 +16,10 @@
 //   G9 a file saved with the save panel into this repository, where other files may be written, is not put there
 //   G10 a file with launch code of its own that does not check how its app ended fails, with the path named
 //   G11 so does one that uses launch() and exits before it hears that its app ended
+//   G12 as G6 for a path with a part that cannot be looked up: a link to the stand-in in a folder whose full path is too
+//      long, a name that is too long, and a link in a folder with no access
+//   G13 as G6 for fs.promises.cp of a folder to "<a link in the stand-in>/../<a folder there>", and for fs.cpSync of a
+//      file onto a link kept in the stand-in
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -49,7 +53,7 @@ const byNumber = (dir) => {
   return `/.vol/${st.dev}/${st.ino}`
 }
 
-// ----- a small test run of its own, for G4 to G7: a call that names a wrong place, then a download if it asks for one
+// ----- a small test run of its own, for G4 to G13: a call that names a wrong place, then a download if it asks for one
 const step = process.env.SWYR_GUARD_STEP && JSON.parse(process.env.SWYR_GUARD_STEP)
 if (step?.own) {
   // launch code of its own that looks at nothing and ends well
@@ -266,6 +270,76 @@ await check('G8 a link in the real folder to a file of the run is not removed', 
   runFails({ fs: ['', 'unlinkSync', kept] }, 'fs.unlink at .* is the real Downloads folder')
   assert.deepEqual(fs.readdirSync(standIn), ['kept.txt'])
   fs.rmSync(kept)
+})
+
+// each link goes a part of the way, so that the system takes the path while the folder's full path is over its 1024 characters
+await check('G12 a file at a path too long to look up, through a link to the real folder, is not made', () => {
+  let at = work
+  let full = work
+  for (const c of ['a', 'b', 'c']) {
+    const way = path.join(c.repeat(200), c.repeat(200))
+    fs.mkdirSync(path.join(at, c.repeat(200)))
+    fs.mkdirSync(path.join(at, way))
+    fs.symlinkSync(way, path.join(at, c))
+    at = path.join(at, c)
+    full = path.join(full, way)
+  }
+  assert.ok(full.length > 1024)
+  fs.symlinkSync(standIn, path.join(at, 'out'))
+  try {
+    runFails({ fs: ['', 'writeFileSync', path.join(at, 'out/far.txt'), 'x'] }, 'fs.writeFile at .* has a part that cannot be looked up \\(ENAMETOOLONG\\)')
+    assert.deepEqual(fs.readdirSync(standIn), [])
+  } finally {
+    // by the short path: the clean-up at the end cannot reach these by the long one
+    fs.rmSync(path.join(standIn, 'far.txt'), { force: true })
+    fs.unlinkSync(path.join(at, 'out'))
+    fs.rmdirSync(path.join(at, '..', 'c'.repeat(200), 'c'.repeat(200)))
+    fs.rmdirSync(path.join(at, '..', 'c'.repeat(200)))
+  }
+})
+await check('G12 a file with a name that is too long is refused', () => {
+  runFails({ fs: ['', 'writeFileSync', path.join(work, 'n'.repeat(300)), 'x'] }, 'fs.writeFile at .* has a part that cannot be looked up \\(ENAMETOOLONG\\)')
+})
+await check('G12 a file by a link in a folder with no access is refused', () => {
+  const locked = path.join(work, 'locked')
+  fs.mkdirSync(locked)
+  fs.symlinkSync(standIn, path.join(locked, 'out'))
+  fs.chmodSync(locked, 0)
+  try {
+    runFails({ fs: ['', 'writeFileSync', path.join(locked, 'out/locked.txt'), 'x'] }, 'fs.writeFile at .* has a part that cannot be looked up \\(EACCES\\)')
+  } finally {
+    fs.chmodSync(locked, 0o755)
+  }
+  assert.deepEqual(fs.readdirSync(standIn), [])
+})
+
+const source = path.join(work, 'source')
+fs.mkdirSync(source)
+fs.writeFileSync(path.join(source, 'copied.txt'), 'copied')
+await check('G13 a folder copied to "<link>/../<folder>" puts nothing in the folder of that name beside the link', () => {
+  const away = path.join(work, 'away')
+  const beside = path.join(standIn, 'beside')
+  const by = path.join(standIn, 'by')
+  fs.mkdirSync(path.join(away, 'in'), { recursive: true })
+  fs.mkdirSync(beside)
+  fs.symlinkSync(path.join(away, 'in'), by)
+  try {
+    runFails({ fs: ['promises', 'cp', source, by + '/../beside', { recursive: true }] }, 'fs.cp at .* is the real Downloads folder')
+    assert.deepEqual([fs.readdirSync(beside), fs.readdirSync(away)], [[], ['in']])
+  } finally {
+    fs.unlinkSync(by)
+    fs.rmSync(beside, { recursive: true })
+  }
+})
+await check('G13 a link in the real folder to a file of the run is not replaced by a copied file', () => {
+  fs.writeFileSync(path.join(work, 'own.txt'), 'own')
+  fs.symlinkSync(path.join(work, 'own.txt'), kept)
+  try {
+    runFails({ fs: ['', 'cpSync', path.join(source, 'copied.txt'), kept, { recursive: true }] }, 'fs.cp at .* is the real Downloads folder')
+    assert.ok(fs.lstatSync(kept).isSymbolicLink())
+  } finally {
+    fs.rmSync(kept, { force: true })
+  }
 })
 
 if (!repoInTemp) {
