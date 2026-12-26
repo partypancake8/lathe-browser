@@ -241,6 +241,9 @@ function showSavePanel(win: BaseWindow | null, defaultPath: string): Promise<str
   return shown.then((r) => (r.canceled || !r.filePath ? null : r.filePath))
 }
 
+/** a panel still up this long after its window's close event was not ended by it: a path it gives later is the person's */
+const PANEL_END_MS = 5000
+
 /** in place of a panel's answer: its window closed first */
 const CLOSED = Symbol('window closed')
 
@@ -1014,11 +1017,15 @@ export class Downloads {
     })
     win?.once('closed', onClosed)
     // the engine ends the panel as the window starts to close, and answers with the path it held, confirmed or not
-    // (concluded from its source, not observed). A path that comes after the close event is therefore taken as CLOSED, also
-    // when swyr quits or the page then keeps the window open; one that comes before it is used, and no path is Cancel
+    // (concluded from its source, not observed). A path that comes within PANEL_END_MS after the close event is therefore
+    // taken as CLOSED, also when swyr quits or the page then keeps the window open; one that comes before that event is
+    // used, and an answer with no path is Cancel
     let closing = false
+    let stays: NodeJS.Timeout | undefined
     const onClose = (): void => {
       closing = true
+      clearTimeout(stays)
+      stays = setTimeout(() => (closing = false), PANEL_END_MS)
     }
     win?.on('close', onClose)
     const held = process.env.SWYR_TEST === '1' ? saveAsTest.show(win?.id ?? 0, q.suggested) : null
@@ -1029,6 +1036,7 @@ export class Downloads {
       held?.takeDown()
       win?.removeListener('closed', onClosed)
       win?.removeListener('close', onClose)
+      clearTimeout(stays)
     }
   }
 
