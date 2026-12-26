@@ -6,6 +6,13 @@
 //       the one kept for a file: page, and takes the tab over without it; the same file at a #part shows the kept one
 //   S3  the window that wrote the tab closes, then the other one before its page is there: a page without a title that the
 //       next window loads leaves the kept title, as it does when one window had the tab
+//   S4  the pages of a tab go while the windows stay (a favorite unloaded, or a pinned tab unloaded by the limit of loaded
+//       tabs): a page without a title that the other window loads next leaves the kept title
+//   S5  the first window names the icon at a file: page and moves to another address without a host: a second window on
+//       that file goes on showing the icon and takes the tab over with it, and a new window at the other address shows
+//       the default icon
+//   S6  many icon changes at once of a page that does not write the tab make few sends to its window, and one that fails
+//       reaches neither the page's event nor the sends after it
 // WINICONS2_ONLY=S1[,S2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -15,7 +22,7 @@ import { pathToFileURL } from 'node:url'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
-watchdog('win-icons2', 6)
+watchdog('win-icons2', 10)
 const only = (process.env.WINICONS2_ONLY || '').split(',').filter(Boolean)
 const failed = []
 async function part(id, name, fn) {
@@ -55,8 +62,8 @@ async function until(fn, label, ms = 10000) {
   throw new Error('timeout waiting for ' + label)
 }
 
-/** one window (A) with a pinned tab on this address, and helpers */
-async function start(url) {
+/** one window (A) with a pinned tab, or a favorite, on this address, and helpers */
+async function start(url, section = 'pinned') {
   const t = await launch()
   try {
     const ev = (fn, arg) => t.app.evaluate(fn, arg)
@@ -105,13 +112,63 @@ async function start(url) {
         const s = await t.waitFor((s) => s.windows.length === before.length + 1, 'the new window')
         return s.windows.find((w) => !before.includes(w.id)).id
       },
+      /**
+       * a takeover due in this window, whose page is on its way, was made: swyr makes it just before it sends the state
+       * to the windows, so a send with the page loaded comes after it. Sends are asked for with the event of a changed
+       * appearance until there is one
+       */
+      settled: (w) =>
+        ev(async ({ BaseWindow, nativeTheme }, i) => {
+          const [shell, page] = BaseWindow.fromId(i).contentView.children.map((v) => v.webContents)
+          const send = shell.send
+          let told = false
+          shell.send = function (channel, ...args) {
+            if (channel === 'swyr:state' && !page.isLoading()) told = true
+            return send.call(this, channel, ...args)
+          }
+          for (const end = Date.now() + 10000; !told && Date.now() < end; await new Promise((r) => setTimeout(r, 50))) nativeTheme.emit('updated')
+          shell.send = send
+          if (!told) throw new Error('the state was not sent with the page loaded')
+        }, w),
+      /** counts from here on how often the sidebar of each of these windows is sent the state */
+      async sends(ids) {
+        await ev(({ BaseWindow }, list) => {
+          globalThis.__sent = {}
+          for (const i of list) {
+            const shell = BaseWindow.fromId(i).contentView.children[0].webContents
+            const send = shell.send
+            globalThis.__sent[i] = 0
+            shell.send = function (channel, ...args) {
+              if (channel === 'swyr:state') globalThis.__sent[i]++
+              return send.call(this, channel, ...args)
+            }
+          }
+        }, ids)
+        const sent = async () => {
+          const all = await ev(() => globalThis.__sent)
+          return ids.map((i) => all[i])
+        }
+        /** no window is sent anything for a second */
+        const quiet = async () => {
+          let last = await sent()
+          await until(async () => {
+            await sleep(1000)
+            const now = await sent()
+            const same = String(now) === String(last)
+            last = now
+            return same
+          }, 'the windows to be quiet', 20000)
+          return last
+        }
+        return { sent, quiet }
+      },
       async close(w) {
         const { length } = (await t.state()).windows
         await h.run(w, 'window.close')
         await until(async () => (await t.state()).windows.length === length - 1, 'the window to close')
       }
     }
-    h.id = await h.run(A, 'tab.new', { url, section: 'pinned' })
+    h.id = await h.run(A, 'tab.new', { url, section })
     await h.shows(A, url)
     return h
   } catch (err) {
@@ -131,35 +188,7 @@ await part('S1', 'icon changes of the page that does not write', async () => {
     // the page of A, by its id: it is off screen in the second round
     const wc = await h.ev(({ BaseWindow }, i) => BaseWindow.fromId(i).contentView.children[1].webContents.id, A)
     const setIcon = (href) => h.ev(({ webContents }, [i, x]) => webContents.fromId(i).executeJavaScript(`document.querySelector('link[rel=icon]').href = ${JSON.stringify(x)}; 1`), [wc, href])
-    // how often each window's sidebar is sent the state
-    await h.ev(({ BaseWindow }, ids) => {
-      globalThis.__sent = {}
-      for (const i of ids) {
-        const shell = BaseWindow.fromId(i).contentView.children[0].webContents
-        const send = shell.send
-        globalThis.__sent[i] = 0
-        shell.send = function (channel, ...args) {
-          if (channel === 'swyr:state') globalThis.__sent[i]++
-          return send.call(this, channel, ...args)
-        }
-      }
-    }, [A, B])
-    const sent = async () => {
-      const all = await h.ev(() => globalThis.__sent)
-      return [all[A], all[B]]
-    }
-    /** no window is sent anything for a second */
-    const quiet = async () => {
-      let last = await sent()
-      await until(async () => {
-        await sleep(1000)
-        const now = await sent()
-        const same = String(now) === String(last)
-        last = now
-        return same
-      }, 'the windows to be quiet', 20000)
-      return last
-    }
+    const { sent, quiet } = await h.sends([A, B])
     for (const place of ['in front', 'behind another tab']) {
       if (place !== 'in front') await h.run(A, 'tab.new', { url: 'swyr://newtab' })
       const before = await quiet()
@@ -246,8 +275,7 @@ await part('S3', 'both windows close before the takeover', async () => {
       const C = await h.newWindow()
       await h.run(C, 'tab.activate', { id })
       await h.shows(C, url)
-      await until(() => h.js(C, `document.readyState === 'complete'`), 'the page')
-      await sleep(1500)
+      await h.settled(C)
       titles[how] = (await h.item()).title
     } finally {
       await h.t.close()
@@ -255,6 +283,142 @@ await part('S3', 'both windows close before the takeover', async () => {
   }
   console.log('the title kept:', JSON.stringify(titles))
   assert.deepEqual(titles, { 'one window': 'named', 'two windows': 'named' })
+})
+
+await part('S4', 'the pages of a tab go, the windows stay', async () => {
+  const titles = {}
+  // (the limit of loaded tabs of each window, for the last one)
+  for (const [how, section, limit] of [['one window', 'favorites'], ['unloaded', 'favorites'], ['over the limit', 'pinned', '2']]) {
+    ;[hold, untitled] = [false, false]
+    if (limit) process.env.SWYR_WARM_TABS = limit
+    const h = await start(`${site}/page`, section).finally(() => delete process.env.SWYR_WARM_TABS)
+    try {
+      const { A, id } = h
+      const B = await h.newWindow()
+      // the page that writes the tab is in `last`, and the next one is loaded in the other window
+      const [last, next] = how === 'one window' ? [A, B] : [B, A]
+      if (last === B) {
+        await h.run(B, 'tab.activate', { id })
+        await h.shows(B, `${site}/page`)
+        await h.run(B, 'tab.navigate', { itemId: id, url: `${site}/page?2` })
+        await h.shows(B, `${site}/page?2`)
+        await until(async () => (await h.item()).url === `${site}/page?2`, 'the address kept')
+      }
+      await until(async () => (await h.item()).title === 'named', 'the title')
+      if (limit) for (const w of [A, B]) for (let i = 0; i < 3; i++) await h.run(w, 'tab.new', { url: `${site}/page?other${i}` })
+      else await h.run(last, 'tab.close', { id })
+      await until(async () => (await h.t.state()).windows.every((w) => !w.loaded.includes(id)), 'the pages to go')
+      assert.equal((await h.item()).title, 'named')
+      untitled = true
+      const { url } = await h.item()
+      await h.run(next, 'tab.activate', { id })
+      await h.shows(next, url)
+      await h.settled(next)
+      titles[how] = (await h.item()).title
+    } finally {
+      await h.t.close()
+    }
+  }
+  console.log('the title kept:', JSON.stringify(titles))
+  assert.deepEqual(titles, { 'one window': 'named', unloaded: 'named', 'over the limit': 'named' })
+})
+
+await part('S5', 'the window that writes leaves the page the icon came from', async () => {
+  const dir = fs.realpathSync(tmpDir('swyr-winicons2-'))
+  const [one, two] = ['one', 'two'].map((name) => {
+    const file = path.join(dir, `${name}.html`)
+    fs.writeFileSync(file, `<!doctype html><title>${name}</title><p>${name}</p>`)
+    return pathToFileURL(file).href
+  })
+  const ICON = 'data:image/svg+xml,' + encodeURIComponent(svg('red'))
+  const wrong = []
+  for (const [to, then] of [['about:blank', 'the first window closes'], [two, 'the first window closes'], [two, 'a new window']]) {
+    const name = `${to.replace(/.*\//, '')}, ${then}`
+    untitled = false
+    const h = await start(one)
+    try {
+      const { A, id } = h
+      const B = await h.newWindow()
+      await h.run(B, 'tab.activate', { id })
+      await h.shows(B, one)
+      await h.run(A, 'tab.activate', { id })
+      await h.js(A, `document.head.insertAdjacentHTML('beforeend', '<link rel="icon">'); document.querySelector('link').href = ${JSON.stringify(ICON)}; 1`)
+      await until(async () => String(await h.kept()) === String([one, ICON, '']), 'the kept icon')
+      await h.icon(B, ICON, 'the second window at the start')
+      await h.run(A, 'tab.navigate', { itemId: id, url: to })
+      await h.shows(A, to)
+      await until(async () => (await h.item()).url === to, 'the address kept')
+      await h.settled(B)
+      await h.icon(B, ICON, `${name}: the second window`).catch((err) => wrong.push(err.message))
+      if (then === 'a new window') {
+        const C = await h.newWindow()
+        await h.run(C, 'tab.activate', { id })
+        await h.shows(C, to)
+        await h.settled(C)
+        await h.icon(C, 'default', `${name}: that window`).catch((err) => wrong.push(err.message))
+      } else {
+        await h.close(A)
+        let seen
+        await until(async () => String((seen = await h.kept())) === String([one, ICON, '']), 'the takeover', 5000).catch(() => wrong.push(`${name}: the tab keeps ${JSON.stringify(seen).slice(0, 200)}`))
+        await h.icon(B, ICON, `${name}: the second window, writing`).catch((err) => wrong.push(err.message))
+      }
+    } finally {
+      await h.t.close()
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('S6', 'many icon changes at once', async () => {
+  untitled = false
+  const h = await start(`${site}/page`)
+  try {
+    const { A, id } = h
+    const B = await h.newWindow()
+    await h.run(B, 'tab.activate', { id })
+    await h.shows(B, `${site}/page`)
+    for (const w of [A, B]) await h.icon(w, `${site}/icon.svg`, 'at the start')
+    const { sent, quiet } = await h.sends([A, B])
+    const before = await quiet()
+    // the engine's event, sent by the test; the answer is the error it met
+    const icons = (names) =>
+      h.ev(({ BaseWindow }, [i, urls]) => {
+        const page = BaseWindow.fromId(i).contentView.children[1].webContents
+        try {
+          for (const url of urls) page.emit('page-favicon-updated', {}, [url])
+        } catch (err) {
+          return err.message
+        }
+        return null
+      }, [A, names.map((n) => `${site}/${n}.svg`)])
+    const wrong = []
+    assert.equal(await icons(Array.from({ length: 50 }, (_, i) => `many${i}`)), null)
+    await h.icon(A, `${site}/many49.svg`, 'after many changes')
+    const [a, b] = (await quiet()).map((n, i) => n - before[i])
+    console.log(`50 changes, sent ${a} times to its window, ${b} to the other`)
+    if (a > 5) wrong.push(`50 changes were sent ${a} times`)
+    if (b) wrong.push(`the other window was sent the state ${b} times`)
+    // the next send of the state to that window fails
+    await h.ev(({ BaseWindow }, i) => {
+      const shell = BaseWindow.fromId(i).contentView.children[0].webContents
+      const send = shell.send
+      globalThis.__failed = 0
+      shell.send = function (channel, ...args) {
+        if (channel === 'swyr:state' && !globalThis.__failed++) throw new Error('a send that fails')
+        return send.call(this, channel, ...args)
+      }
+    }, A)
+    const met = await icons(['fails'])
+    if (met) wrong.push(`the page's event met: ${met}`)
+    await until(() => h.ev(() => globalThis.__failed), 'the send that fails')
+    await icons(['last'])
+    await h.icon(A, `${site}/last.svg`, 'after a send that failed')
+    assert.deepEqual(wrong, [])
+    assert.equal((await sent())[1], before[1])
+    assert.deepEqual(await h.kept(), [`${site}/page`, `${site}/icon.svg`, new URL(site).host], 'an icon was kept for the tab')
+  } finally {
+    await h.t.close()
+  }
 })
 
 server.closeAllConnections()
