@@ -16,6 +16,7 @@
 //   R8  a later launch reads the cache and asks for no file; a damaged cache, or one of another version of the package,
 //       is made again and its rules block
 //   R9  the lists are used all the same when the worker thread that parses them does not start, or ends without an answer
+//   R10 the same when that worker hangs: it is ended after a time limit, and a later refresh works
 // BLOCKER75_ONLY=R1,R2 runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -107,7 +108,11 @@ if (broken) {
   const { Worker } = threads
   threads.Worker = function () {
     if (broken === 'throws') throw new Error('no worker')
-    return new Worker(broken === 'ends' ? 'process.exit(0)' : 'throw new Error("broken")', { eval: true })
+    const code = { ends: 'process.exit(0)', fails: 'throw new Error("broken")', hangs: 'for (;;);' }[broken]
+    const worker = new Worker(code, { eval: true })
+    globalThis.__worker = 'running'
+    worker.once('exit', () => (globalThis.__worker = 'ended'))
+    return worker
   }
 }
 const ask = net.fetch.bind(net)
@@ -381,6 +386,25 @@ try {
       } finally {
         delete process.env.BLOCKER75_WORKER
       }
+    }
+  })
+
+  await part('R10', 'a worker thread that hangs is ended and the lists are used', async () => {
+    Object.assign(process.env, { BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' })
+    try {
+      await (await start())()
+      await until(() => has('easylist', 1), (v) => v === true, 'the lists')
+      assert.equal(await marked(), 1)
+      assert.equal((await engineCalls()).parse, 1)
+      await until(() => t.app.evaluate(() => globalThis.__worker), (v) => v === 'ended', 'the end of the worker')
+      await settled()
+      version = 2
+      setDue()
+      await until(() => has('easylist', 2), (v) => v === true, 'the refreshed lists')
+      assert.equal((await engineCalls()).parse, 2)
+    } finally {
+      delete process.env.BLOCKER75_WORKER
+      delete process.env.SWYR_ADBLOCK_WORKER_MS
     }
   })
 } finally {
