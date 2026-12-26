@@ -76,6 +76,15 @@ const MAX_FAVICON_DATA = 200_000
 const MAX_FAVICON_URL = 8192
 
 /**
+ * what tells a page without an address host (file:, data:, about:blank) from another one: its address without the
+ * #part, and for a file: page without the query too, which the page itself can change (pushState) and leaves the file
+ */
+export function hostlessPage(url: string): string {
+  const page = url.split('#')[0]
+  return page.startsWith('file:') ? page.split('?')[0] : page
+}
+
+/**
  * whether a frame holds something a reload would lose, run in every frame of the page: a beforeunload handler that
  * asks to stay (however it was added: the handlers are asked with a beforeunload event made for the purpose, since
  * Chromium only lets a page that was clicked in hold up a real unload), edited form fields, a focused editor
