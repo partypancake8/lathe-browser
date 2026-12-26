@@ -33,7 +33,20 @@
 //      answered with Save is, and both stay when the space ends
 //   L21 swyr quits before the download is in its place, also when that is on another disk, and the hidden name of the file
 //      cannot be removed once as the quit moves it: the file is there once
-// In L1, L3, L4, L5 and L7 to L21 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
+//   L22 the panel's answer comes after the window's close event and before the window has closed, as its page is asked to
+//      leave: the file at the path the panel held stays, and the download gets the suggested name, also when the window
+//      stays open
+//   L23 a window closed under the mark of a shutdown that does not come: its file is saved
+//   L24 as L15 with a file that can run code, kept under its hidden name: its row says so
+//   L25 as L15 with the file copied as to another disk, kept under the hidden name of the copy: when swyr quits while it is
+//      marked, its row still has the path of the file
+//   L26 the panel's answer comes as its window closes, and swyr quits: in an ordinary quit, also one that has to wait for another
+//      window to close, one where the answer comes 50 ms after the close, and one where the window is destroyed without a
+//      close event and the answer comes 50 ms later; and under the mark of a shutdown, there also without an answer. The file is kept under a free name, and the file at the path the panel held stays
+//   L27 the page keeps its window open and the panel stays up: a path answered more than 5 s later is used
+//   L28 as L25 with a name that is free, and the first file is gone while its copy is being marked: a quit puts the copy in
+//      its place
+// In L1, L3, L4, L5 and L7 to L28 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
 // closed a page menu is opened in one that stays (see close; not in L6).
 // In every step but L6 a window that is still open is looked at the same way, and must still be there.
 // The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
@@ -53,6 +66,10 @@ const held = []
 const server = http.createServer((req, res) => {
   if (req.url === '/file') {
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="leak.bin"' })
+    return res.end('file')
+  }
+  if (req.url === '/run') {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="leak.command"' })
     return res.end('file')
   }
   if (req.url === '/held') {
@@ -735,6 +752,180 @@ await part('L21', 'a hidden name that could not be removed at first as swyr quit
   }
   // (on another disk it gets a free name in the downloads folder, and its own first name is held)
   assert.deepEqual(left, { 'same disk': { 'leak.bin': 'file' }, 'other disk': { 'leak (1).bin': 'file' } })
+})
+
+await part('L22', "a panel's answer that comes before the window has closed", async () => {
+  const wrong = []
+  for (const page of ['leave', 'stay']) {
+    const { t, h, A } = await start()
+    try {
+      const B = await asking(h, A, 'window.new', ['/file'])
+      // from here on the page asks to stay
+      await h.js(await h.page(B, at('/two')), 'onbeforeunload = (e) => { e.preventDefault(); e.returnValue = "x" }; 1')
+      await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+      const typed = path.join(h.folder, 'typed.bin')
+      fs.writeFileSync(typed, 'of another program')
+      await h.ev(({ BaseWindow }, [id, p, a]) => {
+        globalThis.__swyr.leaveAnswers([a])
+        // as the engine ends the panel at a close: answered with what it held, in a later task
+        BaseWindow.fromId(id).once('close', () => setImmediate(() => (globalThis.__early = globalThis.__swyr.answerSavePanel(p))))
+      }, [B, typed, page])
+      if (page === 'leave') await h.close(B, A)
+      else await h.inWin(B, 'window.close').catch(() => undefined)
+      await t.waitFor((s) => s.downloads[0]?.state === 'completed', 'the download to end')
+      assert.equal(await h.ev(() => globalThis.__early), true, 'the answer did not come before the window closed')
+      assert.equal((await t.state()).windows.length, page === 'leave' ? 1 : 2)
+      const there = JSON.stringify(contents(h.folder))
+      if (there !== JSON.stringify({ 'leak.bin': 'file', 'typed.bin': 'of another program' })) wrong.push(`${page}: ${there}`)
+    } finally {
+      await t.close()
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('L23', 'a window closed under the mark of a shutdown that does not come', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+    // (the app keeps the closed window's object while the mark holds, to bring it back: not looked at here)
+    await h.close(B, A)
+    await until(() => h.saved() === 1 && !h.hidden().length, 'the saved file')
+    assert.deepEqual(contents(h.folder), { 'leak.bin': 'file' })
+    assert.deepEqual(await h.panels(), [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L24', 'a file that can run code, kept under its hidden name', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/run'])
+    assert.equal((await t.state()).downloads[0].dangerous, true)
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    await faults(h, { take: 1000 })
+    await h.close(B, A)
+    const [row] = (await t.waitFor((s) => s.downloads[0]?.state === 'completed', 'the download to end')).downloads
+    assert.match(row.filename, /^\.swyr-saving-/)
+    assert.equal(row.dangerous, true, 'the row does not say that the file can run code')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L25', 'the row of a copy kept under its hidden name as swyr quits', async () => {
+  const { t, h, A } = await start()
+  const last = path.join(h.folder, '..', `${path.basename(h.folder)}.json`)
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    const [first] = h.hidden()
+    await h.ev(() => void Object.assign(process.env, { SWYR_TEST_QUARANTINE: 'slow', SWYR_TEST_OTHER_DISK: '1' }))
+    await faults(h, { take: 22 })
+    await h.close(B, A)
+    // copied and marked under a hidden name, which is then the file's own; it is marked once more there
+    const row = await until(async () => { const [d] = (await t.state()).downloads; return d.filename.startsWith('.swyr-saving-') && d }, 'the hidden name of the copy')
+    await until(() => !h.files().includes(first.name), 'the first file to go')
+    assert.equal(row.state, 'progressing', 'the test came too late')
+    // (the other disk's error is one for the first file, which is gone)
+    await h.ev(() => void (process.env.SWYR_TEST_OTHER_DISK = ''))
+    // the row as it is once the clean-up of the quit has run
+    await h.ev(({ app }, f) => void app.once('quit', () => process.getBuiltinModule('node:fs').writeFileSync(f, JSON.stringify(globalThis.__swyr.getState().downloads[0]))), last)
+  } finally {
+    await t.close()
+  }
+  const row = JSON.parse(fs.readFileSync(last, 'utf8'))
+  fs.unlinkSync(last)
+  const mine = Object.entries(contents(h.folder)).filter(([, text]) => text === 'file').map(([name]) => name)
+  assert.equal(mine.length, 1, 'the file is there once')
+  assert.equal(row.path, path.join(h.folder, mine[0]))
+})
+
+/** as the engine ends the panel at a close: answered with what it held, before the window has closed */
+const answerAtClose = (h, id, p) =>
+  h.ev(({ BaseWindow }, [i, to]) => void BaseWindow.fromId(i).once('close', () => (globalThis.__early = globalThis.__swyr.answerSavePanel(to))), [id, p])
+/** the answer in a later task than the close, or than the destruction (no close event) of the window by the quit going ahead */
+const answerLater = (h, id, p, destroyed) =>
+  h.ev(
+    ({ app, BaseWindow }, [i, to, gone]) => {
+      const w = BaseWindow.fromId(i)
+      const later = () => void setTimeout(() => globalThis.__swyr.answerSavePanel(to), 50)
+      if (!gone) return void w.once('close', later)
+      // (a quit is first put off for the pages and their last writes)
+      app.on('before-quit', (e) => {
+        if (e.defaultPrevented || w.isDestroyed()) return
+        w.destroy()
+        later()
+      })
+    },
+    [id, p, destroyed]
+  )
+
+await part('L26', "a panel's answer that comes as its window closes, and a quit", async () => {
+  const wrong = []
+  for (const [how, answered] of [['quit', true], ['slow quit', true], ['quit, 50 ms later', true], ['quit, destroyed', true], ['shutdown', true], ['shutdown', false]]) {
+    const { t, h, A } = await start()
+    try {
+      const B = await asking(h, A, 'window.new', ['/file'])
+      await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+      const typed = path.join(h.folder, 'typed.bin')
+      for (const f of [typed, path.join(h.folder, 'leak.bin')]) fs.writeFileSync(f, 'of another program')
+      if (how.startsWith('quit,')) await answerLater(h, B, typed, how.endsWith('destroyed'))
+      else if (answered) await answerAtClose(h, B, typed)
+      if (how === 'shutdown') {
+        await h.ev(({ powerMonitor }) => void powerMonitor.emit('shutdown'))
+        await h.close(B, A)
+        if (answered) assert.equal(await h.ev(() => globalThis.__early), true, 'the panel was not answered')
+      } else if (how === 'slow quit') {
+        // stands in for a window that takes a while to close, as one leaving full screen: it is never shown
+        await h.ev(({ BrowserWindow }) => void (globalThis.__slow = new BrowserWindow({ show: false })).once('close', (e) => e.preventDefault()))
+      }
+    } finally {
+      await t.close()
+    }
+    const there = JSON.stringify(contents(h.folder))
+    if (there !== JSON.stringify({ 'leak (1).bin': 'file', 'leak.bin': 'of another program', 'typed.bin': 'of another program' })) wrong.push(`${how}, ${answered ? 'answered' : 'no answer'}: ${there}`)
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('L27', 'a panel that stays up when its page keeps the window open', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await h.js(await h.page(B, at('/two')), 'onbeforeunload = (e) => { e.preventDefault(); e.returnValue = "x" }; 1')
+    await h.ev(() => globalThis.__swyr.leaveAnswers(['stay']))
+    await h.inWin(B, 'window.close').catch(() => undefined)
+    await until(async () => (await h.ev(() => globalThis.__swyr.leaveLog())).some((x) => x.asked && !x.leave), 'the page to stay')
+    // the time after which an answer does not count as the engine's own any more
+    await sleep(5500)
+    assert.equal((await h.panels()).length, 1, 'the panel is gone')
+    await h.ev((_e, p) => globalThis.__swyr.answerSavePanel(p), path.join(h.folder, 'chosen.bin'))
+    await t.waitFor((s) => s.downloads[0]?.state === 'completed', 'the download to end')
+    assert.deepEqual(contents(h.folder), { 'chosen.bin': 'file' })
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L28', 'the first file is gone while its copy is marked as swyr quits', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file'])
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    const [first] = h.hidden()
+    await h.ev(() => void Object.assign(process.env, { SWYR_TEST_QUARANTINE: 'slow', SWYR_TEST_OTHER_DISK: '1' }))
+    await h.close(B, A)
+    await until(() => h.hidden().filter((f) => f.text === 'file').length === 2, 'the copy')
+    fs.unlinkSync(path.join(h.folder, first.name))
+    await h.ev(() => void (process.env.SWYR_TEST_OTHER_DISK = ''))
+  } finally {
+    await t.close()
+  }
+  assert.deepEqual(contents(h.folder), { 'leak.bin': 'file' })
 })
 
 server.closeAllConnections()
