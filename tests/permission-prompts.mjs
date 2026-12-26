@@ -140,7 +140,8 @@ try {
   const src = (pk) => pk.sources.find((x) => x.name === 'Other tab').id
   // the second click of a double click lands on the next picker as it appears: it answers nothing. The Share that takes
   // the first picker and the early one to the second are sent in one call to the app, the early one as the second picker
-  // is drawn, so a slow test call cannot make it late (PICKER_ARM_MS in src/main/sitesettings/PermissionPrompts.ts)
+  // is drawn, so a slow test call cannot make it late (PICKER_ARM_MS in src/main/sitesettings/PermissionPrompts.ts). A
+  // stall of the main process could still delay it and fail this step: a false failure, not a false pass
   const early = await ev(async ({ webContents }, [promptId, sourceId]) => {
     const g = globalThis.__swyr
     const overlay = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay'))
