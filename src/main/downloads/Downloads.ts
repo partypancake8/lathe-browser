@@ -1013,12 +1013,22 @@ export class Downloads {
       }
     })
     win?.once('closed', onClosed)
+    // the engine ends the panel as the window starts to close, and answers with the path it held, confirmed or not
+    // (concluded from its source, not observed). A path that comes after the close event is therefore taken as CLOSED, also
+    // when swyr quits or the page then keeps the window open; one that comes before it is used, and no path is Cancel
+    let closing = false
+    const onClose = (): void => {
+      closing = true
+    }
+    win?.on('close', onClose)
     const held = process.env.SWYR_TEST === '1' ? saveAsTest.show(win?.id ?? 0, q.suggested) : null
     try {
-      return await Promise.race([held ? held.answer : showSavePanel(win, q.suggested), closed])
+      const answer = await Promise.race([held ? held.answer : showSavePanel(win, q.suggested), closed])
+      return closing && typeof answer === 'string' ? CLOSED : answer
     } finally {
       held?.takeDown()
       win?.removeListener('closed', onClosed)
+      win?.removeListener('close', onClose)
     }
   }
 
