@@ -30,7 +30,11 @@ const logged = new Set<Reason>()
 function logFallback(reason: Reason): void {
   if (logged.has(reason)) return
   logged.add(reason)
-  recordError('adblock-fallback', 'the ad blocker lists are parsed in the main process', { reason })
+  try {
+    recordError('adblock-fallback', 'the ad blocker lists are parsed in the main process', { reason })
+  } catch {
+    /* the lists are parsed all the same */
+  }
 }
 
 function startWorker(lists: string[], resources: string): Worker {
