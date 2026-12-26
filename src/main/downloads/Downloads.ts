@@ -246,7 +246,10 @@ interface SaveQuestion {
   log: (typeof saveAsTest.log)[number]
 }
 
-/** no panel is shown for it any more: the question lives as long as its download is listed, its window may close before */
+/**
+ * its panel was answered, or is not shown any more. The question can outlive its window: the download's own listeners refer
+ * to it, and the downloads extensions are told of (extensions/api/misc.ts) keep the download
+ */
 function letGoOfWindow(q: SaveQuestion): void {
   q.win = null
   q.key = 'app'
