@@ -8,7 +8,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { repo, sleep, testElectron } from '../tests/harness.mjs'
+import { guardArgs, repo, sleep, testElectron } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
 import { tmpDir } from './tmp.mjs'
 
@@ -46,7 +46,7 @@ const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => s
 async function launch({ userData }) {
   const app = await _electron.launch({
     executablePath: testElectron(),
-    args: ['-r', path.join(repo, 'qa/perf-switches.cjs'), path.join(repo, 'out/main/index.js')],
+    args: [...guardArgs, '-r', path.join(repo, 'qa/perf-switches.cjs'), path.join(repo, 'out/main/index.js')],
     env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: userData, SWYR_SKIP_ONBOARDING: '1' },
     timeout: 60000
   })
@@ -292,7 +292,7 @@ async function heavyRun(r) {
  */
 async function launchStdio({ userData, env = {}, args = [] }) {
   // the test copy of Electron (tests/harness.mjs): no Dock icon and no activation from the first instant
-  const proc = spawn(testElectron(), [...args, path.join(repo, 'out/main/index.js')], {
+  const proc = spawn(testElectron(), [...guardArgs, ...args, path.join(repo, 'out/main/index.js')], {
     env: { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_USER_DATA: userData, SWYR_SKIP_ONBOARDING: '1', ...env },
     stdio: ['pipe', 'pipe', 'ignore']
   })

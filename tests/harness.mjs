@@ -224,6 +224,38 @@ process.prependListener('exit', () => {
   for (const d of dumpFolders) checkDumps(d)
 })
 
+// a run's arguments that are no options are taken as output folders: the downloads guard allows its apps to write there
+process.env.SWYR_TEST_OUT ??= process.argv
+  .slice(2)
+  .filter((a) => !a.startsWith('-'))
+  .map((a) => path.resolve(a))
+  .join(path.delimiter)
+
+/*
+ * Refusals of the downloads guard. An app that a file starts with launch code of its own inherits this name from the
+ * environment; launch() below gives each app a file in its own dump folder. A refusal that was not reported yet is
+ * printed when this process exits, and makes its exit code 1, also after a process.exit(0).
+ */
+const ownRefusals = path.join(os.tmpdir(), `swyr-refused-${process.pid}-${Date.now()}.txt`)
+process.env.SWYR_TEST_REFUSED = ownRefusals
+// before the cleanup above removes the dump folders
+process.prependListener('exit', () => {
+  for (const file of [ownRefusals, ...[...dumpFolders].filter((d) => !d.refusalTold).map((d) => path.join(d.dir, 'refused.txt'))]) {
+    if (!fs.existsSync(file)) continue
+    for (const line of fs.readFileSync(file, 'utf8').trim().split('\n')) console.log(`[harness] FAIL downloads guard ${line}`)
+    if (!process.exitCode) process.exitCode = 1
+  }
+  fs.rmSync(ownRefusals, { force: true })
+})
+
+/**
+ * Electron's arguments that load tests/downloads-guard.cjs, a net for some mistakes: its head says what it judges and
+ * what not. Used by launch() below and by these files with launch code of their own: misc5, site-compat and unlock129 in
+ * tests/, sitecheck and perf in qa/, feel, compare and speed in qa/find/. Not by the packaged tests (packaged-cdp.mjs):
+ * a packaged app has its fuses set and takes no -r
+ */
+export const guardArgs = ['-r', path.join(repo, 'tests/downloads-guard.cjs')]
+
 // require: modules the main process loads before the app (a test's stand-in for a changed dependency)
 // expectExit: 'killed' when the test itself ends the app (a kill, a crash it causes on purpose): no end is a crash
 // slowQuit: true when the test makes the app's quit hang on purpose: the harness's stop after QUIT_LIMIT_MS is no failure
@@ -233,13 +265,33 @@ export async function launch({ userData, log, onboarding = false, require: prelo
   dumpFolders.add(dumps)
   const recorder = path.join(dumps.dir, 'recorder.cjs')
   fs.writeFileSync(recorder, RECORDER)
+  // written by the downloads guard when it ends the app
+  const refusedFile = path.join(dumps.dir, 'refused.txt')
+  /** what the guard wrote, for the caller to report */
+  const refused = () => {
+    if (!fs.existsSync(refusedFile)) return null
+    dumps.refusalTold = true
+    return 'downloads guard ' + fs.readFileSync(refusedFile, 'utf8').trim()
+  }
   const app = await _electron.launch({
     executablePath: testElectron(),
-    args: [...[recorder, ...preload].flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
+    args: [...guardArgs, ...[recorder, ...preload].flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
     // round 3c: suites written before onboarding start past it unless they ask for it
-    env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
+    env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, SWYR_TEST_REFUSED: refusedFile, ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
     timeout: 60000
+  }).catch((e) => {
+    throw refused() ? new Error(refused()) : e
   })
+  // the guard says it passed the downloads folder. No answer in time fails the launch; an error (the connection to the
+  // app is gone) does not: how such an app ended is looked at below
+  let limit
+  const guard = await Promise.race([app.evaluate(() => globalThis.__downloadsGuard ?? 'none').catch(() => null), new Promise((r) => (limit = setTimeout(r, 30000, 'late')))])
+  clearTimeout(limit)
+  if (refused()) throw new Error(refused())
+  if (guard === 'none' || guard === 'late') {
+    app.process().kill('SIGKILL')
+    throw new Error(guard === 'late' ? 'the app did not say within 30 s that the downloads guard ran' : 'the downloads guard did not run in the app')
+  }
   if (log) {
     app.process().stdout?.on('data', (d) => process.stdout.write('[main] ' + d))
     app.process().stderr?.on('data', (d) => process.stdout.write('[main:err] ' + d))
@@ -262,7 +314,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
       if (watch.end) return
       watch.end = { code, signal }
       appPids.delete(pid)
-      const why = crashOf(watch.end, { sent: sentSignals.get(pid) ?? [], expected: watch.expected })
+      const why = refused() ?? crashOf(watch.end, { sent: sentSignals.get(pid) ?? [], expected: watch.expected })
       if (why) {
         watch.crash = `app crashed (pid ${pid}): ${why}`
         console.log(`[harness] ${watch.crash}`)

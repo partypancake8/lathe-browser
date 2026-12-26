@@ -259,9 +259,9 @@ function serveProbe() {
 
 // ---------- swyr side
 
-function testElectron() {
-  // the same Dock-less copy of Electron the test suite makes (tests/harness.mjs), made on first use
-  return import(path.join(repo, 'tests/harness.mjs')).then((m) => m.testElectron())
+function testApp() {
+  // the same Dock-less copy of Electron the test suite makes, and its downloads guard (tests/harness.mjs), on first use
+  return import(path.join(repo, 'tests/harness.mjs')).then((m) => ({ electron: m.testElectron(), guardArgs: m.guardArgs }))
 }
 
 /**
@@ -269,7 +269,7 @@ function testElectron() {
  * the test hook read from each page while it settled.
  */
 async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true, onIdentity } = {}) {
-  const electron = await testElectron()
+  const { electron, guardArgs } = await testApp()
   const profile = path.join(WORK, `profile-${tag}-${Date.now()}`)
   fs.mkdirSync(profile, { recursive: true })
   const cfg = path.join(WORK, `sweep-${tag}-sites.json`)
@@ -295,7 +295,7 @@ async function runSwyr(tag, sites, probeUrl, deadline, { adblock = true, onIdent
     SWYR_DEBUG: '1'
   }
   delete env.SWYR_AUDIO // pages stay muted
-  const child = spawn(electron, [path.join(repo, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(electron, [...guardArgs, path.join(repo, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', 'pipe'] })
   started.add(child.pid)
   logLine(`swyr ${tag}: pid ${child.pid}, ${list.length} pages, profile ${profile}`)
   const logFile = fs.createWriteStream(path.join(WORK, `swyr-${tag}.log`))

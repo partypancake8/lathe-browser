@@ -60,7 +60,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, sleep, testElectron, tmpDir } from './harness.mjs'
+import { guardArgs, launch, sleep, testElectron, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 // GA and GL parts: frames of three other sites (alpha.test, beta.test, gamma.test), each in its own process
@@ -977,7 +977,7 @@ for (const delay of [0, 200]) {
  */
 async function launchPlain() {
   const dir = tmpDir('swyr-test-')
-  const proc = spawn(testElectron(), ['--inspect=0', path.join(import.meta.dirname, '..', 'out/main/index.js')], {
+  const proc = spawn(testElectron(), ['--inspect=0', ...guardArgs, path.join(import.meta.dirname, '..', 'out/main/index.js')], {
     env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, SWYR_SKIP_ONBOARDING: '1' },
     stdio: ['ignore', 'ignore', 'pipe']
   })

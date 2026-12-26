@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
+import { guardArgs, launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('unlock129', 25)
@@ -168,7 +168,7 @@ async function direct(id) {
   const out = path.join(work, id + '.jsonl')
   fs.writeFileSync(out, '')
   fs.writeFileSync(hostLog, '')
-  const app = spawn(testElectron(), ['-r', path.join(repo, 'tests/fixtures/ext-unlock-main.cjs'), path.join(repo, 'out/main/index.js')], {
+  const app = spawn(testElectron(), [...guardArgs, '-r', path.join(repo, 'tests/fixtures/ext-unlock-main.cjs'), path.join(repo, 'out/main/index.js')], {
     stdio: 'ignore',
     env: { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tmpDir('swyr-unlock129-ud-'), UNLOCK_PART: id, UNLOCK_OUT: out, UNLOCK_HOST_LOG: hostLog, UNLOCK_HOST: hostFile, UNLOCK_EXT: path.join(repo, 'tests/fixtures/ext-unlock') }
   })

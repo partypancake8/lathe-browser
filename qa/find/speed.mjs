@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { ensureBuilt, repo, sleep, tempProfile } from '../lib.mjs'
-import { testElectron } from '../../tests/harness.mjs'
+import { guardArgs, testElectron } from '../../tests/harness.mjs'
 import { watchdog } from '../watchdog.mjs'
 
 const arg = (name, d) => {
@@ -171,7 +171,7 @@ async function fullLists() {
   if (lists) return lists
   const profile = tempProfile('speed-lists')
   const env = { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: profile }
-  const { child, done } = run(testElectron(), [path.join(repo, 'out/main/index.js')], env)
+  const { child, done } = run(testElectron(), [...guardArgs, path.join(repo, 'out/main/index.js')], env)
   const file = path.join(profile, 'adblock', 'engine-ads-tracking.bin')
   for (let i = 0; i < 60 && !fs.existsSync(file); i++) await sleep(1000)
   if (child.exitCode === null && child.signalCode === null) process.kill(child.pid, 'SIGTERM')
@@ -190,13 +190,14 @@ async function runElectron(kind, main, opts) {
   const env = { ...process.env, SPEED_URL: url, SPEED_READ: READ, SPEED_OFF: off.join('+'), SPEED_SWITCHES: switches.join(' ') }
   let args
   if (kind === 'electron') {
-    Object.assign(env, { SPEED_PLAIN: '1', SPEED_USER_DATA: profile })
-    args = [hook, '--use-mock-keychain']
+    // SWYR_USER_DATA: for the guard, which gives plain Electron a downloads folder in this profile too
+    Object.assign(env, { SPEED_PLAIN: '1', SPEED_USER_DATA: profile, SWYR_USER_DATA: profile })
+    args = [...guardArgs, hook, '--use-mock-keychain']
   } else {
     Object.assign(env, { SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: profile, SWYR_TEST_VISIBLE_PAGES: '1' })
     fs.mkdirSync(path.join(profile, 'adblock'), { recursive: true })
     fs.copyFileSync(await fullLists(), path.join(profile, 'adblock', 'engine-ads-tracking.bin'))
-    args = ['-r', hook, main, url]
+    args = [...guardArgs, '-r', hook, main, url]
   }
   const { child, done } = run(bin, args, env)
   try {

@@ -12,7 +12,7 @@ import https from 'node:https'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { repo, sleep, testElectron, tmpDir } from '../../tests/harness.mjs'
+import { guardArgs, repo, sleep, testElectron, tmpDir } from '../../tests/harness.mjs'
 
 const argv = process.argv.slice(2)
 const opt = (name, def) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : def)
@@ -59,7 +59,7 @@ const at = (i, p = '/', to) => `https://${sites[i]}${p}${to ? '?to=' + to : ''}`
 async function launchApp(root, profile) {
   const env = { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_TEST_VISIBLE_PAGES: '1', SWYR_USER_DATA: profile, SWYR_SKIP_ONBOARDING: '1', SWYR_FEEL_RULES: `MAP *.example.com 127.0.0.1:${line.address().port}, MAP * 127.0.0.1:9`, SWYR_FEEL_SPKI: spki, SWYR_RENDERER_LIMIT: '64' }
   delete env.SWYR_WARM_TABS
-  const proc = spawn(testElectron(), ['-r', probe, path.join(root, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', process.env.SWYR_DEBUG === '1' ? 'inherit' : 'ignore'] })
+  const proc = spawn(testElectron(), [...guardArgs, '-r', probe, path.join(root, 'out/main/index.js')], { env, stdio: ['pipe', 'pipe', process.env.SWYR_DEBUG === '1' ? 'inherit' : 'ignore'] })
   const waiting = new Map()
   let seq = 0
   let buf = ''

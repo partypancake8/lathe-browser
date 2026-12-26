@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ensureBuilt, outDir, repo, tempProfile } from './lib.mjs'
-import { testElectron } from '../tests/harness.mjs'
+import { guardArgs, testElectron } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
 
 // the sweep's pages: well known public sites of every kind, signed out. Never add a page that needs a person's
@@ -203,7 +203,7 @@ async function sweep() {
     fs.rmSync(file, { force: true })
     const env = { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tempProfile('sitesweep-' + tag), SWYR_SITECHECK: file, SWYR_SITESWEEP: cfg }
     delete env.SWYR_AUDIO
-    const child = spawn(electron, [path.join(repo, 'out/main/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(electron, [...guardArgs, path.join(repo, 'out/main/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     const log = []
     child.stdout.on('data', (d) => log.push(String(d)))
     child.stderr.on('data', (d) => log.push(String(d)))
@@ -279,7 +279,7 @@ async function main() {
   const electron = testElectron()
   const env = { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tempProfile('sitecheck'), SWYR_SITECHECK: file }
   delete env.SWYR_AUDIO // pages stay muted
-  const child = spawn(electron, [path.join(repo, 'out/main/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(electron, [...guardArgs, path.join(repo, 'out/main/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   const log = []
   child.stdout.on('data', (d) => log.push(String(d)))
   child.stderr.on('data', (d) => log.push(String(d)))

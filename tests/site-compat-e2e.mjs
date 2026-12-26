@@ -18,7 +18,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
+import { guardArgs, launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('site-compat', 20)
@@ -75,7 +75,7 @@ async function sweep(urls, { env = {}, adblock = false, filters } = {}) {
     extra.SWYR_ADBLOCK_FILTERS = path.join(dir, 'filters.txt')
     fs.writeFileSync(extra.SWYR_ADBLOCK_FILTERS, filters)
   }
-  const child = spawn(testElectron(), [path.join(repo, 'out/main/index.js')], {
+  const child = spawn(testElectron(), [...guardArgs, path.join(repo, 'out/main/index.js')], {
     env: { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: path.join(dir, 'profile'), SWYR_SITECHECK: out, SWYR_SITESWEEP: cfg, ...extra, ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   })
