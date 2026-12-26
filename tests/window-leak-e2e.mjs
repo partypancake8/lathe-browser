@@ -152,12 +152,10 @@ async function part(id, name, fn) {
 }
 
 async function start() {
-  // nothing is saved outside a folder of this test's own: the downloads folder swyr uses, and the engine's own default one,
-  // where it makes and removes an empty file to see whether it can write there (so that one is set before the app starts)
+  // the downloads folder swyr uses is a temp one here. The engine's own default one, where it makes and removes an empty
+  // file at a download, is in the app's data folder (src/main/index.ts, in a test run)
   const folder = tmpDir('swyr-leak-dl-')
-  const preload = path.join(tmpDir('swyr-leak-pre-'), 'downloads.cjs')
-  fs.writeFileSync(preload, `require('electron').app.setPath('downloads', ${JSON.stringify(folder)})`)
-  const t = await launch({ require: [preload] })
+  const t = await launch()
   try {
     const h = bind(t)
     /** how many whole files were saved */
@@ -165,7 +163,8 @@ async function start() {
     const A = (await t.waitFor((s) => s.windows?.length === 1, 'window')).windows[0].id
     await t.dispatch('settings.set', { downloadDirectory: folder })
     assert.equal((await t.state()).settings.downloadDirectory, folder, 'the downloads folder is not the temp one')
-    assert.equal(await h.ev(({ app }) => app.getPath('downloads')), folder, "the engine's downloads folder is not the temp one")
+    const [engine, data] = await h.ev(({ app }) => [app.getPath('downloads'), app.getPath('userData')])
+    assert.equal(engine, path.join(data, 'downloads'), "the engine's downloads folder is not in the app's data folder")
     await h.inWin(A, 'tab.new', { url: at('/home') })
     await h.page(A, at('/home'))
     // the app filters its list of windows whenever it is asked for them: from here on a weak reference to each one seen
