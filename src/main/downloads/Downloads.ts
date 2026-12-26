@@ -244,6 +244,9 @@ function showSavePanel(win: BaseWindow | null, defaultPath: string): Promise<str
 /** a panel still up this long after its window's close event was not ended by it: a path it gives later is the person's */
 const PANEL_END_MS = 5000
 
+/** how long a quit is held for the answer of a panel whose window it closed */
+const QUIT_ANSWER_MS = 250
+
 /** in place of a panel's answer: its window closed first */
 const CLOSED = Symbol('window closed')
 
@@ -604,9 +607,26 @@ export class Downloads {
   /** the clean-up of the quit ran: an answered file that the engine calls completed after it is put in its place at once */
   private quitting = false
 
+  /** the questions whose window a quit closed before their panel answered */
+  private readonly ending = new Set<SaveQuestion>()
+  /** the hold of the quit for their answers: none yet, asked for by the clean-up, under way, over */
+  private hold: 'no' | 'due' | 'on' | 'over' = 'no'
+
   constructor(private readonly host: DownloadsHost) {
     // at the quit, also one the quit watchdog ends
-    onQuitCleanup('downloads', () => this.dropWaitingFiles())
+    onQuitCleanup('downloads', (forced) => this.dropWaitingFiles(forced))
+    // after the clean-up of the same event (index.ts registers that as it loads): the quit is made again, and so is the
+    // clean-up. One asked for meanwhile waits too; the quit watchdog runs on
+    app.on('will-quit', (e) => {
+      if (this.hold !== 'due' && this.hold !== 'on') return
+      e.preventDefault()
+      if (this.hold === 'on') return
+      this.hold = 'on'
+      setTimeout(() => {
+        this.hold = 'over'
+        app.quit()
+      }, QUIT_ANSWER_MS)
+    })
   }
 
   /** the list changed: each entry says whether Retry can do anything for it, then the windows are told */
@@ -1005,14 +1025,15 @@ export class Downloads {
 
   /**
    * a panel's answer, or CLOSED when its window closes first, also under the mark of a shutdown or an update, which can come
-   * before the quit. Not once swyr quits: dropWaitingFiles removes the file of a panel that has given no answer by then
+   * before the quit. Not once swyr quits: the quit is held a moment for the panel's own answer (see dropWaitingFiles)
    */
   private async askPanel(q: SaveQuestion): Promise<string | null | typeof CLOSED> {
     const win = q.win && !q.win.isDestroyed() ? q.win : null
     let onClosed = (): void => undefined
     const closed = new Promise<typeof CLOSED>((resolve) => {
       onClosed = () => {
-        if (!appQuitting()) resolve(CLOSED)
+        if (appQuitting()) this.ending.add(q)
+        else resolve(CLOSED)
       }
     })
     win?.once('closed', onClosed)
@@ -1037,6 +1058,7 @@ export class Downloads {
       win?.removeListener('closed', onClosed)
       win?.removeListener('close', onClose)
       clearTimeout(stays)
+      this.ending.delete(q)
     }
   }
 
@@ -1240,13 +1262,16 @@ export class Downloads {
   }
 
   /**
-   * swyr quits: a file still waiting for its save panel's answer is removed (no answer will come), also that of a
-   * download not called completed yet: the engine can leave it there when it ends during the quit. A file that is
+   * swyr quits: a file still waiting for its save panel's answer is removed. When the quit closed the panel's window, the
+   * answer may be on its way: the quit is held once for QUIT_ANSWER_MS, and the file removed after it if there is still no
+   * answer. Removed too is that of a download not called completed yet: the engine can leave it there when it ends during the quit. A file that is
    * whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it is
    * to replace a file; the parts of stopped downloads without a save panel are seen to by dropParts
    */
-  private dropWaitingFiles(): void {
+  private dropWaitingFiles(forced: boolean): void {
     this.quitting = true
+    if (!forced && this.hold === 'no' && this.ending.size) this.hold = 'due'
+    const held = (q: SaveQuestion): boolean => !forced && (this.hold === 'due' || this.hold === 'on') && this.ending.has(q)
     this.dropParts()
     for (const [item, hidden] of this.replacing) {
       if (!isWhole(item, hidden)) continue
@@ -1256,7 +1281,7 @@ export class Downloads {
     }
     for (const queue of this.panels.values()) {
       for (const q of queue) {
-        if (q.target !== undefined || q.item.getState() !== 'completed') continue
+        if (q.target !== undefined || q.item.getState() !== 'completed' || held(q)) continue
         try {
           fs.unlinkSync(q.hidden)
         } catch {
@@ -1265,6 +1290,7 @@ export class Downloads {
       }
     }
     for (const q of [...this.hiddenFiles.values()]) {
+      if (held(q)) continue
       if (q.item.getState() === 'interrupted') this.dropHidden(q)
       else if (q.item.getState() === 'progressing' && q.target === undefined) removeHidden(q.hidden)
       else if (typeof q.target === 'string' && isWhole(q.item, q.hidden)) {
