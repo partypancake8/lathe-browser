@@ -7,6 +7,9 @@
 // FR5: a replace asked while the page is still loading answers "nothing replaced", and when the page then finishes
 //      loading the held replace changes nothing (it used to run then, editing the field after the answer).
 // FR6: the same, when the tab instead goes on to another page with a matching field: that page is left alone.
+// FR7: a tab selected while the find bar is open: the bar closes and the page left behind has no highlights any more.
+// FR8: the same when the window goes to another space, one with no tab.
+// FR9: the same when the tab in front leaves the window's list: pinned from a blank window, or moved to another space.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { launch, sleep } from './harness.mjs'
@@ -32,6 +35,7 @@ const server = http.createServer((req, res) => {
     return res.write(`<!doctype html><title>Hold</title><input id="f" value="zz ${req.url.slice(1)}">`)
   }
   res.writeHead(200, { 'content-type': 'text/html' })
+  if (req.url.startsWith('/words')) return res.end('<!doctype html><title>Words</title><body style="background:#fff;color:#000;font:30px sans-serif">zz and zz and zz')
   if (req.url === '/form2') return res.end('<!doctype html><title>Form 2</title><input id="f" value="zz two">')
   res.end('<!doctype html><title>Form</title><input id="f" value="zz one zz">')
 })
@@ -41,6 +45,35 @@ const url = (p) => `http://127.0.0.1:${server.address().port}${p}`
 const t = await launch()
 const inTab = (js) => t.app.evaluate((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
 const activeUrl = (s) => s.items.find((i) => i.id === s.windows[0].activeItemId)?.url || ''
+/** a picture of the page on this address, shown or not: how many pixels have the orange of the match find is at, and how many its text's black */
+const pictured = (u) =>
+  t.app.evaluate(async ({ webContents }, address) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
+    const b = (await wc.capturePage(undefined, { stayHidden: true })).toBitmap()
+    let [orange, black] = [0, 0]
+    // (blue, green, red, alpha)
+    for (let i = 0; i < b.length; i += 4) {
+      if (b[i] < 90 && b[i + 1] > 120 && b[i + 1] < 190 && b[i + 2] > 220) orange++
+      else if (b[i] < 40 && b[i + 1] < 40 && b[i + 2] < 40 && b[i + 3] === 255) black++
+    }
+    return { orange, black }
+  }, u)
+/** until the page has highlights (or has none); the last count. A picture without the page's text counts for neither */
+async function highlights(u, some) {
+  let seen
+  for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) if ((seen = await pictured(u)).black > 0 && seen.orange > 0 === some) break
+  assert.ok(seen.black > 0, 'the picture of the page does not show its text')
+  return seen.orange
+}
+const inWin = (id, command, payload = {}) => t.app.evaluate((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [id, command, payload])
+const winOf = (s, id) => s.windows.find((w) => w.id === id)
+/** opens the find bar of a window on the tab in front, on this address, and finds its three words */
+async function findWords(id, u) {
+  await inWin(id, 'find.open')
+  await inWin(id, 'find.update', { query: 'zz' })
+  await t.waitFor((s) => winOf(s, id).overlay?.kind === 'find' && winOf(s, id).overlay.matches === 3, 'three matches')
+  assert.ok((await highlights(u, true)) > 0, 'no highlight in the page with the find bar open')
+}
 /** runs a command and returns its answer with how long it took; a command that does not answer fails the test */
 async function timedRun(command, payload) {
   const t0 = Date.now()
@@ -122,6 +155,45 @@ try {
   await t.waitIdle()
   await sleep(2000)
   assert.equal(await inTab(`document.title + ' ' + document.getElementById('f').value`), 'Form 2 zz two', 'the next page is unchanged')
+
+  step('FR7 a tab selected with the find bar open ends the find of the page left behind')
+  const main = (await t.state()).windows[0].id
+  const other = await t.dispatch('tab.new', { url: url('/words-b') })
+  const words = await t.dispatch('tab.new', { url: url('/words-a') })
+  await t.waitFor((s) => activeUrl(s) === url('/words-a'), 'the page with the words')
+  await t.waitIdle()
+  await findWords(main, url('/words-a'))
+  await t.dispatch('tab.activate', { id: other })
+  await t.waitFor((s) => s.windows[0].activeItemId === other && !s.windows[0].overlay, 'the other tab, with no find bar')
+  assert.equal(await highlights(url('/words-a'), false), 0, 'highlights stay in the page left behind')
+
+  step('FR8 so does going to another space')
+  await t.dispatch('settings.set', { spacesEnabled: true })
+  const away = await t.dispatch('space.new', { name: 'Away', activate: false })
+  await t.dispatch('tab.activate', { id: words })
+  await t.waitFor((s) => s.windows[0].activeItemId === words, 'the page with the words again')
+  await findWords(main, url('/words-a'))
+  await t.dispatch('space.switch', { id: away })
+  await t.waitFor((s) => s.windows[0].activeSpaceId === away && !s.windows[0].overlay, 'the other space, with no find bar')
+  assert.equal(await highlights(url('/words-a'), false), 0, 'highlights stay in the page of the space left behind')
+
+  step('FR9 so does a tab in front that leaves the list of the window')
+  const left = {}
+  await t.dispatch('tab.activate', { id: words })
+  await t.waitFor((s) => s.windows[0].activeItemId === words, 'the page with the words once more')
+  await findWords(main, url('/words-a'))
+  assert.equal(await inWin(main, 'tab.move', { itemId: words, spaceId: away }), true)
+  await t.waitFor((s) => winOf(s, main).activeItemId !== words && !winOf(s, main).overlay, 'another tab, with no find bar')
+  left.moved = await highlights(url('/words-a'), false)
+  const blank = await inWin(main, 'window.newBlank')
+  const stays = await inWin(blank, 'tab.new', { url: url('/words-c') })
+  const pinned = await inWin(blank, 'tab.new', { url: url('/words-d') })
+  await t.waitFor((s) => winOf(s, blank).activeItemId === pinned && s.items.find((i) => i.id === pinned).title === 'Words', 'the page in the blank window')
+  await findWords(blank, url('/words-d'))
+  assert.equal(await inWin(blank, 'tab.pin', { id: pinned }), true)
+  await t.waitFor((s) => winOf(s, blank).activeItemId === stays && !winOf(s, blank).overlay, 'the other tab of the blank window, with no find bar')
+  left.pinned = await highlights(url('/words-d'), false)
+  assert.deepEqual(left, { moved: 0, pinned: 0 }, 'highlights stay in the page of the tab that left')
 } finally {
   for (const res of hung) res.destroy()
   for (const res of held.values()) res.destroy()
