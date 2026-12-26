@@ -11,6 +11,9 @@
 //       for); the last window's tabs stay for the next window
 //   W5  quit and start again: both windows, each with its own tabs and the tab it showed; after a crash each with its tabs
 //   W6  a state file of a version whose windows shared one list: every tab is in the front window, none is lost
+//   W7  quit and start again with a favorite on screen: it is on screen again
+//   W8  the same with two windows: a favorite in one and an own tab in the other, both ways, a pinned tab in one and a
+//       favorite in the other, and the same favorite in both
 //   B1  a pinned tab or favorite another window has loaded stays shared when unpinned here, whatever its page there is
 //       like: what was typed there stays (also on a page with no beforeunload handler), nobody is asked, no window
 //       changes, and a notice says what to do; the other window closed, or a favorite unloaded, it goes through
@@ -521,6 +524,68 @@ await part('W6', 'a state file of the version before', async () => {
     assert.equal(s.items.length, old.items.length + 1, 'the items there are not the old ones and the new tab')
   } finally {
     await t2.close()
+  }
+})
+
+await part('W7', 'a favorite on screen comes back', async () => {
+  const userData = tmpDir('swyr-wintabs-')
+  const { t, h, A, one, two } = await start({ userData })
+  let fav
+  try {
+    fav = await h.inWin(A, 'tab.new', { url: at('/fav'), section: 'favorites' })
+    await h.shows(A, fav, at('/fav'), 'the window before the restart')
+  } finally {
+    await t.close({ keepProfile: true })
+  }
+  const t2 = await launch({ userData })
+  const h2 = bind(t2)
+  try {
+    const { id } = (await t2.waitFor((x) => x.windows?.length === 1, 'the window')).windows[0]
+    await h2.shows(id, fav, at('/fav'), 'the window after the restart')
+    await h2.lists(id, [one, two], 'the window after the restart')
+  } finally {
+    await t2.close()
+  }
+})
+
+await part('W8', 'two windows come back on the favorite, pinned tab or own tab each showed', async () => {
+  const userData = tmpDir('swyr-wintabs-')
+  const first = await start({ userData })
+  let { t, h } = first
+  let ids = [first.A]
+  const { one, two } = first
+  try {
+    const second = await h.newWindow(first.A)
+    ids.push(second.id)
+    const keys = (await t.state()).windows.map((w) => [w.id, w.windowKey])
+    const [keyA, keyB] = ids.map((id) => keys.find(([x]) => x === id)[1])
+    const three = await h.inWin(second.id, 'tab.new', { url: at('/three') })
+    const fav = await h.inWin(first.A, 'tab.new', { url: at('/fav'), section: 'favorites' })
+    const pin = await h.inWin(first.A, 'tab.new', { url: at('/pin'), section: 'pinned' })
+    const url = { [one]: '/one', [three]: '/three', [fav]: '/fav', [pin]: '/pin' }
+    const wrong = []
+    for (const [what, a, b] of [
+      ['a favorite and an own tab', fav, three],
+      ['an own tab and a favorite', one, fav],
+      ['a pinned tab and a favorite', pin, fav],
+      ['the same favorite', fav, fav]
+    ]) {
+      const each = [[0, a, 'the first window'], [1, b, 'the second window']]
+      for (const [i, item] of each) await h.inWin(ids[i], 'tab.activate', { id: item })
+      for (const [i, item, name] of each) await h.shows(ids[i], item, at(url[item]), `${name} before the restart (${what})`)
+      await t.close({ keepProfile: true })
+      t = await launch({ userData })
+      h = bind(t)
+      const s = await t.waitFor((x) => x.windows?.length === 2, `two windows (${what})`)
+      ids = [keyA, keyB].map((key) => s.windows.find((w) => w.windowKey === key)?.id)
+      for (const [i, item, name] of each) await h.shows(ids[i], item, at(url[item]), `${name} after the restart (${what})`).catch((err) => wrong.push(err.message))
+      assert.notEqual(await h.wcOf(ids[0]), await h.wcOf(ids[1]), `both windows have one page (${what})`)
+      await h.lists(ids[0], [one, two], `the first window (${what})`)
+      await h.lists(ids[1], [second.tab, three], `the second window (${what})`)
+    }
+    assert.deepEqual(wrong, [])
+  } finally {
+    await t.close()
   }
 })
 

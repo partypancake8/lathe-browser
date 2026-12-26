@@ -350,7 +350,8 @@ export class Core {
       const bounds = validBounds(entry.bounds) ?? undefined
       const space = spacesOn(s) ? s.spaces.find((x) => x.id === entry.spaceId && !x.incognito) : onlySpace(s, saved[0].spaceId)
       const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}) })
-      const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && i.spaceId === w.activeSpaceId) : undefined
+      // (a favorite is in no space: it belongs to the profile)
+      const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && (i.section === 'favorites' ? i.profileId === w.space().profileId : i.spaceId === w.activeSpaceId)) : undefined
       if (item && w.lists(item)) w.activate(item.id, { focus: false })
       // the tab it showed is in the front window now: it starts as a new window does
       else if (item) openTabAt(this, w, 'swyr://newtab', { focus: false })
