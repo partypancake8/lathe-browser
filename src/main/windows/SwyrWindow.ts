@@ -616,8 +616,11 @@ export class SwyrWindow {
     const wc = this.tabs.get(item.id)?.webContents
     if (item.kind !== 'tab' || !url || !wc) return item
     const own = this.tabs.icons.get(item.id)
-    // (a page that named no icon of its own goes by the item's when that is from the same host, as icons are kept)
-    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : hostOf(url) === (item.faviconHost ?? hostOf(item.url)) ? item : { favicon: null, faviconHost: undefined }
+    // (a page that named no icon of its own goes by the item's when that is from the same host, as icons are kept; file:,
+    // data: and about:blank addresses have an empty host, so there it takes the same address, the #part left out)
+    const host = hostOf(url)
+    const same = host === (item.faviconHost ?? hostOf(item.url)) && (host !== '' || url.split('#')[0] === item.url.split('#')[0])
+    const { favicon, faviconHost } = own ? { favicon: own.icon, faviconHost: own.icon ? own.host : undefined } : same ? item : { favicon: null, faviconHost: undefined }
     return { ...item, url, title: shownTitle(wc) || (url === item.url ? item.title : ''), favicon, faviconHost }
   }
 
