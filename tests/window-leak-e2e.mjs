@@ -21,7 +21,19 @@
 //   L13 the same for a file put there after the window closed, before the download ended, also when the download is
 //      copied as to another disk
 //   L14 the same for a file put there after the window closed, when swyr quits before the download is in its place
-// In L1, L3, L4, L5 and L7 to L14 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
+//   L15 as L8, and another program takes each name just before the file is moved there, 21 times and then each time: the
+//      file is kept, and its row finds it
+//   L16 swyr quits before the download is in its place, which is on another disk, and another program takes the free name
+//      in the downloads folder just before the file is moved there: that file stays
+//   L17 as L8, and the hidden name of the file cannot be removed once as the file gets its place: it is gone after a cancel
+//      while the file is marked, once the download is finished, and after a quit while the file is marked
+//   L18 as L12 with a suggested name that swyr numbered: the free name counts on
+//   L19 downloads that waited behind the panel of a closed window do not count against new ones that ask without a window
+//   L20 a private window whose save panel is up, while another shows the same private space: the file is saved, as one
+//      answered with Save is, and both stay when the space ends
+//   L21 swyr quits before the download is in its place, also when that is on another disk, and the hidden name of the file
+//      cannot be removed once as the quit moves it: the file is there once
+// In L1, L3, L4, L5 and L7 to L21 the first window stays open and only loads a page (in L1 the pinned tab too). Before a window is
 // closed a page menu is opened in one that stays (see close; not in L6).
 // In every step but L6 a window that is still open is looked at the same way, and must still be there.
 // The window objects are caught as the app filters its list of them (Array filter); only weak references are kept.
@@ -545,6 +557,184 @@ await part('L14', 'a file put at the suggested path before a quit stays', async 
     await t.close()
   }
   bothThere(h.folder)
+})
+
+/** the fs calls of the app that move a hidden file fail as asked: `take`: another program takes the new name just before, so many
+ *  times; `keep`: the hidden name cannot be removed, so many times */
+const faults = (h, { take = 0, keep = 0 }) =>
+  h.ev((_e, [taken, kept]) => {
+    const m = process.getBuiltinModule('node:fs')
+    const { basename } = process.getBuiltinModule('node:path')
+    const hidden = (p) => basename(String(p)).startsWith('.swyr-saving-')
+    for (const name of ['linkSync', 'renameSync']) {
+      const call = m[name]
+      m[name] = (from, to) => {
+        if (hidden(from) && !m.existsSync(to) && taken-- > 0) m.writeFileSync(to, 'of another program')
+        return call(from, to)
+      }
+    }
+    const unlink = m.unlinkSync
+    m.unlinkSync = (p) => {
+      if (hidden(p) && m.existsSync(p) && kept-- > 0) throw Object.assign(new Error('not permitted (test)'), { code: 'EPERM' })
+      return unlink(p)
+    }
+  }, [take, keep])
+const contents = (folder) => Object.fromEntries(fs.readdirSync(folder).map((f) => [f, fs.readFileSync(path.join(folder, f), 'utf8')]))
+
+await part('L15', 'a file is kept when each free name is taken just before it is moved there', async () => {
+  for (const take of [21, 1000]) {
+    const { t, h, A } = await start()
+    try {
+      const B = await asking(h, A, 'window.new', ['/file'])
+      await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+      await faults(h, { take })
+      await h.close(B, A)
+      const [row] = (await t.waitFor((s) => s.downloads[0]?.state !== 'progressing', 'the download to end')).downloads
+      const all = Object.entries(contents(h.folder))
+      const mine = all.filter(([, text]) => text === 'file').map(([name]) => name)
+      assert.equal(mine.length, 1, `${take}: the downloaded file is gone`)
+      assert.ok(all.every(([name, text]) => name === mine[0] || text === 'of another program'))
+      assert.ok(all.length > 21, `${take}: only ${all.length} files`)
+      assert.equal(row.state, 'completed')
+      assert.equal(row.path, path.join(h.folder, mine[0]))
+      assert.match(mine[0], take === 21 ? /^leak \([0-9a-f]{12}\)\.bin$/ : /^\.swyr-saving-/)
+    } finally {
+      await t.close()
+    }
+  }
+})
+
+await part('L16', 'a file put at the free name in the downloads folder as swyr quits stays', async () => {
+  const { t, h, A } = await start()
+  try {
+    await h.ev(() => void Object.assign(process.env, { SWYR_TEST_QUARANTINE: 'slow', SWYR_TEST_OTHER_DISK: '1' }))
+    const B = await asking(h, A, 'window.new', ['/held'])
+    await h.close(B, A)
+    await until(async () => !(await h.panels()).length, 'the panel to go')
+    await faults(h, { take: 1 })
+    held.pop()()
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    assert.equal((await t.state()).downloads[0].state, 'progressing', 'the test came too late')
+  } finally {
+    await t.close()
+  }
+  assert.deepEqual(contents(h.folder), { 'leak (1).bin': 'of another program', 'leak (2).bin': 'file' })
+})
+
+await part('L17', 'a hidden name that could not be removed at first', async () => {
+  const wrong = []
+  for (const [then, left] of [['cancel', {}], ['finish', { 'leak.bin': 'file' }], ['quit', { 'leak.bin': 'file' }]]) {
+    const { t, h, A } = await start()
+    try {
+      const B = await asking(h, A, 'window.new', ['/file'])
+      await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+      await h.ev(() => void (process.env.SWYR_TEST_QUARANTINE = 'slow'))
+      await faults(h, { keep: 1 })
+      await h.close(B, A)
+      await until(() => h.files().includes('leak.bin'), 'the file in its place')
+      const [row] = (await t.state()).downloads
+      assert.equal(row.state, 'progressing', 'the test came too late')
+      assert.equal(h.hidden().length, 1, 'the hidden name was removed')
+      if (then === 'cancel') await h.inWin(A, 'downloads.cancel', { id: row.id })
+      if (then !== 'quit') await t.waitFor((s) => s.downloads[0]?.state === (then === 'cancel' ? 'cancelled' : 'completed'), 'the download to end')
+    } finally {
+      await t.close()
+    }
+    try {
+      assert.deepEqual(contents(h.folder), left, then)
+    } catch (err) {
+      wrong.push(`${then}: ${h.files().join(', ')}`)
+      if (err.code !== 'ERR_ASSERTION') throw err
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('L18', 'a free name beside one that swyr numbered counts on', async () => {
+  const { t, h, A } = await start()
+  try {
+    fs.writeFileSync(path.join(h.folder, 'leak.bin'), 'of another program')
+    const B = await asking(h, A, 'window.new', ['/file'])
+    assert.equal(path.basename((await h.panels())[0].suggested), 'leak (1).bin')
+    await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+    fs.writeFileSync(path.join(h.folder, 'leak (1).bin'), 'of another program')
+    await h.close(B, A)
+    const s = await t.waitFor((x) => x.downloads[0]?.state === 'completed', 'the download to end')
+    assert.deepEqual(contents(h.folder), { 'leak.bin': 'of another program', 'leak (1).bin': 'of another program', 'leak (2).bin': 'file' })
+    assert.equal(s.downloads[0].path, path.join(h.folder, 'leak (2).bin'))
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L19', 'downloads that lost their window leave room for new ones without a window', async () => {
+  const { t, h, A } = await start()
+  try {
+    const B = await asking(h, A, 'window.new', ['/file', '/file', '/file', '/file'])
+    await h.close(B, A)
+    await until(async () => (await h.panels())[0]?.window === 0, 'the next panel, without a window')
+    const log = () => h.ev(() => globalThis.__swyr.savePanels().log)
+    const page = await h.page(A, at('/home'))
+    // without a page, as an extension's download
+    for (let i = 5; i <= 9; i++) {
+      await h.ev(({ webContents }, [wc, url]) => webContents.fromId(wc).session.downloadURL(url), [page, at('/file')])
+      await until(async () => (await log()).length === i, 'the download to ask')
+    }
+    assert.deepEqual((await log()).map((x) => x.refused === true), [...Array(8).fill(false), true], 'refused')
+    for (let i = 0; i < 7; i++) {
+      await until(async () => (await h.panels()).length === 1, 'a panel')
+      await h.ev(() => globalThis.__swyr.answerSavePanel('save'))
+    }
+    await until(() => h.saved() === 8 && !h.hidden().length, 'eight files')
+    assert.deepEqual(await h.panels(), [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L20', 'a private window closed with a save panel up, while another shows its space', async () => {
+  const { t, h, A } = await start()
+  try {
+    const V = await asking(h, A, 'window.newIncognito', ['/file'])
+    const V2 = await h.opens(V, 'window.new')
+    await h.close(V, A)
+    await until(() => h.saved() === 1 && !h.hidden().length, 'the saved file')
+    await h.inWin(V2, 'tab.new', { url: at('/two') })
+    const wc = await h.page(V2, at('/two'))
+    await h.press(wc)
+    await h.js(wc, 'location.href = "/file"; 1')
+    await until(async () => (await h.panels()).length === 1, 'the panel')
+    await h.ev(() => globalThis.__swyr.answerSavePanel('save'))
+    await until(() => h.saved() === 2 && !h.hidden().length, 'the file answered with Save')
+    await h.close(V2, A)
+    await sleep(500)
+    assert.deepEqual(contents(h.folder), { 'leak.bin': 'file', 'leak (1).bin': 'file' })
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L21', 'a hidden name that could not be removed at first as swyr quits', async () => {
+  const left = {}
+  for (const otherDisk of ['', '1']) {
+    const { t, h, A } = await start()
+    try {
+      await h.ev((_e, v) => void Object.assign(process.env, { SWYR_TEST_QUARANTINE: 'slow', SWYR_TEST_OTHER_DISK: v }), otherDisk)
+      const B = await asking(h, A, 'window.new', ['/held'])
+      await h.close(B, A)
+      await until(async () => !(await h.panels()).length, 'the panel to go')
+      await faults(h, { keep: 1 })
+      held.pop()()
+      await until(() => h.hidden().some((f) => f.text === 'file'), 'the finished file')
+      assert.equal((await t.state()).downloads[0].state, 'progressing', 'the test came too late')
+      assert.equal(h.files().length, 1, 'the file was moved before the quit')
+    } finally {
+      await t.close()
+    }
+    left[otherDisk ? 'other disk' : 'same disk'] = contents(h.folder)
+  }
+  // (on another disk it gets a free name in the downloads folder, and its own first name is held)
+  assert.deepEqual(left, { 'same disk': { 'leak.bin': 'file' }, 'other disk': { 'leak (1).bin': 'file' } })
 })
 
 server.closeAllConnections()

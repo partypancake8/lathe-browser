@@ -194,7 +194,11 @@ export function saveLinkAs(wc: WebContents, url: string): boolean {
   return true
 }
 
-/** save panels waiting behind the one on screen, per window; a download asking past this is refused */
+/**
+ * a download that asks where to save is refused when more than this many are in its window's queue already, the one on
+ * screen included. For downloads that ask without a window, those moved there from a closed window (askWithoutWindow) are
+ * not counted
+ */
 export const SAVE_PANELS_WAITING = 3
 
 /**
@@ -258,6 +262,10 @@ interface SaveQuestion {
   replaces?: boolean
   /** its window closed before the answer: nobody was asked about replacing a file, so it only ever takes a free name */
   unconfirmed?: boolean
+  /** it waited behind the panel of a window that closed: asked about without a window, and not counted for SAVE_PANELS_WAITING */
+  moved?: boolean
+  /** the name a free one is made from, once answered: the one chosen, or for an `unconfirmed` download its own, without a number swyr gave it */
+  name?: string
   release: () => void
   /** lets go of the suggested path, held until the answer so that no other download takes or suggests it */
   releaseSuggested: () => void
@@ -267,6 +275,8 @@ interface SaveQuestion {
   stoppable?: boolean
   /** where the file is copied to on another disk, until it has its name there */
   copy?: string
+  /** the file is in its place, but its hidden name could not be removed then: this path */
+  second?: string
   /** swyr quits: placeNow sees to the file */
   left?: boolean
   log: (typeof saveAsTest.log)[number]
@@ -428,8 +438,8 @@ function replaceFile(from: string, to: string): boolean {
   }
 }
 
-/** a free name beside a path at which something is (a link that leads nowhere counts too) */
-const freeBeside = (p: string): string => uniquePath(path.dirname(p), path.basename(p), (x) => isReserved(x) || fileStamp(x) !== '')
+/** a path in a folder at which nothing is (a link that leads nowhere counts as something), numbered as other downloads are */
+const freeIn = (dir: string, name: string): string => uniquePath(dir, name, (x) => isReserved(x) || fileStamp(x) !== '')
 
 /**
  * moves a file to a path where nothing is; false when something is there, which stays as it is. A second name is made and
@@ -449,7 +459,7 @@ function moveIfFree(from: string, to: string): boolean {
   try {
     fs.unlinkSync(from)
   } catch {
-    /* it is in its place; only its hidden name is left too */
+    /* it is in its place; its hidden name is left too, see SaveQuestion.second */
   }
   return true
 }
@@ -571,7 +581,11 @@ export class Downloads {
   readonly askWhere = new Map<string, number>()
   /** Retry starts on the session itself, like an extension's download: these are told apart from extension requests */
   private readonly restarting: Restart[] = []
-  /** save panels per window: the first is on screen, the rest wait their turn (at most SAVE_PANELS_WAITING) */
+  /**
+   * save panels per window: the first is on screen, the rest wait their turn. A new one is taken while at most
+   * SAVE_PANELS_WAITING are in the queue, not counting those moved from a closed window; the one on screen counts unless
+   * it is a moved one
+   */
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
@@ -725,7 +739,7 @@ export class Downloads {
     const panel = saveAs && (process.env.SWYR_TEST !== '1' || saveAsTest.hold)
     const win = panel ? windowFor(page) : null
     const key = win ?? 'app'
-    if (panel && (this.panels.get(key)?.length ?? 0) > SAVE_PANELS_WAITING) {
+    if (panel && (this.panels.get(key)?.filter((w) => !w.moved).length ?? 0) > SAVE_PANELS_WAITING) {
       saveAsTest.log.push({ window: win?.id ?? 0, suggested: item.getFilename(), refused: true })
       event.preventDefault()
       if (again) this.putBack(again)
@@ -976,7 +990,10 @@ export class Downloads {
     if (left.length && appQuitting()) return
     this.panels.delete(win)
     if (!left.length) return
-    for (const q of left) letGoOfWindow(q)
+    for (const q of left) {
+      letGoOfWindow(q)
+      q.moved = true
+    }
     const queue = this.panels.get('app')
     if (queue) return void queue.push(...left)
     this.panels.set('app', left)
@@ -1018,9 +1035,12 @@ export class Downloads {
       const dir = this.directory()
       target = q.ext ? requestedSavePath(dir, q.ext, q.fallback, true) : target
     }
-    // the path another download under way is saved to (its file may not be there yet): a free name beside it
-    if (target !== null && isReserved(target)) target = uniquePath(path.dirname(target), path.basename(target))
-    if (target !== null && q.unconfirmed && fileStamp(target)) target = freeBeside(target)
+    if (target !== null) {
+      q.name = q.unconfirmed ? path.basename(q.ext?.filename ?? q.fallback) : path.basename(target)
+      // the path another download under way is saved to (its file may not be there yet): a free name beside it
+      if (isReserved(target) && !q.unconfirmed) target = uniquePath(path.dirname(target), q.name)
+      else if (q.unconfirmed && (isReserved(target) || fileStamp(target))) target = freeIn(path.dirname(target), q.name)
+    }
     if (target === null) {
       q.target = null
       q.release()
@@ -1048,17 +1068,32 @@ export class Downloads {
   }
 
   /**
-   * moves the file of an `unconfirmed` download to its place, in one step. Something put there meanwhile stays: the
-   * download gets a free name beside it. (On a disk without second names there is a small gap between the look and the
-   * rename, see moveIfFree)
+   * moves a file to its place, in one step: that of an `unconfirmed` download, and at a quit one that takes a free name.
+   * Something put there meanwhile stays: the download gets a free name beside it. (On a disk without second names there is
+   * a small gap between the look and the rename, see moveIfFree.) When 21 names were taken one after the other it gets one
+   * with a random ending, and should that be taken too the file stays where it is, for its row to show
    */
   private moveToFree(q: SaveQuestion, from: string): void {
     for (let tries = 0; typeof q.target === 'string'; tries++) {
-      if (moveIfFree(from, q.target)) return
-      if (tries >= 20) throw new Error('no free name')
-      this.setPlace(q, freeBeside(q.target))
+      if (moveIfFree(from, q.target)) {
+        if (fileStamp(from)) q.second = from
+        return
+      }
+      const dir = path.dirname(q.target)
+      const name = q.name ?? path.basename(q.target)
+      if (tries > 20) {
+        q.copy = undefined
+        return this.setPlace(q, from)
+      }
+      // (with each name called taken, uniquePath gives the random ending)
+      this.setPlace(q, tries < 20 ? freeIn(dir, name) : uniquePath(dir, name, () => true))
       this.takeOver(q.target, q.entry)
     }
+  }
+
+  /** the hidden name that was left beside a file in its place is tried once more */
+  private dropSecond(q: SaveQuestion): void {
+    if (q.second) removeHidden(q.second)
   }
 
   /** a download cancelled in its save panel, or finished and cancelled by cancelWaiting: its file goes, its row says cancelled and extensions are told */
@@ -1108,6 +1143,7 @@ export class Downloads {
     this.marking.delete(id)
     cancelledMarking.add(m.item)
     if (m.q) {
+      this.dropSecond(m.q)
       m.q.target = null
       m.q.release()
       this.hiddenFiles.delete(id)
@@ -1162,6 +1198,7 @@ export class Downloads {
       const mark = await quarantineFile(target)
       // cancelled meanwhile: cancelMarking has done the rest
       if (!this.marking.delete(q.entry.id)) return
+      this.dropSecond(q)
       this.finish(q.entry, mark)
     } catch {
       q.stoppable = false
@@ -1233,12 +1270,18 @@ export class Downloads {
 
   /**
    * swyr quits while an answered, finished file is on its way to its place: it is put there now. On another disk there is
-   * no time to copy it: it gets its chosen name in the downloads folder, or a free name beside one that is taken.
+   * no time to copy it: it gets its chosen name in the downloads folder, or a free name beside one that is taken. The path
+   * it was to go to counts as taken, as the download itself holds it.
    */
   private placeNow(q: SaveQuestion): void {
     // once: the engine can call it completed after the quit's clean-up saw to its file
     if (typeof q.target !== 'string' || q.left) return
     q.left = true
+    // in its place already, under a hidden name too
+    if (q.second) {
+      this.dropSecond(q)
+      return removeHidden(q.hidden)
+    }
     if (q.copy) {
       try {
         fs.unlinkSync(q.copy)
@@ -1257,12 +1300,16 @@ export class Downloads {
       if (q.unconfirmed) this.moveToFree(q, q.hidden)
       else fs.renameSync(q.hidden, q.target)
     } catch {
+      // there already
+      if (!fileStamp(q.hidden)) return
       try {
-        fs.renameSync(q.hidden, uniquePath(path.dirname(q.hidden), path.basename(q.target)))
+        this.setPlace(q, freeIn(path.dirname(q.hidden), q.name ?? path.basename(q.target)))
+        this.moveToFree(q, q.hidden)
       } catch {
-        /* there already, or it stays under its hidden name */
+        /* it stays under its hidden name */
       }
     }
+    this.dropSecond(q)
   }
 
   /** the hidden file of a download that will not be moved into place any more (and its partial name) is removed */
