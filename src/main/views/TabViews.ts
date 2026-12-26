@@ -984,8 +984,8 @@ export class TabViews {
    */
   releaseAll(): void {
     clearInterval(this.unloadTimer)
-    for (const [id, v] of this.views) {
-      runStep(() => forgetBlocked(id))
+    forgetBlocked(this.w)
+    for (const v of this.views.values()) {
       // a page the quit's teardown already closed: its view has no webContents any more
       const wc = v.webContents as WebContents | undefined
       if (!wc) continue
