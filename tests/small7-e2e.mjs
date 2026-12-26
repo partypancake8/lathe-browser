@@ -83,7 +83,11 @@ const PORT = server.address().port
 const A = (p) => `http://127.0.0.1:${PORT}${p}`
 
 // ----- fixture files (made up here, in temporary folders)
-const fx = tmpDir('swyr-small7-fx-')
+// the app's own temp folder. What the app writes for this test goes in it: the downloads guard, which runs in the app, takes
+// that folder, not this process's, for the temporary one
+const appTmp = tmpDir('swyr-small7-apptmp-')
+const fx = path.join(appTmp, 'fx')
+fs.mkdirSync(fx)
 // B4: a places database (another browser's) whose -wal sidecar cannot be copied (a folder in its place)
 const places = path.join(fx, 'places.sqlite')
 {
@@ -114,8 +118,8 @@ fs.writeFileSync(
 )
 
 // ================================================================ the launch
-const appTmp = tmpDir('swyr-small7-apptmp-')
-const downloads = tmpDir('swyr-small7-dl-')
+const downloads = path.join(appTmp, 'downloads')
+fs.mkdirSync(downloads)
 const savedTmp = process.env.TMPDIR
 process.env.TMPDIR = appTmp
 let t
