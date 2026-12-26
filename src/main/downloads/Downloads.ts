@@ -1303,6 +1303,15 @@ export class Downloads {
       this.dropSecond(q)
       return removeHidden(q.hidden)
     }
+    if (!fileStamp(q.hidden)) {
+      // moved already: its row has its path. Or gone while it was copied to another disk: a part of a copy is removed, and
+      // a whole one is the file now
+      const size = q.copy && fileStamp(q.copy).split(' ')[1]
+      if (!q.copy || !size) return
+      if (size !== String(q.item.getReceivedBytes())) return removeHidden(q.copy)
+      q.hidden = q.copy
+      q.copy = undefined
+    }
     if (q.copy) {
       try {
         fs.unlinkSync(q.copy)
