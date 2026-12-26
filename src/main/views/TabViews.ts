@@ -157,8 +157,11 @@ export class TabViews {
     }
   }
 
-  /** the icon each loaded page here named last and the host it came from (null: none since the page came to that host) */
-  readonly icons = new Map<string, { icon: string | null; host: string }>()
+  /**
+   * the icon each loaded page here named last, the host it came from and the address of the page then (null: none since
+   * the page came to that host)
+   */
+  readonly icons = new Map<string, { icon: string | null; host: string; url: string }>()
 
   visible(): string[] {
     return [...this.attached]
@@ -645,7 +648,7 @@ export class TabViews {
       if (!isErrorPageUrl(url) && hasShownPage(wc) && hostOf(url) !== iconHost) {
         iconHost = hostOf(url)
         iconAsk++
-        this.icons.set(id, { icon: null, host: iconHost })
+        this.icons.set(id, { icon: null, host: iconHost, url })
         const it = written()
         if (it?.favicon) {
           it.favicon = null
@@ -668,16 +671,17 @@ export class TabViews {
       if (title) setTimeout(() => this.settle(id), 0)
     })
     /** this page's icon: noted for this window, and kept in the item when this window's page writes it */
-    const setIcon = (icon: string, host: string): void => {
+    const setIcon = (icon: string, host: string, url: string): void => {
       const had = this.icons.get(id)
-      this.icons.set(id, { icon, host })
+      this.icons.set(id, { icon, host, url })
       const it = written()
       if (!it) {
         // nothing in the item changes: this window is told of its own icon here (its sidebar shows it for a page out of
         // sight too), and the other windows, which do not show it, are not
-        if (had?.icon !== icon || had.host !== host) this.w.sendState()
+        if (had?.icon !== icon || had.host !== host) core.scheduleSend(this.w)
         return
       }
+      if (!host) core.iconPage.set(it, { icon, url })
       if (it.favicon === icon && it.faviconHost === host) return
       it.favicon = icon
       it.faviconHost = host
@@ -690,16 +694,17 @@ export class TabViews {
       const next = favicons.find((f) => (/^https?:/.test(f) && f.length <= MAX_FAVICON_URL) || (/^data:/.test(f) && f.length <= MAX_FAVICON_DATA))
       if (!next) return
       const host = iconHost
+      const url = wc.getURL()
       const ask = ++iconAsk
       // a private tab's web icon is read here through its own session and shown inline (Profiles.privateIcon)
       if (/^https?:/.test(next) && !wc.session.isPersistent()) {
         void privateIcon(wc.session, next, wc.getURL(), wc.id).then((inline) => {
           // an icon that could not be read leaves the one the tab has
-          if (ask === iconAsk && inline && this.views.get(id) === view) setIcon(inline, host)
+          if (ask === iconAsk && inline && this.views.get(id) === view) setIcon(inline, host, url)
         })
         return
       }
-      setIcon(next, host)
+      setIcon(next, host, url)
     })
     // the address of the main-frame load under way when main itself started it (startLoad) for that very address; null
     // for everything else: a page's own navigation, and a reload, Back or Forward, whose entry a page may have chosen

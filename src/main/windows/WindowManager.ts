@@ -46,6 +46,8 @@ export class Core {
   /** the page made ahead for the next new tab */
   readonly spare = new SparePage(UNLOAD_RSS_MB)
   private broadcastQueued = false
+  /** the windows due to be sent the state on their own (scheduleSend) */
+  private readonly sendQueued = new Set<SwyrWindow>()
   /** at launch: the keys of the windows still to be made, whose Today items wait for them */
   private coming = new Set<string>()
   /** the key of a Today item that comes with no regular window open: that of the last one, whose tabs are still there.
@@ -56,6 +58,11 @@ export class Core {
    * that window closed and the item has not taken over another window's page yet (settleSpeaker)
    */
   private readonly spoke = new Map<string, SwyrWindow | null>()
+  /**
+   * the page an item's icon was named by, for an icon from a page without an address host: only its address tells it from
+   * other such pages (SwyrWindow.ownPage). It holds while the item keeps that icon, and is not saved
+   */
+  readonly iconPage = new WeakMap<Item, { icon: string; url: string }>()
   private straysQueued = false
   private idleWaiters: Array<() => void> = []
 
@@ -148,11 +155,17 @@ export class Core {
     this.spoke.set(item.id, w)
   }
 
-  /** another window's page speaks for the item than before: the item takes over what that page shows, once it is loaded */
+  /**
+   * another window's page speaks for the item than before: the item takes over what that page shows, once it is loaded.
+   * With no page of a shared tab left in an open window (a favorite unloaded) its note goes: the next window to load it
+   * starts from what the item keeps. (The speaker of a tab in one window's own list is that window, with a page or not,
+   * so a note of such a tab can stay)
+   */
   settleSpeaker(item: Item): void {
     if (item.kind !== 'tab') return
     const w = this.speaker(item)
     const before = this.spoke.get(item.id)
+    if (!w) this.spoke.delete(item.id)
     if (!w || w === before) return
     const several = this.windows.filter((x) => x.tabs.get(item.id)).length > 1
     if (before === undefined && !several) return
@@ -160,6 +173,8 @@ export class Core {
     if (several) this.spoke.set(item.id, w)
     else this.spoke.delete(item.id)
     const shown = w.ownPage(item)
+    const own = w.tabs.icons.get(item.id)
+    if (own?.icon && !own.host) this.iconPage.set(item, { icon: own.icon, url: own.url })
     if (shown.url === item.url && shown.title === item.title && shown.favicon === item.favicon && shown.faviconHost === item.faviconHost) return
     item.url = shown.url
     item.title = shown.title
@@ -481,17 +496,29 @@ export class Core {
     this.broadcastQueued = true
     setImmediate(() => {
       this.broadcastQueued = false
+      this.sendQueued.clear()
       this.settleSpeakers()
-      for (const w of this.windows) {
-        try {
-          w.sendState()
-        } catch (err) {
-          // a window closing meanwhile is skipped; the others still get the state
-          if (!w.gone()) console.error('[swyr] sending the state to a window failed', err)
-        }
-      }
+      for (const w of this.windows) this.sendTo(w)
       this.menu.refresh()
     })
+  }
+
+  /** the state is sent to one window soon: once for all the calls until then, and not when a broadcast sends it first */
+  scheduleSend(w: SwyrWindow): void {
+    if (this.broadcastQueued || this.sendQueued.has(w)) return
+    this.sendQueued.add(w)
+    setImmediate(() => {
+      if (this.sendQueued.delete(w)) this.sendTo(w)
+    })
+  }
+
+  private sendTo(w: SwyrWindow): void {
+    try {
+      w.sendState()
+    } catch (err) {
+      // a window closing meanwhile is skipped; the others still get the state
+      if (!w.gone()) console.error('[swyr] sending the state to a window failed', err)
+    }
   }
 
   /** tab views of every window for an item (a tab may be loaded in more than one window) */

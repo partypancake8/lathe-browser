@@ -353,8 +353,11 @@ await part('W3', 'pinned tabs and favorites are shared', async () => {
     await h.inWin(A, 'tab.favorite', { id: fav })
     const { id: B, tab: blank } = await h.newWindow(A)
     for (const w of [A, B]) {
-      const { all, today } = await h.bar(w)
-      assert.ok(all.includes(pin) && all.includes(fav), 'a window does not list the pinned tab and the favorite')
+      // (a new window's sidebar is drawn a moment after the window is there)
+      const { today } = await until(async () => {
+        const bar = await h.bar(w)
+        return bar.all.includes(pin) && bar.all.includes(fav) && bar
+      }, 'a window to list the pinned tab and the favorite', 4000)
       assert.ok(!today.includes(pin) && !today.includes(fav))
     }
     for (const [item, name] of [[pin, 'pin'], [fav, 'fav']]) {
@@ -395,7 +398,7 @@ await part('W3', 'pinned tabs and favorites are shared', async () => {
     assert.equal(await h.inWin(B, 'tab.unpin', { id: pin }), true)
     await h.lists(B, [blank, pin], 'the window that unpinned it')
     await h.lists(A, [one, two], 'the other window')
-    assert.ok(!(await h.bar(A)).all.includes(pin), 'the other window still lists it')
+    await until(async () => !(await h.bar(A)).all.includes(pin), 'the other window to list it no more', 4000)
     // pinned again: back in both
     await h.inWin(B, 'tab.pin', { id: pin })
     await until(async () => (await h.bar(A)).all.includes(pin), 'the pinned tab in the other window')
