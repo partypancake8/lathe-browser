@@ -8,7 +8,7 @@ import path from 'node:path'
 import type { DownloadEntry } from '@shared/types'
 import { newId } from '../util/id'
 import { onQuitCleanup } from '../util/QuitCleanup'
-import { appQuitting, urgentQuitMarked } from '../util/QuitGuard'
+import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
@@ -1001,15 +1001,15 @@ export class Downloads {
   }
 
   /**
-   * a panel's answer, or CLOSED when its window closes first. Not when swyr quits, where dropWaitingFiles sees to the file,
-   * nor under the mark of a shutdown or an update (urgentQuitMarked), which can come before the quit
+   * a panel's answer, or CLOSED when its window closes first, also under the mark of a shutdown or an update, which can come
+   * before the quit. Not once swyr quits: dropWaitingFiles removes the file of a panel that has given no answer by then
    */
   private async askPanel(q: SaveQuestion): Promise<string | null | typeof CLOSED> {
     const win = q.win && !q.win.isDestroyed() ? q.win : null
     let onClosed = (): void => undefined
     const closed = new Promise<typeof CLOSED>((resolve) => {
       onClosed = () => {
-        if (!appQuitting() && !urgentQuitMarked()) resolve(CLOSED)
+        if (!appQuitting()) resolve(CLOSED)
       }
     })
     win?.once('closed', onClosed)
