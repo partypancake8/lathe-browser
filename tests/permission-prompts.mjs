@@ -137,13 +137,38 @@ try {
   const first = picker(s)
   await clickIn(W, 210, 210)
   await sleep(700)
-  // a Share sent the instant the picker appears is not taken
   const src = (pk) => pk.sources.find((x) => x.name === 'Other tab').id
-  assert.equal(await t.dispatch('permission.respond', { allow: true, promptId: first.promptId, sourceId: src(first) }), true, 'the first picker, on screen for a while, takes Share')
-  s = await t.waitFor((s) => picker(s) && picker(s).promptId !== first.promptId, 'second picker', 8000)
-  const second = picker(s)
-  // the second click of a double click lands on the next picker as it appears: it answers nothing
-  assert.equal(await t.dispatch('permission.respond', { allow: true, promptId: second.promptId, sourceId: src(second) }), false, 'a Share right as the picker appears is not taken')
+  // the second click of a double click lands on the next picker as it appears: it answers nothing. The Share that takes
+  // the first picker and the early one to the second are sent in one call to the app, the early one as the second picker
+  // is drawn, so a slow test call cannot make it late (PICKER_ARM_MS in src/main/sitesettings/PermissionPrompts.ts)
+  const early = await ev(async ({ webContents }, [promptId, sourceId]) => {
+    const g = globalThis.__swyr
+    const overlay = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://overlay'))
+    // each picker is drawn as a new element
+    await overlay.executeJavaScript(`(() => {
+      const sheet = () => document.querySelector('[data-testid="screen-sources"]')
+      const before = sheet()
+      const end = performance.now() + 8000
+      window.__nextPicker = new Promise((resolve) => {
+        const tick = () => (sheet() && sheet() !== before ? resolve(true) : performance.now() > end ? resolve(false) : setTimeout(tick, 5))
+        tick()
+      })
+      return before !== null
+    })()`)
+    const drawn = overlay.executeJavaScript('window.__nextPicker')
+    const t0 = Date.now()
+    const first = await g.dispatch('permission.respond', { allow: true, promptId, sourceId })
+    if (!(await drawn)) return { first, drawn: false }
+    const second = g.getState().windows[0].overlay
+    const after = Date.now() - t0
+    const took = await g.dispatch('permission.respond', { allow: true, promptId: second.promptId, sourceId: second.sources.find((x) => x.name === 'Other tab').id })
+    return { first, drawn: true, second, took, after }
+  }, [first.promptId, src(first)])
+  assert.equal(early.first, true, 'the first picker, on screen for a while, takes Share')
+  assert.equal(early.drawn, true, 'the second picker was drawn')
+  const second = early.second
+  assert.notEqual(second.promptId, first.promptId, 'the second picker is another one')
+  assert.equal(early.took, false, `a Share right as the picker appears is not taken (sent ${early.after} ms after the first Share)`)
   assert.equal(picker(await t.state())?.promptId, second.promptId, 'the second picker stays')
   // nor does a Share that does not name the picker
   await sleep(600)
