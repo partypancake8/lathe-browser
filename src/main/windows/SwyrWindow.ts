@@ -293,7 +293,10 @@ export class SwyrWindow {
     if (space && !space.incognito) this.spaceId = space.id
   }
 
-  /** the item in front. Every change goes through here: with the find bar open, the find of the page left behind ends */
+  /**
+   * the item in front. When it changes with the find bar open, the find ends in the old item's focused page, if the item
+   * still leads to it: a pane taken out of a split that was itself removed first is not covered (BUGS.md row 2746)
+   */
   get activeItemId(): string | null {
     return this.shownItemId
   }
