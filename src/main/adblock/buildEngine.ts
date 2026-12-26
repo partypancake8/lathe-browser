@@ -4,6 +4,7 @@
 // serialized engine, the same bytes that are kept as the cache.
 import { Worker } from 'node:worker_threads'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
+import { recordError } from '../util/errorLog'
 import workerPath from './engineWorker?modulePath'
 
 /**
@@ -12,19 +13,51 @@ import workerPath from './engineWorker?modulePath'
  */
 const WORKER_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_WORKER_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_WORKER_MS) : 60_000
 
+/** why the worker's engine was not used: it could not be started, it failed, its engine could not be read, or it took too long */
+type Reason = 'missing' | 'error' | 'bad engine' | 'time limit'
+
+class WorkerFailure extends Error {
+  constructor(
+    readonly reason: Reason,
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+const logged = new Set<Reason>()
+/** one entry in the error log for each reason in a launch, so that refreshes do not fill it; the error's own text stays out */
+function logFallback(reason: Reason): void {
+  if (logged.has(reason)) return
+  logged.add(reason)
+  recordError('child-gone', 'the ad blocker lists are parsed in the main process', { reason, process: 'ad blocker worker' })
+}
+
+function startWorker(lists: string[], resources: string): Worker {
+  try {
+    return new Worker(workerPath, { workerData: { lists, resources } })
+  } catch (err) {
+    throw new WorkerFailure('missing', (err as Error).message)
+  }
+}
+
 function inWorker(lists: string[], resources: string): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(workerPath, { workerData: { lists, resources } })
+    const worker = startWorker(lists, resources)
     // the first of these settles the promise, and what comes after it changes nothing: an answer after the time is up too
     const timer = setTimeout(() => {
-      reject(new Error('the worker gave no answer in time'))
+      reject(new WorkerFailure('time limit', 'the worker gave no answer in time'))
       void worker.terminate()
     }, WORKER_LIMIT_MS)
     worker.once('message', resolve)
-    worker.once('error', reject)
+    worker.once('error', (err: NodeJS.ErrnoException) => {
+      // a file that is not there is reported here, not by the constructor
+      const missing = err?.code === 'MODULE_NOT_FOUND' || err?.code === 'ERR_MODULE_NOT_FOUND'
+      reject(new WorkerFailure(missing ? 'missing' : 'error', String(err?.message ?? err)))
+    })
     worker.once('exit', (code) => {
       clearTimeout(timer)
-      reject(new Error(`the worker ended without an engine (code ${code})`))
+      reject(new WorkerFailure('error', `the worker ended without an engine (code ${code})`))
     })
   })
 }
@@ -33,8 +66,13 @@ function inWorker(lists: string[], resources: string): Promise<Uint8Array> {
 export async function buildEngine(lists: string[], resources: string): Promise<{ engine: ElectronBlocker; bytes: Uint8Array }> {
   try {
     const bytes = await inWorker(lists, resources)
-    return { engine: ElectronBlocker.deserialize(bytes), bytes }
+    try {
+      return { engine: ElectronBlocker.deserialize(bytes), bytes }
+    } catch (err) {
+      throw new WorkerFailure('bad engine', (err as Error).message)
+    }
   } catch (err) {
+    logFallback(err instanceof WorkerFailure ? err.reason : 'error')
     console.warn('[swyr] ad blocker: the lists are read in the main process', (err as Error).message)
     const engine = ElectronBlocker.parse(lists.join('\n'))
     engine.updateResources(resources, String(resources.length))
