@@ -984,7 +984,8 @@ export class Downloads {
   }
 
   /**
-   * a panel's answer, or CLOSED when its window closes first. Not when swyr quits, where dropWaitingFiles sees to the file.
+   * a panel's answer, or CLOSED when its window closes first. Not when swyr quits, where dropWaitingFiles sees to the file,
+   * nor under the mark of a shutdown or an update (urgentQuitMarked), which can come before the quit
    */
   private async askPanel(q: SaveQuestion): Promise<string | null | typeof CLOSED> {
     const win = q.win && !q.win.isDestroyed() ? q.win : null
@@ -1048,7 +1049,8 @@ export class Downloads {
 
   /**
    * moves the file of an `unconfirmed` download to its place, in one step. Something put there meanwhile stays: the
-   * download gets a free name beside it
+   * download gets a free name beside it. (On a disk without second names there is a small gap between the look and the
+   * rename, see moveIfFree)
    */
   private moveToFree(q: SaveQuestion, from: string): void {
     for (let tries = 0; typeof q.target === 'string'; tries++) {
