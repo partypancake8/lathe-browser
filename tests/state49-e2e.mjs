@@ -242,7 +242,9 @@ await part('C1 clearing history takes the closed tabs of the range out of the ar
       for (const kept of ['/old', '/other-recent', '/deleted-profile-old', '/again', '/other-kid', '/kid-unused', '/no-time', '/bookmark', '/open-tab', '/pinned-tab', '/favorite', 'note_abc', 'note_def']) assert.ok(text.includes(kept), `${f} lost ${kept}`)
     }
     assert.ok(fs.existsSync(path.join(dir, 'history/main.json.corrupt-1700000000000')), 'a range leaves the damaged history file: its times are unknown')
-    assert.ok(fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a range leaves a state copy nobody can read')
+    assert.ok(!fs.existsSync(path.join(dir, 'state.json.corrupt-1700000000001')), 'a state copy that does not parse went with the range: it can name any page')
+    assert.equal(r.copies, 1)
+    write(dir, 'state.json.corrupt-1700000000001', '{"archive":[{"url":"' + A('/unreadable'))
     // a private window's Clear leaves every file alone
     const priv = await t.dispatch('window.newIncognito')
     await t.waitFor((x) => x.windows.length === 2, 'the private window')
@@ -552,13 +554,14 @@ await part('P3 no copy of a damaged state file holds private entries after the s
       assert.equal(names(dir).length, 4)
       await dispatchIn(t, priv, 'window.close')
       await t.waitFor((x) => x.windows.length === 1, 'the private window closed')
-      // a time range: the two that do not parse and mark private entries go, and the message counts them
+      // a time range: the three that do not parse go, and the message counts them
+      const untouched = bytes(dir, c)
       const r = await clear(t, 'hour')
-      assert.equal(r.copies, 2, JSON.stringify(r))
-      assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*2 damaged copies of lathe's saved data removed$/)
-      assert.deepEqual(names(dir), [b, c])
-      assert.equal(bytes(dir, b), regular)
-      assert.equal((await clear(t, 'all')).copies, 2)
+      assert.equal(r.copies, 3, JSON.stringify(r))
+      assert.match((await t.state()).windows[0].overlay?.message ?? '', /^Browsing data cleared; .*3 damaged copies of lathe's saved data removed$/)
+      assert.deepEqual(names(dir), [c])
+      assert.equal(bytes(dir, c), untouched, 'the copy that parses, with nothing to clear, was changed')
+      assert.equal((await clear(t, 'all')).copies, 1)
       assert.deepEqual(names(dir), [])
     } finally {
       await t.close()

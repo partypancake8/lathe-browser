@@ -1,8 +1,10 @@
 // One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
 // unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
-import { app, type WebContentsView, type DownloadItem, type NavigationEntry, type Session, type WebContents } from 'electron'
+import { app, type WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { makePageView } from './SparePage'
+import { historyAt, withoutPicked, type TabPage } from '../state/tabHistories'
+import { dropTime, seedTimes, timedEntries, type TimedEntry } from './entryTimes'
 import { hasShownPage, shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
 import { isInternalUrl } from '../protocol/Protocol'
@@ -18,7 +20,7 @@ import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, noteHung, pageBeingAsked, startLoad, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
+import { closeUnlessVetoed, firstLoadStopped, noteFirstLoad, noteHung, pageBeingAsked, startLoad, startNavigation, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -71,6 +73,8 @@ const UNLOAD_WAIT_MS = 3000
 const LATE_UNLOAD_MS = 60_000
 /** not a net error: the page's renderer kept crashing, so the tab shows the error page with Reload (swyr's own code) */
 const PAGE_CRASHED = 2
+/** the net error of a load that ended without a reason */
+const ERR_FAILED = -2
 /** the largest inline (data:) favicon a tab keeps, as Import lathe Data allows; a bigger one is not used */
 const MAX_FAVICON_DATA = 200_000
 /** the longest favicon address a tab keeps */
@@ -111,7 +115,7 @@ const UNSAVED_WORK = `(() => {
 })()`
 
 interface SavedHistory {
-  entries: NavigationEntry[]
+  entries: TimedEntry[]
   index: number
 }
 
@@ -190,7 +194,7 @@ export class TabViews {
     const ses = profileSession(profile)
     // a page made ahead saves the start of a renderer process; a tab coming back with its history needs a page that
     // never loaded anything (the engine restores a history into no other), and a blob: address loads in no page made ahead
-    const view = (this.saved.has(item.id) || this.seeded || item.url.startsWith('blob:') ? null : core.spare.take(ses)) ?? makePageView(ses)
+    const view = (this.saved.has(item.id) || this.keptHistory(item) || this.seeded || item.url.startsWith('blob:') ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
     this.views.set(item.id, view)
@@ -227,20 +231,39 @@ export class TabViews {
     return view
   }
 
-  /** an unloaded tab comes back with its history, scroll position and form state; any other tab loads its URL */
+  /**
+   * an unloaded tab comes back with its history, scroll position and form state, and one from before a restart with the
+   * addresses this window's page of it had (keptHistory); any other tab loads its URL
+   */
   private load(item: Item, wc: WebContents): void {
     const url = item.url || 'swyr://newtab'
     const seed = this.seeded && this.seeded.url === url && Date.now() - this.seeded.at < 5000 ? this.seeded.history : undefined
     this.seeded = null
-    const saved = this.saved.get(item.id) ?? seed
+    const saved = this.saved.get(item.id) ?? seed ?? this.keptHistory(item)
     this.saved.delete(item.id)
     if (saved && saved.entries[saved.index]?.url === url) {
       // an http entry the request path cannot upgrade yet is restored at its https address (HTTPS-first)
-      wc.navigationHistory.restore({ entries: httpsFirstRestore(wc, saved.entries, saved.index), index: saved.index }).catch(() => {
+      const history = wc.navigationHistory
+      const entries = httpsFirstRestore(wc, saved.entries, saved.index)
+      const again = (): void => history.goToIndex(history.getActiveIndex())
+      noteFirstLoad(wc, entries[saved.index].url, undefined, again)
+      seedTimes(wc, entries, saved.index)
+      history.restore({ entries, index: saved.index }).catch((err?: { errno?: number }) => {
         // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
         // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
         const now = this.w.core.store.state.items.find((i) => i.id === item.id)
-        if (!wc.isDestroyed() && now?.url === url) startLoad(wc, httpsFirstLoadUrl(wc, url), false)
+        if (wc.isDestroyed() || now?.url !== url) return
+        if (!/^(https?|file):/i.test(url)) return startLoad(wc, httpsFirstLoadUrl(wc, url), false)
+        // it loads after all, or the person stopped it: it stays as it is
+        if (wc.isLoading() || firstLoadStopped(wc)) return
+        // no load failed, the engine did not take the history: the address alone
+        if (err?.errno === undefined) return startLoad(wc, httpsFirstLoadUrl(wc, url), false)
+        // any other error of a load brings the error page (did-fail-load)
+        if (err.errno !== ERR_FAILED) return
+        // the engine dropped the load without a word (the first tab of a profile, as its session is made): the same
+        // entry again, as a new load would put the page in the history twice
+        noteFirstLoad(wc, entries[saved.index].url, undefined, again)
+        startNavigation(wc, again, false)
       })
       return
     }
@@ -250,15 +273,86 @@ export class TabViews {
   /** a loaded tab's history, or the history kept for it while unloaded */
   historyOf(id: string): SavedHistory | undefined {
     const wc = this.views.get(id)?.webContents
-    if (!wc || wc.isDestroyed() || wc.isCrashed()) return this.saved.get(id)
+    if (!wc || wc.isDestroyed() || wc.isCrashed()) {
+      const item = this.w.core.store.state.items.find((i) => i.id === id)
+      return this.saved.get(id) ?? (item && this.keptHistory(item))
+    }
     if (!hasShownPage(wc)) return undefined
     try {
-      const entries = wc.navigationHistory.getAllEntries()
-      const index = wc.navigationHistory.getActiveIndex()
+      const { entries, index } = timedEntries(wc)
       return entries.length && index >= 0 && index < entries.length ? { entries, index } : undefined
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * the Back and Forward pages the store has for this window's page of a tab, for the address the tab has now: only this
+   * window's own, never what another window's page of a pinned tab had. None in a private or a blank window
+   */
+  private keptHistory(item: Item): SavedHistory | undefined {
+    const kept = this.w.key ? this.w.core.store.historyOf(item.id, this.w.key) : undefined
+    return kept && item.url ? historyAt(kept, item.url, item.title) : undefined
+  }
+
+  /**
+   * hand the store the Back and Forward pages of this window's page of a tab, for the next launch: an error page counts
+   * as the address it stands for. Never of a private window, nor of a blank one, which does not come back
+   */
+  noteHistory(id: string): void {
+    const { core, key } = this.w
+    const item = core.store.state.items.find((i) => i.id === id)
+    const wc = this.views.get(id)?.webContents
+    if (!item || !key || !wc || wc.isDestroyed() || !wc.session.isPersistent() || !hasShownPage(wc)) return
+    // a tab that went to another window's own list: that window's page of it counts
+    if (item.section === 'today' && item.windowKey !== undefined && item.windowKey !== key) return
+    const history = wc.isCrashed() ? undefined : this.historyOf(id)
+    if (!history) return
+    const entries = history.entries.map((e) => {
+      const failed = failedUrlOf(e.url)
+      return { url: failed ?? e.url, title: failed === null ? e.title : '', at: e.at }
+    })
+    core.store.noteHistory(id, key, { entries, index: history.index })
+  }
+
+  /** the address of the entry a tab's live page is at (of a failed page, the one that failed), which the engine keeps */
+  shownAddress(id: string): string | undefined {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed()) return undefined
+    try {
+      const url = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex())?.url
+      return url && (failedUrlOf(url) ?? url)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** history was cleared: the pages `goes` picks leave the Back and Forward pages of these tabs; what a live page shows stays */
+  clearHistory(ids: ReadonlySet<string>, goes: (page: TabPage) => boolean): void {
+    const gone = (e: TabPage): boolean => goes({ ...e, url: failedUrlOf(e.url) ?? e.url })
+    for (const [id, h] of [...this.saved]) {
+      if (!ids.has(id)) continue
+      // (a page still closing for its unload counts as live)
+      const left = withoutPicked(h, gone, this.shownAddress(id) !== undefined)
+      if (left) this.saved.set(id, left)
+      else this.saved.delete(id)
+    }
+    for (const [id, v] of this.views) {
+      const wc = v.webContents
+      if (!ids.has(id) || wc.isDestroyed()) continue
+      try {
+        const h = wc.navigationHistory
+        const { entries } = timedEntries(wc)
+        // (the engine takes any entry out but the one shown)
+        for (let i = entries.length - 1; i >= 0; i--) if (i !== h.getActiveIndex() && gone(entries[i]) && h.removeEntryAtIndex(i)) dropTime(wc, i)
+        const r = this.runtime.get(id)
+        if (r) Object.assign(r, { canGoBack: h.canGoBack(), canGoForward: h.canGoForward() })
+      } catch {
+        /* the page is going */
+      }
+      this.noteHistory(id)
+    }
+    this.w.core.scheduleBroadcast()
   }
 
   /** the next tab this window loads at `url` starts with this history (Duplicate); used once, within a few seconds */
@@ -271,8 +365,7 @@ export class TabViews {
     const wc = this.views.get(id)?.webContents
     if (!wc || wc.isDestroyed() || wc.isCrashed() || !hasShownPage(wc)) return
     try {
-      const entries = wc.navigationHistory.getAllEntries()
-      const index = wc.navigationHistory.getActiveIndex()
+      const { entries, index } = timedEntries(wc)
       if (entries.length && index >= 0 && index < entries.length) this.saved.set(id, { entries, index })
     } catch {
       /* the tab reloads its URL instead */
@@ -590,7 +683,30 @@ export class TabViews {
       markCert(r, wc)
       core.scheduleBroadcast()
     }
+    // noted once the event is through: what else hears it may still take a failed or blank entry out. arrived: a page of
+    // the tab itself (not of a frame in it) was arrived at
+    let noting = false
+    let came = false
+    const noteHistory = (arrived = false): void => {
+      came ||= arrived
+      if (noting) return
+      noting = true
+      setImmediate(() => {
+        noting = false
+        const now = came
+        came = false
+        if (this.w.closed || this.views.get(id) !== view || wc.isDestroyed()) return
+        timedEntries(wc, now)
+        this.noteHistory(id)
+      })
+    }
+    // (a page that came with a past, a pop-up: its entries count from now, or as they did in the window it was in)
+    timedEntries(wc)
+    wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame) => {
+      if (!isMainFrame) noteHistory()
+    })
     const setUrl = (url: string): void => {
+      noteHistory(true)
       // round 3c: the error page keeps the URL that failed as the tab's URL
       if (isErrorPageUrl(url)) return syncNav()
       // the blank document of a page made ahead is never the tab's address
@@ -683,8 +799,10 @@ export class TabViews {
     })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
       if (isMainFrame) setUrl(url)
+      else noteHistory()
     })
     wc.on('page-title-updated', (_e, title) => {
+      noteHistory()
       const it = written()
       if (it && title && it.title !== title && hasShownPage(wc)) {
         it.title = title

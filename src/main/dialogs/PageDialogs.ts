@@ -383,14 +383,27 @@ export function startLoad(wc: WebContents, url: string, byPerson: boolean | 'but
   startNavigation(wc, load, byPerson, { url, options })
 }
 
-/** a page's first load is a plain address load swyr made: a reload while its answer is missing loads it afresh */
-function noteFirstLoad(wc: WebContents, url: string, options: Electron.LoadURLOptions | undefined): void {
+/**
+ * a page's first load is a plain address load swyr made: a reload while its answer is missing loads it afresh. again: a
+ * tab coming back with its history loads its entry there afresh (a new load would put the page in the history twice)
+ */
+export function noteFirstLoad(wc: WebContents, url: string, options?: Electron.LoadURLOptions, again?: () => void): void {
   watchFirstCommit(wc)
   const s = firstCommits.get(wc)
   if (!s || s.committed) return
   // counted before it begins: its own start is the next one (the engine may report it before loadURL returns)
-  s.load = options?.postData ? undefined : { url, options, starts: s.starts }
+  s.load = options?.postData ? undefined : { url, options, starts: s.starts, ...(again ? { again } : {}) }
 }
+
+/** the person stops the page */
+export function stopPage(wc: WebContents): void {
+  const load = firstCommits.get(wc)?.load
+  if (load) load.stopped = true
+  wc.stop()
+}
+
+/** whether the person stopped the page's first load, which the engine does not tell from a load it dropped */
+export const firstLoadStopped = (wc: WebContents): boolean => firstCommits.get(wc)?.load?.stopped === true
 
 /** the headers a hard reload sends (the engine's own hard reload sends these too), added to a load's own */
 function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.LoadURLOptions {
@@ -412,7 +425,7 @@ function bypassingCache(options: Electron.LoadURLOptions | undefined): Electron.
  * form sent into a new tab) Reload does nothing, so a form is never sent again.
  * One exception: when that first load is a plain address load swyr made (startLoad: GET, never a form) and it has had
  * no answer for HUNG_FIRST_LOAD_MS since it began, the waiting reload stops it and loads its address afresh (hard: the
- * request bypasses the cache), at once if the reload is asked that late: a page whose server never answers would
+ * request bypasses the cache; in a tab that came back with its history the entry loads as it does without), at once if the reload is asked that late: a page whose server never answers would
  * otherwise never load again. A stop and a fresh load is safe in every state of a first load (the reload itself is
  * not, see above). A first load swyr did not make itself (a pop-up, a form sent into a new tab) always waits.
  * byPerson as in startNavigation; null: made without startNavigation (the extension API, which reloads as the engine
@@ -427,6 +440,12 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
   if ((addressWaiting.get(wc) ?? 0) > 0) return
   // no first load on its way: safe as it is (a pop-up's blank page), or the first load ended without a page
   if (!wc.isLoading()) {
+    // a tab that came back with its history already names its page: its entry again, as swyr's own first load
+    const again = s.load?.again
+    if (s.load && again) {
+      s.load = { ...s.load, starts: s.starts, began: undefined, stopped: false }
+      return startNavigation(wc, hard ? () => wc.reloadIgnoringCache() : again, byPerson ?? false)
+    }
     if (hasShownPage(wc)) return reloadNow(wc, hard, byPerson)
     const load = s.load
     if (!load) return
@@ -476,7 +495,7 @@ interface FirstCommit {
   committed: boolean
   starts: number
   /** the first load, when swyr made it by address (startLoad); starts: the starts counted before it, began: when it began */
-  load?: { url: string; options?: Electron.LoadURLOptions; starts: number; began?: number }
+  load?: { url: string; options?: Electron.LoadURLOptions; starts: number; began?: number; again?: () => void; stopped?: boolean }
   wait?: {
     hard: boolean
     byPerson: boolean | 'button' | null
@@ -525,9 +544,13 @@ function checkHung(wc: WebContents, s: FirstCommit): void {
   clearWait(s)
   const byPerson = w.byPerson ?? false
   // the fresh load is again swyr's own first load (a reload asked for while it waits is looked at the same way)
-  s.load = { url: load.url, options: load.options, starts: s.starts }
+  s.load = { ...load, starts: s.starts, began: undefined }
+  const { again } = load
   const options = w.hard ? bypassingCache(load.options) : load.options
   wc.stop()
+  // (a hard one too: an address the cache had an answer for would not have hung, and a new load would put the page in
+  // the history twice)
+  if (again) return startNavigation(wc, again, byPerson)
   startNavigation(wc, () => void wc.loadURL(load.url, options).catch(() => undefined), byPerson, { url: load.url, options })
 }
 const firstCommits = new WeakMap<WebContents, FirstCommit>()

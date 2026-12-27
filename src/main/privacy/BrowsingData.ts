@@ -5,9 +5,9 @@
 // and service workers go, and every cookie written in it this run. The cache has no time stamps swyr can read, so it
 // is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range,
 // those of a deleted profile included (and the same ones in the copies of the state swyr keeps), the list of what
-// played in it, and the suggestions held in memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
+// played in it, the pages open tabs can go Back and Forward to (for a range, those arrived at in it), and the suggestions held in memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
 // file, and whole the damaged copies of the state that cannot be read; a time range takes only those of them that do not
-// parse and mark a private window's entry. The private entries in the copies that can be read go for any range.
+// parse. The private entries in the copies that can be read go for any range.
 // A private window clears its own session and closed tabs; its history choice takes nothing out of any file.
 // swyr's own session, which loads site icons for the sidebar and is shared by every profile, loses all of its cookies
 // or its whole cache when a regular window clears that kind, whatever the range.
@@ -20,7 +20,8 @@ import type { Profile } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { historyService } from '../commands/pages'
+import { damagedRemoved, historyService, NOT_ALL_CLEARED } from '../commands/pages'
+import { arrivedIn } from '../state/tabHistories'
 import { onProfileSession, profileSession, regularProfiles } from '../profiles/Profiles'
 import { originOf } from '../sitesettings/SiteSettings'
 import { clearDownloadsList } from '../commands/platform'
@@ -195,8 +196,11 @@ export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, o
     const existing = profile.incognito ? undefined : new Set(core.store.state.profiles.map((p) => p.id))
     const closed = core.store.clearClosedPages({ profileId: profile.id, existing, from: opts.from }, !profile.incognito)
     out.archive = closed.removed
-    out.copies = closed.copies
-    out.failed += closed.failed
+    // the pages open tabs can go Back and Forward to: all of them, or for a range those arrived at in it
+    const tabs = core.clearTabHistories(opts.from === undefined ? () => true : arrivedIn({ from: opts.from }), profile.id)
+    out.copies = closed.copies + tabs.copies
+    // both go through the same files: one that could not be cleaned counts once
+    out.failed += Math.max(closed.failed, tabs.failed)
   }
   if (opts.cookies) {
     Object.assign(out, await clearSiteData(ses, opts.from, visited))
@@ -297,9 +301,9 @@ export function registerBrowsingDataCommands(c: Commands): void {
     const n = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
     const also = [
       ...(r.archive ? [`${n(r.archive, 'Archive entry', 'Archive entries')} removed or trimmed`] : []),
-      ...(r.copies ? [`${n(r.copies, 'damaged copy', 'damaged copies')} of lathe's saved data removed`] : [])
+      ...damagedRemoved(r.copies)
     ]
-    const first = r.failed ? 'Not everything was cleared: some saved copies could not be cleaned and may still name closed tabs or visited pages' : 'Browsing data cleared'
+    const first = r.failed ? NOT_ALL_CLEARED : 'Browsing data cleared'
     w?.toast([first, ...also].join('; '))
     return r
   })

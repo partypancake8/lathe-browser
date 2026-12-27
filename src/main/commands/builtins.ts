@@ -21,7 +21,7 @@ import { noteTyped, registerHttpsFirstCommands } from '../network/HttpsFirst'
 import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
-import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation } from '../dialogs/PageDialogs'
+import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation, stopPage } from '../dialogs/PageDialogs'
 import { runAsGesture } from '../security/UserGesture'
 import { personIn } from '../extensions/api/personIn'
 import { hasShownPage } from '../views/spareMark'
@@ -423,7 +423,7 @@ export function registerBuiltins(c: Commands): void {
     return true
   })
   c.register('tab.hardReload', ({ core, w }) => core.commands.run('tab.reload', { hard: true }, w))
-  c.register('tab.stop', withContents((wc) => wc.stop()))
+  c.register('tab.stop', withContents((wc) => stopPage(wc)))
 
   const step = (dir: 1 | -1) => ({ w }: CommandContext) => {
     if (!w) return false

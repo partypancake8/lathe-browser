@@ -8,6 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
+import { cleanHistory, historiesToWrite, readHistories, withoutPicked, type Histories, type TabHistory, type TabPage } from './tabHistories'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
@@ -325,12 +326,17 @@ export class Store {
   persisted: ((s: PersistedState) => PersistedState) | null = null
   /** an older version's token that could not be encrypted: it stays in state.json, where it was, until it can be */
   private heldSecrets: Partial<Record<SecretName, string>> = {}
+  /** the Back and Forward pages of tabs: written with the state, but no part of what the windows are sent */
+  private tabHistories: Histories = new Map()
+  /** the window whose own list each Today tab in tabHistories was in when last looked at (settleHistories) */
+  private readonly listedIn = new Map<string, string>()
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
     // before load: a copy that goes here takes no place among those a new one leaves
     this.cleanCorruptCopies()
     this.state = this.load()
+    this.settleHistories()
     // after load, which can make the backup again from what it loaded
     this.cleanAtStart(this.backupFile, true)
     // older versions kept the GitHub token in settings: it moves to the encrypted secrets file
@@ -358,6 +364,7 @@ export class Store {
       // before migrate drops a damaged entry too: a private space that lost its profile id still says which tabs were on it
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       const state = migrate(raw, report)
+      this.tabHistories = readHistories(raw, state.items)
       return { state, dropped: report.dropped, purged: purged + report.purged }
     }
     let text = ''
@@ -415,6 +422,8 @@ export class Store {
    * in settings only while it is still the one in use (a token changed or cleared since is never brought back)
    */
   private serialize(state: PersistedState): string {
+    const tabHistories = historiesToWrite(this.tabHistories, state.items)
+    if (tabHistories) state = { ...state, tabHistories } as PersistedState
     const held = Object.entries(this.heldSecrets).filter(([name, v]) => secrets().get(name as SecretName) === v)
     if (!held.length) return JSON.stringify(state, withoutSecrets)
     const settings = { ...state.settings, ...Object.fromEntries(held) }
@@ -538,7 +547,7 @@ export class Store {
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones, from their list of open tabs too
    * (cleanCopy). A copy that cannot be read as a
    * state is removed whole for all time. For a time range it is removed only when it does not parse and marks a private
-   * window's entry, and else kept. With `keepUnreadable` it always stays. `removed`: how many entries went or lost pages; `copies`: how many copies
+   * window's entry, and else left to clearHistories. With `keepUnreadable` it always stays. `removed`: how many entries went or lost pages; `copies`: how many copies
    * were removed whole; `failed`: how many files could not be cleaned (state.json itself included). A private window's
    * Clear leaves the files alone (`filesToo` false).
    */
@@ -615,7 +624,10 @@ export class Store {
         ((isId(i.id) && this.clearedTabs.has(i.id)) || (what.from === undefined && covers(what, i.profileId) && !pinned(i)))
       const items = withoutTabs(before, goes)
       if (!purged && !removed && items.length === before.length) return 'done'
-      write({ ...raw, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) })
+      // the Back and Forward pages of a tab go with it
+      const left = new Set(items.map((i) => (isObj(i) ? i.id : undefined)))
+      const histories = isObj(raw.tabHistories) ? { tabHistories: Object.fromEntries(Object.entries(raw.tabHistories).filter(([id]) => left.has(id))) } : {}
+      write({ ...raw, ...histories, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) })
       return 'done'
     } catch (err) {
       console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
@@ -642,6 +654,146 @@ export class Store {
     }
   }
 
+  /** the Back and Forward pages of a tab's page in the window with this key, as last noted */
+  historyOf(itemId: string, windowKey: string): TabHistory | undefined {
+    this.settleHistories()
+    return this.tabHistories.get(itemId)?.get(windowKey)
+  }
+
+  /** the pages a window's page of a tab can go Back and Forward to have changed */
+  noteHistory(itemId: string, windowKey: string, history: TabHistory): void {
+    this.settleHistories()
+    const next = cleanHistory(history)
+    const lists = this.tabHistories.get(itemId) ?? new Map<string, TabHistory>()
+    const before = lists.get(windowKey)
+    if (next ? JSON.stringify(next) === JSON.stringify(before) : !before) return
+    if (next) lists.set(windowKey, next)
+    else lists.delete(windowKey)
+    this.tabHistories.set(itemId, lists)
+    this.settleHistories()
+    this.scheduleWrite()
+  }
+
+  /** a tab's pages were closed: it has no Back and Forward pages in any window any more */
+  forgetHistory(itemId: string): void {
+    if (this.tabHistories.delete(itemId)) this.scheduleWrite()
+  }
+
+  /**
+   * a Today tab is in the list of one window, and its Back and Forward pages are that window's: they go with it to
+   * another window, and what other windows had of it when it was pinned goes. Those of tabs that are gone go too
+   */
+  private settleHistories(): void {
+    if (!this.tabHistories.size) return this.listedIn.clear()
+    const items = new Map(this.state.items.map((i) => [i.id, i]))
+    for (const [id, lists] of [...this.tabHistories]) {
+      const item = items.get(id)
+      const today = item?.section === 'today' && item.blankWindow === undefined
+      const key = today ? item.windowKey : undefined
+      if (key !== undefined) {
+        const from = this.listedIn.get(id)
+        const own = (from !== undefined ? lists.get(from) : undefined) ?? lists.get(key)
+        if (lists.size !== 1 || lists.get(key) !== own) {
+          lists.clear()
+          if (own) lists.set(key, own)
+        }
+        this.listedIn.set(id, key)
+      } else if (!today) this.listedIn.delete(id)
+      if (!item || !lists.size) {
+        this.tabHistories.delete(id)
+        this.listedIn.delete(id)
+      }
+    }
+  }
+
+  /** the pinned tabs and favorites, whose pages are each window's own */
+  private sharedHistories(): Array<Map<string, TabHistory>> {
+    this.settleHistories()
+    return [...this.tabHistories].filter(([id]) => !this.listedIn.has(id)).map(([, lists]) => lists)
+  }
+
+  /** the windows there are, or that come back at the next launch: what another window had of a pinned tab or a favorite goes */
+  keepHistoriesOf(windowKeys: ReadonlySet<string>): void {
+    let gone = false
+    for (const lists of this.sharedHistories()) for (const key of [...lists.keys()]) if (!windowKeys.has(key)) gone = lists.delete(key) || gone
+    if (gone) this.scheduleWrite()
+  }
+
+  /** the next window after the last one closed takes over what that one had of pinned tabs and favorites, as it does its Today tabs */
+  passHistories(windowKey: string): void {
+    const all = this.sharedHistories()
+    const keys = new Set(all.flatMap((lists) => [...lists.keys()]))
+    if (keys.size !== 1 || keys.has(windowKey)) return
+    for (const lists of all) {
+      const [h] = lists.values()
+      lists.clear()
+      lists.set(windowKey, h)
+    }
+    this.scheduleWrite()
+  }
+
+  /**
+   * history was cleared: the pages `goes` picks leave the saved Back and Forward pages of a profile's tabs (of every
+   * profile's without one), on disk at once, in the copies of the state swyr keeps too. A copy that does not parse
+   * cannot be shown to name none of them: it is removed, unless `keepUnreadable`. `failed`: how many files could not be
+   * cleaned; `copies`: how many were removed. shownIn: the address a tab's live page shows now in the window with a key;
+   * only that entry stays, and none in the copies
+   */
+  clearHistories(
+    goes: (page: TabPage) => boolean,
+    profileId?: string,
+    keepUnreadable = false,
+    shownIn: (itemId: string, windowKey: string) => string | undefined = () => undefined
+  ): { failed: number; copies: number } {
+    const without = (all: Histories, items: readonly unknown[], shows = (_id: string, _key: string, _h: TabHistory): boolean => false): Histories => {
+      const other = new Set(items.filter((i) => isObj(i) && profileId !== undefined && i.profileId !== profileId).map((i) => (i as { id?: unknown }).id))
+      const out: Histories = new Map()
+      for (const [id, lists] of all) {
+        const left = new Map<string, TabHistory>()
+        for (const [key, h] of lists) {
+          const kept = other.has(id) ? h : cleanHistory(withoutPicked(h, goes, shows(id, key, h)))
+          if (kept) left.set(key, kept)
+        }
+        if (left.size) out.set(id, left)
+      }
+      return out
+    }
+    this.settleHistories()
+    this.tabHistories = without(this.tabHistories, this.state.items, (id, key, h) => h.entries[h.index] !== undefined && h.entries[h.index].url === shownIn(id, key))
+    this.flush()
+    // state.json was not written: the copies are the only other ones there are, so they stay as well
+    if (this.writeBlocked || this.failures) return { failed: 1, copies: 0 }
+    let failed = 0
+    let copies = 0
+    for (const file of [this.backupFile, ...this.corruptCopies()]) {
+      const tmp = file + '.tmp'
+      try {
+        const text = fs.readFileSync(file, 'utf8')
+        let raw: unknown
+        try {
+          raw = JSON.parse(text)
+        } catch {
+          if (keepUnreadable) continue
+          fs.rmSync(file)
+          copies++
+          continue
+        }
+        if (!isObj(raw) || raw.tabHistories === undefined) continue
+        const items = Array.isArray(raw.items) ? raw.items.filter((i): i is Item => isObj(i) && isId(i.id)) : []
+        const left = Object.fromEntries([...without(readHistories(raw, items), items)].map(([id, lists]) => [id, Object.fromEntries(lists)]))
+        if (JSON.stringify(left) === JSON.stringify(raw.tabHistories)) continue
+        fs.writeFileSync(tmp, JSON.stringify({ ...raw, tabHistories: left }))
+        fs.renameSync(tmp, file)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+        failed++
+        console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
+        this.removeCopy(tmp)
+      }
+    }
+    return { failed, copies }
+  }
+
   onChange(fn: Listener): () => void {
     this.listeners.add(fn)
     return () => this.listeners.delete(fn)
@@ -658,6 +810,7 @@ export class Store {
   changed(): void {
     // at once, not with the listeners: no code runs with spaces off and a second profile
     settleSpaces(this.state)
+    this.settleHistories()
     this.scheduleWrite()
     this.notify()
   }
@@ -696,6 +849,7 @@ export class Store {
       if (this.writeBlocked) return this.retryLater('no copy of the damaged file yet')
     }
     const tmp = this.file + '.tmp'
+    this.settleHistories()
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
       // compact JSON: indenting a long-used profile's state costs more time than the rest of the write and adds bytes
