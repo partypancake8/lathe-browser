@@ -4,7 +4,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { ensureCopy } from './electron-copy.mjs'
+import { electronCopy } from './electron-copy.mjs'
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(repo, 'package.json'))
@@ -59,14 +59,7 @@ for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
  * with a part missing is made again, and this throws, before anything starts, when no whole copy can be made.
  */
 export function testElectron() {
-  const src = path.join(repo, 'node_modules/electron/dist/Electron.app')
-  const exe = path.join(src, 'Contents/MacOS/Electron')
-  if (process.platform !== 'darwin') return require('electron')
-  const version = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/electron/package.json'), 'utf8')).version
-  const dir = path.join(os.tmpdir(), 'swyr-test-electron', `${version}-${Math.round(fs.statSync(exe).mtimeMs)}`)
-  const bin = path.join(dir, 'Electron.app/Contents/MacOS/Electron')
-  ensureCopy(src, dir)
-  return bin
+  return electronCopy(repo) ?? require('electron')
 }
 
 /*
