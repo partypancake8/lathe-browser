@@ -1,5 +1,5 @@
 // An extension with a desktop app (a password manager) asks that app to show its unlock prompt when its popup opens.
-// One hidden launch on a temporary profile, a stand-in extension (tests/fixtures/ext-unlock) and a stand-in native host
+// Hidden launches on temporary profiles, a stand-in extension (tests/fixtures/ext-unlock) and a stand-in native host
 // in this run's temp folder; nothing here reaches a real app.
 //   U1  a popup that opens on a sleeping or new worker asks for the prompt
 //   U2  a popup that opens on a running, connected worker asks for the prompt
@@ -13,6 +13,7 @@
 // UNLOCK129_ONLY=U3,U4 runs only those parts.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { guardArgs, launch, repo, sleep, testElectron, tmpDir } from './harness.mjs'
@@ -44,18 +45,23 @@ async function until(get, ok, label, ms = 10000) {
 
 const work = tmpDir('swyr-unlock129-')
 const hostsDir = path.join(work, 'hosts')
-const hostLog = path.join(work, 'host.log')
 fs.mkdirSync(hostsDir)
-fs.writeFileSync(hostLog, '')
 process.env.SWYR_NATIVE_HOST_DIRS = hostsDir
+const EXT = path.join(repo, 'tests/fixtures/ext-unlock')
 const NAME = 'swyr.unlock.host'
-const hostFile = path.join(work, 'host.mjs')
-fs.writeFileSync(
-  hostFile,
-  `#!${process.execPath}
+/** the extension's id, which follows from its folder */
+const idOf = (dir) => [...createHash('sha256').update(fs.realpathSync(dir)).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')
+/** a stand-in host for the extension in `ext`, in place before a worker first asks for it: its program and what it notes */
+function makeHost(name, ext) {
+  const log = path.join(work, name + '.log')
+  const host = path.join(work, name + '.mjs')
+  fs.writeFileSync(log, '')
+  fs.writeFileSync(
+    host,
+    `#!${process.execPath}
 import fs from 'node:fs'
 if (process.argv[2] === 'warm') process.exit(0)
-const note = (what) => fs.appendFileSync(${JSON.stringify(hostLog)}, JSON.stringify({ at: Date.now(), pid: process.pid, what }) + '\\n')
+const note = (what) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ at: Date.now(), pid: process.pid, what }) + '\\n')
 note('started')
 let buf = Buffer.alloc(0)
 process.stdin.on('data', async (c) => {
@@ -74,9 +80,25 @@ process.stdin.on('data', async (c) => {
 })
 process.stdin.on('end', () => { note('input closed'); process.exit(0) })
 `,
-  { mode: 0o755 }
-)
-execFileSync(hostFile, ['warm'])
+    { mode: 0o755 }
+  )
+  execFileSync(host, ['warm'])
+  fs.writeFileSync(path.join(hostsDir, name + '.json'), JSON.stringify({ name, description: 'test host', path: host, type: 'stdio', allowed_origins: [`chrome-extension://${idOf(ext)}/`] }))
+  return { ext, host, log }
+}
+let copies = 0
+/** a copy of the extension that asks for a host of its own */
+function standIn() {
+  const name = `${NAME}${++copies}`
+  const ext = path.join(work, 'ext' + copies)
+  fs.cpSync(EXT, ext, { recursive: true })
+  const worker = path.join(ext, 'sw.js')
+  const text = fs.readFileSync(worker, 'utf8')
+  assert.ok(text.includes(`'${NAME}'`), 'the name of the host in the extension')
+  fs.writeFileSync(worker, text.replace(`'${NAME}'`, `'${name}'`))
+  return makeHost(name, ext)
+}
+const hostLog = makeHost(NAME, EXT).log
 const lines = () =>
   fs
     .readFileSync(hostLog, 'utf8')
@@ -90,13 +112,8 @@ try {
   const s0 = await t.waitFor((s) => s.windows?.length >= 1 && s.profiles?.length >= 1, 'started')
   const profile = s0.profiles.find((p) => !p.incognito)
   const partition = profile.partition || `persist:profile-${profile.id}`
-  const extDir = path.join(repo, 'tests/fixtures/ext-unlock')
-  // the host is in place before the worker first asks for it: the extension's id follows from its folder
-  const allow = (id) => fs.writeFileSync(path.join(hostsDir, `${NAME}.json`), JSON.stringify({ name: NAME, description: 'test host', path: hostFile, type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] }))
-  const { createHash } = await import('node:crypto')
-  allow([...createHash('sha256').update(fs.realpathSync(extDir)).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join(''))
   await t.dispatch('tab.new', { url: 'swyr://newtab' }).catch(() => undefined)
-  const { id } = await t.dispatch('extensions.loadUnpacked', { path: extDir, profileId: profile.id })
+  const { id } = await t.dispatch('extensions.loadUnpacked', { path: EXT, profileId: profile.id })
   assert.match(id ?? '', /^[a-p]{32}$/)
 
   const popup = () => ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.id ?? null, `chrome-extension://${id}/popup.html`)
@@ -163,14 +180,13 @@ try {
     failures.push('close')
   })
 }
-/** runs one part in an app without the test tool; what the app saw, by step */
-async function direct(id) {
+/** runs one part in an app without the test tool, with that many stand-ins; what the app saw, by step */
+async function direct(id, extensions = 1) {
   const out = path.join(work, id + '.jsonl')
   fs.writeFileSync(out, '')
-  fs.writeFileSync(hostLog, '')
   const app = spawn(testElectron(), [...guardArgs, '-r', path.join(repo, 'tests/fixtures/ext-unlock-main.cjs'), path.join(repo, 'out/main/index.js')], {
     stdio: 'ignore',
-    env: { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tmpDir('swyr-unlock129-ud-'), UNLOCK_PART: id, UNLOCK_OUT: out, UNLOCK_HOST_LOG: hostLog, UNLOCK_HOST: hostFile, UNLOCK_EXT: path.join(repo, 'tests/fixtures/ext-unlock') }
+    env: { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tmpDir('swyr-unlock129-ud-'), UNLOCK_PART: id, UNLOCK_OUT: out, UNLOCK_STAND_INS: JSON.stringify(Array.from({ length: extensions }, standIn)) }
   })
   const stop = setTimeout(() => app.kill('SIGKILL'), 600000)
   const end = await new Promise((r) => app.once('exit', (code, signal) => r({ code, signal })))
@@ -197,7 +213,7 @@ await part('U3', 'a worker whose host ended goes idle, and the first popup asks 
   assert.deepEqual(of('busy').after, of('busy').before, 'the identity after')
 })
 await part('U4', 'a worker whose host ended goes on while it waits for something', async () => {
-  const of = await direct('U4')
+  const of = await direct('U4', 5)
   const { ms, ...slow } = of('slow')
   const { idleAfter, ...debug } = of('debug')
   assert.deepEqual({ slow, debug }, { slow: { step: 'slow', answered: true, reply: 'slow', byTheSame: true, thenIdle: true }, debug: { step: 'debug', how: 'attached', ran: true, same: true } })
