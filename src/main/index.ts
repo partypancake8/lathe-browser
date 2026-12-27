@@ -106,6 +106,13 @@ if (TEST && process.env.SWYR_AUDIO !== '1') {
 let core: Core | null = null
 /** what each window showed when a quit began asking its pages (see the quit guard below) */
 let quitShown: ReturnType<Core['shownNow']> | null = null
+/**
+ * the windows of the last run are back: an address or a file that comes before that, also from a second start that
+ * names one, waits for them. A window opened for it any sooner would be written down as the last run's, and made once
+ * more with the same tab, which asks the server for the address a second time (a sign-in's state cookie is then replaced
+ * while the first is under way)
+ */
+let windowsBack = false
 const pendingUrls: Array<{ url: string; source: Promise<SourceApp | null> }> = []
 let markReady: (c: Core) => void = () => undefined
 const ready = new Promise<Core>((resolve) => (markReady = resolve))
@@ -121,7 +128,7 @@ if (TEST) {
  * round 5: the frontmost app at arrival is recorded as the link's source app, for rules by source app
  */
 function openUrl(url: string, source: Promise<SourceApp | null> = frontmostApp()): void {
-  if (!core) {
+  if (!core || !windowsBack) {
     pendingUrls.push({ url, source })
     return
   }
@@ -145,7 +152,7 @@ app.on('open-url', (event, url) => {
 const pendingFiles: string[] = []
 app.on('open-file', (event, file) => {
   event.preventDefault()
-  if (!core) pendingFiles.push(file)
+  if (!core || !windowsBack) pendingFiles.push(file)
   else void openLocalFiles(core, [file]).catch((err) => console.error('[swyr] open file failed', err))
 })
 
@@ -161,9 +168,10 @@ if (!gotLock) {
     // in development this file is one too)
     const files = argv.slice(1).filter((a) => !a.startsWith('-')).map((a) => path.resolve(cwd, a)).filter((f) => f !== __filename && isLocalFile(f))
     if (url) openUrl(url)
+    else if (files.length && !windowsBack) pendingFiles.push(...files)
     else if (core && files.length && !appQuitting()) void openLocalFiles(core, files).catch((err) => console.error('[swyr] open file failed', err))
     // nothing to open: a new window, as New Window opens it (never a private one, whichever window is in front)
-    else if (core && !appQuitting()) {
+    else if (core && windowsBack && !appQuitting()) {
       const open = core.regularWindows()
       const from = open.find((w) => w === core?.current()) ?? open[0]
       if (!from) core.createWindow()
@@ -189,6 +197,7 @@ if (!gotLock) {
     // the session-only cookies of the last run are back before any tab loads (bounded: a launch never waits long)
     await Promise.all(regularProfiles(core.store.state).map((p) => sessionCookiesRestored(profileSession(p))))
     core.restoreWindows()
+    windowsBack = true
     app.dock?.setMenu(core.menu.dockMenu()) // round 3c
     startOnboarding(core) // round 3c: first run opens swyr://onboarding
     startAutoArchive(core)
