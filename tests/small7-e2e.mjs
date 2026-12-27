@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('small7', 8)
@@ -160,10 +160,7 @@ try {
   const partition = profile.partition || `persist:profile-${profile.id}`
   const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/ext-gates2/dl') })
   const run = (step, args) =>
-    Promise.race([
-      ev((_e, [n, a]) => globalThis.__small7Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]),
-      sleep(20000).then(() => ({ error: 'no answer' }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, [n, a]) => globalThis.__small7Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]), 20000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const call = (ns, fn, ...args) => run('call', { ns, fn, args })
 
   await part('E3', 'an extension download stays its own beside a page download of the same address, and never shows a hidden name', async () => {

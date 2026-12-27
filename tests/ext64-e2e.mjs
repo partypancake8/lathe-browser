@@ -31,7 +31,7 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('ext64', 5)
@@ -268,10 +268,7 @@ try {
     [partition, extId]
   )
   const run = (step, args, ms = 15000) =>
-    Promise.race([
-      ev((_e, m) => globalThis.__driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`), JSON.stringify({ type: 'run', step, args: args ?? {} })),
-      sleep(ms).then(() => ({ pending: true }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, m) => globalThis.__driver.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`), JSON.stringify({ type: 'run', step, args: args ?? {} })), ms, () => ({ pending: true })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const call = (ns, fn, ...args) => run('call', { ns, fn, args })
   await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
   const dispatchIn = (w, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.w, a.command, a.payload), { w, command, payload: payload ?? {} })
@@ -446,14 +443,11 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
   const own = { page: '', tabId: 0 }
   /** one chrome.* call made by the extension's page itself, with no engine activation handed to it */
   const pageCall = (ns, fn, ...args) =>
-    Promise.race([
-      ev(
+    within(ev(
         ({ webContents }, [i, ns, fn, args]) =>
           webContents.fromId(i).executeJavaScript(`chrome.${ns}.${fn}(...${JSON.stringify(args)}).then((r) => (r?.__swyrApiError ? { err: r.__swyrApiError } : { ok: r ?? null }), (e) => ({ err: String(e?.message ?? e) }))`),
         [own.tabId, ns, fn, args]
-      ),
-      sleep(15000).then(() => ({ pending: true }))
-    ])
+      ), 15000, () => ({ pending: true }))
   const send = (method, params) => pageCall('debugger', 'sendCommand', { tabId: own.tabId }, method, params ?? {})
   const attach = async () => {
     const asked = pageCall('debugger', 'attach', { tabId: own.tabId }, '1.3')

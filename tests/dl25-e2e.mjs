@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('dl25', 6)
@@ -87,10 +87,7 @@ try {
   const copiesBefore = new Set(copies())
   const newCopies = () => copies().filter((x) => !copiesBefore.has(x))
   const run = (step, args) =>
-    Promise.race([
-      ev((_e, [n, a]) => globalThis.__dl25Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]),
-      sleep(25000).then(() => ({ error: 'no answer' }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, [n, a]) => globalThis.__dl25Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]), 25000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const call = (ns, fn, ...args) => run('call', { ns, fn, args })
   if (/^[a-p]{32}$/.test(extId)) {
     await ev(

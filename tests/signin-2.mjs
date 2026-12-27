@@ -23,7 +23,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('signin-2', 9)
@@ -188,13 +188,10 @@ document.getElementById('d').addEventListener('click', () => {
   let t = await launch({ userData, log })
   const ev = (fn, arg) => t.app.evaluate(fn, arg)
   const pageJs = (url, js, ms = 10000) =>
-    Promise.race([
-      ev(({ webContents }, [u, code]) => {
+    within(ev(({ webContents }, [u, code]) => {
         const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(u))
         return wc ? wc.executeJavaScript(code, true) : '__gone__'
-      }, [url, js]),
-      sleep(ms).then(() => '__timeout__')
-    ])
+      }, [url, js]), ms, () => '__timeout__')
   const loaded = (url) =>
     until(
       () => ev(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL().startsWith(u) && !w.isLoading()), url).catch(() => false),
@@ -225,7 +222,7 @@ document.getElementById('d').addEventListener('click', () => {
       },
       [partition, ext.id]
     )
-    const inExt = (js) => Promise.race([ev((_e, j) => globalThis.__signinExtPage.webContents.executeJavaScript(j, true), js), sleep(10000).then(() => '__timeout__')])
+    const inExt = (js) => within(ev((_e, j) => globalThis.__signinExtPage.webContents.executeJavaScript(j, true), js), 10000, () => '__timeout__')
     const viaWorker = (url) => inExt(`chrome.runtime.sendMessage({ kind: 'fetch', url: ${JSON.stringify(url)} })`)
     await sleep(800)
 

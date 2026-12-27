@@ -60,7 +60,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { guardArgs, launch, sleep, testElectron, tmpDir } from './harness.mjs'
+import { guardArgs, launch, sleep, testElectron, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 // GA and GL parts: frames of three other sites (alpha.test, beta.test, gamma.test), each in its own process
@@ -535,7 +535,7 @@ await part('A2 a quit while an Archive All question is up, answered Stay at the 
     await h.until(() => h.asking(), (u) => typeof u === 'string' && u.includes('/hostile'), 'the archive question on screen')
     await h.ev(({ app }) => void setTimeout(() => app.quit(), 0))
     await h.until(() => h.leaveLog(), (l) => l.slice(log0).some((x) => x.why.includes('quit') && x.why.startsWith('asked')), 'the quit question answered')
-    const archived = await Promise.race([h.ev(() => globalThis.__misc5Archive), sleep(10000).then(() => 'still asking')])
+    const archived = await within(h.ev(() => globalThis.__misc5Archive), 10000, () => 'still asking')
     const log = (await h.leaveLog()).slice(log0).map((x) => `${x.why}: ${x.leave ? 'leave' : 'stay'}`)
     const s = await t.state()
     assert.ok(s && s.windows.length === 1, 'the app quit after Stay')
@@ -1023,7 +1023,7 @@ async function launchPlain() {
       ws.close()
       const exited = new Promise((r) => (proc.exitCode !== null ? r() : proc.once('exit', r)))
       proc.kill('SIGTERM')
-      await Promise.race([exited, sleep(8000)])
+      await within(exited, 8000, () => undefined)
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
     }
   }

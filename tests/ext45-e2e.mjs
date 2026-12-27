@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { originPatternCovered as covered } from '../src/main/extensions/api/patterns.ts'
 
@@ -175,10 +175,7 @@ try {
       [partition, main.id, key]
     )
     const run = (step, args, ms = 20000) =>
-      Promise.race([
-        ev((_e, [k, m]) => globalThis[k].webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), [key, { type: 'run', step, args: args ?? {} }]),
-        sleep(ms).then(() => ({ pending: true }))
-      ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+      within(ev((_e, [k, m]) => globalThis[k].webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify(m)})`, true), [key, { type: 'run', step, args: args ?? {} }]), ms, () => ({ pending: true })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
     await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
     return { run, call: (ns, fn, ...args) => run('call', { ns, fn, args }) }
   }

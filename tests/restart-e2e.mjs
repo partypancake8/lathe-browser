@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('restart', 6)
@@ -47,10 +47,10 @@ async function quit(t) {
   const gone = new Promise((r) => proc.once('exit', r))
   const t0 = Date.now()
   await t.app.evaluate(({ app }) => setTimeout(() => app.quit(), 10)).catch(() => undefined)
-  const done = await Promise.race([gone.then(() => true), sleep(8000).then(() => false)])
+  const done = await within(gone.then(() => true), 8000, () => false)
   if (!done) {
     proc.kill('SIGKILL')
-    await Promise.race([gone, sleep(3000)])
+    await within(gone, 3000, () => undefined)
     throw new Error('quit did not finish within 8 s')
   }
   return Date.now() - t0
@@ -108,7 +108,7 @@ await part('R1 tabs on a download address: quick quit, quick start, no second do
     console.log(`restart: quit took ${ms} ms`)
     const t0 = Date.now()
     const started = launch({ userData: dir })
-    const r = await Promise.race([started.then((x) => ({ x }), (e) => ({ e })), sleep(30000).then(() => ({ timeout: true }))])
+    const r = await within(started.then((x) => ({ x }), (e) => ({ e })), 30000, () => ({ timeout: true }))
     if (r.timeout) {
       // the launch gives up by itself (and stops the process) at its own limit
       await started.then((x) => x.close({ keepProfile: true }), () => undefined)

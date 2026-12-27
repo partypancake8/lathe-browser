@@ -20,7 +20,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 const require = createRequire(path.join(repo, 'package.json'))
@@ -528,10 +528,7 @@ try {
     [partition, ext.id]
   )
   const run = (step, args, ms = 20000) =>
-    Promise.race([
-      ev((_e, [n, a]) => globalThis.__e17.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]),
-      sleep(ms).then(() => ({ pending: true }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, [n, a]) => globalThis.__e17.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]), ms, () => ({ pending: true })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   await until(
     () => run('hello', {}, 2000),
     (v) => v === true,
@@ -764,14 +761,11 @@ try {
     }, driverWc)
     await sleep(300)
     const t0 = Date.now()
-    const result = await Promise.race([
-      ev(
+    const result = await within(ev(
         ({ webContents }, [id, w]) =>
           webContents.fromId(id).executeJavaScript(`new Promise((r) => chrome.permissions.request(${JSON.stringify(w)}, (g) => r({ g, err: chrome.runtime.lastError?.message ?? null })))`, true),
         [driverWc, want]
-      ),
-      sleep(8000).then(() => ({ pending: true }))
-    ])
+      ), 8000, () => ({ pending: true }))
     const ms = Date.now() - t0
     const shown = await prompts()
     console.log('ext17: E5 measured no window', JSON.stringify({ result, ms, shown }))
