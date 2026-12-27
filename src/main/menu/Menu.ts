@@ -55,6 +55,7 @@ export class AppMenu {
       s.settings.shortcuts,
       s.settings.sidebarVisible,
       s.settings.appsReadPages === true,
+      s.settings.addressBarInFullScreen === true,
       w?.fullscreen,
       item ? w?.media.muted.has(item.id) : false
     ])
@@ -200,6 +201,7 @@ export class AppMenu {
           this.cmd('Actual Size', 'zoom.reset'),
           sep,
           this.cmd(w?.fullscreen ? 'Exit Full Screen' : 'Enter Full Screen', 'window.fullscreen'),
+          { ...this.cmd('Show Address Bar in Full Screen', 'settings.set', { addressBarInFullScreen: s.settings.addressBarInFullScreen !== true }), type: 'checkbox', checked: s.settings.addressBarInFullScreen === true },
           sep,
           {
             label: 'Developer',

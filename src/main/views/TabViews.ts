@@ -9,6 +9,7 @@ import { isInternalUrl } from '../protocol/Protocol'
 import { hostOf } from '@shared/url'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
+import { panesInFront } from '../commands/split'
 import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
@@ -126,6 +127,8 @@ export class TabViews {
   /** loaded ids, most recent first */
   mru: string[] = []
   private attached: string[] = []
+  /** the page in full screen, shown without rounded corners */
+  private square: string | null = null
   /** the tab last reported to the extensions host as selected (the focused pane of a split) */
   private selected: string | null = null
   /** recent automatic reloads per tab after a renderer crash */
@@ -437,6 +440,8 @@ export class TabViews {
     this.refused.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
+    // a page that closed itself in full screen: the window gets its layout back
+    if (this.w.fullPage() === id) this.w.layout()
     try {
       extensionsService()?.tabRemoved(v.webContents)
     } catch {
@@ -792,6 +797,9 @@ export class TabViews {
       return tab.action === 'allow' ? { ...tab, createWindow: (options): WebContents => (options as { webContents?: WebContents }).webContents as WebContents } : tab
     })
     this.w.media.wire(id, wc)
+    // HTML full screen: the page fills the window until it leaves, or until its tab is no longer in front
+    wc.on('enter-html-full-screen', () => this.w.pageEntersFull(id, wc))
+    wc.on('leave-html-full-screen', () => this.w.pageLeavesFull(wc))
     // clicking into a pane of the active split focuses that pane
     wc.on('focus', () => this.w.onTabFocus(id))
     wc.on('before-input-event', (e, input) => core.shortcuts.handleInput(e, input, this.w, true))
@@ -889,9 +897,14 @@ export class TabViews {
     startLoad(wc, httpsFirstLoadUrl(wc, url), false)
   }
 
-  /** attach the given ids at the given rects, detach every other tab view */
-  show(ids: string[], rects: Rect[]): void {
+  /** attach the given ids at the given rects, detach every other tab view; full: the one that is a page in full screen */
+  show(ids: string[], rects: Rect[], full: string | null = null): void {
     const content = this.w.win.contentView
+    if (full !== this.square) {
+      if (this.square) this.views.get(this.square)?.setBorderRadius(TAB_RADIUS)
+      if (full) this.views.get(full)?.setBorderRadius(0)
+      this.square = full
+    }
     const hidden: string[] = []
     for (const id of this.attached) {
       if (!ids.includes(id)) {
@@ -923,7 +936,10 @@ export class TabViews {
       const v = this.views.get(selected)
       if (v) extensionsService()?.tabSelected(v.webContents)
     }
-    if (hidden.length || shown.length) this.w.media.onVisibility(hidden, shown)
+    // (a pane behind another pane's full screen is still in front: its video does not go to picture-in-picture)
+    const front = full ? panesInFront(this.w).ids : []
+    const left = hidden.filter((id) => !front.includes(id))
+    if (left.length || shown.length) this.w.media.onVisibility(left, shown)
   }
 
   /**

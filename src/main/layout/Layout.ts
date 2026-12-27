@@ -35,6 +35,11 @@ export interface LayoutInput {
   swipe?: { pane: number; dir: 'back' | 'forward' }
   /** an extension side panel docked at the right of the content area, this wide (0 or unset: none) */
   sidePanel?: number
+  /**
+   * a page is in full screen (HTML full screen): the content area is the whole window ('window'), or all of it under the
+   * toolbar ('underToolbar'), with no sidebar, side panel or inset
+   */
+  pageFull?: 'window' | 'underToolbar'
 }
 
 /** height of the side panel's header (extension name and close button), drawn by the shell above the panel page */
@@ -167,16 +172,19 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
   const shell = { x: 0, y: 0, width, height }
   const sidebar = input.sidebarVisible ? clampSidebar(input.sidebarWidth) : 0
   const left = input.sidebarVisible ? sidebar : INSET
-  const content = {
-    x: left,
-    y: TOOLBAR,
-    width: Math.max(0, width - left - INSET),
-    height: Math.max(0, height - TOOLBAR - INSET)
-  }
+  const top = input.pageFull === 'underToolbar' ? TOOLBAR : 0
+  const content = input.pageFull
+    ? { x: 0, y: top, width, height: Math.max(0, height - top) }
+    : {
+        x: left,
+        y: TOOLBAR,
+        width: Math.max(0, width - left - INSET),
+        height: Math.max(0, height - TOOLBAR - INSET)
+      }
   // a side panel takes the right of the content area; the panes share what is left
   let sidePanel: SidePanelRects | null = null
   let paneArea = content
-  const pw = input.sidePanel ? clampSidePanel(input.sidePanel, content.width) : 0
+  const pw = input.sidePanel && !input.pageFull ? clampSidePanel(input.sidePanel, content.width) : 0
   if (pw > 0 && content.width > pw + PANE_GAP) {
     const frame = { x: content.x + content.width - pw, y: content.y, width: pw, height: content.height }
     const view = { x: frame.x, y: frame.y + SIDE_PANEL_HEADER, width: frame.width, height: Math.max(0, frame.height - SIDE_PANEL_HEADER) }

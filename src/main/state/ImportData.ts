@@ -371,6 +371,7 @@ function sanitizeSettings(v: Record<string, unknown>, cur: Settings, spaces: Spa
   if ((APPEARANCES as readonly unknown[]).includes(v.appearance)) next.appearance = v.appearance as Settings['appearance']
   if (typeof v.pipAuto === 'boolean') next.pipAuto = v.pipAuto
   if (typeof v.sidebarVisible === 'boolean') next.sidebarVisible = v.sidebarVisible
+  if (typeof v.addressBarInFullScreen === 'boolean') next.addressBarInFullScreen = v.addressBarInFullScreen
   if (typeof v.sidebarWidth === 'number' && Number.isFinite(v.sidebarWidth)) next.sidebarWidth = clampSidebar(v.sidebarWidth)
   if (Array.isArray(v.siteSearch)) {
     next.siteSearch = v.siteSearch

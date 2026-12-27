@@ -293,8 +293,10 @@ const parts = {
     await sleep(300)
     assert.deepEqual((await h.look(w)).views.at(-1).bounds, before.views.at(-1).bounds, 'F7: the tab comes back in the usual layout')
     assert.equal((await h.look(w)).views.at(-1).radius, before.views.at(-1).radius)
-    // it can go again; then its tab closes
+    // it can go again, and from one element to another; then its tab closes
     await h.enter(w, at('film'))
+    await h.js(w, at('film'), 'document.documentElement.requestFullscreen().then(() => true)')
+    await sleep(300)
     await fills(h, w, at('film'), 0, 'F7 again')
     await h.inWin(w, 'tab.close', { id: film })
     await until(async () => !(await h.look(w)).full, 'F7: the window left full screen')

@@ -765,13 +765,13 @@ export function registerPlatformCommands(c: Commands): void {
     if (refused.length && !core.test) console.warn('[swyr] settings.set refused', refused.join(', '))
     if ('spacesEnabled' in p) core.gatherWindows()
     core.shortcuts.reloadBindings()
-    if ('sidebarWidth' in p) for (const w of core.windows) w.layout()
+    if ('sidebarWidth' in p || 'addressBarInFullScreen' in p) for (const w of core.windows) w.layout()
     return core.store.state.settings
   })
 
   c.register('settings.reset', ({ core }) => {
     core.store.update((s) => {
-      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, appsReadPages: s.settings.appsReadPages, spacesEnabled: s.settings.spacesEnabled }
+      const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, addressBarInFullScreen: s.settings.addressBarInFullScreen, appsReadPages: s.settings.appsReadPages, spacesEnabled: s.settings.spacesEnabled }
       s.settings = { ...defaultSettings(), adblockAllow: [], ...keep }
     })
     core.shortcuts.reloadBindings()
