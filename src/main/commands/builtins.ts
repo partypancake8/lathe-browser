@@ -545,7 +545,7 @@ export function registerBuiltins(c: Commands): void {
     if (!w || w.sidebarVisible()) return false
     if (p.show === false) {
       if (w.overlayState?.kind === 'sidebar') w.closeOverlay(false)
-    } else if (!w.overlayState || w.overlayState.kind === 'toast') {
+    } else if (!w.fullPage() && (!w.overlayState || w.overlayState.kind === 'toast')) {
       w.openOverlay({ kind: 'sidebar' }, false)
     }
     return true

@@ -51,8 +51,19 @@ export function splitTarget(core: Core, item: Item | undefined): Item | undefine
   return itemById(core.store.state, focusedPaneId(core.store.state, item)) ?? item
 }
 
-/** which tab ids a window shows and how */
-export function visiblePanes(w: SwyrWindow): { ids: string[]; split?: { layout: 'horizontal' | 'vertical'; ratios: number[] } } {
+interface Panes {
+  ids: string[]
+  split?: { layout: 'horizontal' | 'vertical'; ratios: number[] }
+}
+
+/** which tab ids a window shows and how: only the page in full screen while there is one */
+export function visiblePanes(w: SwyrWindow): Panes {
+  const full = w.fullPage()
+  return full ? { ids: [full] } : panesInFront(w)
+}
+
+/** the loaded tabs of the item in front: each pane of a split, also while one of them is in full screen */
+export function panesInFront(w: SwyrWindow): Panes {
   const s = w.core.store.state
   const active = itemById(s, w.activeItemId)
   if (!active) return { ids: [] }

@@ -5,14 +5,14 @@ import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, V
 import { baseColor, isDark } from '@shared/theme'
 import { hostOf } from '@shared/url'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowMayShowItem } from '@shared/ops'
-import { computeLayout, type OverlayLayout } from '../layout/Layout'
+import { computeLayout, type LayoutInput, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
 import { createOverlayView } from '../views/OverlayView'
 import { hostlessPage, TabViews } from '../views/TabViews'
 import { offscreenWindowOptions, showOffscreen, shownTestWindows } from '../test/Offscreen'
 import type { Core } from './WindowManager'
 import { MediaTracker } from '../media/Media'
-import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
+import { focusedPaneId, isSplit, panesInFront, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
 import { appQuitting, urgentQuitMarked, urgentQuitReason } from '../util/QuitGuard'
@@ -41,6 +41,16 @@ export interface WindowOptions {
   fresh?: boolean
 }
 
+/** the world of the script that takes a page out of full screen: out of the page's reach */
+const FULL_SCREEN_WORLD = 1073
+/** (a page that was only just let into full screen gets there a moment later: it leaves then) */
+const LEAVE_FULL_SCREEN = `(() => {
+  const leave = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined) }
+  if (document.fullscreenElement) return leave()
+  document.addEventListener('fullscreenchange', leave)
+  setTimeout(() => document.removeEventListener('fullscreenchange', leave), 1000)
+})()`
+
 /** counts what every window shows, so the latest can be told (SwyrWindow.shownAt) */
 let showCount = 0
 
@@ -60,6 +70,11 @@ export class SwyrWindow {
   renamingItemId: string | null = null
   peeking = false
   fullscreen = false
+  /**
+   * the pages in full screen (HTML full screen) of the item in front, the last to ask last: that one fills the window.
+   * byPage: the window went into full screen for the page, and leaves it with the page
+   */
+  private fullPages: Array<{ id: string; wc: WebContents; byPage: boolean }> = []
   readonly lastActiveBySpace = new Map<string, string>()
   /** when each tab was last selected here, sent somewhere from here, or in front when the person came here: a count */
   readonly shownAt = new Map<string, number>()
@@ -175,6 +190,8 @@ export class SwyrWindow {
     })
     this.win.on('leave-full-screen', () => {
       this.fullscreen = false
+      // left with the green button or the menu: no page stays in full screen in a window that is not
+      this.endFullPages(this.fullPages)
       this.layout()
       core.scheduleBroadcast()
     })
@@ -349,7 +366,48 @@ export class SwyrWindow {
   }
 
   sidebarVisible(): boolean {
-    return this.core.store.state.settings.sidebarVisible && !this.fullscreen
+    return this.core.store.state.settings.sidebarVisible && !this.fullscreen && !this.fullPage()
+  }
+
+  /** the tab whose page is in full screen and fills this window */
+  fullPage(): string | null {
+    return this.fullPages.at(-1)?.id ?? null
+  }
+
+  pageEntersFull(id: string, wc: WebContents): void {
+    if (this.gone()) return
+    // (a page that goes from one element to another in full screen asks again)
+    const byPage = this.fullPages.find((p) => p.wc === wc)?.byPage ?? (!this.fullscreen && !this.fullPages.length)
+    this.fullPages = [...this.fullPages.filter((p) => p.wc !== wc), { id, wc, byPage }]
+    // (the toolbar and the page commands go by the focused pane)
+    this.onTabFocus(id)
+    // the sidebar shown over the page goes
+    if (this.overlayState?.kind === 'sidebar') this.closeOverlay(false)
+    this.layout()
+    this.core.scheduleBroadcast()
+  }
+
+  pageLeavesFull(wc: WebContents): void {
+    if (this.gone() || !this.fullPages.some((p) => p.wc === wc)) return
+    this.fullPages = this.fullPages.filter((p) => p.wc !== wc)
+    this.layout()
+    this.core.scheduleBroadcast()
+  }
+
+  /** these pages leave full screen, and the window with them when it went there for one of them */
+  private endFullPages(pages: SwyrWindow['fullPages']): void {
+    if (!pages.length) return
+    this.fullPages = this.fullPages.filter((p) => !pages.includes(p))
+    for (const { wc } of pages) {
+      if (!wc.isDestroyed() && !wc.isCrashed()) void wc.executeJavaScriptInIsolatedWorld(FULL_SCREEN_WORLD, [{ code: LEAVE_FULL_SCREEN }], false).catch(() => undefined)
+    }
+    if (pages.some((p) => p.byPage)) this.win.setFullScreen(false)
+  }
+
+  /** pageFull for the layout: what the page in full screen fills, undefined with none */
+  private pageFull(): LayoutInput['pageFull'] {
+    if (!this.fullPage()) return undefined
+    return this.core.store.state.settings.addressBarInFullScreen === true ? 'underToolbar' : 'window'
   }
 
   /** the most recently active item of a space, or its first sidebar item */
@@ -447,6 +505,11 @@ export class SwyrWindow {
 
   layout(): void {
     if (this.gone()) return
+    // a page in full screen whose tab closed or is no longer in front leaves it
+    if (this.fullPages.length) {
+      const { ids } = panesInFront(this)
+      this.endFullPages(this.fullPages.filter((p) => !ids.includes(p.id) || this.tabs.get(p.id)?.webContents !== p.wc))
+    }
     const [width, height] = this.win.getContentSize()
     const settings = this.core.store.state.settings
     const visible = this.sidebarVisible()
@@ -460,10 +523,11 @@ export class SwyrWindow {
       split,
       overlay: this.overlayLayout(),
       ...(this.overlayState?.kind === 'swipe' ? { swipe: { pane: this.overlayState.pane, dir: this.overlayState.dir } } : {}),
-      sidePanel: this.sidePanelWidth()
+      sidePanel: this.sidePanelWidth(),
+      pageFull: this.pageFull()
     })
     this.shell.setBounds(L.shell)
-    this.tabs.show(active, L.panes)
+    this.tabs.show(active, L.panes, this.fullPage())
     // the extension side panel beside the panes, under the overlay
     extensionApis()?.sidePanels.place(this, L.sidePanel)
     this.paneRects = L.panes
@@ -478,7 +542,7 @@ export class SwyrWindow {
       content.removeChildView(this.overlay)
       this.overlayAttached = false
     }
-    this.win.setWindowButtonVisibility(visible || this.overlayState?.kind === 'sidebar' || this.fullscreen)
+    this.win.setWindowButtonVisibility(settings.sidebarVisible || this.overlayState?.kind === 'sidebar' || this.fullscreen)
   }
 
   /** the width of the extension side panel shown in this window (0 for none) */
@@ -499,7 +563,7 @@ export class SwyrWindow {
     if (this.gone()) return { x: 0, y: 0, width: 0, height: 0 }
     const [width, height] = this.win.getContentSize()
     const settings = this.core.store.state.settings
-    const L = computeLayout({ width, height, sidebarVisible: this.sidebarVisible(), sidebarWidth: settings.sidebarWidth, panes: 1, overlay: 'content' })
+    const L = computeLayout({ width, height, sidebarVisible: this.sidebarVisible(), sidebarWidth: settings.sidebarWidth, panes: 1, overlay: 'content', pageFull: this.pageFull() })
     return L.overlay ?? { x: 0, y: 0, width, height }
   }
 

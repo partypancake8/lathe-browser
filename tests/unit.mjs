@@ -248,6 +248,18 @@ test('layout: sidebar hidden uses the 8 px inset', () => {
   assert.deepEqual(L.overlay, L.shell)
 })
 
+test('layout: a page in full screen fills the window, or all of it under the toolbar', () => {
+  for (const sidebarVisible of [true, false]) {
+    const base = { width: 1000, height: 600, sidebarVisible, sidebarWidth: 260, panes: 1, overlay: 'none', sidePanel: 380 }
+    const all = computeLayout({ ...base, pageFull: 'window' })
+    assert.deepEqual(all.panes, [{ x: 0, y: 0, width: 1000, height: 600 }])
+    assert.equal(all.sidePanel, null)
+    const under = computeLayout({ ...base, pageFull: 'underToolbar' })
+    assert.deepEqual(under.panes, [{ x: 0, y: TOOLBAR, width: 1000, height: 600 - TOOLBAR }])
+    assert.equal(under.sidePanel, null)
+  }
+})
+
 test('layout: 2 to 4 panes tile the content area without overlap', () => {
   for (const layout of ['horizontal', 'vertical']) {
     for (let k = 2; k <= 4; k++) {

@@ -176,13 +176,16 @@ export function installNoFocus(): void {
       patchedContents = true
       quietPrint(Object.getPrototypeOf(wc) as object)
     }
+    // a window that was in fullscreen before the page asked stays there when the page leaves, as Electron keeps it
+    let before = false
     wc.on('enter-html-full-screen', () => {
       const win = windowOf(wc)
+      before = win ? (fullscreen.get(win) ?? false) : false
       if (win) setSimulatedFullScreen(win, true)
     })
     wc.on('leave-html-full-screen', () => {
       const win = windowOf(wc)
-      if (win) setSimulatedFullScreen(win, false)
+      if (win && !before) setSimulatedFullScreen(win, false)
     })
   })
 }
