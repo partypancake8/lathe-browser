@@ -1,6 +1,7 @@
 // Headless sidebar flows: nested folders, drag and drop with real mouse input, inline rename, space editor, dialogs, swipe.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 
@@ -57,6 +58,26 @@ const center = (sel, fy = 0.5) => async () => {
   const r = await rectOf(sel)
   return [Math.round(r.x + r.w / 2), Math.round(r.y + r.h * fy)]
 }
+
+// pages with an icon of a given shape for the favorites step; the answer to /slow waits until the test lets it go
+const ICONS = { square: [32, 32], wide: [48, 32], tall: [32, 48] }
+const held = []
+const server = http.createServer((req, res) => {
+  const [, kind, shape] = req.url.split('/')
+  if (kind === 'icon') {
+    const [w, h] = ICONS[shape]
+    res.setHeader('content-type', 'image/svg+xml')
+    return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#f03040"/></svg>`)
+  }
+  if (!ICONS[shape]) return res.writeHead(404).end()
+  res.setHeader('content-type', 'text/html')
+  const html = `<title>${shape} icon</title><link rel="icon" href="/icon/${shape}"><h1>${shape}</h1>`
+  if (kind !== 'slow') return res.end(html)
+  res.write(html + ' '.repeat(2048))
+  held.push(res)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const site = `http://127.0.0.1:${server.address().port}`
 
 try {
   let s = await t.waitFor((s) => s.windows?.length === 1, 'initial state')
@@ -202,7 +223,75 @@ try {
   await sleep(500)
   await t.capture(frame('s08-split-from-drag'))
 
+  step('the icon of a favorite is centred in its tile, for each state of the tile and shape of the icon')
+  const favs = {}
+  for (const shape of Object.keys(ICONS)) {
+    favs[shape] = await t.dispatch('tab.new', { url: `${site}/page/${shape}` })
+    await t.waitFor((s) => s.items.find((i) => i.id === favs[shape])?.favicon && !s.windows[0].tabs[favs[shape]]?.loading, `the ${shape} icon`)
+    await t.dispatch('tab.favorite', { itemId: favs[shape] })
+  }
+  /** how far the middle of the icon (and of the loading mark over it) is from the middle of the tile, in px, and what the tile shows */
+  const tileNow = (id) =>
+    shellJs(`(() => {
+      const tile = document.querySelector('[data-section="favorites"] [data-item="${id}"]')
+      const icon = [...(tile?.querySelectorAll('[data-favicon-kind]') ?? [])].find((e) => getComputedStyle(e).display !== 'none')
+      if (!icon) return null
+      const mark = tile.querySelector('[data-lathe-mark]')
+      const t = tile.getBoundingClientRect()
+      const off = (el) => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2 - t.x - t.width / 2, r.y + r.height / 2 - t.y - t.height / 2] }
+      const css = getComputedStyle(icon)
+      return {
+        selected: tile.getAttribute('aria-current') === 'page', hovered: tile.matches(':hover'), loading: Boolean(mark),
+        icon: off(icon), mark: mark && off(mark), size: [icon.getBoundingClientRect().width, icon.getBoundingClientRect().height],
+        natural: [icon.naturalWidth, icon.naturalHeight], drawn: css.objectFit + ' ' + css.objectPosition
+      }
+    })()`)
+  const hover = async (sel) => {
+    const [x, y] = await center(sel)()
+    await input([{ type: 'mouseMove', x, y }])
+  }
+  const offCentre = []
+  async function measure(shape, state, want) {
+    let got
+    for (const end = Date.now() + 10000; ; await sleep(100)) {
+      got = await tileNow(favs[shape])
+      if (got?.natural[0] && ['selected', 'hovered', 'loading'].every((k) => got[k] === Boolean(want[k]))) break
+      assert.ok(Date.now() < end, `the ${shape} tile is not ${state}: ${JSON.stringify(got)}`)
+    }
+    // the picture fills its square box on its longer side and sits in the middle of it, so the box's middle is the picture's
+    assert.equal(got.drawn, 'contain 50% 50%')
+    assert.deepEqual(got.size, [16, 16], 'the size of the icon')
+    assert.equal(Math.sign(got.natural[0] - got.natural[1]), Math.sign(ICONS[shape][0] - ICONS[shape][1]), `the shape of the ${shape} icon`)
+    for (const [what, off] of Object.entries({ icon: got.icon, mark: got.mark })) {
+      if (!off) continue
+      const line = `${shape} icon, ${state}: ${what} ${off.map((v) => v.toFixed(2)).join(', ')} px from the middle`
+      console.log('  ' + line)
+      if (off.some((v) => Math.abs(v) > 0.5)) offCentre.push(line)
+    }
+  }
+  for (const shape of Object.keys(ICONS)) {
+    const tile = `[data-section="favorites"] [data-item="${favs[shape]}"]`
+    await t.dispatch('tab.activate', { id: E })
+    await hover('[data-section="today"]')
+    await measure(shape, 'plain', {})
+    await hover(tile)
+    await measure(shape, 'hovered', { hovered: true })
+    await t.dispatch('tab.activate', { id: favs[shape] })
+    await measure(shape, 'selected and hovered', { selected: true, hovered: true })
+    await hover('[data-section="today"]')
+    await measure(shape, 'selected', { selected: true })
+    await t.dispatch('tab.navigate', { itemId: favs[shape], url: `${site}/slow/${shape}` })
+    await measure(shape, 'selected and loading', { selected: true, loading: true })
+    for (const end = Date.now() + 10000; !held.length; await sleep(50)) assert.ok(Date.now() < end, 'the slow page was not asked for')
+    held.splice(0).forEach((r) => r.end())
+    await measure(shape, 'selected after loading', { selected: true })
+  }
+  assert.deepEqual(offCentre, [], 'icons not in the middle of their tile')
+
   console.log(`sidebar e2e: passed, frames in ${out}`)
 } finally {
+  held.splice(0).forEach((r) => r.end())
   await t.close()
+  server.closeAllConnections()
+  server.close()
 }

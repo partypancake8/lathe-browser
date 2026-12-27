@@ -58,7 +58,8 @@ function Tile({ item, vs }: { item: Item; vs: ViewState }): ReactNode {
       data-item={item.id} data-item-id={item.id}
       data-section="favorites"
     >
-      <span style={{ opacity: loaded || active ? 1 : 0.8 }}>
+      {/* flex, as in a tab row: a plain span is a line of text, which leaves room for descenders under the icon */}
+      <span className="flex" style={{ opacity: loaded || active ? 1 : 0.8 }}>
         <IconOrMark kind={loading ? 'turn' : null}>
           <Favicon item={item} size={16} />
         </IconOrMark>
