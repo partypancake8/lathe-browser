@@ -74,11 +74,11 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
 //
 // The page decides when a pop-up is blocked, so nothing it causes may put a clickable control where the person is
 // about to click, or change what a control on screen does just before a click. So: each tab keeps its own blocked
-// pop-ups, and the toolbar shows them only while that tab is the one in front; a tab in the background puts nothing
-// on screen. They queue (newest last, a few at most) instead of replacing each other, so the first one stays what it
-// was. The menu opens only from the toolbar indicator, and for a moment after it opens, or after what it lists
-// changes, its items do nothing (checked here, not only in the menu). Ids stay in main and the shell: a page never
-// sees them.
+// pop-ups (a tab several windows have loaded has a page, and so a list, in each of them), and the toolbar shows
+// them only while that tab is the one in front; a tab in the background puts nothing on screen. They queue (newest
+// last, a few at most) instead of replacing each other, so the first one stays what it was. The menu opens only
+// from the toolbar indicator, and for a moment after it opens, or after what it lists changes, its items do nothing
+// (checked here, not only in the menu). Ids stay in main and the shell: a page never sees them.
 
 interface Blocked {
   id: string
@@ -96,11 +96,21 @@ interface TabBlocked {
   changedAt: number
 }
 
-const byTab = new Map<string, TabBlocked>()
-/** when each tab's menu was last opened */
-const menuOpenedAt = new Map<string, number>()
+interface WindowBlocked {
+  byTab: Map<string, TabBlocked>
+  /** when each tab's menu was last opened */
+  menuOpenedAt: Map<string, number>
+}
+
+/** per window: a pinned tab or a favorite has a page of its own in each window */
+const byWindow = new WeakMap<SwyrWindow, WindowBlocked>()
+function blockedIn(w: SwyrWindow): WindowBlocked {
+  let own = byWindow.get(w)
+  if (!own) byWindow.set(w, (own = { byTab: new Map(), menuOpenedAt: new Map() }))
+  return own
+}
 let blockedSeq = 0
-/** how many blocked pop-ups one tab keeps; later ones are not listed (the first ones keep their place) */
+/** how many blocked pop-ups a tab's page in one window keeps; later ones are not listed (the first ones keep their place) */
 export const BLOCKED_KEPT = 5
 /** how long the menu's items ignore clicks after it opens or its list changes */
 export const MENU_ARM_MS = 600
@@ -124,7 +134,7 @@ function hostOfOrigin(origin: string): string {
 /** copy a tab's blocked pop-ups into its runtime, which the shell and overlay receive */
 function publish(w: SwyrWindow, itemId: string): void {
   const rt = w.tabs.runtime.get(itemId)
-  const tb = byTab.get(itemId)
+  const tb = blockedIn(w).byTab.get(itemId)
   if (rt) {
     if (tb?.list.length) {
       rt.blockedPopups = tb.list.map((b) => ({ id: b.id, url: b.url }))
@@ -140,12 +150,13 @@ function publish(w: SwyrWindow, itemId: string): void {
   w.core.scheduleBroadcast()
 }
 
-/** a pop-up the blocker stopped in tab itemId: remember it for that tab (shown only while the tab is in front) */
+/** a pop-up the blocker stopped in w's page of tab itemId: remember it for that page (shown only while the tab is in front) */
 export function popupBlocked(w: SwyrWindow, itemId: string, wc: WebContents, url: string): void {
   // only web addresses are offered (a blank window, which a page fills in by script, has nothing to open)
   if (!/^https?:/i.test(url)) return
   const openerUrl = wc.getURL()
   const origin = originOf(openerUrl)
+  const { byTab } = blockedIn(w)
   let tb = byTab.get(itemId)
   if (!tb || tb.origin !== origin || tb.session !== wc.session) {
     tb = { list: [], origin, session: wc.session, changedAt: 0 }
@@ -158,22 +169,22 @@ export function popupBlocked(w: SwyrWindow, itemId: string, wc: WebContents, url
   publish(w, itemId)
 }
 
-/** forget a tab's blocked pop-ups: the tab closed, its page went away, or it moved to another site */
+/** forget the blocked pop-ups of w's page of a tab: the tab closed, the page went away, or it moved to another site */
 export function clearBlocked(w: SwyrWindow, itemId: string): void {
+  const { byTab, menuOpenedAt } = blockedIn(w)
   menuOpenedAt.delete(itemId)
   if (!byTab.delete(itemId)) return
   publish(w, itemId)
 }
 
 /** the same, for a window that is going away: nothing is redrawn */
-export function forgetBlocked(itemId: string): void {
-  menuOpenedAt.delete(itemId)
-  byTab.delete(itemId)
+export function forgetBlocked(w: SwyrWindow): void {
+  byWindow.delete(w)
 }
 
-/** the tab's top page committed a navigation to url: blocked pop-ups of another site go */
+/** the top page of the tab in w committed a navigation to url: blocked pop-ups of another site go */
 export function blockedOnNavigate(w: SwyrWindow, itemId: string, url: string): void {
-  const tb = byTab.get(itemId)
+  const tb = blockedIn(w).byTab.get(itemId)
   if (tb && originOf(url) !== tb.origin) clearBlocked(w, itemId)
 }
 
@@ -185,6 +196,7 @@ function actionable(w: SwyrWindow | undefined): { w: SwyrWindow; itemId: string;
   if (!w || w.overlayState?.kind !== 'popupMenu') return null
   const itemId = w.overlayState.itemId
   if (itemId !== w.focusedItemId()) return null
+  const { byTab, menuOpenedAt } = blockedIn(w)
   const tb = byTab.get(itemId)
   const wc = w.tabs.get(itemId)?.webContents
   if (!tb || !wc || wc.isDestroyed() || originOf(wc.getURL()) !== tb.origin) return null
@@ -199,11 +211,11 @@ export function registerPopupCommands(c: Commands): void {
     if (!w) return false
     const itemId = w.focusedItemId()
     const open = typeof p.show === 'boolean' ? p.show : !(w.overlayState?.kind === 'popupMenu' && w.overlayState.itemId === itemId)
-    if (!open || !itemId || !byTab.get(itemId)?.list.length) {
+    if (!open || !itemId || !blockedIn(w).byTab.get(itemId)?.list.length) {
       if (w.overlayState?.kind === 'popupMenu') w.closeOverlay()
       return false
     }
-    menuOpenedAt.set(itemId, Date.now())
+    blockedIn(w).menuOpenedAt.set(itemId, Date.now())
     publish(w, itemId)
     w.openOverlay({ kind: 'popupMenu', itemId })
     return true
@@ -217,7 +229,7 @@ export function registerPopupCommands(c: Commands): void {
     if (!a || !b) return false
     a.tb.list = a.tb.list.filter((x) => x !== b)
     a.tb.changedAt = Date.now()
-    if (!a.tb.list.length) byTab.delete(a.itemId)
+    if (!a.tb.list.length) blockedIn(a.w).byTab.delete(a.itemId)
     publish(a.w, a.itemId)
     // web pages open web pages only, never swyr://, files or script URLs
     if (!webContentMayOpen(b.url, b.openerUrl)) return false
