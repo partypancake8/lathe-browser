@@ -2,8 +2,8 @@
 // launches, local pages:
 //   W1  a new window (File menu, Dock menu, the program started a second time) has no unpinned tab but its new tab; the
 //       first window keeps its tabs and its selection. A second start that names a file opens the file, and no window
-//   W2  tabs opened, selected, sent somewhere and closed in one window change nothing in the other, both ways; the
-//       command bar's Switch goes to the window a tab is in
+//   W2  tabs opened, selected, sent somewhere and closed in one window change nothing in the other, both ways; a tab
+//       selected by its id from the other window (tab.activate) shows in the window it is in
 //   W3  pinned tabs and favorites are listed in both windows; one shown in both has a page of its own in each, and each
 //       window's address goes by its own page; one the other window has not loaded, unpinned, is a tab of the window
 //       that unpinned it
@@ -24,14 +24,14 @@
 //   V1  a blank window keeps the page of a pinned tab, a favorite or a pane of a pinned split picked in its command bar
 //       while it shows another tab, and keeps the tab shared; unpinned in the blank window, a tab no other window has
 //       loaded goes on in a regular window, but not after the person used its page there, until that is loaded again
-//   V2  with no regular window open, a tab the last one left, picked in a blank window's command bar, opens a regular
-//       window that has all of those tabs; a private window's command bar offers none of them
+//   V2  with no regular window open, a tab the last one left is not offered in a blank or a private window's command bar;
+//       selected by its id from the blank one, it opens a regular window that has all of those tabs
 //   V3  in a regular, a blank and a private window, a second one on the private space, and one on a space of a second
-//       profile: the command bar's list of open tabs is what that window may offer, and each row of it, picked, shows
-//       the tab where it belongs (WINTABS_TABLE=1 prints the table)
+//       profile: the command bar's list of open tabs is the window's own tabs, pinned tabs and favorites, and each row of
+//       it, picked, shows the tab in that window (WINTABS_TABLE=1 prints the table)
 //   V4  the same refusal in a blank window, for a tab two regular windows have loaded
-//   V5  a window closed beside another while a shutdown is announced keeps its tabs; picked in the other window or in a
-//       blank one, they show in the regular window that is open
+//   V5  a window closed beside another while a shutdown is announced keeps its tabs; selected by their id from the other
+//       window or a blank one, they show in the regular window that is open
 //   V6  a pinned split of which another window has one page: Unpin, a move to Today and a move to a space of another
 //       profile are refused, also with text on a page without a beforeunload handler; without that window they are not
 //   V7  the same for a pinned tab put into a split of a window's own list
@@ -51,6 +51,13 @@
 //   I7  a window that wrote a pinned tab is not noted for it any more once it closed, whether another window has the tab
 //       loaded or not
 //   I8  I2 in two private windows, whose icons are kept inline
+//   L1  an address open in another window, picked in the command bar by a word of its title or typed in full, for a new
+//       tab and for the current one, opens in the window asked; the other window keeps its tab in front and its tabs, and
+//       does not come forward. A tab of the window asked is still switched to
+//   L2  the same for a pinned tab and a favorite, from the command bar and the sidebar: the window asked shows its own page
+//   L3  the same for an address from outside the app: it opens in the window in front, also when the other one has it open
+//   L4  the same for an entry under Played earlier in the Library
+//   L5  the same for a bookmark, a visit in History, a link in a page and a note
 // The second start is a `second-instance` event sent to the app, not a second process, the File and Dock menu clicks are
 // calls of the menu items, the shutdown is the event
 // alone, and which window has the focus is a stand-in (isFocused, focus, a `focus` event sent to it): hidden windows
@@ -314,7 +321,7 @@ await part('W2', 'tabs of one window leave the other alone', async () => {
       await h.inWin(B, 'tab.next')
       assert.ok([blank, four].includes((await h.win(B)).activeItemId), 'Next Tab left the window')
     }
-    // Switch in the command bar (tab.activate) for a tab of the other window: that window shows it, this one stays
+    // tab.activate with the id of a tab of the other window: that window shows it, this one stays
     const front = (await h.win(B)).activeItemId
     assert.equal(await h.inWin(B, 'tab.activate', { id: two }), true)
     await h.shows(A, two, at('/two'), 'the window the tab is in')
@@ -804,7 +811,7 @@ await part('V1', 'a blank window keeps the pages of shared tabs', async () => {
   }
 })
 
-await part('V2', 'the tabs of a closed window, picked in a blank one', async () => {
+await part('V2', 'the tabs of a closed window, selected from a blank one', async () => {
   const { t, h, A, one, two } = await start()
   try {
     const pin = await h.inWin(A, 'tab.new', { url: at('/pin'), section: 'pinned' })
@@ -816,7 +823,10 @@ await part('V2', 'the tabs of a closed window, picked in a blank one', async () 
     const offered = await h.offered(V)
     assert.ok(![one, two, pin, own].some((i) => offered.includes(i)), 'the private window offers a regular tab')
     await h.inWin(V, 'commandbar.close')
-    await h.pick(Z, one)
+    const here = await h.offered(Z)
+    assert.ok(here.includes(pin) && here.includes(own) && !here.includes(one) && !here.includes(two), 'the blank window offers a tab it does not list')
+    await h.inWin(Z, 'commandbar.close')
+    assert.equal(await h.inWin(Z, 'tab.activate', { id: one }), true)
     let s = await t.waitFor((x) => x.windows.length === 3, 'a regular window for the tab')
     const B = s.windows.find((w) => w.id !== Z && w.id !== V).id
     await h.shows(B, one, at('/one'), 'the regular window')
@@ -888,12 +898,12 @@ await part('V3', 'every tab the command bar offers opens', async () => {
     const names = new Map([[A, 'regular A'], [B, 'regular B'], [Z, 'blank'], [V, 'private'], [V2, 'second private'], [S, 'regular, second profile']])
     const known = new Map(Object.entries(tabs).map(([name, id]) => [id, name]))
     const privates = [V, V2]
-    /** the window that has to show an item when it is picked in w; undefined: w must not offer it */
+    /** the window that has to show an item when it is picked in w: w itself; undefined: w must not offer it */
     const placeOf = (s, w, it) => {
       const secret = s.spaces.find((x) => x.id === it.spaceId)?.incognito === true
       if (secret || privates.includes(w)) return secret && privates.includes(w) ? w : undefined
       if (it.blankWindow !== undefined) return it.blankWindow === w ? w : undefined
-      return it.section === 'today' ? s.windows.find((x) => x.windowKey && x.windowKey === it.windowKey).id : w
+      return it.section !== 'today' || it.windowKey === (s.windows.find((x) => x.id === w).windowKey ?? '') ? w : undefined
     }
     const table = []
     let picked = 0
@@ -923,7 +933,7 @@ await part('V3', 'every tab the command bar offers opens', async () => {
         if (away) await h.inWin(place, 'tab.activate', { id: away.id })
         await sleep(200)
         assert.ok((await h.win(place)).loaded.includes(id), `${kind}: ${name}: its page ended once another tab was selected`)
-        table.push([kind, name, 'offered', place === w ? 'shows here' : `shows in ${names.get(place)}`, away ? 'page stays' : 'the one tab there'])
+        table.push([kind, name, 'offered', 'shows here', away ? 'page stays' : 'the one tab there'])
       }
       await h.inWin(w, 'tab.activate', { id: home })
     }
@@ -973,10 +983,10 @@ await part('V5', 'the tabs of a window closed while a shutdown is announced', as
     await h.inWin(B, 'window.close')
     let s = await t.waitFor((x) => x.windows.length === 2, 'the second window closed')
     assert.ok([blank, three, four].every((id) => s.items.some((i) => i.id === id)), 'the closed window lost its tabs')
-    await h.pick(A, three)
-    await h.shows(A, three, at('/three'), 'the window it was picked in')
-    await h.lists(A, [one, two, three], 'the window it was picked in')
-    await h.pick(Z, four)
+    await h.inWin(A, 'tab.activate', { id: three })
+    await h.shows(A, three, at('/three'), 'the window that asked')
+    await h.lists(A, [one, two, three], 'the window that asked')
+    await h.inWin(Z, 'tab.activate', { id: four })
     await until(async () => (await h.win(A)).activeItemId === split, 'the split in the regular window')
     s = await t.state()
     const key = (await h.win(A)).windowKey
@@ -1488,6 +1498,214 @@ await part('I8', 'a new icon in a private window that does not write', async () 
     await x.shown(V, green, 'the private window')
     await x.shown(V2, first, 'the second private window')
     assert.deepEqual(await x.kept(), [X.page, first, X.host], 'the new icon was kept for the tab')
+  } finally {
+    await t.close()
+  }
+})
+
+/**
+ * two windows: A with its tabs one and two, and B with a tab on /lantern behind the one in front (/four). Which window the
+ * person is in is a stand-in (`front`), as is a window coming forward (`raised`)
+ */
+async function apart() {
+  const x = await start()
+  const { t, h, A } = x
+  const { id: B, tab } = await h.newWindow(A)
+  const lantern = await h.inWin(B, 'tab.new', { url: at('/lantern') })
+  await h.shows(B, lantern, at('/lantern'), 'the second window')
+  await until(async () => (await h.item(lantern)).title === 'lantern', 'the title of the tab')
+  const four = await h.inWin(B, 'tab.new', { url: at('/four') })
+  await h.shows(B, four, at('/four'), 'the second window')
+  await h.ev(({ BaseWindow }) => {
+    globalThis.__raised = []
+    for (const w of BaseWindow.getAllWindows()) {
+      w.isVisible = () => true
+      w.isFocused = () => globalThis.__front === w.id
+      for (const name of ['focus', 'show', 'moveTop', 'restore']) w[name] = () => globalThis.__raised.push([w.id, name])
+    }
+  })
+  const front = (w) =>
+    h.ev(({ BaseWindow }, i) => {
+      globalThis.__front = i
+      BaseWindow.fromId(i).emit('focus')
+    }, w)
+  /** what a window shows, has loaded and lists, and the tabs there are of it */
+  const of = async (w) => {
+    const s = await t.state()
+    const { activeItemId, loaded, windowKey, activeSpaceId } = s.windows.find((x) => x.id === w)
+    return { activeItemId, activeSpaceId, page: await h.page(w), loaded: [...loaded].sort(), today: (await h.bar(w)).today, own: s.items.filter((i) => i.windowKey === windowKey).map((i) => [i.id, i.url]) }
+  }
+  return {
+    ...x, B, tab, lantern, four, front,
+    /** fn, asked in window `at`, shows `url` there; the other window stays as it was and nothing brings it forward. Resolves the item shown */
+    async opens(w, url, fn, why, tabs = 1) {
+      const other = w === A ? B : A
+      await front(w)
+      await sleep(300)
+      const before = await of(other)
+      const mine = (await of(w)).own.length
+      await h.ev(() => (globalThis.__raised = []))
+      await fn()
+      let seen
+      await until(async () => (seen = await h.page(w)) === url, 'the page', 6000).catch(() => {
+        throw new Error(`${why}: the window asked shows ${seen}, not ${url}`)
+      })
+      await sleep(400)
+      assert.deepEqual(await of(other), before, `${why}: the other window changed`)
+      assert.deepEqual((await h.ev(() => globalThis.__raised)).filter(([id]) => id === other), [], `${why}: the other window came forward`)
+      const now = await of(w)
+      assert.equal(now.own.length - mine, tabs, `${why}: the tabs the window asked has more`)
+      await h.shows(w, now.activeItemId, url, why)
+      return now.activeItemId
+    },
+    /** the command bar with this text, and a click on the first row that would show the address */
+    async bar(w, mode, query, url) {
+      await h.inWin(w, 'commandbar.open', { mode, query })
+      const id = await until(
+        () =>
+          h.ev(
+            (_e, [i, u, words]) =>
+              globalThis.__swyr.overlayEvalIn(
+                i,
+                `(() => { const all = [...document.querySelectorAll('[data-cmd-row]')]; const r = all.find((e) => (e.dataset.kind === 'tab' && e.textContent.includes(${JSON.stringify(words)})) || e.dataset.value === 'url' || e.dataset.value.endsWith(${JSON.stringify(':' + u)})); if (!r) return ''; r.click(); return r.dataset.kind })()`
+              ),
+            [w, url, query]
+          ),
+        `a row for ${query}`,
+        6000
+      )
+      await until(async () => (await h.win(w)).overlay?.kind !== 'commandbar', 'the command bar to close')
+      return id
+    }
+  }
+}
+
+await part('L1', 'an address open in another window, from the command bar', async () => {
+  const { t, h, A, B, one, two, lantern, opens, bar } = await apart()
+  try {
+    const url = at('/lantern')
+    const wrong = []
+    const each = async (why, fn) => fn().catch((err) => wrong.push(`${why}: ${err.message}`))
+    let mine
+    await each('a word of the title, new tab', async () => {
+      let kind
+      mine = await opens(A, url, async () => (kind = await bar(A, 'new', 'lantern', url)), 'a word of the title, new tab')
+      assert.equal(kind, 'history')
+      assert.ok(![one, two, lantern].includes(mine), 'not a new tab')
+    })
+    if (mine) await h.inWin(A, 'tab.close', { id: mine, force: true })
+    await h.inWin(A, 'tab.activate', { id: one })
+    await each('a word of the title, current tab', async () => assert.equal(await opens(A, url, () => bar(A, 'current', 'lantern', url), 'a word of the title, current tab', 0), one))
+    await h.inWin(A, 'tab.activate', { id: one })
+    await h.inWin(A, 'tab.navigate', { url: at('/one') })
+    await h.shows(A, one, at('/one'), 'the first window')
+    await each('the address, new tab', async () => (mine = await opens(A, url, () => bar(A, 'new', url, url), 'the address, new tab')))
+    // no command bar of the first window offers the tab of the second
+    for (const mode of ['new', 'current', 'tabs']) {
+      await each(`the tabs offered (${mode})`, async () => {
+        await h.inWin(A, 'commandbar.open', { mode })
+        await sleep(500)
+        const rows = await h.ev((_e, i) => globalThis.__swyr.overlayEvalIn(i, `[...document.querySelectorAll('[data-cmd-row][data-kind="tab"]')].map((e) => e.dataset.value.slice(4))`), A)
+        await h.inWin(A, 'commandbar.close')
+        // (for the current tab the bar opens with its address, which no other tab of this window has)
+        assert.ok((rows.length > 0 || mode === 'current') && !rows.includes(lantern), `offers ${rows.join(', ')}`)
+      })
+    }
+    // the first window has a tab on it as well now: that one is switched to
+    await h.inWin(A, 'tab.activate', { id: two })
+    await each('a tab of this window', async () => {
+      let kind
+      assert.equal(await opens(A, url, async () => (kind = await bar(A, 'new', 'lantern', url)), 'a tab of this window', 0), mine)
+      assert.equal(kind, 'tab')
+    })
+    assert.equal((await t.state()).windows.length, 2)
+    assert.ok((await h.bar(B)).today.includes(lantern))
+    assert.deepEqual(wrong, [])
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L2', 'a pinned tab and a favorite the other window shows', async () => {
+  const { t, h, A, B, two, opens, bar } = await apart()
+  try {
+    for (const [name, section] of [['kettle', 'pinned'], ['anchor', 'favorites']]) {
+      const url = at('/' + name)
+      const id = await h.inWin(B, 'tab.new', { url, section })
+      await h.shows(B, id, url, 'the second window')
+      await until(async () => (await h.item(id)).title === name, 'the title')
+      const page = await h.wcOf(B)
+      await h.inWin(A, 'tab.activate', { id: two })
+      assert.equal(await opens(A, url, () => bar(A, 'new', name, url), `${section}, command bar`, 0), id)
+      assert.notEqual(await h.wcOf(A), page, 'one page for both windows')
+      await h.inWin(A, 'tab.activate', { id: two })
+      const click = () => h.ev((_e, [i, x]) => globalThis.__swyr.shellEvalIn(i, `document.querySelector('[data-item-id="${x}"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`), [A, id])
+      assert.equal(await opens(A, url, click, `${section}, sidebar`, 0), id)
+      assert.equal(await h.wcOf(B), page)
+    }
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L3', 'an address from outside the app', async () => {
+  const { t, h, A, B, opens } = await apart()
+  try {
+    const link = (url) => () => h.ev(({ app }, u) => void app.emit('open-url', { preventDefault() {} }, u), url)
+    const again = (url) => () => h.ev(({ app }, u) => void app.emit('second-instance', {}, ['swyr', u], '/'), url)
+    await opens(A, at('/lantern'), link(at('/lantern')), 'a link, the first window in front')
+    await opens(B, at('/two'), link(at('/two')), 'a link, the second window in front')
+    await opens(A, at('/four'), again(at('/four')), 'a second start, the first window in front')
+    await opens(B, at('/one'), again(at('/one')), 'a second start, the second window in front')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L4', 'an address played in another window, from the Library', async () => {
+  const { t, h, A, B, lantern, opens } = await apart()
+  try {
+    const url = at('/lantern')
+    const [wc] = await h.pagesOn(url)
+    await h.ev(({ webContents }, i) => webContents.fromId(i).emit('media-started-playing'), wc)
+    await h.inWin(B, 'media.close', { itemId: lantern })
+    await h.inWin(A, 'library.open', { section: 'media' })
+    const row = `document.querySelector('[data-media-recent-entry=${JSON.stringify(url)}]')`
+    const library = () => h.ev(({ webContents }) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://library'))?.id)
+    const page = await until(library, 'the Library')
+    await until(() => h.js(page, `Boolean(${row})`), 'the entry')
+    await opens(A, url, () => h.js(page, `${row}.click(); 1`), 'Played earlier')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('L5', 'a bookmark, a visit, a link and a note', async () => {
+  const { t, h, A, B, two, lantern, opens } = await apart()
+  try {
+    const url = at('/lantern')
+    await h.inWin(B, 'tab.activate', { id: lantern })
+    const mark = (await h.inWin(B, 'bookmark.add', { url, title: 'lantern' }), (await t.state()).bookmarks.find((b) => b.url === url).id)
+    await opens(A, url, () => h.inWin(A, 'bookmark.open', { id: mark }), 'a bookmark')
+    await opens(A, url, () => h.inWin(A, 'history.visit', { url }), 'a visit')
+    await h.inWin(A, 'tab.activate', { id: two })
+    await h.shows(A, two, at('/two'), 'the first window')
+    const wc = await h.wcOf(A)
+    await h.js(wc, `document.body.insertAdjacentHTML('afterbegin', '<a href="${url}" target="_blank" style="position:fixed;left:0;top:0;width:200px;height:200px;background:#eee">to</a>'); 1`)
+    await opens(A, url, () => h.press(wc), 'a link for a new tab')
+    await h.inWin(A, 'tab.activate', { id: two })
+    await h.js(wc, `document.querySelector('a').target = ''; 1`)
+    assert.equal(await opens(A, url, () => h.press(wc), 'a link', 0), two)
+    // a note open in the second window
+    await h.inWin(B, 'note.new', {})
+    const note = await until(async () => (await t.state()).items.find((i) => i.kind === 'note'), 'the note')
+    const before = await h.win(B)
+    await h.ev(() => (globalThis.__raised = []))
+    const id = await h.inWin(A, 'document.open', { docId: note.url.split('/').pop() })
+    assert.ok(id && id !== note.id, 'the note of the other window')
+    await until(async () => (await h.win(A)).activeItemId === id, 'the note in the window asked')
+    assert.equal((await h.win(B)).activeItemId, before.activeItemId)
+    assert.deepEqual((await h.ev(() => globalThis.__raised)).filter(([w]) => w === B), [])
   } finally {
     await t.close()
   }
