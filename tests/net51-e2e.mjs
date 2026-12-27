@@ -394,13 +394,13 @@ net.fetch = async (url, init) => {
     const { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES } = process.env
     delete process.env.SWYR_ADBLOCK_FILTERS
     delete process.env.SWYR_ADBLOCK_RESOURCES
-    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP), NET51_FAIL: fail })
+    Object.assign(process.env, { NET51_LISTS: mode, SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: String(check), SWYR_ADBLOCK_RETRY_MS: '100', SWYR_ADBLOCK_FILE_MS: String(limit), NET51_PORT: String(HP), NET51_FAIL: fail })
     if (/^\d+$/.test(mode)) fs.appendFileSync(stand, 'g.mode = Number(g.mode)\n')
     try {
       await start({ userData, require: [stand] })
     } finally {
       Object.assign(process.env, { SWYR_ADBLOCK_FILTERS, SWYR_ADBLOCK_RESOURCES })
-      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT', 'NET51_FAIL']) delete process.env[k]
+      for (const k of ['NET51_LISTS', 'SWYR_ADBLOCK_REFRESH_MS', 'SWYR_ADBLOCK_CHECK_MS', 'SWYR_ADBLOCK_RETRY_MS', 'SWYR_ADBLOCK_FILE_MS', 'NET51_PORT', 'NET51_FAIL']) delete process.env[k]
     }
   }
   const setLists = (mode) => t.app.evaluate((_e, m) => void (globalThis.__lists.mode = m), mode)
@@ -437,7 +437,7 @@ net.fetch = async (url, init) => {
       const n = await rounds()
       setAge(8)
       await until(rounds, (v) => v > n, 'a fetch of the lists')
-      await sleep(3000)
+      await sleep(1000)
       assert.equal(await has('easylist'), true, `the list was lost to an answer with ${status}`)
       assert.ok(age() > 7, `an answer with ${status} counted as a refresh`)
     }
@@ -447,7 +447,7 @@ net.fetch = async (url, init) => {
       const n = await rounds()
       setAge(40)
       await until(rounds, (v) => v > n, 'a fetch of the lists')
-      await sleep(3000)
+      await sleep(1000)
       for (const list of ['easylist', 'serverlist']) assert.equal(await has(list), true, `${list} was lost to ${mode}`)
       assert.ok(age() > 39, `${mode} counted as a refresh`)
     }
@@ -462,7 +462,7 @@ net.fetch = async (url, init) => {
     setAge(40)
     const k = await rounds()
     await until(rounds, (v) => v > k, 'a fetch of the lists')
-    await sleep(3000)
+    await sleep(1000)
     assert.equal(await marked('after'), true, 'the scriptlets were lost')
     assert.ok(age() > 39, 'lists without scriptlets counted as a refresh')
     // every list answered with an error, the scriptlet file not: the lists' rules are still there, and the lists stay due
@@ -470,7 +470,7 @@ net.fetch = async (url, init) => {
     setAge(40)
     const m = await rounds()
     await until(rounds, (v) => v > m, 'a fetch of the lists')
-    await sleep(3000)
+    await sleep(1000)
     assert.equal(await has('serverlist'), true)
     assert.ok(age() > 39)
     // nothing in hand and every list answered with an error: the built-in list is not kept as a set of lists, and the
@@ -532,7 +532,7 @@ net.fetch = async (url, init) => {
       fs.utimesSync(cache, new Date(), new Date(Date.now() - 40 * DAY))
       await until(rounds, (v) => v > n, 'a fetch of the lists')
       await until(() => gone[mode], (v) => v > ended, 'the end of the request: ' + mode)
-      await sleep(2500)
+      await sleep(1000)
       assert.equal(await has('easylist'), true, 'the list was lost: ' + mode)
       assert.equal(await has('part'), false, 'part of a list was used')
       assert.ok(age() > 39, mode + ' counted as a refresh')
@@ -545,7 +545,7 @@ net.fetch = async (url, init) => {
     for (const fail of ['utimes', 'rename']) {
       const userData = tmpDir('swyr-net51-lists-')
       const cache = path.join(userData, 'adblock', 'engine-ads-tracking.bin')
-      await startLists('404', { check: 200, userData, fail })
+      await startLists('404', { check: 100, userData, fail })
       await open(LISTED)
       await until(() => has('serverlist'), (v) => v === true, 'the lists that came')
       assert.equal(await has('easylist'), false)
@@ -558,12 +558,14 @@ net.fetch = async (url, init) => {
       // whole now: nothing more is fetched
       await sleep(1000)
       const n = await rounds()
-      await sleep(6000)
+      await sleep(3500)
       assert.equal(await rounds(), n, 'the whole lists were fetched again')
       assert.ok(Date.now() - fs.statSync(cache).mtimeMs < DAY)
     }
   })
 
+  // a look at the network every 2 s, where the app looks every 15 s, and every 20 s for a sign-in page
+  process.env.SWYR_TEST_NETWORK_LOOKS_MS = '2000'
   if (wanted('W9', 'W10', 'W22')) await start()
 
   await part('W9', 'the sign-in row goes once signed in, also after a check without an answer', async () => {
@@ -571,9 +573,9 @@ net.fetch = async (url, init) => {
     assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), 'portal')
     probeAnswer = 'cut'
     const n = probes
-    await until(() => probes, (v) => v > n, 'the first check again (20 s)', 25000)
+    await until(() => probes, (v) => v > n, 'the first check again', 25000)
     probeAnswer = 200
-    await until(signInRow, (v) => v === null, 'the row to go (20 s more)', 25000)
+    await until(signInRow, (v) => v === null, 'the row to go', 25000)
   })
 
   await part('W10', 'a page that still failed right after a wake loads once the network works', async () => {
@@ -590,7 +592,7 @@ net.fetch = async (url, init) => {
     assert.equal(await failures(), 1, 'the load at the wake failed')
     await new Promise((r) => later.listen(port, '127.0.0.1', r))
     try {
-      await until(() => inPage(url, 'document.title'), (v) => v === 'w10', 'the page (25 s)', 25000)
+      await until(() => inPage(url, 'document.title'), (v) => v === 'w10', 'the page', 25000)
     } finally {
       later.close()
       later.closeAllConnections()
@@ -655,12 +657,14 @@ net.fetch = async (url, init) => {
       net.isOnline = () => false
     })
     try {
-      await until(signInRow, (v) => v === null, 'the row to go offline (15 s)', 20000)
+      await until(signInRow, (v) => v === null, 'the row to go offline', 20000)
     } finally {
       await t.app.evaluate(({ net }) => void (net.isOnline = globalThis.__isOnline))
       probeAnswer = 200
     }
   })
+
+  delete process.env.SWYR_TEST_NETWORK_LOOKS_MS
 
   await part('W23', 'the failed load of a tab restored at launch runs the network check', async () => {
     const userData = tmpDir('swyr-net51-restore-')

@@ -95,8 +95,13 @@ const PROBE_TIMEOUT_MS = 6000
 /** a failed page load probes at most this often */
 const FAIL_PROBE_GAP_MS = 60_000
 /** while a sign-in page stands in the way, look again this often (it goes away once signed in) */
-const RECHECK_MS = 20_000
-const ONLINE_POLL_MS = 15_000
+const RECHECK_MS = testLooks() || 20_000
+/** how often it is asked whether the Mac is online */
+const ONLINE_POLL_MS = testLooks() || 15_000
+/** test runs only: how often to look in place of both */
+function testLooks(): number {
+  return process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_NETWORK_LOOKS_MS) || 0 : 0
+}
 /**
  * the second try after a wake comes with the first look at the network at least this long after it that finds the Mac
  * online; a look that finds it online again after one that found it offline brings it sooner
