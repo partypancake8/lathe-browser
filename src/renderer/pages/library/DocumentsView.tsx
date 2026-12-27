@@ -1,7 +1,7 @@
 // Library: the Notes and Canvases sections (every document, its space, open and delete) and the Media section.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, Pause, PictureInPicture2, Play, Plus, Shapes, StickyNote, Trash2, X } from 'lucide-react'
-import { spacesOn } from '@shared/ops'
+import { spacesOn, windowListsItem } from '@shared/ops'
 import type { DocumentKind, DocumentSummary, MediaEntry, ViewState } from '@shared/types'
 import { Favicon } from '../../common/Favicon'
 import { invoke } from '../../common/store'
@@ -211,7 +211,8 @@ export function MediaView({ vs }: { vs: ViewState | null }): ReactNode {
         const live = new Set((list ?? []).map((m) => m.url))
         const earlier = recent.filter((r) => !live.has(r.url))
         if (!earlier.length) return null
-        const items = new Set((vs?.state.items ?? []).map((i) => i.id))
+        // (a tab in another window's own list is not gone to: the address opens in this window)
+        const items = new Set((vs?.state.items ?? []).filter((i) => vs && windowListsItem(vs.state, vs.window, i)).map((i) => i.id))
         return (
           <section className="mt-8" data-media-recent>
             <h2 className="mb-1 text-[16px] font-bold">Played earlier</h2>

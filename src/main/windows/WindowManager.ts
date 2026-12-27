@@ -114,7 +114,7 @@ export class Core {
 
   /**
    * the other regular window whose own list this item is in, if it is in one. The tabs the last regular window left
-   * (a blank window's command bar offers them) are in no open window: a regular one opens for them and has them all.
+   * are in no open window: a regular one opens for them and has them all.
    * One of a window closed under the mark of an update or a shutdown, which keeps its tabs for the next launch, joins
    * the list of `w`, or of the window homeKey names for a blank one
    */

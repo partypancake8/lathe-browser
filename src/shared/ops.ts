@@ -111,6 +111,16 @@ export function windowMayShowItem(s: PersistedState, win: { incognito?: boolean;
   return item.profileId === own.profileId && (item.spaceId === null || item.spaceId === own.id)
 }
 
+/**
+ * whether an item is one of a window's own: one windowMayShowItem allows that is not in another window's own list. A
+ * pinned tab or a favorite is in none: each window has its own page of it
+ */
+export function windowListsItem(s: PersistedState, win: { id: number; incognito?: boolean; activeSpaceId: string | null; windowKey?: string }, item: Item): boolean {
+  if (!windowMayShowItem(s, win, item)) return false
+  if (item.blankWindow !== undefined) return item.blankWindow === win.id
+  return item.windowKey === undefined || item.windowKey === win.windowKey
+}
+
 export function favoritesFor(s: PersistedState, profileId: string): Item[] {
   return s.items.filter((i) => i.section === 'favorites' && i.profileId === profileId && !i.parentId).sort(byOrder)
 }
