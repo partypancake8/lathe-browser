@@ -33,6 +33,9 @@ for (const file of ['unit.mjs', 'swipe-unit.mjs', 'platform-unit.mjs', 'unit-3a.
   listed.push(file)
 }
 
+// a file that was renamed or removed would lose its place without a word
+for (const f of [...ALONE, ...CLIPBOARD, ...Object.keys(LONGER_MIN)]) if (!listed.includes(f)) throw new Error(`tests/run.mjs names ${f}, which is not in the list`)
+
 const usage = (why) => {
   console.error(`${why}\nusage: node tests/run.mjs [--jobs=1 to ${MAX_JOBS}] [--list] [file ...]`)
   process.exit(2)
