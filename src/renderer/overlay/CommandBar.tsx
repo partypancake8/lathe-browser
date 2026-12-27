@@ -5,7 +5,7 @@ import { Command } from 'cmdk'
 import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
 import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, isOffered, shortcutLabels } from '@shared/commands'
-import { itemTitle, spacesOn, windowMayShowItem } from '@shared/ops'
+import { itemTitle, spacesOn, windowListsItem } from '@shared/ops'
 import { displayUrl, resolveWithSettings, searchUrl } from '@shared/url'
 import { sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
 import { Favicon } from '../common/Favicon'
@@ -14,7 +14,7 @@ import { invoke } from '../common/store'
 
 interface Props {
   vs: ViewState
-  /** tabs: every open tab of every space, with how many there are (Search Open Tabs) */
+  /** tabs: the open tabs of this window in every space, with how many there are (Search Open Tabs) */
   mode: 'new' | 'current' | 'tabs'
   initialQuery: string
 }
@@ -56,12 +56,10 @@ interface Row {
 }
 
 /**
- * a tab a window's command bar may offer: never a private window's tab elsewhere, nor a regular one in a private
- * window, and a blank window's own tab only in that window (picked elsewhere it would load where no sidebar lists it)
+ * a tab a window's command bar may offer: its own tabs, pinned tabs and favorites. Not a tab of another window, as Switch
+ * would take the person there: its address is offered as any other (history, bookmarks, the typed address) and opens here
  */
-function offeredHere(state: ViewState['state'], win: ViewState['window'], i: Item): boolean {
-  return (!i.blankWindow || i.blankWindow === win.id) && windowMayShowItem(state, win, i)
-}
+const offeredHere = (state: ViewState['state'], win: ViewState['window'], i: Item): boolean => windowListsItem(state, win, i)
 
 export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const [query, setQuery] = useState(initialQuery)
@@ -93,7 +91,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const resolved = useMemo(() => (q ? resolveWithSettings(q, state.settings) : null), [q, state.settings])
 
   // open tabs: the most recent ones on an empty query, otherwise only strong matches (every word in title or host)
-  // every open tab this window can show: those of every space (not another window's blank-window tabs)
+  // every open tab of this window: those of every space, none of another window's own
   // a private window lists only its own tabs, a regular window none of a private window's
   const openTabs = useMemo(() => state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)), [state, win])
   const tabs = useMemo(() => {
@@ -193,7 +191,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       window.clearTimeout(t)
     }
   }, [q])
-  // open in this window's own world only: a private window's tabs never hide a regular window's history, nor the reverse
+  // open in this window only: a page another window has open stays in the list, and opens here
   const history = useMemo(() => {
     if (historyRaw.q !== q) return []
     const open = new Set(state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)).map((i) => i.url))

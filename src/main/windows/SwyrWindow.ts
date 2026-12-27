@@ -4,7 +4,7 @@ import { secretsView } from '../secrets/Secrets'
 import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
 import { hostOf } from '@shared/url'
-import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowMayShowItem } from '@shared/ops'
+import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowListsItem, windowMayShowItem } from '@shared/ops'
 import { computeLayout, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
 import { createOverlayView } from '../views/OverlayView'
@@ -323,9 +323,7 @@ export class SwyrWindow {
 
   /** an item this window may select: one mayShowItem allows that is not in another window's own list */
   lists(item: Item): boolean {
-    if (!this.mayShowItem(item)) return false
-    if (item.blankWindow !== undefined) return item.blankWindow === this.id
-    return item.windowKey === undefined || item.windowKey === this.key
+    return windowListsItem(this.core.store.state, { id: this.id, incognito: this.incognito, activeSpaceId: this.incognito ? this.privateSpaceId : this.activeSpaceId, windowKey: this.key }, item)
   }
 
   /** a space a command asked for, when this window may show it; else this window's own space */
