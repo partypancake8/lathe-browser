@@ -13,6 +13,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
 import { sitePattern, stylesFor } from '../styles/match'
 import { History, isPrivateProfileId, type VisitRange } from '../history/History'
+import { arrivedIn } from '../state/tabHistories'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
@@ -29,6 +30,11 @@ import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
 import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+
+/** what a Clear says when a file it should have cleaned could not be */
+export const NOT_ALL_CLEARED = 'Not everything was cleared: some saved copies could not be cleaned and may still name closed tabs or visited pages'
+/** what a Clear adds when it removed damaged copies of the state */
+export const damagedRemoved = (n: number): string[] => (n ? [`${n} ${n === 1 ? 'damaged copy' : 'damaged copies'} of lathe's saved data removed`] : [])
 
 /** commands the internal pages swyr://styles and swyr://history may run over IPC */
 export const PAGE_3A_COMMANDS = [
@@ -572,13 +578,27 @@ export function registerPageCommands(c: Commands): void {
   }
   c.register('history.clear', ({ core, w }, p) => {
     const r = range(p)
-    const n = start(core).history.clear(str(p.profileId), r)
-    w?.toast(r.from === undefined && r.to === undefined ? 'History cleared' : n === 1 ? '1 visit removed' : `${n} visits removed`)
+    const { history } = start(core)
+    const all = r.from === undefined && r.to === undefined
+    const profiles = str(p.profileId) ? [str(p.profileId) as string] : core.store.state.profiles.filter((x) => !x.incognito).map((x) => x.id)
+    const n = history.clear(str(p.profileId), r)
+    // the pages open tabs can go Back and Forward to: all of them, or those arrived at in the range, whether or not the
+    // history lists them (it keeps one visit of a page that changes its address, and none of a page that failed)
+    const tabs = profiles.map((id) => core.clearTabHistories(all ? () => true : arrivedIn(r), id))
+    const copies = tabs.reduce((sum, t) => sum + t.copies, 0)
+    const done = tabs.some((t) => t.failed) ? NOT_ALL_CLEARED : all ? 'History cleared' : n === 1 ? '1 visit removed' : `${n} visits removed`
+    w?.toast([done, ...damagedRemoved(copies)].join('; '))
     return n
   })
-  c.register('history.remove', ({ core }, p) => {
+  c.register('history.remove', ({ core, w }, p) => {
     const url = str(p.url)
-    return url ? start(core).history.remove(url, str(p.profileId), range(p)) : 0
+    if (!url) return 0
+    const n = start(core).history.remove(url, str(p.profileId), range(p))
+    // that address leaves the Back and Forward pages of every tab; a tab showing it now keeps it, and can go
+    // back to it once it goes on. A damaged copy of the state stays: it can be the last one
+    // of the person's tabs, and one row was removed, not the history
+    if (core.clearTabHistories((page) => page.url === url, str(p.profileId), true).failed) w?.toast(NOT_ALL_CLEARED)
+    return n
   })
   c.register('history.open', (ctx) => openPage(ctx, 'swyr://history'))
   // the history page reopens a visit; a local file only opens when it really is in history

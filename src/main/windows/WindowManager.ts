@@ -3,6 +3,7 @@ import { nativeTheme, screen, type WebContents } from 'electron'
 import type { Item, Rect, SavedWindow } from '@shared/types'
 import { isPrivateItem, onlySpace, regularSpaces, spaceById, spacesOn } from '@shared/ops'
 import { Store } from '../state/Store'
+import type { TabPage } from '../state/tabHistories'
 import { Commands } from '../commands/Commands'
 import { openTabAt, registerBuiltins } from '../commands/builtins'
 import { Shortcuts } from '../shortcuts/Shortcuts'
@@ -314,10 +315,13 @@ export class Core {
     const regular = !opts.blank && !spaceById(this.store.state, opts.spaceId)?.incognito
     if (regular && !opts.key) {
       // beside another regular window it starts with an empty list; the only one takes the Today tabs there are (those
-      // the last regular window left)
+      // the last regular window left), and that window's Back and Forward pages of the shared ones
       const key = newId('window')
       const fresh = this.regularWindows().length > 0
-      if (!fresh) for (const it of this.store.state.items) if (this.ownable(it)) it.windowKey = key
+      if (!fresh) {
+        for (const it of this.store.state.items) if (this.ownable(it)) it.windowKey = key
+        this.store.passHistories(key)
+      }
       opts = { ...opts, key, fresh }
     }
     const w = new SwyrWindow(this, opts)
@@ -388,6 +392,8 @@ export class Core {
         ? // some closed since the mark: its order holds, as closing windows change which one is in front
           [...[...noted].map(([w, entry]) => (open.includes(w) ? this.savedEntry(w, shown) : entry)), ...open.filter((w) => !noted.has(w)).map((w) => this.savedEntry(w, shown))]
         : open.map((w) => this.savedEntry(w, shown))
+    // a window closed for good, while another is open, takes along what it had of the pinned tabs and favorites
+    if (list.length) this.store.keepHistoriesOf(new Set(list.flatMap((x) => (x.key ? [x.key] : []))))
     const prev = this.store.state.settings.windows
     if (JSON.stringify(prev ?? []) === JSON.stringify(list)) return
     this.store.update((s) => (s.settings.windows = list))
@@ -525,6 +531,20 @@ export class Core {
   /** tab views of every window for an item (a tab may be loaded in more than one window) */
   destroyItemViews(itemId: string): void {
     for (const w of this.windows) w.tabs.destroy(itemId)
+    this.store.forgetHistory(itemId)
+  }
+
+  /**
+   * history was cleared: the pages `goes` picks leave the Back and Forward pages of a profile's tabs (of every
+   * profile's without one), of the open ones too; what a live page shows stays. Returns what became of the files
+   * (Store.clearHistories)
+   */
+  clearTabHistories(goes: (page: TabPage) => boolean, profileId?: string, keepUnreadable = false): { failed: number; copies: number } {
+    const ids = new Set(this.store.state.items.filter((i) => profileId === undefined || i.profileId === profileId).map((i) => i.id))
+    for (const w of this.windows) w.tabs.clearHistory(ids, goes)
+    // a private profile's are in no file
+    if (this.store.state.profiles.some((p) => p.id === profileId && p.incognito)) return { failed: 0, copies: 0 }
+    return this.store.clearHistories(goes, profileId, keepUnreadable, (id, key) => this.windows.find((w) => w.key === key)?.tabs.shownAddress(id))
   }
 
   /** a page finished loading: the next new tab's page is made soon, for the profile of the window in front then */

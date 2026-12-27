@@ -1285,6 +1285,7 @@ export function registerPlatformCommands(c: Commands): void {
     // its closed tabs go like its history: from the older copies of the state too, by the rules of Clear Browsing Data
     // (but a copy that cannot be read stays), and from the archive also those that show no web page
     runStep(() => void core.store.clearClosedPages({ profileId: profile.id, keepUnreadable: true }))
+    runStep(() => void core.store.clearHistories(() => true, profile.id, true))
     runStep(() => core.store.update((st) => (st.archive = st.archive.filter((a) => a.item.profileId !== profile.id))))
     runStep(() => clearRecentMedia(profile.id))
     runStep(() => P?.downloads.forgetProfile(profile.id))
