@@ -61,6 +61,8 @@ export class Core {
   private atMark: Map<SwyrWindow, SavedWindow> | null = null
   /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
   onPrivateClosed: ((profileId: string) => void) | null = null
+  /** the windows of the last run are made: a window opened for a menu command any sooner would be one too many */
+  windowsBack = false
   /** the page made ahead for the next new tab */
   readonly spare = new SparePage(UNLOAD_RSS_MB)
   private broadcastQueued = false
@@ -359,6 +361,7 @@ export class Core {
     this.made.push(w)
     this.focused = w
     this.toFront(w)
+    w.win.on('blur', () => this.menu.frontChanges())
     // (at launch the whole list is written once every window is there)
     if (regular && !this.coming.size) this.rememberWindows()
     this.scheduleBroadcast()
@@ -403,6 +406,7 @@ export class Core {
       }, FULL_WAIT_MS)
     }
     if (!out.length) out.push(this.createWindow())
+    this.windowsBack = true
     this.rememberWindows()
     return out
   }
@@ -418,6 +422,18 @@ export class Core {
   private stacked(): SwyrWindow[] {
     const open = new Set(this.windows)
     return this.stack.filter((w) => open.has(w))
+  }
+
+  /** the window the person used last of those that can take what comes from another app, a new regular one with none */
+  lastUsed(takes: (w: SwyrWindow) => boolean): SwyrWindow {
+    return this.stacked().find(takes) ?? this.createWindow()
+  }
+
+  /** a window comes forward for something the person asked for, also out of the Dock */
+  bringForward(w: SwyrWindow): void {
+    if (w.gone()) return
+    if (w.win.isMinimized()) w.win.restore()
+    w.win.focus()
   }
 
   /** the windows in front of this one, front to back */
@@ -631,6 +647,8 @@ export class Core {
     runStep(() => this.nextFull())
     if (this.focused === w) this.focused = this.first() ?? null
     if (w.key && !this.regularWindows().length) this.nextKey = w.key
+    // (with the last window goes what the menu offers)
+    runStep(() => this.menu.frontChanges())
     // an error in one of these steps must not keep a private window's entries, nor skip the write
     runStep(() => this.forgetSpeaker(w))
     runStep(() => {

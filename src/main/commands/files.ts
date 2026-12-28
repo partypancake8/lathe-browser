@@ -22,17 +22,21 @@ export function isLocalFile(file: string): boolean {
   }
 }
 
-/** open local files as tabs in the current window (a new one when none is open); returns the new tab ids */
+/**
+ * open local files as tabs in the current window, or with a private one in front in the window used last that is not
+ * private (a new one when none is open); returns the new tab ids
+ */
 export async function openLocalFiles(core: Core, paths: string[]): Promise<string[]> {
   const files = paths.map((p) => path.resolve(p)).filter(isLocalFile)
   if (!files.length) return []
-  const w = core.windows.find((x) => x === core.current() && !x.closed && !x.space().incognito) ?? core.windows.find((x) => !x.closed && !x.space().incognito) ?? core.createWindow()
+  const current = core.current()
+  const w = current && !current.incognito ? current : core.lastUsed((x) => !x.incognito)
   const ids: string[] = []
   for (const f of files) {
     const id = (await core.commands.run('tab.new', { url: pathToFileURL(f).href }, w)) as string | undefined
     if (id) ids.push(id)
   }
-  if (!core.test && ids.length) w.win.focus()
+  if (ids.length) core.bringForward(w)
   return ids
 }
 

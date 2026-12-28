@@ -3,7 +3,7 @@
 // never put a window on a display and never open a native dialog, menu, panel or fullscreen space:
 //  - the activation policy is "prohibited" from the first line of the main script, before the app finishes
 //    launching, so macOS neither activates it nor gives it a Dock icon or menu bar;
-//  - window focus, show, move-to-front and app focus never reach macOS; a window may only be shown inactive and
+//  - window focus, show, restore, move-to-front and app focus never reach macOS; a window may only be shown inactive and
 //    only when it sits outside every display (the off-screen measurement window of SWYR_TEST_SHOWN);
 //  - fullscreen is simulated: the window reports it and emits the same events, and HTML fullscreen in a page goes
 //    through that simulation (the page's prefs keep Electron from resizing the real window);
@@ -113,6 +113,12 @@ export function installNoFocus(): void {
   patch(protos, 'maximize', () =>
     function (this: unknown) {
       note('window.maximize')
+    }
+  )
+  // (a window comes out of the Dock onto the display)
+  patch(protos, 'restore', () =>
+    function (this: unknown) {
+      note('window.restore')
     }
   )
   // show never activates; a window is only shown (inactive) when it sits outside every display

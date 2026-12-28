@@ -1053,25 +1053,15 @@ export function registerPlatformCommands(c: Commands): void {
     // headless test runs record the hand-off instead of opening another app
     if (kind === 'app') return handOffAppLink(core, url)
     const s = core.store.state
-    const pick = (): SwyrWindow => {
-      const regular = core.windows.filter((x) => !x.closed && !x.blank && !x.space().incognito)
-      if (w && regular.includes(w)) return w
-      return regular[0] ?? core.createWindow()
-    }
+    // a private or a blank window takes no link: it goes to the regular window the person used last
+    const regular = (x: SwyrWindow): boolean => !x.blank && !x.incognito
+    const target = w && !w.gone() && regular(w) ? w : core.lastUsed(regular)
     // a rule names a space: none applies while spaces are off
     const rule = !spacesOn(s) ? undefined : matchRule(s.settings.linkRules, url, sourceFromPayload(p))
     const space = rule ? spaceById(s, rule.spaceId) : undefined
-    let result: unknown
-    if (space) {
-      const target = pick()
-      if (target.activeSpaceId !== space.id) target.switchSpace(space.id)
-      result = await core.commands.run('tab.new', { url, spaceId: space.id }, target)
-      if (!core.test) target.win.focus()
-      return result
-    }
-    const target = pick()
-    result = await core.commands.run('tab.new', { url }, target)
-    if (!core.test) target.win.focus()
+    if (space && target.activeSpaceId !== space.id) target.switchSpace(space.id)
+    const result = await core.commands.run('tab.new', space ? { url, spaceId: space.id } : { url }, target)
+    core.bringForward(target)
     return result
   })
 

@@ -1,23 +1,112 @@
 // The macOS menu bar, wired to commands with accelerators from Shortcuts.
 // Round 3c: every main-scope binding of the shortcut table appears here (or is handled by before-input-event),
 // the Help menu carries Keyboard Shortcuts, Report an Issue and About lathe, and the dock menu lives here too.
-import { Menu, type MenuItemConstructorOptions } from 'electron'
+import { app, Menu, webContents, type MenuItemConstructorOptions } from 'electron'
 import { spacesOn, windowSpaces } from '@shared/ops'
 import { NOT_IN_PRIVATE_WINDOWS, bindingAction } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
+import type { SwyrWindow } from '../windows/SwyrWindow'
+import { appQuitting } from '../util/QuitGuard'
+import { personIn } from '../extensions/api/personIn'
 import { IMPORT_FROM_LABEL } from '@shared/importer'
 
 /** where "Report an issue" goes (placeholder until the public repository is final) */
 export const ISSUES_URL = 'https://github.com/partypancake8/lathe-browser/issues'
 export const REPO_URL = 'https://github.com/partypancake8/lathe-browser'
 
+/** commands for the page, tab or browser window in front: disabled with none in front */
+const IN_FRONT: ReadonlySet<string> = new Set([
+  'tab.close', 'tab.reload', 'tab.hardReload', 'tab.stop', 'tab.back', 'tab.forward', 'tab.next', 'tab.prev', 'tab.cycleRecent',
+  'tab.goTo', 'favorite.goTo', 'tab.togglePin', 'tab.favorite', 'tab.rename', 'tab.duplicate', 'tab.toggleMute', 'tab.archiveAllToday',
+  'page.saveAs', 'page.print', 'page.jumpToSelection', 'page.copyUrl', 'page.copyUrlMarkdown', 'page.readerMode', 'page.capture',
+  'page.devtools', 'page.console', 'page.viewSource', 'bookmark.add', 'find.open', 'find.next', 'find.prev', 'zoom.in', 'zoom.out', 'zoom.reset',
+  'split.add', 'split.remove', 'split.focus', 'split.focusNext', 'split.focusPrev', 'split.setLayout',
+  'space.next', 'space.prev', 'sidebar.toggle', 'sidebar.focus', 'window.close', 'window.minimize', 'window.fullscreen'
+])
+/** commands that show something in a browser window: with none open, a regular one opens first */
+const IN_A_WINDOW: ReadonlySet<string> = new Set([
+  'tab.new', 'tab.reopen', 'tabs.search', 'commandbar.open', 'note.new', 'canvas.new', 'liveFolder.editor', 'space.new', 'space.edit', 'space.switch',
+  'theme.edit', 'library.open', 'archive.open', 'history.open', 'downloads.open', 'settings.open', 'extensions.open', 'browsingData.open',
+  'onboarding.open', 'shortcuts.open', 'help.reportIssue', 'import.arc', 'import.chrome', 'import.safari', 'import.firefox', 'import.history', 'data.import'
+])
+/** with the developer tools of the page in front of its window in front, these act on that page */
+const FROM_DEVTOOLS: ReadonlySet<string> = new Set(['tab.reload', 'tab.hardReload', 'page.devtools', 'page.console'])
+/** what the window in front does itself, when it is not a browser window (the system's own actions) */
+const NATIVE: Readonly<Record<string, string>> = { 'tab.close': 'performClose:', 'window.close': 'performClose:', 'window.minimize': 'performMiniaturize:' }
+
+/**
+ * what is in front: no browser window is open, one is in front, or some other window is (developer tools, About, an
+ * extension's popup, a system panel; also none, with every browser window minimized). inspects: the browser window whose
+ * page in front the developer tools in front are for
+ */
+type Front = { kind: 'none' | 'browser' } | { kind: 'other'; inspects?: SwyrWindow }
+
 export class AppMenu {
   private signature = ''
+  /** what was in front when the menu was last built */
+  private built: Front = { kind: 'none' }
 
-  constructor(private readonly core: Core) {}
+  constructor(private readonly core: Core) {
+    app.on('web-contents-created', (_e, wc) => {
+      wc.on('devtools-focused', () => this.frontChanges())
+      // (from developer tools to About no browser window loses the focus)
+      wc.on('devtools-opened', () => wc.devToolsWebContents?.on('blur', () => this.frontChanges()))
+    })
+    app.on('did-resign-active', () => this.frontChanges())
+    app.on('did-become-active', () => this.frontChanges())
+  }
 
-  private run(command: string, payload?: unknown): void {
-    void this.core.commands.run(command, payload, this.core.current()).catch((err) => console.error('[swyr]', err))
+  private front(): Front {
+    const { windows } = this.core
+    if (!windows.length) return { kind: 'none' }
+    // (chosen while another app is active, through accessibility for one, a command is for the window used last)
+    if (typeof app.isActive !== 'function' || !app.isActive() || windows.some((w) => w.win.isFocused())) return { kind: 'browser' }
+    const page = webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && wc.isDevToolsFocused())
+    const w = page && this.core.windowFor(page)?.w
+    return { kind: 'other', ...(w && w.activeContents() === page ? { inspects: w } : {}) }
+  }
+
+  /** a window lost the focus or closed: which one is in front now is known a moment later */
+  frontChanges(): void {
+    setTimeout(() => {
+      if (!appQuitting()) this.refresh()
+    }, 50)
+  }
+
+  /** whether a command can be chosen with what is in front */
+  private offered(command: string, front: Front): boolean {
+    if (IN_FRONT.has(command)) return front.kind === 'browser' || (front.kind === 'other' && Boolean(front.inspects) && FROM_DEVTOOLS.has(command))
+    return front.kind !== 'none' || this.core.windowsBack || !IN_A_WINDOW.has(command)
+  }
+
+  /**
+   * a regular window for a command chosen with none open. The command bar or a dialog can open in it before its pages
+   * are there and the window is shown: it is given the keyboard again then, if the person is in the window
+   */
+  private newWindow(): SwyrWindow {
+    const w = this.core.createWindow()
+    const keyboard = (): void => {
+      const kind = w.gone() ? undefined : w.overlayState?.kind
+      if ((kind === 'commandbar' || kind === 'dialog') && personIn(w.win, this.core.test)) w.overlay.webContents.focus()
+    }
+    for (const view of [w.shell, w.overlay]) view.webContents.once('did-finish-load', keyboard)
+    return w
+  }
+
+  /** `needs`: the command the item is listed under above, when its payload makes it another case */
+  private run(command: string, payload?: unknown, needs = command): void {
+    // (looked at again: the menu can be a moment behind)
+    const front = this.front()
+    let w = this.core.current()
+    if (front.kind === 'other' && NATIVE[needs]) return Menu.sendActionToFirstResponder(NATIVE[needs])
+    if (!this.offered(needs, front)) return
+    if (front.kind === 'other' && IN_FRONT.has(needs)) w = front.inspects
+    if (front.kind === 'none' && IN_A_WINDOW.has(needs)) {
+      if (appQuitting()) return
+      w = this.newWindow()
+    }
+    void this.core.commands.run(command, payload, w).catch((err) => console.error('[swyr]', err))
+    if (command === 'app.about') this.frontChanges()
   }
 
   /** opens an address when chosen. Not written inside template(): the menu in use would then keep the window it was made for */
@@ -25,12 +114,12 @@ export class AppMenu {
     return () => this.run('tab.new', { url })
   }
 
-  /** a menu item for a command; its accelerator comes from the binding of that command (and payload) */
-  private cmd(label: string, command: string, payload?: unknown, bindingId?: string): MenuItemConstructorOptions {
+  /** a menu item for a command; its accelerator comes from the binding of that command (and payload). needs: see run */
+  private cmd(label: string, command: string, payload?: unknown, bindingId?: string, needs = command): MenuItemConstructorOptions {
     const b = bindingId ? this.core.shortcuts.byId(bindingId) : this.core.shortcuts.accelerator(command, payload)
     const action = b ? bindingAction(b) : { command, payload }
     // a private window offers no command that makes, orders, deletes or switches to regular spaces
-    const enabled = this.core.commands.has(action.command) && !(this.core.current()?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(action.command))
+    const enabled = this.core.commands.has(action.command) && !(this.core.current()?.incognito && NOT_IN_PRIVATE_WINDOWS.includes(action.command)) && this.offered(needs, this.built)
     // before-input-event handles the key first in every swyr contents; the menu accelerator covers the rest, and the
     // find keys a page in a tab leaves unhandled (pageFirst bindings, see Shortcuts.handleInput)
     const register = Boolean(b && !b.raw && enabled)
@@ -39,15 +128,35 @@ export class AppMenu {
       accelerator: b?.accelerator || undefined,
       registerAccelerator: b ? register : undefined,
       enabled,
-      click: () => this.run(action.command, action.payload)
+      // (New Tab opens the command bar over the window in front; with no window there is a tab to open first)
+      click: () => (this.core.windows.length ? this.run(action.command, action.payload, needs) : this.run(command, payload, needs))
     }
+  }
+
+  /**
+   * Close Tab and Close Window. With no browser window in front, Close Window is the system's own for the window that is,
+   * which greys it out with none, and has the keys of both
+   */
+  private closeItems(): MenuItemConstructorOptions[] {
+    const tab = this.cmd('Close Tab', 'tab.close')
+    const win = this.cmd('Close Window', 'window.close')
+    if (this.built.kind === 'browser') return [tab, win]
+    return [
+      { label: 'Close Tab', enabled: false },
+      { label: 'Close Window', role: 'close', accelerator: tab.accelerator },
+      { label: 'Close Window', role: 'close', accelerator: win.accelerator, visible: false }
+    ]
   }
 
   refresh(): void {
     const s = this.core.store.state
     const w = this.core.current()
     const item = w?.activeItem()
+    const front = this.front()
     const sig = JSON.stringify([
+      front.kind,
+      front.kind === 'other' && Boolean(front.inspects),
+      this.core.windowsBack,
       s.spaces.map((x) => [x.id, x.name, x.order]),
       w?.activeSpaceId,
       spacesOn(s),
@@ -61,6 +170,7 @@ export class AppMenu {
     ])
     if (sig === this.signature) return
     this.signature = sig
+    this.built = front
     Menu.setApplicationMenu(Menu.buildFromTemplate(this.template()))
   }
 
@@ -113,17 +223,16 @@ export class AppMenu {
           this.cmd('New Blank Window', 'window.newBlank'),
           sep,
           this.cmd('New Note', 'note.new'),
-          this.cmd('New Note in Split View', 'note.new', { split: true }),
+          this.cmd('New Note in Split View', 'note.new', { split: true }, undefined, 'split.add'),
           this.cmd('New Canvas', 'canvas.new'),
           sep,
           this.cmd('New Live Folder…', 'liveFolder.editor'), // round 3b
           sep,
           this.cmd('Open File…', 'file.open'),
           this.cmd('Open Location', 'commandbar.open', { mode: 'current' }),
-          this.cmd('Edit Current URL', 'commandbar.open', { mode: 'current' }, 'commandbar.editUrl'),
+          this.cmd('Edit Current URL', 'commandbar.open', { mode: 'current' }, 'commandbar.editUrl', 'page.copyUrl'),
           sep,
-          this.cmd('Close Tab', 'tab.close'),
-          this.cmd('Close Window', 'window.close'),
+          ...this.closeItems(),
           sep,
           this.cmd('Save Page As…', 'page.saveAs'),
           this.cmd('Print…', 'page.print'),
@@ -279,7 +388,7 @@ export class AppMenu {
         label: 'Window',
         role: 'window',
         submenu: [
-          this.cmd('Minimize', 'window.minimize'),
+          this.built.kind === 'other' ? { label: 'Minimize', role: 'minimize', accelerator: this.cmd('Minimize', 'window.minimize').accelerator } : this.cmd('Minimize', 'window.minimize'),
           { role: 'zoom' },
           sep,
           this.cmd('New Window', 'window.new'),

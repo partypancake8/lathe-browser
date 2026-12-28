@@ -599,7 +599,8 @@ await part('R6 windows go into full screen again one at a time, and the front on
     const link = await until(async () => (await t.state()).items.find((i) => i.url === A('/link')), 'the link')
     await t.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((v) => v.getBounds().width === 860).close())
     calls = await settled(1)
-    assert.deepEqual(steps(calls), ['setFullScreen 260', 'entered 260', 'focus 60'], 'the front one is shown again')
+    // (the first focus is the link's)
+    assert.deepEqual(steps(calls), ['setFullScreen 260', 'focus 60', 'entered 260', 'focus 60'], 'the front one is shown again')
     assert.equal(link.windowKey, 'window_60', 'the link is in the window in front')
     await quit(t)
   } finally {
