@@ -72,6 +72,19 @@ const pages = {
     )
 }
 
+// pages with no beforeunload handler: a rich editor, a field whose script keeps its default value equal to its value, one
+// with nothing to type in, and one with a frame of another site (a process of its own) whose script stops answering
+const AWAY = '<button id="away" style="display:block;width:300px;height:60px">away</button>'
+pages['/editor'] = () => page('Editor', '<div id="f" contenteditable="true" style="width:300px;height:80px;border:1px solid"></div>' + AWAY)
+pages['/controlled'] = () =>
+  page('Controlled', `<input id="f" style="display:block;width:300px;height:40px">${AWAY}<script>document.getElementById('f').addEventListener('input', (e) => { e.target.defaultValue = e.target.value })</script>`)
+pages['/clean'] = () => page('Clean', '<button id="f" style="display:block;width:300px;height:80px">nothing to lose</button>')
+pages['/stuck-frame'] = () => page('StuckFrame', `<iframe src="http://localhost:${port2}/stuck"></iframe><script>addEventListener('message', () => { window.__stuck = true })</script>`)
+pages['/editor-frame'] = () => page('EditorFrame', `<iframe id="f" src="${B('/in-frame')}" style="display:block;width:300px;height:120px;border:0"></iframe><script>addEventListener('message', (e) => { window.__inFrame = e.data })</script>`)
+pages['/in-frame'] = () =>
+  page('InFrame', '<textarea id="t" style="position:fixed;inset:0;width:100%;height:100%"></textarea><script>document.getElementById("t").addEventListener("input", (e) => parent.postMessage(e.target.value, "*"))</script>')
+pages['/stuck'] = () => page('Stuck', '<script>setTimeout(() => { parent.postMessage(1, "*"); setTimeout(() => { for (;;) {} }, 50) }, 700)</script>')
+
 // opens a pop-up with no address and writes a page that objects into it
 pages['/opener'] = () =>
   page('Opener', `<button id="go" style="display:block;width:300px;height:80px">open</button><script>document.getElementById('go').onclick = () => {
@@ -94,7 +107,7 @@ const server2 = http.createServer((req, res) => server.emit('request', req, res)
 await new Promise((r) => server2.listen(0, '127.0.0.1', r))
 port2 = server2.address().port
 
-const t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+let t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const win = (s) => s.windows[0]
 const active = (s) => s.items.find((i) => i.id === win(s).activeItemId)
@@ -145,8 +158,8 @@ const click = async ({ x, y }) =>
     'page ready for a click'
   )
 
-/** a tab at /p/Before<q>, then the hostile page on top of it (so Back has somewhere to go), clicked and typed in */
-async function hostileTab(q, path = '/hostile') {
+/** a tab at /p/Before<q>, then the hostile page on top of it (so Back has somewhere to go), clicked and, unless typed is false, typed in */
+async function hostileTab(q, path = '/hostile', typed = true) {
   const id = await t.dispatch('tab.new', { url: A('/p/Before' + q) })
   await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'Before' + q && !win(s).tabs[id]?.loading, 'the first page of ' + q, 10000)
   currentUrl = A(`${path}?${q}`)
@@ -158,7 +171,7 @@ async function hostileTab(q, path = '/hostile') {
   await click(await rect('#inc'))
   await click(await rect('#inc'))
   await click(await rect('#f'))
-  await send([{ type: 'char', keyCode: 'x' }])
+  if (typed) await send([{ type: 'char', keyCode: 'x' }])
   await sleep(300)
   assert.equal(await pageJs('window.__n()'), 2, 'the page counted two clicks')
   return id
@@ -475,7 +488,8 @@ try {
   })
 
   await check('the warm cache keeps a background page that asks to stay, without a question', async () => {
-    const id = await hostileTab('warm')
+    // (not typed in: typing alone would keep it, and its handler would not be asked)
+    const id = await hostileTab('warm', '/hostile', false)
     const url = currentUrl
     const n0 = (await log()).length
     await answers(['leave', 'leave'])
@@ -494,6 +508,220 @@ try {
     assert.equal(await pageJs('window.__n()'), 2, 'the same document, script state intact')
     assert.ok((await t.state()).items.some((i) => i.id === id), 'its tab is still there')
     await answers([])
+  })
+
+  let tabNo = 0
+  /** a tab at `path`, its page marked and its #f clicked */
+  const clickedTab = async (path, title) => {
+    // an address of its own: the page is found by it, and earlier tabs at the same path are still open
+    const url = A(`${path}?${++tabNo}`)
+    const id = await t.dispatch('tab.new', { url })
+    currentUrl = url
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.url === currentUrl && active(s)?.title === title && !win(s).tabs[id]?.loading, title, 10000)
+    activeWcId = await findActiveWc()
+    await pageJs(`window.__mark = 1; addEventListener('click', () => { window.__clicks = (window.__clicks || 0) + 1 }, true); true`)
+    await sleep(300)
+    await click(await rect('#f'))
+    await sleep(200)
+    assert.equal(await pageJs('window.__clicks'), 1, title + ': clicked')
+    return { id, wcId: activeWcId, url }
+  }
+  /** keys the way the main process gets them from a keyboard: each goes down, gives its character and comes up */
+  const type = async (text) => {
+    await send([...text].flatMap((c) => ['keyDown', 'char', 'keyUp'].map((type) => ({ type, keyCode: c }))))
+    await sleep(300)
+  }
+  const read = (tab, code) => {
+    activeWcId = tab.wcId
+    return pageJs(code)
+  }
+  let more = 0
+  /** more tabs than the warm cache holds, one after another */
+  const openMore = async () => {
+    for (let k = 0; k < 4; k++) {
+      const title = 'Next' + ++more
+      const tid = await t.dispatch('tab.new', { url: A('/p/' + title) })
+      await t.waitFor((s) => active(s)?.id === tid && active(s)?.title === title && !win(s).tabs[tid]?.loading, title, 10000)
+    }
+    await sleep(1500)
+  }
+  const loaded = async (id) => win(await t.state()).loaded.includes(id)
+  const unloaded = (id, what) => t.waitFor((s) => !win(s).loaded.includes(id), what + ' to be unloaded', 10000)
+
+  await check('the warm cache keeps a background page with text typed in a rich editor, and unloads the next page instead', async () => {
+    const editor = await clickedTab('/editor', 'Editor')
+    await type('kept')
+    assert.equal(await pageJs(`document.getElementById('f').textContent`), 'kept', 'typed')
+    const clean = await clickedTab('/clean', 'Clean')
+    // keys that change no text: moving about, and copying
+    await send([{ type: 'keyDown', keyCode: 'Down' }, { type: 'keyUp', keyCode: 'Down' }, { type: 'keyDown', keyCode: 'c', modifiers: ['meta'] }, { type: 'keyUp', keyCode: 'c', modifiers: ['meta'] }])
+    await openMore()
+    assert.equal(await read(editor, `document.getElementById('f').textContent`), 'kept', 'the text is still there')
+    assert.equal(await read(editor, 'window.__mark'), 1, 'in the same document')
+    await unloaded(clean.id, 'the page nobody typed in')
+    const s = await t.state()
+    // (pages that steps before left loaded are not looked at: one that asked to stay takes a place of the two)
+    const next = s.items.filter((i) => win(s).loaded.includes(i.id) && /^Next/.test(i.title || '')).map((i) => i.title)
+    assert.ok(next.includes('Next' + more) && next.length <= 2, 'of the other pages no more than the limit of this run stay loaded: ' + next)
+    await t.dispatch('tab.activate', { id: editor.id })
+    await sleep(500)
+    currentUrl = editor.url
+    assert.equal(await findActiveWc(), editor.wcId, 'the same page comes to the front')
+    await t.dispatch('tab.activate', { id: clean.id })
+    await t.waitFor((x) => active(x)?.id === clean.id && win(x).tabs[clean.id] && !win(x).tabs[clean.id].loading, 'the unloaded tab loads again', 10000)
+  })
+
+  await check('the warm cache keeps a background page with text typed in a field that its script calls unchanged', async () => {
+    const field = await clickedTab('/controlled', 'Controlled')
+    await type('kept')
+    await click(await rect('#away'))
+    await sleep(300)
+    assert.deepEqual(await pageJs(`(() => { const f = document.getElementById('f'); return [f.value, f.defaultValue, document.activeElement === f] })()`), ['kept', 'kept', false], 'typed, and the person clicked elsewhere')
+    await openMore()
+    assert.equal(await read(field, `document.getElementById('f').value`), 'kept', 'the text is still there')
+    assert.equal(await read(field, 'window.__mark'), 1, 'in the same document')
+  })
+
+  await check('the warm cache keeps a background page whose field the person opened the context menu on', async () => {
+    const tab = await clickedTab('/editor', 'Editor')
+    const at = await rect('#f')
+    await send([{ type: 'mouseDown', ...at, button: 'right', clickCount: 1 }, { type: 'mouseUp', ...at, button: 'right', clickCount: 1 }])
+    await openMore()
+    assert.equal(await read(tab, 'window.__mark'), 1, 'the same document is still loaded')
+  })
+
+  await check('the warm cache keeps a background page with text typed in one of its frames', async () => {
+    const id = await t.dispatch('tab.new', { url: A('/editor-frame') })
+    currentUrl = A('/editor-frame')
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'EditorFrame' && !win(s).tabs[id]?.loading, 'the page with the frame', 10000)
+    activeWcId = await findActiveWc()
+    const tab = { id, wcId: activeWcId }
+    await sleep(800)
+    await click(await rect('#f'))
+    await sleep(300)
+    await type('kept')
+    assert.equal(await pageJs('window.__inFrame'), 'kept', 'the typed text arrived in the frame')
+    await openMore()
+    assert.equal(await read(tab, 'window.__inFrame'), 'kept', 'the same document is still loaded')
+  })
+
+  await check('the warm cache keeps a background page in which the person pressed the key for bold, italic or underline', async () => {
+    const tabs = []
+    for (const keyCode of ['b', 'i', 'u']) {
+      tabs.push(await clickedTab('/editor', 'Editor'))
+      await send(['keyDown', 'keyUp'].map((type) => ({ type, keyCode, modifiers: ['meta'] })))
+      await sleep(200)
+    }
+    await openMore()
+    for (const tab of tabs) assert.equal(await read(tab, 'window.__mark'), 1, 'the same document is still loaded')
+  })
+
+  /** run fn in an app of its own with the limit of 8 loaded tabs, and no tab but the ones fn opens */
+  const withEight = async (fn) => {
+    const first = t
+    const small = process.env.SWYR_WARM_TABS
+    process.env.SWYR_WARM_TABS = '8'
+    try {
+      t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+    } finally {
+      process.env.SWYR_WARM_TABS = small
+    }
+    try {
+      const s = await t.waitFor((s) => s.windows?.length === 1, 'the window of the second app')
+      await t.waitIdle()
+      for (const i of tabs(s)) await t.dispatch('tab.close', { id: i.id, force: true })
+      await t.waitFor((s) => win(s).loaded.length === 0, 'no tab loaded', 5000)
+      await fn()
+    } finally {
+      await t.close()
+      t = first
+    }
+  }
+  const plainTab = async (title) => {
+    const id = await t.dispatch('tab.new', { url: A('/p/' + title) })
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === title && !win(s).tabs[id]?.loading, title, 10000)
+    return id
+  }
+
+  await check('the warm cache does not count pages with typed text: a tab opened in the background beside seven of them stays loaded', async () => {
+    await withEight(async () => {
+      const typedIn = []
+      for (let k = 0; k < 7; k++) {
+        typedIn.push((await clickedTab('/editor', 'Editor')).id)
+        await type('kept')
+        assert.equal(await pageJs(`document.getElementById('f').textContent`), 'kept', 'typed')
+      }
+      const front = await plainTab('Front')
+      const id = await t.dispatch('tab.new', { url: A('/p/Behind'), background: true })
+      await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'Behind', 'the background tab to load', 10000)
+      await sleep(1500)
+      assert.deepEqual([...win(await t.state()).loaded].sort(), [...typedIn, front, id].sort(), 'all nine are loaded')
+      await t.dispatch('tab.activate', { id })
+      await t.waitFor((s) => active(s)?.id === id && !win(s).tabs[id]?.loading, 'the tab in front', 10000)
+      await sleep(500)
+      assert.equal(hits.filter((h) => h === '/p/Behind').length, 1, 'and it was loaded once')
+    })
+  })
+
+  await check('the warm cache unloads the least recent of nine tabs when nobody typed in any', async () => {
+    await withEight(async () => {
+      const ids = []
+      for (let k = 1; k <= 8; k++) ids.push(await plainTab('Plain' + k))
+      await sleep(500)
+      assert.deepEqual([...win(await t.state()).loaded].sort(), [...ids].sort(), 'eight stay loaded')
+      ids.push(await plainTab('Plain9'))
+      await sleep(1000)
+      assert.deepEqual([...win(await t.state()).loaded].sort(), ids.slice(1).sort(), 'the first one was unloaded')
+    })
+  })
+
+  await check('the warm cache unloads a page in which the only keys were shortcuts of the browser', async () => {
+    const tab = await clickedTab('/editor', 'Editor')
+    // the second one, set for this step, is a key that would count as an edit if it went to the page (Cmd+Shift+V)
+    await t.dispatch('shortcuts.set', { id: 'commandbar.editUrl', accelerator: 'Cmd+Shift+V' })
+    try {
+      for (const [keyCode, modifiers] of [['t', ['meta']], ['v', ['meta', 'shift']]]) {
+        await send(['keyDown', 'keyUp'].map((type) => ({ type, keyCode, modifiers })))
+        await t.waitFor((s) => win(s).overlay?.kind === 'commandbar', 'the command bar for ' + keyCode, 5000)
+        await t.dispatch('commandbar.close')
+        await t.waitFor((s) => !win(s).overlay, 'the command bar to close', 5000)
+      }
+    } finally {
+      await t.dispatch('shortcuts.reset', { id: 'commandbar.editUrl' })
+    }
+    await openMore()
+    await unloaded(tab.id, 'the page that got shortcuts only')
+  })
+
+  await check('the warm cache unloads a page the person typed in once it has gone to another page, or has loaded again', async () => {
+    const went = await clickedTab('/editor', 'Editor')
+    await type('gone')
+    assert.equal(await pageJs(`document.getElementById('f').textContent`), 'gone', 'the typed text arrived')
+    await t.dispatch('tab.navigate', { url: A('/p/After') })
+    await t.waitFor((s) => active(s)?.url === A('/p/After') && active(s)?.title === 'After' && !win(s).tabs[went.id]?.loading, 'the next page', 10000)
+    const again = await clickedTab('/editor', 'Editor')
+    await type('gone')
+    assert.equal(await pageJs(`document.getElementById('f').textContent`), 'gone', 'the typed text arrived')
+    await t.dispatch('tab.reload')
+    for (let i = 0; i < 50 && (await pageJs('window.__mark')) === 1; i++) await sleep(100)
+    assert.notEqual(await pageJs('window.__mark'), 1, 'loaded again')
+    await t.waitFor((s) => !win(s).tabs[again.id]?.loading, 'the page to load again', 10000)
+    await openMore()
+    await unloaded(went.id, 'the tab that went to another page')
+    await unloaded(again.id, 'the tab that loaded again')
+  })
+
+  await check('the warm cache unloads a page with a frame that never answers when nobody typed in it', async () => {
+    const id = await t.dispatch('tab.new', { url: A('/stuck-frame') })
+    currentUrl = A('/stuck-frame')
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'StuckFrame' && !win(s).tabs[id]?.loading, 'the page with the frame', 10000)
+    activeWcId = await findActiveWc()
+    for (let i = 0; i < 50 && !(await pageJs('window.__stuck === true')); i++) await sleep(100)
+    assert.equal(await pageJs('window.__stuck === true'), true, 'the frame is about to stop answering')
+    await sleep(500)
+    assert.equal(await loaded(id), true, 'loaded')
+    await openMore()
+    await unloaded(id, 'the page with the stuck frame')
   })
 
   await check('closing a window with a page that objects asks once: Stay keeps the window, Leave closes it, no hanging', async () => {

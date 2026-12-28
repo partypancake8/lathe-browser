@@ -1644,7 +1644,7 @@
  {
   "id": "TAB-10",
   "area": "Tabs and windows",
-  "requirement": "Background tabs are unloaded to save memory and come back in place with their history and form state; at most 8 stay loaded.",
+  "requirement": "Background tabs are unloaded to save memory and come back in place with their history and form state; at most 8 stay loaded in a window, not counting pages that got a key that can change text or a context menu on a field since they last loaded, plus any others that are in use or do not let themselves be unloaded.",
   "priority": "P1",
   "status": "done",
   "evidence": "P-006 (unload after 30 minutes and under memory pressure); the 8-view cap is proven by the e2e suite",

@@ -114,6 +114,29 @@ const UNSAVED_WORK = `(() => {
   }
 })()`
 
+/** keys that change no text: moving about, modifiers, function and media keys */
+const QUIET_KEY = /^(Escape|Tab|Shift|Control|Alt|Meta|AltGraph|CapsLock|NumLock|ScrollLock|Fn|FnLock|Hyper|Super|Symbol|SymbolLock|OS|Arrow\w+|Home|End|PageUp|PageDown|ContextMenu|Help|PrintScreen|Pause|F\d+|Audio\w+|Media\w+|Brightness\w+|LaunchApp\w+)$/
+
+/**
+ * whether a key going down can change text in a page. With Cmd: paste, cut, undo, bold, italic, underline and the
+ * deleting keys; with Ctrl: the text system's editing keys (Ctrl+D, H, K, O, T, Y) and the deleting ones. An unknown
+ * key counts (an input method composing). It tells nothing of where the key goes: Space that scrolls a page counts too.
+ */
+export function editsText(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'meta' | 'control'>): boolean {
+  if (input.type !== 'keyDown' && input.type !== 'rawKeyDown') return false
+  if (QUIET_KEY.test(input.key)) return false
+  if (!input.meta && !input.control) return true
+  if (/^(Backspace|Delete)$/.test(input.key)) return true
+  // the letter by the layout or by its place, for a layout with other letters
+  const is = (letters: string): boolean => new RegExp(`^[${letters}]$`, 'i').test(input.key) || new RegExp(`^Key[${letters}]$`, 'i').test(input.code)
+  return input.meta ? is('vxzbiu') : is('dhkoty')
+}
+
+/** pages the person typed in since their top document last loaded, as the main process saw the input (wireTyping) */
+const typedIn = new WeakSet<WebContents>()
+/** a character this soon after a key went down belongs to that key */
+const SAME_KEY_MS = 1000
+
 interface SavedHistory {
   entries: TimedEntry[]
   index: number
@@ -594,18 +617,24 @@ export class TabViews {
   /**
    * unload the least recent tabs past the warm limit. A tab still on its first load is unloaded only when the hard
    * cap (WARM_CACHE) leaves no other choice, so tabs opened in a quick burst get to finish loading and keep their
-   * titles; one that is unloaded anyway is named after its address until it loads (see destroy).
+   * titles; one that is unloaded anyway is named after its address until it loads (see destroy). A page noted in typedIn
+   * is extra: it is not unloaded here and does not count, so noted pages make no other tab go.
    */
   private trim(current?: string): void {
     const keep = this.protectedIds()
     if (current) keep.add(current)
+    const typed = (x: string): boolean => {
+      const wc = this.views.get(x)?.webContents
+      return !!wc && !wc.isDestroyed() && !wc.isCrashed() && typedIn.has(wc)
+    }
+    const counted = this.mru.filter((x) => !typed(x))
     // tabs already on their way out (asked below, or by the idle unloading) no longer count
-    const loaded = (): number => this.mru.filter((x) => !this.unloading.has(x)).length
+    const loaded = (): number => counted.filter((x) => !this.unloading.has(x) && this.views.has(x)).length
     const now = Date.now()
     while (loaded() > WARM_LIMIT) {
-      const candidates = [...this.mru]
+      const candidates = [...counted]
         .reverse()
-        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS)
+        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && this.views.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS)
       const victim = candidates.find((x) => this.settled.has(x)) ?? (loaded() > WARM_CACHE ? candidates[0] : undefined)
       if (!victim) break
       if (this.mayObject(victim)) void this.evict(victim)
@@ -671,6 +700,33 @@ export class TabViews {
     if (this.settled.has(id) || !this.views.has(id)) return
     this.settled.add(id)
     this.trim(this.w.activeItemId ?? undefined)
+  }
+
+  /** note typing in the page for the warm cache (typedIn), from the input the main process sees, frames included */
+  private wireTyping(id: string, wc: WebContents): void {
+    let keyAt = 0
+    wc.on('before-input-event', (e, input) => {
+      if (input.type === 'keyUp') return
+      keyAt = Date.now()
+      // a key swyr took as a shortcut does not reach the page
+      if (!(e as { defaultPrevented?: boolean }).defaultPrevented && editsText(input)) typedIn.add(wc)
+    })
+    // text without a key of its own (an input method); a key's own character was judged with the key
+    wc.on('input-event', (_e, input) => {
+      if (input.type === 'char' && Date.now() - keyAt > SAME_KEY_MS) typedIn.add(wc)
+    })
+    // the context menu's Paste, Cut and spelling go to the page unseen: opening it on a field counts
+    wc.on('context-menu', (_e, params) => {
+      if (params.isEditable) typedIn.add(wc)
+    })
+    // another document, or the same one loaded again (a #part or pushState change sends did-navigate-in-page)
+    wc.on('did-navigate', () => {
+      if (!typedIn.delete(wc)) return
+      // it counts toward the limit again
+      setTimeout(() => {
+        if (this.views.get(id)?.webContents === wc) this.trim(this.w.activeItemId ?? undefined)
+      }, 0)
+    })
   }
 
   private wire(id: string, view: WebContentsView): void {
@@ -953,6 +1009,8 @@ export class TabViews {
     // clicking into a pane of the active split focuses that pane
     wc.on('focus', () => this.w.onTabFocus(id))
     wc.on('before-input-event', (e, input) => core.shortcuts.handleInput(e, input, this.w, true))
+    // after the shortcuts, which it goes by
+    this.wireTyping(id, wc)
     wc.on('context-menu', (_e, params) => core.contextMenus.page(this.w, id, params))
     wc.on('found-in-page', (_e, result) => this.w.onFindResult(id, result.activeMatchOrdinal, result.matches))
     wc.on('zoom-changed', () => {
