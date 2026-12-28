@@ -1,8 +1,10 @@
 // The Back and Forward pages of open tabs, kept in state.json so they are there after a restart (tabHistories: by tab id,
-// then by the key of the window whose page it is: a pinned tab or a favorite has a page of its own in each window, and
-// no window gets another's). Only addresses, titles and times are kept, never the engine's page state: that holds what
+// then by the key of the window whose page it is: each window has a page of its own of an open pinned tab or favorite,
+// and gets no other window's list for it). Only addresses, titles and times are kept, never the engine's page state: that holds what
 // was typed into forms and sent with them. A history from the file goes through the same rules as one about to be
-// written.
+// written. Of a tab that was closed one window's pages at most are kept (closedHistories: by tab id), for as long as the
+// archive has it: those of the window it was closed in, or of a pinned tab or favorite that window has none of, those of
+// another window (the rule is in Store.closingHistory).
 import type { Item } from '@shared/types'
 import { isScriptUrl, schemeOf } from '../security/urlPolicy'
 
@@ -19,6 +21,8 @@ export interface TabHistory {
 }
 /** by item id, then by window key */
 export type Histories = Map<string, Map<string, TabHistory>>
+/** of the tabs in the archive, by item id, the one closed first in front */
+export type ClosedHistories = Map<string, TabHistory>
 
 /** entries kept per tab: the ones nearest the page it shows (the engine itself keeps 50) */
 const MAX_ENTRIES = 50
@@ -27,6 +31,8 @@ const MAX_TITLE = 300
 /** characters kept per tab and window, and for all of them (the tabs used last come first) */
 const MAX_TAB_CHARS = 64_000
 const MAX_CHARS = 1_000_000
+/** the same for all the closed tabs together (those closed last stay) */
+const MAX_CLOSED_CHARS = 500_000
 /** a list longer than this is no history the app wrote */
 const MAX_READ = 1000
 /** windows whose pages of one tab are read, and the longest window key */
@@ -51,6 +57,7 @@ function mayReturn(url: unknown): url is string {
 const timeOf = (v: unknown): { at?: number } => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? { at: v } : {})
 /** what an entry takes of the room there is: its text, and about what the file needs around it */
 const sizeOf = (e: TabPage): number => e.url.length + e.title.length + 50
+const sizeOfAll = (h: TabHistory): number => h.entries.reduce((n, e) => n + sizeOf(e), 0)
 
 /**
  * a history as it may be kept or used: the entries nearest the page the tab shows, within the limits, without those a
@@ -159,9 +166,39 @@ export function historiesToWrite(all: Histories, items: readonly Item[]): Record
   const out: Record<string, Record<string, TabHistory>> = {}
   let room = MAX_CHARS
   for (const it of mine) {
-    const fits = [...(all.get(it.id) ?? [])].filter(([, h]) => room > 0 && (room -= h.entries.reduce((n, e) => n + sizeOf(e), 0)) >= 0)
+    const fits = [...(all.get(it.id) ?? [])].filter(([, h]) => room > 0 && (room -= sizeOfAll(h)) >= 0)
     if (fits.length) out[it.id] = Object.fromEntries(fits)
     if (room <= 0) break
   }
   return Object.keys(out).length ? out : undefined
+}
+
+/** the tabs an archive holds (of the live state, or of a parsed state file), those inside a split or a folder too */
+export function archivedItems(archive: unknown): Array<Record<string, unknown> & { id: string }> {
+  const all = (Array.isArray(archive) ? archive : []).flatMap((a: unknown) => (isObj(a) ? [a.item, ...(Array.isArray(a.children) ? a.children : [])] : []))
+  return all.filter((i): i is Record<string, unknown> & { id: string } => isObj(i) && typeof i.id === 'string')
+}
+
+/** drops the closed tabs' histories that are over MAX_CLOSED_CHARS together, those closed first */
+export function fitClosed(all: ClosedHistories): void {
+  let room = MAX_CLOSED_CHARS
+  for (const [id, h] of [...all].reverse()) if (room < 0 || (room -= sizeOfAll(h)) < 0) all.delete(id)
+}
+
+/** the closed tabs' histories in a state file, of the tabs in its archive; anything else in the field is left out */
+export function readClosed(raw: unknown, archive: unknown): ClosedHistories {
+  const saved = isObj(raw) && isObj(raw.closedHistories) ? raw.closedHistories : {}
+  const out: ClosedHistories = new Map()
+  for (const { id } of archivedItems(archive)) {
+    const h = Object.hasOwn(saved, id) ? cleanHistory(saved[id]) : null
+    if (h) out.set(id, h)
+  }
+  fitClosed(out)
+  return out
+}
+
+/** what the state file gets: the histories of the closed tabs in its archive */
+export function closedToWrite(all: ClosedHistories, archive: unknown): Record<string, TabHistory> | undefined {
+  const mine = all.size ? archivedItems(archive).filter(({ id }) => all.has(id)) : []
+  return mine.length ? Object.fromEntries(mine.map(({ id }) => [id, all.get(id)!])) : undefined
 }

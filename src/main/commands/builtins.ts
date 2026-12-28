@@ -1,6 +1,7 @@
 // Built-in commands. Menus, shortcuts, the command bar, IPC and the test hook all call these.
 import { app, clipboard } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Space } from '@shared/types'
+import type { TabHistory } from '../state/tabHistories'
 import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, spacesOn, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
 import { resolveWithSettings } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
@@ -89,8 +90,8 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   return { id: parentSplit(s, target) ? target.id : item.id, target, pages, elsewhere }
 }
 
-/** the address, title and icon tabs had in one window, by tab id */
-export type Seen = Map<string, Pick<Item, 'url' | 'title' | 'favicon' | 'faviconHost'>>
+/** the address, title and icon tabs had in one window, by tab id, and that window's key (null: it has none) */
+export type Seen = Map<string, Pick<Item, 'url' | 'title' | 'favicon' | 'faviconHost'> & { key: string | null }>
 
 /**
  * notes how a window shows these items (a split with its panes), for the archive: called before a close ends their pages,
@@ -105,9 +106,9 @@ export function see(core: Core, w: SwyrWindow, items: Item[], seen: Seen = new M
   return seen
 }
 
-function asSeen(w: SwyrWindow, it: Item): Pick<Item, 'url' | 'title' | 'favicon' | 'faviconHost'> {
+function asSeen(w: SwyrWindow, it: Item): NonNullable<ReturnType<Seen['get']>> {
   const { url, title, favicon, faviconHost } = w.asShown(it)
-  return { url, title, favicon, faviconHost }
+  return { url, title, favicon, faviconHost, key: w.key ?? null }
 }
 
 /** what tab.close noted of the pages it ended, for the tab.close it runs next (by that one's payload) */
@@ -117,7 +118,7 @@ const seenBefore = new WeakMap<object, Seen>()
  * focus: whether a window that moves on to another tab may give that tab's page the keyboard. seen: the items as the
  * window that closes them showed them, which is what the archive keeps of them. An item not in it is kept as the window
  * its stored address follows shows it (Core.speaker; of a split, that of the pane kept as focused), or as it is stored
- * when there is none
+ * when there is none. Its Back and Forward pages go into the archive with it (Store.closingHistory)
  */
 function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (w: SwyrWindow) => boolean = () => true, seen: Seen = new Map()): void {
   if (!items.length) return
@@ -147,7 +148,12 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (
     const w = core.speaker(byId.get(focusedPaneId(undefined, it) ?? id) ?? it)
     if (w) shown.set(id, asSeen(w, it))
   }
-  const as = (it: Item): Item => ({ ...it, ...shown.get(it.id) })
+  const as = (it: Item): Item => {
+    const page = shown.get(it.id)
+    if (!page) return { ...it }
+    const { key: _key, ...own } = page
+    return { ...it, ...own }
+  }
   // windows that show one of these items move on to a neighbor first
   for (const w of core.windows) {
     if (w.activeItemId && ids.has(w.activeItemId)) {
@@ -157,6 +163,13 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (
       w.lastActiveBySpace.delete(w.activeSpaceId)
       if (next) w.activate(next.id, { focus: focus(w) })
     }
+  }
+  const pages = new Map<string, TabHistory | undefined>()
+  for (const id of ids) {
+    const it = byId.get(id)
+    const at = (w: SwyrWindow): number => w.shownAt.get(id) ?? 0
+    const shownBy = core.windows.filter((w) => at(w) > 0).sort((a, b) => at(b) - at(a)).flatMap((w) => w.key ?? [])
+    if (it) pages.set(id, core.store.closingHistory(it, shown.get(id)?.key, shownBy))
   }
   core.store.update((s) => {
     for (const it of roots) {
@@ -173,6 +186,7 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (
       s.archive.push(entry)
     }
     s.items = s.items.filter((i) => !ids.has(i.id))
+    core.store.keepClosed(pages)
   })
   for (const id of ids) core.destroyItemViews(id)
   for (const w of core.windows) w.layout()

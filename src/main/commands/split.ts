@@ -409,8 +409,9 @@ export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record
   }
   if (parentSplit(s, item)) return removePane(core, item, false, seen)
   if (isSplit(item)) {
-    // closing the whole split row unloads (favorite) or archives (pinned, today) every pane with it
-    for (const id of item.panes.itemIds) core.destroyItemViews(id)
+    // closing the whole split row unloads (favorite) or archives (pinned, today) every pane with it. What is archived
+    // ends its pages itself, once it has their Back and Forward pages (archiveItems)
+    if (item.section === 'favorites' && p.remove !== true) for (const id of item.panes.itemIds) core.destroyItemViews(id)
   }
   return undefined
 }

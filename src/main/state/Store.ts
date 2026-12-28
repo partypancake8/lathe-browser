@@ -8,7 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
-import { cleanHistory, historiesToWrite, readHistories, withoutPicked, type Histories, type TabHistory, type TabPage } from './tabHistories'
+import { archivedItems, cleanHistory, closedToWrite, fitClosed, historiesToWrite, readClosed, readHistories, withoutPicked, type ClosedHistories, type Histories, type TabHistory, type TabPage } from './tabHistories'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
@@ -349,6 +349,10 @@ export class Store {
   private heldSecrets: Partial<Record<SecretName, string>> = {}
   /** the Back and Forward pages of tabs: written with the state, but no part of what the windows are sent */
   private tabHistories: Histories = new Map()
+  /** those of the tabs in the archive, for Reopen Closed Tab; one goes when its tab leaves the archive (settleHistories) */
+  private closedHistories: ClosedHistories = new Map()
+  /** the archive as it was when closedHistories was last settled */
+  private settledArchive: { list?: ArchiveEntry[]; length: number; last?: ArchiveEntry } = { length: 0 }
   /** the window whose own list each Today tab in tabHistories was in when last looked at (settleHistories) */
   private readonly listedIn = new Map<string, string>()
   /** the tabs the person muted: written with the state, as the Back and Forward pages are, and settled by the same rules */
@@ -390,6 +394,7 @@ export class Store {
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       const state = migrate(raw, report)
       this.tabHistories = readHistories(raw, state.items)
+      this.closedHistories = readClosed(raw, state.archive)
       this.mutedTabs = readMuted(raw, state.items)
       return { state, dropped: report.dropped, purged: purged + report.purged }
     }
@@ -450,6 +455,8 @@ export class Store {
   private serialize(state: PersistedState): string {
     const tabHistories = historiesToWrite(this.tabHistories, state.items)
     if (tabHistories) state = { ...state, tabHistories } as PersistedState
+    const closedHistories = closedToWrite(this.closedHistories, state.archive)
+    if (closedHistories) state = { ...state, closedHistories } as PersistedState
     const mutedTabs = mutedToWrite(this.mutedTabs, state.items)
     if (mutedTabs) state = { ...state, mutedTabs } as PersistedState
     const held = Object.entries(this.heldSecrets).filter(([name, v]) => secrets().get(name as SecretName) === v)
@@ -655,7 +662,8 @@ export class Store {
       // the Back and Forward pages of a tab go with it
       const left = new Set(items.map((i) => (isObj(i) ? i.id : undefined)))
       const histories = isObj(raw.tabHistories) ? { tabHistories: Object.fromEntries(Object.entries(raw.tabHistories).filter(([id]) => left.has(id))) } : {}
-      write({ ...raw, ...histories, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) })
+      const closed = raw.closedHistories === undefined ? {} : { closedHistories: Object.fromEntries(readClosed(raw, kept)) }
+      write({ ...raw, ...histories, ...closed, ...(raw.archive ? { archive: kept } : {}), ...(Array.isArray(raw.items) ? { items } : {}) })
       return 'done'
     } catch (err) {
       console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
@@ -707,6 +715,44 @@ export class Store {
     if (this.tabHistories.delete(itemId)) this.scheduleWrite()
   }
 
+  /**
+   * the Back and Forward pages a tab that closes takes into the archive: of a Today tab those of the window whose list it
+   * is in (none: a blank or a private window), of a pinned tab or a favorite those of the window it is closed in. That
+   * window can have none, as when it never showed the tab: then the first of the windows in `shownBy` with some (those
+   * that showed it, the last one first), else a list that is at the tab's address, else any
+   */
+  closingHistory(item: Item, closedIn: string | null | undefined, shownBy: readonly string[]): TabHistory | undefined {
+    this.settleHistories()
+    const lists = this.tabHistories.get(item.id)
+    if (!lists) return undefined
+    if (item.section === 'today') return item.windowKey === undefined ? undefined : lists.get(item.windowKey)
+    for (const key of [closedIn, ...shownBy]) {
+      const history = key ? lists.get(key) : undefined
+      if (history) return history
+    }
+    const all = [...lists.values()]
+    return all.find((h) => h.entries[h.index]?.url === item.url) ?? all[0]
+  }
+
+  /** tabs went into the archive, each with its Back and Forward pages (none: undefined): to be called with the entry there */
+  keepClosed(pages: ReadonlyMap<string, TabHistory | undefined>): void {
+    for (const [id, history] of pages) {
+      this.closedHistories.delete(id)
+      if (history) this.closedHistories.set(id, history)
+    }
+    fitClosed(this.closedHistories)
+  }
+
+  /** the Back and Forward pages a tab in the archive had when it was closed */
+  closedHistory(itemId: string): TabHistory | undefined {
+    return this.closedHistories.get(itemId)
+  }
+
+  /** the archive is replaced by another one, which can name the same tabs */
+  forgetClosed(): void {
+    this.closedHistories.clear()
+  }
+
   /** whether the person muted a tab in the window with this key */
   isMuted(itemId: string, windowKey: string): boolean {
     // (settling adds no tab)
@@ -729,11 +775,20 @@ export class Store {
   /**
    * a Today tab is in the list of one window, and its Back and Forward pages are that window's: they go with it to
    * another window, and what other windows had of it when it was pinned goes. Those of tabs that are gone go too. The
-   * same holds for whether it is muted
+   * same holds for whether it is muted. Those of a closed tab go once it is not in the archive any more
    */
   private settleHistories(): void {
     this.settleLists(this.tabHistories, this.listedIn)
     this.settleLists(this.mutedTabs, this.mutedListedIn)
+    if (!this.closedHistories.size) return
+    // (the archive is long, and most changes leave it as it is: entries are added at its end, and what takes some out
+    // makes it shorter or another list)
+    const list = this.state.archive
+    const { list: before, length, last } = this.settledArchive
+    if (list === before && list.length === length && list.at(-1) === last) return
+    this.settledArchive = { list, length: list.length, last: list.at(-1) }
+    const archived = new Set(archivedItems(list).map((i) => i.id))
+    for (const id of [...this.closedHistories.keys()]) if (!archived.has(id)) this.closedHistories.delete(id)
   }
 
   private settleLists<T>(all: Map<string, Map<string, T>>, listedIn: Map<string, string>): void {
@@ -791,8 +846,8 @@ export class Store {
   }
 
   /**
-   * history was cleared: the pages `goes` picks leave the saved Back and Forward pages of a profile's tabs (of every
-   * profile's without one), on disk at once, in the copies of the state swyr keeps too. A copy that does not parse
+   * history was cleared: the pages `goes` picks leave the saved Back and Forward pages of a profile's tabs, open and
+   * closed (of every profile's without one; closed ones of a profile that is gone count as this one's), on disk at once, in the copies of the state swyr keeps too. A copy that does not parse
    * cannot be shown to name none of them: it is removed, unless `keepUnreadable`. `failed`: how many files could not be
    * cleaned; `copies`: how many were removed. shownIn: the address a tab's live page shows now in the window with a key;
    * only that entry stays, and none in the copies
@@ -816,7 +871,20 @@ export class Store {
       }
       return out
     }
+    const profiles = new Set(this.state.profiles.map((p) => p.id))
+    const withoutClosed = (all: ClosedHistories, archive: unknown): ClosedHistories => {
+      const owner = new Map(archivedItems(archive).map((i) => [i.id, i.profileId]))
+      const out: ClosedHistories = new Map()
+      for (const [id, h] of all) {
+        const of = owner.get(id)
+        const other = profileId !== undefined && of !== profileId && typeof of === 'string' && profiles.has(of)
+        const kept = other ? h : cleanHistory(withoutPicked(h, goes, false))
+        if (kept) out.set(id, kept)
+      }
+      return out
+    }
     this.settleHistories()
+    this.closedHistories = withoutClosed(this.closedHistories, this.state.archive)
     this.tabHistories = without(this.tabHistories, this.state.items, (id, key, h) => h.entries[h.index] !== undefined && h.entries[h.index].url === shownIn(id, key))
     this.flush()
     // state.json was not written: the copies are the only other ones there are, so they stay as well
@@ -836,11 +904,13 @@ export class Store {
           copies++
           continue
         }
-        if (!isObj(raw) || raw.tabHistories === undefined) continue
+        if (!isObj(raw) || (raw.tabHistories === undefined && raw.closedHistories === undefined)) continue
         const items = Array.isArray(raw.items) ? raw.items.filter((i): i is Item => isObj(i) && isId(i.id)) : []
-        const left = Object.fromEntries([...without(readHistories(raw, items), items)].map(([id, lists]) => [id, Object.fromEntries(lists)]))
-        if (JSON.stringify(left) === JSON.stringify(raw.tabHistories)) continue
-        fs.writeFileSync(tmp, JSON.stringify({ ...raw, tabHistories: left }))
+        const left: Record<string, unknown> = {}
+        if (raw.tabHistories !== undefined) left.tabHistories = Object.fromEntries([...without(readHistories(raw, items), items)].map(([id, lists]) => [id, Object.fromEntries(lists)]))
+        if (raw.closedHistories !== undefined) left.closedHistories = Object.fromEntries(withoutClosed(readClosed(raw, raw.archive), raw.archive))
+        if (Object.entries(left).every(([field, v]) => JSON.stringify(v) === JSON.stringify(raw[field]))) continue
+        fs.writeFileSync(tmp, JSON.stringify({ ...raw, ...left }))
         fs.renameSync(tmp, file)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue

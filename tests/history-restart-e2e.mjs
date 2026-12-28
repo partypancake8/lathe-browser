@@ -30,6 +30,17 @@
 //       on in it, not loaded since the restart, goes with its row and with a time range; so does that of an unloaded tab
 //       and of the last window closed
 //   H17 a page whose frame went on is in the saved list once: Back leaves it at once after a restart
+//   H18 a closed tab comes back with its Back and Forward pages, on the page it was on: with Reopen Closed Tab, in another
+//       window, in a blank window, after its window closed, after a restart between, and from the archive
+//   H19 a closed tab's pages go from the file and its backup with a clear of history, and one address with its row; they
+//       go from the file with the archive entry, with Clear Archive and when the archive is full
+//   H20 a pinned tab closed in one of two windows comes back with the pages of that window's page; the tabs of a split,
+//       of a folder and of a deleted space come back with theirs
+//   H21 a private window's closed tab puts none of its pages in the file; a script in a closed tab's saved list is left
+//       out, so are the lists of the tabs closed first when all are over 500,000 characters, and an imported archive takes
+//       no pages of the one it replaces
+//   H22 a pinned tab closed in a window that never showed it comes back with the pages of the window that showed it last
+//   H23 a folder restored from a blank window: its tab has its pages in the regular window
 // HISTORY_ONLY=H1,H2 runs those parts alone.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -119,6 +130,8 @@ const kept = (dir, id) => {
   return Array.isArray(lists.entries) ? [lists] : Object.values(lists)
 }
 const urls = (h) => h?.entries.map((e) => e.url)
+/** the pages the state file has for a closed tab (none before it is first written) */
+const closed = (dir, id) => (fs.existsSync(stateFile(dir)) ? JSON.parse(read(stateFile(dir))).closedHistories?.[id] : undefined)
 /** quits, checks nothing, and starts again on the same profile */
 const again = async (h, dir) => {
   await sleep(500)
@@ -631,6 +644,279 @@ const parts = {
     await h.shows(at('frame3'), true, false, 'after a restart')
     await h.dispatch('tab.back')
     await h.shows(at('frame2'), true, true, 'Back')
+  },
+  async H18(dir, open) {
+    let h = open(await start(dir))
+    /** a tab on the second of its three pages, closed */
+    const closeSecond = async (name, w) => {
+      const id = await h.three(name, w)
+      const win = w ?? (await h.state()).windows[0].id
+      await h.inWin(win, 'tab.back')
+      await h.shows(at(name + 2), true, true, name + ': on the second page', win)
+      await h.inWin(win, 'tab.close', { id })
+      await until(async () => (await h.state()).archive.some((a) => a.item.id === id), name + ': closed')
+      return id
+    }
+    const walks = async (name, w) => {
+      const win = w ?? (await h.state()).windows[0].id
+      await h.shows(at(name + 2), true, true, name + ': reopened on the second page', win)
+      await h.inWin(win, 'tab.back')
+      await h.shows(at(name + 1), false, true, name + ': Back', win)
+      for (const [n, forward] of [[2, true], [3, false]]) {
+        await h.inWin(win, 'tab.forward')
+        await h.shows(at(name + n), true, forward, `${name}: Forward to page ${n}`, win)
+      }
+    }
+    await h.dispatch('tab.new', { url: at('stays') })
+    await closeSecond('same')
+    await h.dispatch('tab.reopen')
+    await walks('same')
+    const first = (await h.state()).windows[0].id
+    await closeSecond('other')
+    await h.dispatch('window.new')
+    const second = (await until(async () => (await h.state()).windows.find((w) => w.id !== first), 'the second window')).id
+    await h.inWin(second, 'tab.reopen')
+    await walks('other', second)
+    await closeSecond('blank', first)
+    await h.dispatch('window.newBlank')
+    const blank = (await until(async () => (await h.state()).windows.find((w) => ![first, second].includes(w.id)), 'the blank window')).id
+    await h.inWin(blank, 'tab.reopen')
+    await walks('blank', blank)
+    await h.inWin(blank, 'window.close')
+    await h.inWin(second, 'window.close')
+    await h.waitFor((s) => s.windows.length === 1, 'one window')
+    await h.dispatch('tab.reopen')
+    await h.shows(at('other3'), true, false, 'the tab of a closed window')
+    await h.dispatch('tab.back')
+    await h.shows(at('other2'), true, true, 'the tab of a closed window: Back')
+    // a restart between the close and the reopening; the older of two from the archive
+    const older = await closeSecond('older')
+    await closeSecond('later')
+    h = open(await again(h, dir))
+    await h.dispatch('tab.reopen')
+    await walks('later')
+    const entry = (await h.state()).archive.find((a) => a.item.id === older)
+    await h.dispatch('archive.restore', { id: entry.id })
+    await walks('older')
+    await sleep(500)
+    assert.equal(closed(dir, older), undefined, 'an open tab has no list among the closed ones')
+    // closed again it has the pages it has now
+    await h.dispatch('tab.close')
+    await sleep(500)
+    assert.deepEqual([urls(closed(dir, older)), closed(dir, older).index], [[1, 2, 3].map((n) => at('older' + n)), 2], 'closed again')
+  },
+  async H19(dir, open) {
+    let h = open(await start(dir))
+    const none = { cookies: false, cache: false, downloads: false }
+    const pages = (name) => [1, 2, 3].map((n) => at(name + n))
+    const shut = async (name) => {
+      const id = await h.three(name)
+      await h.dispatch('tab.close', { id })
+      await until(() => closed(dir, id), name + ': its pages are in the file', 3000)
+      assert.deepEqual(urls(closed(dir, id)), pages(name))
+      return id
+    }
+    const entryOf = async (id) => (await h.state()).archive.find((a) => a.item.id === id)?.id
+    const names = (file, name) => read(path.join(dir, file)).includes(at(name + 1) + '"')
+    await h.dispatch('tab.new', { url: at('stays') })
+    const clears = {
+      page: () => h.dispatch('history.clear', {}),
+      range: (from) => h.dispatch('history.clear', { from }),
+      data: (from) => h.dispatch('browsingData.clear', { from, ...none, history: true })
+    }
+    for (const [name, clear] of Object.entries(clears)) {
+      const from = Date.now()
+      const id = await shut(name)
+      h = open(await again(h, dir))
+      assert.ok(names('state.json.backup', name), name + ': in the backup')
+      // a range after its visits takes none
+      await h.dispatch('history.clear', { from: Date.now() })
+      assert.deepEqual(urls(closed(dir, id)), pages(name), name + ': a later range')
+      await clear(from)
+      for (const file of ['state.json', 'state.json.backup']) assert.ok(!names(file, name), `${name}: ${file}`)
+      const entry = await entryOf(id)
+      assert.equal(Boolean(entry), name !== 'data', name + ': the archive entry')
+      if (!entry) continue
+      await h.dispatch('archive.restore', { id: entry })
+      await h.shows(at(name + 3), false, false, name + ': reopened')
+      await h.dispatch('tab.close')
+    }
+    const row = await shut('row')
+    await h.dispatch('history.remove', { url: at('row1') })
+    assert.deepEqual(urls(closed(dir, row)), pages('row').slice(1), 'a row removed')
+    await h.dispatch('archive.restore', { id: await entryOf(row) })
+    await h.dispatch('tab.back')
+    await h.shows(at('row2'), false, true, 'Back does not reach the address removed')
+    // the entry deleted, and the archive cleared
+    const deleted = await shut('deleted')
+    const left = await shut('left')
+    await h.dispatch('archive.delete', { id: await entryOf(deleted) })
+    await sleep(600)
+    assert.ok(!names('state.json', 'deleted') && closed(dir, left), 'the deleted entry alone')
+    await h.dispatch('archive.clear', {})
+    await sleep(600)
+    assert.ok(!names('state.json', 'left'), 'the archive cleared')
+    // a full archive: the entry that goes takes its pages along
+    const full = await shut('full')
+    await h.close()
+    const st = JSON.parse(read(stateFile(dir)))
+    const mine = st.archive.find((a) => a.item.id === full)
+    const filler = Array.from({ length: 1999 }, (_, i) => ({ ...mine, id: 'arch_f' + i, item: { ...mine.item, id: 'tab_f' + i, url: at('filler') } }))
+    fs.writeFileSync(stateFile(dir), JSON.stringify({ ...st, archive: [mine, ...filler] }))
+    h = open(await start(dir))
+    await sleep(600)
+    assert.ok(closed(dir, full), '2000 entries: still there')
+    await shut('last')
+    assert.equal(await entryOf(full), undefined, 'the oldest entry went')
+    assert.ok(!names('state.json', 'full'), 'and its pages')
+  },
+  async H20(dir, open) {
+    const h = open(await start(dir))
+    await h.dispatch('settings.set', { spacesEnabled: true })
+    const first = (await h.state()).windows[0].id
+    await h.dispatch('tab.new', { url: at('stays') })
+    // a pinned tab with a page in each of two windows
+    const id = await h.three('pin')
+    await h.dispatch('tab.pin', { id })
+    await h.dispatch('window.new')
+    const second = (await until(async () => (await h.state()).windows.find((w) => w.id !== first), 'the second window')).id
+    await h.inWin(second, 'tab.activate', { id })
+    await h.shows(at('pin3'), false, false, 'the second window starts afresh', second)
+    await h.inWin(second, 'tab.navigate', { itemId: id, url: at('own') })
+    await h.shows(at('own'), true, false, 'the second window goes on', second)
+    await h.inWin(second, 'tab.close', { id })
+    await until(async () => (await h.state()).archive.some((a) => a.item.id === id), 'closed')
+    await h.inWin(first, 'tab.reopen')
+    await h.shows(at('own'), true, false, 'reopened with the pages of the second window', first)
+    await h.inWin(first, 'tab.back')
+    await h.shows(at('pin3'), false, true, 'Back', first)
+    await h.inWin(second, 'window.close')
+    await h.waitFor((s) => s.windows.length === 1, 'one window')
+    const entries = (u) => h.ev(({ webContents }, x) => webContents.getAllWebContents().find((c) => c.getURL() === x)?.navigationHistory.getAllEntries().map((e) => e.url), u)
+    const all = (name) => [1, 2, 3].map((n) => at(name + n))
+    const back = async (name, how) => {
+      const got = await until(async () => (await entries(at(name + 3)))?.length === 3 && entries(at(name + 3)), `${how}: the pages of ${name}`).catch(() => entries(at(name + 3)))
+      assert.deepEqual(got, all(name), `${how}: ${name}`)
+    }
+    // both panes of a split, closed by its row
+    const left = await h.three('left')
+    await h.three('right')
+    await h.dispatch('split.add', { itemId: left })
+    const split = (await h.waitFor((s) => s.items.find((i) => i.kind === 'split'), 'the split')).items.find((i) => i.kind === 'split').id
+    await h.dispatch('tab.close', { id: split })
+    await until(async () => !(await h.state()).items.some((i) => i.id === split), 'the split closed')
+    await h.dispatch('tab.reopen')
+    for (const name of ['left', 'right']) await back(name, 'a split')
+    // a space with a Today tab and a folder
+    const home = (await h.state()).windows[0].activeSpaceId
+    const space = await h.dispatch('space.new', { name: 'Second' })
+    const today = await h.three('today')
+    const inside = await h.three('inside')
+    const folder = await h.dispatch('folder.new', { name: 'Folder', itemIds: [inside] })
+    await h.dispatch('space.switch', { id: home })
+    await h.dispatch('space.delete', { id: space })
+    const archive = await until(async () => (await h.state()).archive.length === 2 && (await h.state()).archive, 'the space deleted')
+    await h.dispatch('archive.restore', { id: archive.find((a) => a.item.id === today).id })
+    await back('today', 'a deleted space')
+    await h.dispatch('archive.restore', { id: archive.find((a) => a.item.id === folder).id })
+    await h.dispatch('tab.activate', { id: inside })
+    await back('inside', 'a folder')
+  },
+  async H21(dir, open) {
+    let h = open(await start(dir))
+    await h.dispatch('tab.new', { url: at('stays') })
+    const id = await h.three('mine')
+    await h.dispatch('tab.close', { id })
+    const before = (await h.state()).windows.map((w) => w.id)
+    await h.dispatch('window.newIncognito')
+    const priv = (await until(async () => (await h.state()).windows.find((w) => !before.includes(w.id)), 'the private window')).id
+    await h.inWin(priv, 'tab.close', { id: await h.three('secret', priv) })
+    await sleep(800)
+    assert.deepEqual(urls(closed(dir, id)), [1, 2, 3].map((n) => at('mine' + n)), 'the regular tab')
+    assert.ok(!read(stateFile(dir)).includes('secret'), 'the private one')
+    await h.close()
+    // a list written by hand
+    const st = JSON.parse(read(stateFile(dir)))
+    const bad = { entries: [{ url: at('kept'), title: '' }, { url: 'javascript:alert(1)', title: '' }, { url: at('mine3'), title: '' }], index: 2 }
+    // (each of these takes about 60,000 characters)
+    const long = { entries: Array.from({ length: 8 }, (_, i) => ({ url: at(i + 'x'.repeat(7500)), title: '' })), index: 7 }
+    const big = Array.from({ length: 10 }, (_, i) => 'tab_big' + i)
+    const archive = [...big.map((x) => ({ ...st.archive[0], id: 'arch_' + x, archivedAt: 1000, item: { ...st.archive[0].item, id: x } })), ...st.archive]
+    fs.writeFileSync(stateFile(dir), JSON.stringify({ ...st, archive, closedHistories: { [id]: bad, tab_gone: bad, ...Object.fromEntries(big.map((x) => [x, long])) } }))
+    h = open(await start(dir))
+    await sleep(600)
+    assert.equal(closed(dir, 'tab_gone'), undefined, 'a tab that is not in the archive')
+    assert.deepEqual(big.filter((x) => closed(dir, x)), big.slice(2), 'the tabs closed first lose theirs')
+    // an import whose archive names the same tab
+    const file = path.join(tmpDir('swyr-history-import-'), 'data.json')
+    await h.dispatch('data.export', { path: file })
+    assert.ok(!read(file).includes(at('kept')), 'the exported file has none of the pages')
+    await h.dispatch('tab.reopen')
+    await h.shows(at('mine3'), true, false, 'reopened')
+    await h.dispatch('tab.back')
+    await h.shows(at('kept'), false, true, 'Back passes the script')
+    await h.dispatch('tab.forward')
+    await h.shows(at('mine3'), true, false, 'Forward')
+    await h.dispatch('tab.close')
+    await until(() => closed(dir, id), 'closed again')
+    const done = await h.dispatch('data.import', { path: file })
+    assert.ok(!done.error, JSON.stringify(done))
+    await sleep(600)
+    assert.ok((await h.state()).archive.some((a) => a.item.id === id), 'the imported archive has the tab')
+    assert.equal(closed(dir, id), undefined, 'without the pages of the archive it replaced')
+  },
+  async H22(dir, open) {
+    const h = open(await start(dir))
+    const A = (await h.state()).windows[0].id
+    const another = async () => {
+      const had = (await h.state()).windows.map((w) => w.id)
+      await h.inWin(A, 'window.new')
+      return (await until(async () => (await h.state()).windows.find((w) => !had.includes(w.id)), 'another window')).id
+    }
+    const B = await another()
+    const C = await another()
+    for (const [name, last] of [['one', 'A'], ['two', 'C']]) {
+      const id = await h.three(name, A)
+      await h.inWin(A, 'tab.pin', { id })
+      await h.inWin(C, 'tab.activate', { id })
+      await h.shows(at(name + 3), false, false, name + ': the third window starts afresh', C)
+      await h.inWin(C, 'tab.navigate', { itemId: id, url: at(name + 'C') })
+      await h.shows(at(name + 'C'), true, false, name + ': the third window goes on', C)
+      if (last === 'A') {
+        await h.inWin(A, 'tab.navigate', { itemId: id, url: at(name + 'A') })
+        await h.shows(at(name + 'A'), true, false, name + ': the first window goes on after it', A)
+      }
+      await h.inWin(B, 'tab.close', { id, remove: true })
+      await until(async () => (await h.state()).archive.some((a) => a.item.id === id), name + ': closed')
+      await sleep(500)
+      const pages = last === 'A' ? [name + 1, name + 2, name + 3, name + 'A'] : [name + 3, name + 'C']
+      assert.deepEqual(urls(closed(dir, id)), pages.map((p) => at(p)), name + ': the pages kept')
+      await h.inWin(B, 'tab.reopen')
+      await h.shows(at(pages.at(-1)), true, false, name + ': reopened', B)
+      await h.inWin(B, 'tab.back')
+      await h.shows(at(pages.at(-2)), pages.length > 2, true, name + ': Back', B)
+    }
+  },
+  async H23(dir, open) {
+    const h = open(await start(dir))
+    const first = (await h.state()).windows[0].id
+    await h.dispatch('settings.set', { spacesEnabled: true })
+    await h.dispatch('tab.new', { url: at('stays') })
+    const home = (await h.state()).windows[0].activeSpaceId
+    const space = await h.dispatch('space.new', { name: 'Second' })
+    const id = await h.three('inside')
+    const folder = await h.dispatch('folder.new', { name: 'Folder', itemIds: [id] })
+    await h.dispatch('space.switch', { id: home })
+    await h.dispatch('space.delete', { id: space })
+    await until(async () => (await h.state()).archive.some((a) => a.item.id === folder), 'the space deleted')
+    await h.dispatch('window.newBlank')
+    const blank = (await until(async () => (await h.state()).windows.find((w) => w.id !== first), 'the blank window')).id
+    await h.inWin(blank, 'archive.restore', { itemId: folder })
+    await until(async () => (await h.state()).items.some((i) => i.id === id), 'the folder is back')
+    await h.inWin(first, 'tab.activate', { id })
+    await h.shows(at('inside3'), true, false, 'the tab in the regular window', first)
+    await h.inWin(first, 'tab.back')
+    await h.shows(at('inside2'), true, true, 'Back', first)
   }
 }
 

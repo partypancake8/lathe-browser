@@ -596,6 +596,8 @@ export function registerItemCommands(c: Commands): void {
     if (item.kind === 'tab' && !item.url) item.url = 'swyr://newtab'
     // an archived split brings its panes back, same order, layout and ratios
     const panes: Item[] = []
+    // the archived tab each one comes from
+    const from = new Map<Item, Item | undefined>([[item, snap]])
     if (snap.kind === 'split' && snap.panes) {
       const kids = entry.children ?? []
       const ids: string[] = []
@@ -613,6 +615,7 @@ export function registerItemCommands(c: Commands): void {
         })
         if (!pane.url) pane.url = 'swyr://newtab'
         panes.push(pane)
+        from.set(pane, k)
         ids.push(pane.id)
       })
       if (ids.length >= 2) {
@@ -625,6 +628,7 @@ export function registerItemCommands(c: Commands): void {
         delete item.panes
         item.url = only?.url || item.url || 'swyr://newtab'
         item.title = only?.title ?? item.title
+        from.set(item, kids[0])
         panes.length = 0
       }
     } else if (isFolder) {
@@ -646,8 +650,15 @@ export function registerItemCommands(c: Commands): void {
         if (child.kind === 'tab' && !child.url) child.url = 'swyr://newtab'
         if (child.panes) child.panes = { ...child.panes, itemIds: child.panes.itemIds.map((x) => ids.get(x) ?? x), ratios: [...child.panes.ratios] }
         panes.push(child)
+        from.set(child, k)
       }
     }
+    // with the Back and Forward pages it had, unless it comes back in another profile (a tab moved there has none either)
+    const pages = [item, ...panes].flatMap((it) => {
+      const was = from.get(it)
+      const history = was?.profileId === it.profileId ? core.store.closedHistory(was.id) : undefined
+      return history ? [{ it, history }] : []
+    })
     core.store.update((st) => {
       st.archive = st.archive.filter((a) => a.id !== entry.id)
       // a tab closed a moment ago (Cmd+W, then Cmd+Shift+T) goes back to the place it was closed from
@@ -658,6 +669,7 @@ export function registerItemCommands(c: Commands): void {
       }
       st.items.push(item, ...panes)
     })
+    for (const { it, history } of pages) w.tabs.reopenWith(it, history)
     if (space.id !== w.activeSpaceId) w.switchSpace(space.id)
     if (!isFolder && p.activate !== false) w.activate(item.id)
     else core.scheduleBroadcast()

@@ -1189,6 +1189,7 @@ export function registerPlatformCommands(c: Commands): void {
       st.items = [...next.items, ...cur.items.filter((x) => kept(x) && !imported.has(x.id))]
       for (const it of moved) it.profileId = next.profiles[0].id
       st.archive = next.archive
+      core.store.forgetClosed()
       // page styles are never imported: this Mac's stay as they are
       if (next.bookmarks) st.bookmarks = next.bookmarks
       st.settings = settings as unknown as Settings

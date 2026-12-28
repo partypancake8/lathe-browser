@@ -3,7 +3,7 @@
 import { app, type WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { makePageView } from './SparePage'
-import { historyAt, withoutPicked, type TabPage } from '../state/tabHistories'
+import { historyAt, withoutPicked, type TabHistory, type TabPage } from '../state/tabHistories'
 import { dropTime, seedTimes, timedEntries, type TimedEntry } from './entryTimes'
 import { hasShownPage, shownUrl } from './spareMark'
 import { privateIcon, profileSession } from '../profiles/Profiles'
@@ -402,6 +402,17 @@ export class TabViews {
       this.noteHistory(id)
     }
     this.w.core.scheduleBroadcast()
+  }
+
+  /**
+   * a tab from the archive is in this window again: its page comes back with the Back and Forward pages it had when it was
+   * closed. Those of a blank window's own tab are in no file: they wait here, as an unloaded tab's do. A folder restored
+   * from a blank window goes to a space's Pinned list: its tabs' pages go to the window Core.homeKey names
+   */
+  reopenWith(item: Item, history: TabHistory): void {
+    if (item.blankWindow !== undefined) return void this.saved.set(item.id, historyAt(history, item.url, item.title))
+    const key = item.windowKey ?? this.w.core.homeKey(this.w)
+    if (key) this.w.core.store.noteHistory(item.id, key, history)
   }
 
   /** the next tab this window loads at `url` starts with this history (Duplicate); used once, within a few seconds */

@@ -622,7 +622,7 @@
   "requirement": "Reopen closed tab",
   "priority": "P0",
   "status": "done",
-  "evidence": "Cmd+Shift+T brings the last closed tab back in the window asked, also one that went with a closed window (tests/window-own-tabs-e2e.mjs W4)",
+  "evidence": "Cmd+Shift+T brings the last closed tab back in the window asked, also one that went with a closed window (tests/window-own-tabs-e2e.mjs W4), with the Back and Forward pages it had (tests/history-restart-e2e.mjs H18; the limits are in BUGS.md row 2811)",
   "check": "parity:70"
  },
  {
