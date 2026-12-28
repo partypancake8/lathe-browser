@@ -13,6 +13,14 @@
 //       part way, and a later refresh works
 //   L9  lists that came in part are fetched again also when their cache could not be written or its date not be set
 //   N8  what was blocked on a tab is forgotten when the tab closes, N8b also for a favorite, which closing only unloads
+//   N8c a pinned tab loaded in two windows: Site Settings of each window counts and lists what was blocked on its own page,
+//       whatever the other window's page does, and after that window closed
+//   N8d a link that becomes a download, one answered without a page, a load that is stopped and a move inside the page
+//       leave the count and the list; a new page, an error page and a reload start them again, without what the page before
+//       asked for in the meantime
+//   N8e blocks that come from two pages of a pinned tab in turn add no listeners to them
+//   N8f what a page asks for in its first lines is counted, on every one of many loads, in a profile window and a private one,
+//       also when the blocker hears of it before it hears that the page is there
 //   W9  the network sign-in row is checked again after a check that got no answer
 //   W10 after a wake, tabs on a network error page are loaded again a second time, some seconds later
 //   N11 offline, or with a name that does not resolve, an upgraded address shows the network error page, which loads
@@ -35,7 +43,7 @@ import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { isFile, refusedInput, webContentMayNavigate, webImageKind } from '../src/main/security/urlPolicy.ts'
 
-watchdog('net51', 8)
+watchdog('net51', 10)
 const only = (process.env.NET51_ONLY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
 const wanted = (...ids) => !only.length || ids.some((id) => only.includes(id))
 const failed = []
@@ -105,7 +113,7 @@ fs.writeFileSync(
   [
     // N1: the list's policy allows inline scripts, which the pages' own policies do not
     "/n1-$csp=script-src 'self' 'unsafe-inline'; img-src 'none'",
-    // N4, N5, N8: an ad address
+    // N4, N5, N8 to N8f: an ad address
     '/n-ad.js',
     // N12: media
     '/n12-',
@@ -309,6 +317,211 @@ self.addEventListener('message', (e) => fetch('/n-ad.js?' + e.data).then(() => '
     await until(() => inPage(url, '1'), (v) => v === 'no page', 'the favorite unloaded')
     const s = await t.waitFor((s) => !(id in (s.adblockStats?.perTab ?? {})), 'the record of the unloaded favorite to go', 5000)
     assert.ok(s.items.some((i) => i.id === id && i.section === 'favorites'), 'the favorite stays in the grid')
+  })
+
+  /** a page that asks for n ad addresses as it loads: /n8c-<name>-<n> */
+  const adPage = (name, n) => {
+    const p = `/n8c-${name}-${n}`
+    routes.set(p, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+      res.end(`<!doctype html><title>${name}</title>${Array.from({ length: n }, (_, i) => `<script src="/n-ad.js?${name}${i}"></script>`).join('')}<p>${name}</p>`)
+    })
+    return site('example.net', p)
+  }
+  const adsOf = (name, n) => Array.from({ length: n }, (_, i) => site('example.net', `/n-ad.js?${name}${i}`))
+  const run = (w, command, payload = {}) => t.app.evaluate((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [w, command, payload])
+  /** what Site Settings of a window says was blocked: the number, then the addresses */
+  const blockedIn = async (w) => {
+    const info = await run(w, 'siteSettings.info')
+    return [info.blockedCount, ...info.blocked.flatMap((b) => b.urls)]
+  }
+  /** the numbers settle a moment after a load: wait for the ones expected, then compare, so that a failure names both */
+  const shows = async (w, want, why) => {
+    const expected = JSON.stringify([want.length, ...want])
+    await until(() => blockedIn(w), (v) => JSON.stringify(v) === expected, why, 4000).catch(() => undefined)
+    assert.deepEqual(await blockedIn(w), [want.length, ...want], why)
+  }
+  const follow = (wc, js) => t.app.evaluate(({ webContents }, [i, c]) => webContents.fromId(i).executeJavaScript(c, false), [wc, js])
+  const go = (wc, url) => follow(wc, `setTimeout(() => (location.href = ${JSON.stringify(url)}), 0); 1`)
+  const settled = (wc, url) =>
+    until(() => t.app.evaluate(({ webContents }, i) => (webContents.fromId(i).isLoading() ? 'loading' : webContents.fromId(i).getURL()), wc), (v) => v === url, 'the page ' + url)
+  /** a pinned tab at this address in window A and in a new window B, each with a page of its own, by webContents id */
+  async function pinnedInTwo(first) {
+    const A = (await t.state()).windows.find((w) => !w.incognito).id
+    const known = (await t.state()).windows.map((w) => w.id)
+    const id = await run(A, 'tab.new', { url: first, section: 'pinned' })
+    const pages = (url) => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).map((w) => w.id), url)
+    const [a] = await until(() => pages(first), (v) => v.length === 1, 'the page of window A')
+    await settled(a, first)
+    await run(A, 'window.new')
+    const fresh = (s) => s.windows.find((w) => !known.includes(w.id))
+    const B = fresh(await t.waitFor(fresh, 'window B')).id
+    await run(B, 'tab.activate', { id })
+    const b = (await until(() => pages(first), (v) => v.length === 2, 'the page of window B')).find((x) => x !== a)
+    await settled(b, first)
+    const closeB = async () => {
+      if (!(await t.state()).windows.some((w) => w.id === B)) return
+      await run(B, 'window.close')
+      await t.waitFor((s) => !s.windows.some((w) => w.id === B), 'window B to close')
+    }
+    const end = async () => {
+      await closeB()
+      await run(A, 'tab.close', { id })
+    }
+    return { A, B, a, b, id, closeB, end }
+  }
+
+  await part('N8c', 'each window counts what was blocked on its own page of a pinned tab', async () => {
+    const one = adPage('one', 2)
+    const two = adPage('two', 5)
+    const p = await pinnedInTwo(one)
+    try {
+      await shows(p.A, adsOf('one', 2), 'window A once window B has the tab too')
+      await shows(p.B, adsOf('one', 2), 'window B at the same address')
+      await go(p.b, two)
+      await settled(p.b, two)
+      await shows(p.B, adsOf('two', 5), 'window B on another page')
+      await shows(p.A, adsOf('one', 2), 'window A after window B went to another page')
+      await run(p.B, 'tab.reload', { id: p.id })
+      await sleep(300)
+      await settled(p.b, two)
+      await shows(p.B, adsOf('two', 5), 'window B after its reload')
+      await shows(p.A, adsOf('one', 2), 'window A after the reload in window B')
+      // the state a window is sent has its own page's number
+      assert.equal((await run(p.A, 'platform.state')).adblockStats.perTab[p.id], 2)
+      assert.equal((await run(p.B, 'platform.state')).adblockStats.perTab[p.id], 5)
+      await p.closeB()
+      await sleep(300)
+      await shows(p.A, adsOf('one', 2), 'window A after window B closed')
+    } finally {
+      await p.end()
+    }
+  })
+
+  await part('N8d', 'the count stays as long as the page does', async () => {
+    const url = adPage('stay', 3)
+    const next = adPage('next', 1)
+    let asks = 0
+    routes.set('/n8d-file', (_req, res) => {
+      asks++
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="n8d.bin"' })
+      res.end('a small file')
+    })
+    routes.set('/n8d-none', (_req, res) => {
+      asks++
+      res.writeHead(204).end()
+    })
+    // no answer until the load is stopped
+    routes.set('/n8d-slow', () => void asks++)
+    const A = (await t.state()).windows.find((w) => !w.incognito).id
+    const id = await run(A, 'tab.new', { url })
+    await loaded(url)
+    const wc = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).id, url)
+    await shows(A, adsOf('stay', 3), 'at the start')
+    const wrong = []
+    for (const [what, p] of [['a download', '/n8d-file'], ['an answer without a page', '/n8d-none'], ['a stopped load', '/n8d-slow']]) {
+      const n = asks
+      await go(wc, site('example.net', p))
+      await until(() => asks, (v) => v > n, what + ' to be asked for')
+      if (p === '/n8d-file') await t.waitFor((s) => s.downloads.some((d) => d.url === site('example.net', p) && d.state === 'completed'), 'the download')
+      if (p === '/n8d-slow') await run(A, 'tab.stop')
+      await settled(wc, url)
+      await sleep(300)
+      const now = await blockedIn(A)
+      if (JSON.stringify(now) !== JSON.stringify([3, ...adsOf('stay', 3)])) wrong.push(`${what}: ${JSON.stringify(now)}`)
+      // the next step starts from a page with its count
+      await run(A, 'tab.reload', { id })
+      await sleep(300)
+      await settled(wc, url)
+      await shows(A, adsOf('stay', 3), 'after a reload')
+    }
+    assert.deepEqual(wrong, [], 'the page stayed, its count or list did not')
+    await follow(wc, "history.pushState({}, '', '#part'); 1")
+    await settled(wc, url + '#part')
+    await shows(A, adsOf('stay', 3), 'after a move inside the page')
+    await go(wc, next)
+    await settled(wc, next)
+    await shows(A, adsOf('next', 1), 'on the next page')
+    // what the page asks for while the next one is on its way is not the next one's
+    let release
+    const late = adPage('late', 2)
+    const lateAnswer = routes.get('/n8c-late-2')
+    routes.set('/n8c-late-2', (req, res) => void (release = () => lateAnswer(req, res)))
+    await go(wc, late)
+    await until(() => Boolean(release), Boolean, 'the late page to be asked for')
+    // (asked in the frame: webContents.executeJavaScript would wait for the load to end)
+    const meanwhile = t.app.evaluate(({ webContents }, i) => webContents.fromId(i).mainFrame.executeJavaScript("fetch('/n-ad.js?meanwhile').then(() => 'reached', () => 'blocked')"), wc)
+    assert.equal(await Promise.race([meanwhile, sleep(10000).then(() => 'no answer')]), 'blocked')
+    await shows(A, [...adsOf('next', 1), site('example.net', '/n-ad.js?meanwhile')], 'while the next page is on its way')
+    release()
+    await settled(wc, late)
+    await shows(A, adsOf('late', 2), 'on the page that came late')
+    // a port nothing listens on: the error page takes the place of the page
+    await go(wc, 'http://127.0.0.1:9/')
+    await until(() => t.app.evaluate(({ webContents }, i) => webContents.fromId(i).getURL(), wc), (v) => v.startsWith('swyr://error'), 'the error page')
+    await shows(A, [], 'on an error page')
+    await run(A, 'tab.close', { id })
+  })
+
+  await part('N8e', 'blocks from two pages in turn add no listeners', async () => {
+    const url = adPage('turn', 1)
+    const p = await pinnedInTwo(url)
+    try {
+      await shows(p.B, adsOf('turn', 1), 'window B')
+      await t.app.evaluate(() => {
+        globalThis.__n8warnings = []
+        globalThis.__n8listen = (w) => void globalThis.__n8warnings.push(String(w))
+        process.on('warning', globalThis.__n8listen)
+      })
+      const listeners = () => t.app.evaluate(({ webContents }, ids) => ids.map((i) => webContents.fromId(i).listenerCount('destroyed')), [p.a, p.b])
+      const ask = async (from, to) => {
+        for (let i = from; i < to; i++) assert.equal(await follow(i % 2 ? p.b : p.a, `fetch('/n-ad.js?turn-${i}').then(() => 'reached', () => 'blocked')`), 'blocked')
+      }
+      const before = await listeners()
+      await ask(0, 12)
+      const after = await listeners()
+      // far past the limit of 40 listeners each page has
+      await ask(12, 100)
+      await sleep(200)
+      const warnings = await t.app.evaluate(() => {
+        process.off('warning', globalThis.__n8listen)
+        return globalThis.__n8warnings.filter((w) => /MaxListeners/.test(w))
+      })
+      console.log('N8e measured', JSON.stringify({ before, after, warnings }))
+      assert.deepEqual({ after, warnings }, { after: before, warnings: [] })
+      assert.equal((await blockedIn(p.A))[0], 51)
+      assert.equal((await blockedIn(p.B))[0], 51)
+    } finally {
+      await p.end()
+    }
+  })
+
+  await part('N8f', 'what a page asks for in its first lines is counted on every load', async () => {
+    const windows = await bothWindows()
+    for (const [kind, w] of Object.entries(windows)) {
+      const url = adPage(kind, 8)
+      const id = await run(w, 'tab.new', { url })
+      await loaded(url)
+      const wc = await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u).id, url)
+      for (let i = 0; i < 25; i++) {
+        await shows(w, adsOf(kind, 8), `load ${i} in the ${kind} window`)
+        // now and then the first requests come before the commit is told: here it is told late from load 10 on
+        if (i === 10)
+          await t.app.evaluate(({ webContents }, id) => {
+            const c = webContents.fromId(id)
+            const emit = c.emit
+            c.emit = function (name, ...a) {
+              if (name !== 'did-frame-navigate') return emit.call(this, name, ...a)
+              setTimeout(() => !c.isDestroyed() && emit.call(c, name, ...a), 150)
+              return true
+            }
+          }, wc)
+        const loadedAt = await follow(wc, 'performance.timeOrigin')
+        await run(w, 'tab.reload', { id })
+        await until(() => follow(wc, "document.readyState === 'complete' ? performance.timeOrigin : 0"), (v) => v > loadedAt, 'the reload')
+      }
+      await run(w, 'tab.close', { id })
+    }
   })
 
   await part('N12', "media of another site under the same public suffix is blocked, a site's own is not", async () => {

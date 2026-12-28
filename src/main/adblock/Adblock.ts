@@ -9,7 +9,6 @@ import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
 import { adsAndTrackingLists, ElectronBlocker, fetchLists as fetchTexts, fetchResources, fromElectronDetails } from '@ghostery/adblocker-electron'
 import { parse } from 'tldts-experimental'
-import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 import { buildEngine } from './buildEngine'
 import { frameStyleScript, scopedScriptlet } from './scriptlets'
@@ -74,8 +73,8 @@ const frameKey = (f: { processId: number; routingId: number }): string => `${f.p
 export interface AdblockHost {
   enabled(): boolean
   allowList(): string[]
-  /** sidebar item id of a tab's webContents, if it is a tab */
-  itemIdFor(webContentsId: number | undefined): string | undefined
+  /** whether a webContents is the page of a tab in some window */
+  isTab(webContentsId: number): boolean
   changed(): void
 }
 
@@ -193,13 +192,28 @@ function tabContents(tabId: number): WebContents | undefined {
   return wc && !wc.isDestroyed() ? wc : undefined
 }
 
+/** what was blocked on the document a page shows */
+export interface BlockedRecord {
+  count: number
+  /** the addresses, the first BLOCKED_LIST_LIMIT (Site Settings lists them) */
+  urls: string[]
+}
+
 export class Adblock {
   private engine: ElectronBlocker
-  readonly stats: AdblockStats = { blocked: 0, perTab: {} }
-  /** the addresses blocked on each tab's current page (Site Settings lists them) */
-  private readonly blockedUrls = new Map<string, string[]>()
-  /** the webContents each tab's count and addresses were made for, by tab */
-  private readonly recordOf = new Map<string, number>()
+  /** requests blocked since launch */
+  blocked = 0
+  /**
+   * by webContents id, for the pages of tabs: a pinned tab or favorite has a page in each window that loaded it, each
+   * with its own record
+   */
+  private readonly records = new Map<number, BlockedRecord>()
+  /**
+   * what was blocked since a load began in a page, by webContents id: the record of the document that comes. In a
+   * private window the first requests of a new document can come here before its commit is told, and nothing says which
+   * document a request is from, so until the commit each one counts on the page there is and on the one that may come
+   */
+  private readonly coming = new Map<number, BlockedRecord>()
   /** by session and site of a worker: whether its requests may count as an allowed page's (see workerPage) */
   private workerSites = new WeakMap<Session, Map<string, { ok: boolean; at: number; allow: string[] }>>()
   lists: 'bundled' | 'full' = 'bundled'
@@ -234,11 +248,27 @@ export class Adblock {
     private readonly cacheDir: string
   ) {
     app.on('web-contents-created', (_e, wc) => {
+      const { id } = wc
       const forget = (): void => void (this.workerSites = new WeakMap())
       forget()
-      wc.on('did-start-navigation', forget)
-      wc.on('did-frame-navigate', forget)
-      wc.once('destroyed', forget)
+      wc.on('did-start-navigation', (d) => {
+        forget()
+        if (d.isMainFrame && !d.isSameDocument) this.coming.set(id, { count: 0, urls: [] })
+      })
+      // a new document is there, or (did-fail-provisional-load) the error page of a failed load. A download, an answer
+      // without a page and a stopped load send neither
+      wc.on('did-frame-navigate', (_ev, _url, _code, _status, isMainFrame) => {
+        forget()
+        if (isMainFrame) this.startRecord(id)
+      })
+      wc.on('did-fail-provisional-load', (_ev, _code, _text, _url, isMainFrame) => {
+        if (isMainFrame) this.startRecord(id)
+      })
+      wc.once('destroyed', () => {
+        forget()
+        this.coming.delete(id)
+        if (this.records.delete(id)) this.host.changed()
+      })
     })
     this.engine = ElectronBlocker.parse(TEST_FILTERS ?? BUNDLED_FILTERS)
     if (TEST_RESOURCES !== undefined) {
@@ -477,35 +507,39 @@ export class Adblock {
     return shown
   }
 
-  /** the records of a tab go with the page contents they were made for (the tab closes or unloads) */
-  private dropWith(item: string, webContentsId: number): void {
-    if (this.recordOf.get(item) === webContentsId) return
-    this.recordOf.set(item, webContentsId)
-    webContents.fromId(webContentsId)?.once('destroyed', () => {
-      if (this.recordOf.get(item) !== webContentsId) return
-      this.recordOf.delete(item)
-      this.blockedUrls.delete(item)
-      delete this.stats.perTab[item]
-      this.host.changed()
-    })
+  /** a page shows a new document: its record takes the place of the last one's */
+  private startRecord(webContentsId: number): void {
+    const record = this.coming.get(webContentsId) ?? { count: 0, urls: [] }
+    this.coming.delete(webContentsId)
+    if (!record.count && !this.records.get(webContentsId)?.count) return
+    this.records.set(webContentsId, record)
+    this.host.changed()
+  }
+
+  /** a page's next document asks for nothing before its own answer is here: what was blocked until now is the last one's */
+  private answered(details: BlockDetails): void {
+    const id = details.webContentsId
+    if (details.resourceType === 'mainFrame' && id !== undefined && this.coming.has(id)) this.coming.set(id, { count: 0, urls: [] })
   }
 
   private count(webContentsId: number | undefined, url: string): void {
-    this.stats.blocked += 1
-    const item = this.host.itemIdFor(webContentsId)
-    if (item && webContentsId !== undefined) {
-      this.dropWith(item, webContentsId)
-      this.stats.perTab[item] = (this.stats.perTab[item] ?? 0) + 1
-      const list = this.blockedUrls.get(item) ?? []
-      if (list.length < BLOCKED_LIST_LIMIT) list.push(url.slice(0, 2048))
-      this.blockedUrls.set(item, list)
+    this.blocked += 1
+    // (isTab knows live pages only, so no record is made after its page is destroyed)
+    if (webContentsId !== undefined && this.host.isTab(webContentsId)) {
+      const record = this.records.get(webContentsId) ?? { count: 0, urls: [] }
+      this.records.set(webContentsId, record)
+      for (const r of [record, this.coming.get(webContentsId)]) {
+        if (!r) continue
+        r.count += 1
+        if (r.urls.length < BLOCKED_LIST_LIMIT) r.urls.push(url.slice(0, 2048))
+      }
     }
     this.host.changed()
   }
 
-  /** what was blocked on a tab's current page: each address (the first BLOCKED_LIST_LIMIT) */
-  blockedOn(itemId: string): string[] {
-    return [...(this.blockedUrls.get(itemId) ?? [])]
+  /** what was blocked on the document a tab's page shows; undefined when nothing was since the page was made */
+  blockedOn(webContentsId: number): Readonly<BlockedRecord> | undefined {
+    return this.records.get(webContentsId)
   }
 
   attach(ses: Session): void {
@@ -583,12 +617,6 @@ export class Adblock {
    */
   private beforeRequest(details: BlockDetails, wc: WebContents | undefined, ses: Session): Electron.CallbackResponse {
     if (details.resourceType === 'mainFrame') {
-      const item = this.host.itemIdFor(details.webContentsId)
-      if (item) this.blockedUrls.delete(item)
-      if (item && this.stats.perTab[item]) {
-        this.stats.perTab[item] = 0
-        this.host.changed()
-      }
       const up = httpsFirstRequest(ses, details.webContentsId, details.url)
       if (up && 'cancel' in up) return { cancel: true }
       return up ? { redirectURL: up.redirectUrl } : {}
@@ -628,6 +656,7 @@ export class Adblock {
 
   /** a session hook's answer: the response headers with the lists' policy added, or no change */
   private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined): Electron.HeadersReceivedResponse {
+    this.answered(details)
     const policy = /^(main|sub)Frame$/.test(details.resourceType) ? this.listPolicy(details, wc) : undefined
     if (!policy) return {}
     const headers = { ...details.responseHeaders }
@@ -646,7 +675,9 @@ export class Adblock {
       return null
     },
     addedHeaders: (_ses, d) => {
-      const policy = this.listPolicy(electronDetails(d), tabContents(d.tabId))
+      const details = electronDetails(d)
+      this.answered(details)
+      const policy = this.listPolicy(details, tabContents(d.tabId))
       return policy ? [{ name: CSP_HEADER, value: policy }] : null
     },
     sendHeaders: (_ses, url, hints) => {
