@@ -154,8 +154,16 @@ export class MediaTracker {
   current: string | null = null
   /** tabs we put into picture-in-picture */
   readonly pip = new Set<string>()
-  /** tabs the person muted; kept while the tab is unloaded, so it comes back muted */
-  readonly muted = new Set<string>()
+  /** tabs the person muted in a private or a blank window, which has no key: kept in memory only */
+  private readonly mutedHere = new Set<string>()
+  /**
+   * tabs the person muted in this window; kept while the tab is unloaded, so it comes back muted. A regular window's are
+   * in the store by its key, and so are there after a restart. A pinned tab or a favorite has a page in each window, and
+   * is muted in the window it was muted in
+   */
+  readonly muted = {
+    has: (id: string): boolean => (this.w.key ? this.w.core.store.isMuted(id, this.w.key) : this.mutedHere.has(id))
+  }
   /** tabs whose page visit was handed the camera, microphone or screen (told by main's grants, CaptureGrants.ts) */
   readonly capture = new Map<string, CaptureState & { fromFrame: boolean }>()
 
@@ -164,6 +172,7 @@ export class MediaTracker {
   }
 
   wire(id: string, wc: WebContents): void {
+    // (a tab's own page is wired before its first load starts)
     if (this.muted.has(id)) wc.setAudioMuted(true)
     // a new document of the main frame (a navigation or a reload) holds nothing until it asks again; did-navigate is
     // the main frame's only, so an iframe that navigates leaves the mark
@@ -218,9 +227,12 @@ export class MediaTracker {
     remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true }, item?.profileId ?? this.w.space().profileId)
   }
 
-  /** a tab's page went: its marks go; muted stays only while the tab itself does (unloaded, or loading again) */
+  /**
+   * a tab's page went: its marks go; muted stays only while the tab itself does (unloaded, or loading again), which the
+   * store sees to for a regular window
+   */
   forget(id: string): void {
-    if (!this.w.core.store.state.items.some((i) => i.id === id)) this.muted.delete(id)
+    if (!this.w.core.store.state.items.some((i) => i.id === id)) this.mutedHere.delete(id)
     this.capture.delete(id)
     this.playing.delete(id)
     this.pip.delete(id)
@@ -230,12 +242,15 @@ export class MediaTracker {
   /** mute or unmute a tab (undefined: toggle); returns whether it is muted now */
   setMuted(id: string, muted?: boolean): boolean {
     const next = muted ?? !this.muted.has(id)
-    if (next) this.muted.add(id)
-    else this.muted.delete(id)
+    if (this.w.key) this.w.core.store.noteMuted(id, this.w.key, next)
+    else if (next) this.mutedHere.add(id)
+    else this.mutedHere.delete(id)
+    // (a tab in another window's own list is not muted from here)
+    const now = this.muted.has(id)
     const wc = this.w.tabs.get(id)?.webContents
-    if (wc && !wc.isDestroyed()) wc.setAudioMuted(next || SILENT_TEST)
+    if (wc && !wc.isDestroyed()) wc.setAudioMuted(now || SILENT_TEST)
     this.w.core.scheduleBroadcast()
-    return next
+    return now
   }
 
   /** main handed a capture device to a frame of this tab's page: the mark goes on (or back to "in use") */

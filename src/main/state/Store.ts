@@ -15,6 +15,27 @@ import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEnt
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
 const withoutSecrets = (key: string, value: unknown): unknown => (SECRET_KEYS.has(key) ? undefined : value)
 
+/** the tabs muted, by item id, then by the key of the window whose page of it is */
+type MutedTabs = Map<string, Map<string, true>>
+
+/** the muted tabs in a state file (mutedTabs: window keys by tab id), of the tabs it lists; anything else in the field is left out */
+function readMuted(raw: unknown, items: readonly Item[]): MutedTabs {
+  const saved = isObj(raw) && isObj(raw.mutedTabs) ? raw.mutedTabs : {}
+  const out: MutedTabs = new Map()
+  for (const { id } of items) {
+    const keys = Object.hasOwn(saved, id) ? saved[id] : null
+    const mine = Array.isArray(keys) ? keys.slice(0, 50).filter(isId) : [] // (as many windows as tabHistories.ts reads)
+    if (mine.length) out.set(id, new Map(mine.map((key) => [key, true])))
+  }
+  return out
+}
+
+/** what the state file gets: the muted tabs among those in it */
+function mutedToWrite(all: MutedTabs, items: readonly Item[]): Record<string, string[]> | undefined {
+  const mine = all.size ? items.filter((i) => i.blankWindow === undefined && all.has(i.id)) : []
+  return mine.length ? Object.fromEntries(mine.map((i) => [i.id, [...all.get(i.id)!.keys()]])) : undefined
+}
+
 type Listener = (state: PersistedState) => void
 
 const WRITE_DELAY_MS = 250
@@ -330,6 +351,10 @@ export class Store {
   private tabHistories: Histories = new Map()
   /** the window whose own list each Today tab in tabHistories was in when last looked at (settleHistories) */
   private readonly listedIn = new Map<string, string>()
+  /** the tabs the person muted: written with the state, as the Back and Forward pages are, and settled by the same rules */
+  private mutedTabs: MutedTabs = new Map()
+  /** as listedIn, for the tabs in mutedTabs */
+  private readonly mutedListedIn = new Map<string, string>()
 
   constructor(dir = app.getPath('userData')) {
     this.file = path.join(dir, 'state.json')
@@ -365,6 +390,7 @@ export class Store {
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
       const state = migrate(raw, report)
       this.tabHistories = readHistories(raw, state.items)
+      this.mutedTabs = readMuted(raw, state.items)
       return { state, dropped: report.dropped, purged: purged + report.purged }
     }
     let text = ''
@@ -424,6 +450,8 @@ export class Store {
   private serialize(state: PersistedState): string {
     const tabHistories = historiesToWrite(this.tabHistories, state.items)
     if (tabHistories) state = { ...state, tabHistories } as PersistedState
+    const mutedTabs = mutedToWrite(this.mutedTabs, state.items)
+    if (mutedTabs) state = { ...state, mutedTabs } as PersistedState
     const held = Object.entries(this.heldSecrets).filter(([name, v]) => secrets().get(name as SecretName) === v)
     if (!held.length) return JSON.stringify(state, withoutSecrets)
     const settings = { ...state.settings, ...Object.fromEntries(held) }
@@ -679,57 +707,87 @@ export class Store {
     if (this.tabHistories.delete(itemId)) this.scheduleWrite()
   }
 
+  /** whether the person muted a tab in the window with this key */
+  isMuted(itemId: string, windowKey: string): boolean {
+    // (settling adds no tab)
+    if (!this.mutedTabs.has(itemId)) return false
+    this.settleHistories()
+    return this.mutedTabs.get(itemId)?.has(windowKey) === true
+  }
+
+  /** a tab was muted or unmuted in the window with this key */
+  noteMuted(itemId: string, windowKey: string, muted: boolean): void {
+    this.settleHistories()
+    const keys = this.mutedTabs.get(itemId) ?? new Map<string, true>()
+    if (muted) keys.set(windowKey, true)
+    else keys.delete(windowKey)
+    this.mutedTabs.set(itemId, keys)
+    this.settleHistories()
+    this.scheduleWrite()
+  }
+
   /**
    * a Today tab is in the list of one window, and its Back and Forward pages are that window's: they go with it to
-   * another window, and what other windows had of it when it was pinned goes. Those of tabs that are gone go too
+   * another window, and what other windows had of it when it was pinned goes. Those of tabs that are gone go too. The
+   * same holds for whether it is muted
    */
   private settleHistories(): void {
-    if (!this.tabHistories.size) return this.listedIn.clear()
+    this.settleLists(this.tabHistories, this.listedIn)
+    this.settleLists(this.mutedTabs, this.mutedListedIn)
+  }
+
+  private settleLists<T>(all: Map<string, Map<string, T>>, listedIn: Map<string, string>): void {
+    if (!all.size) return listedIn.clear()
     const items = new Map(this.state.items.map((i) => [i.id, i]))
-    for (const [id, lists] of [...this.tabHistories]) {
+    for (const [id, lists] of [...all]) {
       const item = items.get(id)
       const today = item?.section === 'today' && item.blankWindow === undefined
       const key = today ? item.windowKey : undefined
       if (key !== undefined) {
-        const from = this.listedIn.get(id)
+        const from = listedIn.get(id)
         const own = (from !== undefined ? lists.get(from) : undefined) ?? lists.get(key)
         if (lists.size !== 1 || lists.get(key) !== own) {
           lists.clear()
           if (own) lists.set(key, own)
         }
-        this.listedIn.set(id, key)
-      } else if (!today) this.listedIn.delete(id)
+        listedIn.set(id, key)
+      } else if (!today) listedIn.delete(id)
       if (!item || !lists.size) {
-        this.tabHistories.delete(id)
-        this.listedIn.delete(id)
+        all.delete(id)
+        listedIn.delete(id)
       }
     }
   }
 
-  /** the pinned tabs and favorites, whose pages are each window's own */
-  private sharedHistories(): Array<Map<string, TabHistory>> {
+  /** the pinned tabs and favorites, whose pages are each window's own: their Back and Forward pages, and where they are muted */
+  private sharedLists(): [Array<Map<string, TabHistory>>, Array<Map<string, true>>] {
     this.settleHistories()
-    return [...this.tabHistories].filter(([id]) => !this.listedIn.has(id)).map(([, lists]) => lists)
+    const shared = <T>(all: Map<string, Map<string, T>>, listedIn: Map<string, string>): Array<Map<string, T>> => [...all].filter(([id]) => !listedIn.has(id)).map(([, lists]) => lists)
+    return [shared(this.tabHistories, this.listedIn), shared(this.mutedTabs, this.mutedListedIn)]
   }
 
   /** the windows there are, or that come back at the next launch: what another window had of a pinned tab or a favorite goes */
   keepHistoriesOf(windowKeys: ReadonlySet<string>): void {
     let gone = false
-    for (const lists of this.sharedHistories()) for (const key of [...lists.keys()]) if (!windowKeys.has(key)) gone = lists.delete(key) || gone
+    for (const lists of this.sharedLists().flat()) for (const key of [...lists.keys()]) if (!windowKeys.has(key)) gone = lists.delete(key) || gone
     if (gone) this.scheduleWrite()
   }
 
   /** the next window after the last one closed takes over what that one had of pinned tabs and favorites, as it does its Today tabs */
   passHistories(windowKey: string): void {
-    const all = this.sharedHistories()
-    const keys = new Set(all.flatMap((lists) => [...lists.keys()]))
-    if (keys.size !== 1 || keys.has(windowKey)) return
-    for (const lists of all) {
-      const [h] = lists.values()
-      lists.clear()
-      lists.set(windowKey, h)
+    const pass = <T>(all: Array<Map<string, T>>): void => {
+      const keys = new Set(all.flatMap((lists) => [...lists.keys()]))
+      if (keys.size !== 1 || keys.has(windowKey)) return
+      for (const lists of all) {
+        const [had] = lists.values()
+        lists.clear()
+        lists.set(windowKey, had)
+      }
+      this.scheduleWrite()
     }
-    this.scheduleWrite()
+    const [histories, muted] = this.sharedLists()
+    pass(histories)
+    pass(muted)
   }
 
   /**

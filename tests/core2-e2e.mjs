@@ -16,6 +16,10 @@
 //   C24  a session cookie copy is kept when the live cookies cannot be read
 //   C27  a muted tab that closed is not muted again when it comes back from the archive
 //   C28  a second shortcut recording while one listens is refused
+//   C29  a muted tab is muted after a restart from before its page loads, in front and out of sight; a favorite only in
+//        the window it was muted in, before and after the last window closes, and after a quit with no window open; closing
+//        or unmuting a tab takes its mute out of state.json, a private window's tab is not in it, and a file without the field, or with a damaged one, loads
+//   C30  a muted tab is muted again after an unload and after its page crashed
 // CORE2_ONLY=C07[,C10] runs only those items; every part runs even when an earlier one failed, and the run fails at
 // the end.
 import assert from 'node:assert/strict'
@@ -62,6 +66,8 @@ function tone() {
   return b
 }
 const WAV = tone()
+/** the same with no sound in it: a page plays it without anything to hear */
+const STILL = Buffer.from(WAV).fill(128, 44)
 const BIG_ICON = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(300_000)
 const SMALL_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -74,6 +80,10 @@ const server = http.createServer((req, res) => {
   if (url.startsWith('/tone.wav')) {
     res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': WAV.length })
     return res.end(WAV)
+  }
+  if (url.startsWith('/still.wav')) {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': STILL.length })
+    return res.end(STILL)
   }
   if (url.startsWith('/began')) {
     began.push(url)
@@ -102,6 +112,7 @@ const server = http.createServer((req, res) => {
   if (url.startsWith('/hostile'))
     return res.end(`<!doctype html><title>Hostile</title><input id="f" style="display:block;width:300px;height:60px"><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = '' })</script>`)
   if (url.startsWith('/form')) return res.end(`<!doctype html><title>Form</title><input id="f" style="display:block;width:400px;height:80px">`)
+  if (url.startsWith('/still')) return res.end(`<!doctype html><title>${name}</title><audio src="/still.wav" loop autoplay></audio>`)
   if (url.startsWith('/media')) return res.end(`<!doctype html><title>Media</title><audio id="a" src="/tone.wav" loop></audio>`)
   if (url.startsWith('/spa'))
     return res.end(`<!doctype html><title>Spa</title><script>let n = 0; setInterval(() => { n++; history.replaceState(null, '', '/spa/view' + n + '?t=' + n) }, 100); setInterval(() => history.pushState(null, '', '/spa/step' + n), 450)</script>`)
@@ -558,6 +569,190 @@ await part('C27 a muted tab that closed is not muted again when it comes back fr
     assert.notEqual(s.windows[0].tabs[id]?.muted, true, 'the closed tab\'s mute mark was kept after it closed')
   } finally {
     await t.close()
+  }
+})
+
+/**
+ * a launch in which pages are not kept muted by test mode, so what is read is the tab's own mute. Its pages play a file
+ * with no sound in it, and the engine's sound output is off as well. For each page of this test it notes whether it was
+ * muted as its load began and as it began to play
+ */
+async function launchUnmuted(userData, warm) {
+  const hook = path.join(tmpDir('hook'), 'marks.cjs')
+  fs.writeFileSync(
+    hook,
+    `const { app } = require('electron')
+app.commandLine.appendSwitch('mute-audio')
+globalThis.__muteMarks = []
+app.on('web-contents-created', (_e, wc) => {
+  const note = (at, url) => /\\/still/.test(url) && globalThis.__muteMarks.push({ at, page: new URL(url).pathname.slice(1), muted: wc.isAudioMuted() })
+  wc.on('did-start-navigation', (d) => d.isMainFrame && !d.isSameDocument && note('load', d.url))
+  wc.on('media-started-playing', () => note('play', wc.getURL()))
+})
+`
+  )
+  const env = { SWYR_AUDIO: '1', ...(warm ? { SWYR_WARM_TABS: String(warm) } : {}) }
+  const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]))
+  Object.assign(process.env, env)
+  try {
+    const t = await launch({ userData, require: [hook] })
+    const h = bind(t)
+    await t.waitFor((s) => s.windows?.length, 'window')
+    return Object.assign(h, {
+      t,
+      /** what was noted of a page since the last call, once it played */
+      async played(page) {
+        await h.until(() => h.ev((_e, p) => globalThis.__muteMarks.filter((m) => m.page === p).map((m) => m.at), page), (at) => at.includes('load') && at.lastIndexOf('play') > at.lastIndexOf('load'), page + ' plays')
+        return h.ev((_e, p) => {
+          const mine = globalThis.__muteMarks.filter((m) => m.page === p)
+          globalThis.__muteMarks = globalThis.__muteMarks.filter((m) => m.page !== p)
+          return mine
+        }, page)
+      },
+      /** whether the pages at an address are muted now */
+      mutedNow: (page) => h.ev(({ webContents }, u) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).map((w) => w.isAudioMuted()), A('/' + page))
+    })
+  } finally {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+}
+const allMuted = (marks, muted, label) => assert.ok(marks.length >= 2 && marks.every((m) => m.muted === muted), label + ': ' + JSON.stringify(marks))
+
+// ===================================================================================== C29: muted after a restart
+await part('C29 a muted tab is muted after a restart, from before its page loads', async () => {
+  const dir = tmpDir('mute29')
+  const file = path.join(dir, 'state.json')
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  let h = await launchUnmuted(dir)
+  try {
+    const again = async () => {
+      await sleep(600)
+      await h.t.close({ keepProfile: true })
+      h = await launchUnmuted(dir)
+    }
+    const winOf = async (key) => (await h.t.waitFor((s) => s.windows.some((w) => w.windowKey === key), 'the window')).windows.find((w) => w.windowKey === key)
+    const show = async (key, id) => h.dispatchIn((await winOf(key)).id, 'tab.activate', { id })
+
+    const s0 = await h.t.state()
+    const a = s0.windows[0].windowKey
+    const loud = await h.open(A('/stillloud'), 'stillloud')
+    const back = await h.open(A('/stillback'), 'stillback')
+    const gone = await h.open(A('/stillgone'), 'stillgone')
+    const front = await h.open(A('/stillfront'), 'stillfront')
+    for (const p of ['stillloud', 'stillback', 'stillgone', 'stillfront']) allMuted(await h.played(p), false, p + ' before Mute Tab')
+    for (const id of [back, gone, front]) assert.equal(await h.t.dispatch('tab.toggleMute', { id }), true)
+    assert.deepEqual([await h.mutedNow('stillfront'), await h.mutedNow('stillback'), await h.mutedNow('stillloud')], [[true], [true], [false]])
+    await h.t.dispatch('tab.close', { id: gone, force: true })
+
+    await again()
+    allMuted(await h.played('stillfront'), true, 'the tab in front, after the restart')
+    assert.deepEqual(await h.mutedNow('stillfront'), [true])
+    await show(a, back)
+    allMuted(await h.played('stillback'), true, 'the tab out of sight, after the restart')
+    await show(a, loud)
+    allMuted(await h.played('stillloud'), false, 'a tab that was not muted')
+    let w = await winOf(a)
+    assert.deepEqual([w.tabs[front]?.muted, w.tabs[back]?.muted, w.tabs[loud]?.muted ?? false], [true, true, false])
+    assert.ok(!JSON.stringify(saved().mutedTabs).includes(gone), 'a closed tab leaves its mute in the file')
+
+    // reopened after it closed, it is not muted; unmuted, a tab stays so
+    await h.t.dispatch('archive.restore', { itemId: gone })
+    allMuted(await h.played('stillgone'), false, 'the closed tab, back from the archive')
+    assert.equal(await h.t.dispatch('tab.toggleMute', { id: back }), false)
+    await sleep(600)
+    assert.deepEqual(Object.keys(saved().mutedTabs), [front], 'the muted tabs in the file after one was unmuted')
+
+    // a favorite in two windows, muted in the second
+    const fav = await h.dispatchIn(w.id, 'tab.new', { url: A('/stillfav'), section: 'favorites' })
+    allMuted(await h.played('stillfav'), false, 'the favorite')
+    const second = await h.dispatchIn(w.id, 'window.new')
+    const b = (await h.t.waitFor((s) => s.windows.length === 2, 'the second window')).windows.find((x) => x.id === second).windowKey
+    await show(b, fav)
+    allMuted(await h.played('stillfav'), false, 'the favorite in the second window')
+    assert.equal(await h.dispatchIn(second, 'tab.toggleMute', { id: fav }), true)
+    // a private window's tab
+    const priv = await h.t.dispatch('window.newIncognito', {})
+    const secret = await h.dispatchIn(priv, 'tab.new', { url: A('/stillprivate') })
+    await h.played('stillprivate')
+    assert.equal(await h.dispatchIn(priv, 'tab.toggleMute', { id: secret }), true)
+    assert.deepEqual(await h.mutedNow('stillprivate'), [true])
+    await sleep(600)
+    assert.ok(!fs.readFileSync(file, 'utf8').includes(secret), 'a private tab is in the file')
+
+    // (each window's page of the favorite loads on its own after the restart: only the second has it in front)
+    await show(a, loud)
+    await again()
+    allMuted(await h.played('stillfav'), true, 'the favorite in the window it was muted in')
+    await show(a, fav)
+    allMuted(await h.played('stillfav'), false, 'the favorite in the other window')
+    await show(a, back)
+    allMuted(await h.played('stillback'), false, 'the tab unmuted before the restart')
+
+    // the last window that closes leaves its mutes to the next one
+    // (a test run quits with its last window)
+    await h.ev(({ app }) => void app.removeAllListeners('window-all-closed').on('window-all-closed', () => undefined))
+    await h.ev(({ BaseWindow }, id) => BaseWindow.fromId(id).close(), (await winOf(a)).id)
+    await h.t.waitFor((s) => s.windows.length === 1, 'the first window closed')
+    await h.ev(({ BaseWindow }, id) => BaseWindow.fromId(id).close(), (await winOf(b)).id)
+    await h.t.waitFor((s) => s.windows.length === 0, 'no window')
+    await h.t.dispatch('window.new')
+    const c = (await h.t.waitFor((s) => s.windows.length === 1, 'a new window')).windows[0].windowKey
+    await show(c, fav)
+    allMuted(await h.played('stillfav'), true, 'the favorite in the window after the last one closed')
+
+    // every window closed, then a quit: the window of the next start has the mutes of the last one
+    const last = await h.dispatchIn((await winOf(c)).id, 'tab.new', { url: A('/stilllast') })
+    allMuted(await h.played('stilllast'), false, 'a tab of the last window')
+    assert.equal(await h.t.dispatch('tab.toggleMute', { id: last }), true)
+    await h.ev(({ BaseWindow }, id) => BaseWindow.fromId(id).close(), (await winOf(c)).id)
+    await h.t.waitFor((s) => s.windows.length === 0, 'no window before the quit')
+    await again()
+    const d = (await h.t.state()).windows[0].windowKey
+    await show(d, last)
+    allMuted(await h.played('stilllast'), true, 'the tab after a quit with no window')
+    await show(d, fav)
+    allMuted(await h.played('stillfav'), true, 'the favorite after a quit with no window')
+
+    // a file of an older version, and a field that is no such thing
+    for (const mutedTabs of [undefined, 'x', { [fav]: 'x', [back]: [1, null, {}], nothing: ['x'] }]) {
+      await sleep(600)
+      await h.t.close({ keepProfile: true })
+      const s = saved()
+      assert.ok(s.items.some((i) => i.id === fav))
+      fs.writeFileSync(file, JSON.stringify({ ...s, mutedTabs }))
+      h = await launchUnmuted(dir)
+      const key = (await h.t.state()).windows[0].windowKey
+      await show(key, fav)
+      allMuted(await h.played('stillfav'), false, 'the favorite with mutedTabs ' + JSON.stringify(mutedTabs))
+    }
+  } finally {
+    await h.t.close()
+  }
+})
+
+// ===================================================================================== C30: muted after an unload or a crash
+await part('C30 a muted tab is muted again after an unload and after its page crashed', async () => {
+  const h = await launchUnmuted(undefined, 1)
+  try {
+    const id = await h.open(A('/stillunload'), 'stillunload')
+    allMuted(await h.played('stillunload'), false, 'before Mute Tab')
+    assert.equal(await h.t.dispatch('tab.toggleMute', { id }), true)
+    // a tab in the media bar is not unloaded
+    await h.t.dispatch('media.close', { itemId: id })
+    await h.open(A('/other30a'), 'other30a')
+    await h.open(A('/other30b'), 'other30b')
+    await h.t.waitFor((s) => !s.windows[0].loaded.includes(id), 'the muted tab is unloaded')
+    assert.deepEqual(await h.mutedNow('stillunload'), [])
+    await h.t.dispatch('tab.activate', { id })
+    allMuted(await h.played('stillunload'), true, 'after the unload')
+    await h.ev(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).forcefullyCrashRenderer(), A('/stillunload'))
+    allMuted(await h.played('stillunload'), true, 'after the crash')
+    assert.deepEqual(await h.mutedNow('stillunload'), [true])
+  } finally {
+    await h.t.close()
   }
 })
 
