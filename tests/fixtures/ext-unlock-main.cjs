@@ -105,7 +105,7 @@ app.whenReady().then(async () => {
     }
     /** workers whose host ended while something they wait for in swyr is open, each of another extension */
     const work = async () => {
-      const [forSlow, forDebug, forClose, forLate, forNoStart] = standIns
+      const [forSlow, forDebug, forClose, forLate, forNeverStarted] = standIns
       const slow = async () => {
         const x = await connected(forSlow)
         // a message to a host that answers after 45 s, sent 1 s after the port's host ended
@@ -205,21 +205,28 @@ app.whenReady().then(async () => {
         say('late', { letGo, reply: kept?.id ?? null, byTheSame: kept?.instance === worker })
         return [x, worker]
       }
-      const noStart = async () => {
-        // a host that cannot be started: the worker has no connection to lose, and is not let go
-        fs.chmodSync(forNoStart.host, 0o644)
-        const x = await load(forNoStart)
+      const neverStarted = async () => {
+        // a host that never could be started: the extension has no connection to lose, and its worker is not let go
+        fs.chmodSync(forNeverStarted.host, 0o644)
+        const x = await load(forNeverStarted)
         await inPopup(x, () => undefined)
         await sleep(45000)
-        say('no start', { started: x.host().length > 0, running: x.running() })
+        say('never started', { started: x.host().length > 0, running: x.running() })
       }
-      const [[x, worker]] = await Promise.all([late(), slow(), debug(), close(), noStart()])
+      const [[x, worker]] = await Promise.all([late(), slow(), debug(), close(), neverStarted()])
       // the same worker connects again (its second popup) and loses its host once more, less than 10 minutes after its
       // rest. Last, as the shorter waits are the whole app's
       const same = await inPopup(x, (instance) => instance === worker)
       shortenWaits()
       x.endHost()
       say('again', { same, idle: (await x.idle(50000)) < 50000 })
+      // the host of this same extension can no longer be started: its next worker had no connection to lose, and is not let
+      // go, whatever is left of the lost connections and the rests of the one before it
+      fs.chmodSync(forLate.host, 0o644)
+      const before = x.host().length
+      const next = await inPopup(x, (instance) => instance !== worker)
+      await sleep(45000)
+      say('no start', { next, started: x.host().length > before, running: x.running() })
     }
     if (UNLOCK_PART === 'U4') return await work()
     const { id, host, running, page, endHost, held } = await connected(standIns[0])

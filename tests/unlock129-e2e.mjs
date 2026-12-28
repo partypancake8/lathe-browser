@@ -8,7 +8,8 @@
 //   U4  a worker whose host ended goes on for as long as it waits for another host's answer, debugs a tab or waits for a
 //       chrome.windows.remove call (the person is asked first), then ends; a call left open by the extension before it
 //       was turned off and on counts no more; a second host that ends within 10 minutes lets the worker go after them;
-//       a host that cannot be started does not; a worker woken after the 40 s has the browser's identity
+//       a host that cannot be started does not, for the worker after one that lost its connection and rested, and for
+//       an extension that never had one; a worker woken after the 40 s has the browser's identity
 //   U5  with the library's method that swyr counts calls at gone, native messaging works and no worker is let go
 // UNLOCK129_ONLY=U3,U4 runs only those parts.
 import assert from 'node:assert/strict'
@@ -221,7 +222,8 @@ await part('U4', 'a worker whose host ended goes on while it waits for something
   assert.deepEqual(of('late'), { step: 'late', letGo: true, reply: 'slow', byTheSame: true })
   assert.equal(of('woken later').asleep, true)
   assert.ok(of('woken later').brands.includes('Google Chrome'), 'the identity of a worker woken after the 40 s')
-  assert.deepEqual(of('no start'), { step: 'no start', started: false, running: true })
+  assert.deepEqual(of('no start'), { step: 'no start', next: true, started: false, running: true })
+  assert.deepEqual(of('never started'), { step: 'never started', started: false, running: true })
   assert.deepEqual(of('reload'), { step: 'reload', stillAsking: true, idle: true })
   assert.deepEqual(of('again'), { step: 'again', same: true, idle: true })
   assert.ok(ms < 50000 && idleAfter < 50000, 'the worker ended once it had nothing to wait for')
