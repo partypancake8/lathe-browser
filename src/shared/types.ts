@@ -36,7 +36,7 @@ export interface SplitPanes {
   layout: 'horizontal' | 'vertical'
   ratios: number[]
   // round 2a
-  /** 0-based index of the focused pane */
+  /** 0-based index of the focused pane: in the state the last one focused in any window, in what a window is sent its own */
   focused?: number
 }
 

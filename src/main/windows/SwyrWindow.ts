@@ -12,7 +12,7 @@ import { hostlessPage, TabViews } from '../views/TabViews'
 import { offscreenWindowOptions, showOffscreen, shownTestWindows } from '../test/Offscreen'
 import type { Core } from './WindowManager'
 import { MediaTracker } from '../media/Media'
-import { focusedPaneId, isSplit, panesInFront, resolveActivation, visiblePanes } from '../commands/split'
+import { focusedIndex, focusedPaneId, isSplit, panesInFront, parentSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
 import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayClosed, onTabSelected, pagesToAskBeforeWindowCloses } from '../dialogs/PageDialogs'
 import { appQuitting, urgentQuitMarked, urgentQuitReason } from '../util/QuitGuard'
@@ -76,6 +76,12 @@ export class SwyrWindow {
    */
   private fullPages: Array<{ id: string; wc: WebContents; byPage: boolean }> = []
   readonly lastActiveBySpace = new Map<string, string>()
+  /**
+   * split id to the pane focused in this window, from when it first shows the split: only this window's own commands and
+   * pages change it, or the pane going. panes.focused in the state is the last pane focused in any window: where a window
+   * that never showed the split starts, also after a restart
+   */
+  readonly paneFocus = new Map<string, string>()
   /** when each tab was last selected here, sent somewhere from here, or in front when the person came here: a count */
   readonly shownAt = new Map<string, number>()
   private overlayAttached = false
@@ -355,7 +361,7 @@ export class SwyrWindow {
 
   /** the item whose page has focus: the focused pane when a split is active */
   focusedItemId(): string | null {
-    return focusedPaneId(this.core.store.state, this.activeItem()) ?? this.activeItemId
+    return focusedPaneId(this, this.activeItem()) ?? this.activeItemId
   }
 
   activeContents(): WebContents | undefined {
@@ -417,7 +423,8 @@ export class SwyrWindow {
     const own = s.items
       .filter((i) => i.spaceId === space.id && i.kind === 'tab' && this.lists(i))
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-    return own[0] ?? sidebarOrder(s, space, this.key).find((i) => i.section !== 'favorites')
+    // (a pane stands for its split, which keeps its focused pane: all its panes were active at the same time)
+    return parentSplit(s, own[0]) ?? own[0] ?? sidebarOrder(s, space, this.key).find((i) => i.section !== 'favorites')
   }
 
   activate(itemId: string | null, opts: { focus?: boolean } = {}): void {
@@ -443,7 +450,14 @@ export class SwyrWindow {
       this.noteShown(item.id)
       this.lastActiveBySpace.set(this.activeSpaceId, item.id)
       if (isSplit(item)) {
-        if (resolved?.focus !== undefined && resolved.focus >= 0) item.panes.focused = resolved.focus
+        if (resolved?.focus !== undefined && resolved.focus >= 0) {
+          item.panes.focused = resolved.focus
+          this.paneFocus.set(item.id, item.panes.itemIds[resolved.focus])
+        } else {
+          const pane = focusedPaneId(this, item)
+          if (pane) this.paneFocus.set(item.id, pane)
+          if (opts.focus !== false) this.keepPane()
+        }
         for (const id of item.panes.itemIds) {
           const pane = s.items.find((i) => i.id === id)
           if (!pane) continue
@@ -666,20 +680,32 @@ export class SwyrWindow {
     }
   }
 
-  /** 0-based focused pane of the active split */
+  /** 0-based focused pane of the active split in this window */
   focusedPane(): number {
     const item = this.activeItem()
-    if (!isSplit(item)) return 0
-    return Math.max(0, Math.min(item.panes.itemIds.length - 1, item.panes.focused ?? 0))
+    return isSplit(item) ? focusedIndex(item, this) : 0
   }
 
-  /** a tab page got keyboard focus: if it is a pane of the active split, focus that pane */
+  /** a tab page got keyboard focus: if it is a pane of the active split, focus that pane, in this window only */
   onTabFocus(itemId: string): void {
     const item = this.activeItem()
     if (!isSplit(item)) return
     const idx = item.panes.itemIds.indexOf(itemId)
-    if (idx < 0 || idx === (item.panes.focused ?? 0)) return
+    if (idx < 0) return
+    if (idx === focusedIndex(item, this)) return this.keepPane()
+    this.paneFocus.set(item.id, itemId)
     this.core.store.update(() => (item.panes.focused = idx))
+    this.tabs.tellSelected()
+  }
+
+  /** the focused pane of the split in front is the one kept with the split: another window's can have been kept since */
+  keepPane(): void {
+    const item = this.activeItem()
+    if (!isSplit(item)) return
+    const idx = focusedIndex(item, this)
+    if (idx === focusedIndex(item)) return
+    item.panes.focused = idx
+    this.core.store.saveQuietly()
   }
 
   /** the address of this window's own page of an item; '' with none loaded here, or none shown yet */
@@ -717,13 +743,24 @@ export class SwyrWindow {
     return this.core.speaker(item) === this ? item : this.ownPage(item)
   }
 
+  /** a split as this window shows it: with its own focused pane, and that pane's address, title and icon */
+  private ownSplit(split: Item): Item {
+    if (!isSplit(split)) return split
+    const focused = focusedIndex(split, this)
+    const pane = focused === focusedIndex(split) ? undefined : this.core.store.state.items.find((i) => i.id === split.panes.itemIds[focused])
+    if (!pane) return split
+    const { url, title, favicon } = this.tabs.views.has(pane.id) ? this.asShown(pane) : pane
+    return { ...split, url, title, favicon, panes: { ...split.panes, focused } }
+  }
+
   noteShown(id: string): void {
     this.shownAt.set(id, ++showCount)
   }
 
   viewState(): ViewState {
     const stored = this.core.store.state
-    const state = this.core.windows.length > 1 ? { ...stored, items: stored.items.map((i) => (this.tabs.views.has(i.id) ? this.asShown(i) : i)) } : stored
+    const several = this.core.windows.length > 1
+    const state = { ...stored, items: stored.items.map((i) => (several && this.tabs.views.has(i.id) ? this.asShown(i) : this.ownSplit(i))) }
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

@@ -441,7 +441,7 @@ export function registerItemCommands(c: Commands): void {
     if (isCodeUrl(url)) return false
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
     noteTyped(typeof p.typed === 'string' ? p.typed : input, url)
-    const item = splitTarget(core, findItem(core, p, w))
+    const item = splitTarget(core, w, findItem(core, p, w))
     if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url }, w)
     // a tab in another window's own list goes there in that window, as Switch shows it there
     const home = core.homeOf(item, w)

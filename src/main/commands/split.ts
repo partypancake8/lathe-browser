@@ -33,22 +33,25 @@ export function parentSplit(s: PersistedState, item: Item | undefined): SplitIte
   return isSplit(parent) ? parent : undefined
 }
 
-export function focusedIndex(split: SplitItem): number {
+/** the focused pane of a split in a window (each has its own); with none, or in one that never showed the split, the one kept with it */
+export function focusedIndex(split: SplitItem, w?: SwyrWindow): number {
+  const own = split.panes.itemIds.indexOf(w?.paneFocus.get(split.id) ?? '')
+  if (own >= 0) return own
   const n = split.panes.itemIds.length
   return Math.max(0, Math.min(n - 1, split.panes.focused ?? 0))
 }
 
-/** the item whose page has focus: the focused pane for a split, else the item itself */
-export function focusedPaneId(_s: PersistedState, item: Item | undefined): string | undefined {
+/** the item whose page has focus in a window: its focused pane for a split, else the item itself */
+export function focusedPaneId(w: SwyrWindow | undefined, item: Item | undefined): string | undefined {
   if (!item) return undefined
-  if (isSplit(item)) return item.panes.itemIds[focusedIndex(item)]
+  if (isSplit(item)) return item.panes.itemIds[focusedIndex(item, w)]
   return item.id
 }
 
-/** for commands that act on a page: a split resolves to its focused pane */
-export function splitTarget(core: Core, item: Item | undefined): Item | undefined {
+/** for commands that act on a page: a split resolves to its focused pane in the window */
+export function splitTarget(core: Core, w: SwyrWindow | undefined, item: Item | undefined): Item | undefined {
   if (!isSplit(item)) return item
-  return itemById(core.store.state, focusedPaneId(core.store.state, item)) ?? item
+  return itemById(core.store.state, focusedPaneId(w, item)) ?? item
 }
 
 interface Panes {
@@ -84,9 +87,16 @@ function placeLike(target: Item, like: Item): void {
   else target.windowKey = like.windowKey
 }
 
+/** these panes and no others: the one kept as focused stays the one, while it is among them */
+function setPanes(split: SplitItem, ids: string[]): void {
+  const kept = ids.indexOf(split.panes.itemIds[focusedIndex(split)])
+  if (kept >= 0) split.panes.focused = kept
+  split.panes.itemIds = ids
+}
+
 function attachPane(core: Core, split: SplitItem, pane: Item, position: 'start' | 'end'): void {
   const old = parentSplit(core.store.state, pane)
-  if (old && old.id !== split.id) old.panes.itemIds = old.panes.itemIds.filter((x) => x !== pane.id)
+  if (old && old.id !== split.id) setPanes(old, old.panes.itemIds.filter((x) => x !== pane.id))
   if (pane.profileId !== split.profileId) core.destroyItemViews(pane.id)
   pane.parentId = split.id
   pane.section = split.section
@@ -190,6 +200,7 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
   const space = w.space()
 
   let splitId = ''
+  let paneId = ''
   core.store.update((st) => {
     const fresh = (url: string, from?: Item): Item => {
       const it = makeItem(st, {
@@ -239,7 +250,10 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
     if (opts.layout) split.panes.layout = opts.layout
     attachPane(core, split, pane, opts.position ?? 'end')
     splitId = split.id
+    paneId = pane.id
   })
+  // (the other windows that show the split stay on their pane, and one that shows the tab it was made of on that tab)
+  w.paneFocus.set(splitId, paneId)
   w.activate(splitId, { focus: opts.focus })
   return splitId
 }
@@ -253,9 +267,13 @@ export function removePane(core: Core, pane: Item, keep = false): boolean {
   core.store.update((st) => {
     const ids = split.panes.itemIds.filter((x) => x !== pane.id)
     const ratios = split.panes.ratios.filter((_, i) => i !== idx)
-    split.panes.itemIds = ids
     split.panes.ratios = normalizeRatios(ids.length, ratios.length === ids.length ? ratios : undefined)
-    split.panes.focused = Math.max(0, Math.min(ids.length - 1, idx > 0 ? idx - 1 : 0))
+    // a window on another pane stays on it; one on this pane goes to the pane before it
+    const next = ids[Math.max(0, idx - 1)]
+    const kept = split.panes.itemIds[focusedIndex(split)]
+    for (const w of core.windows) if (w.paneFocus.get(split.id) === pane.id) w.paneFocus.set(split.id, next)
+    split.panes.itemIds = ids
+    split.panes.focused = Math.max(0, ids.indexOf(kept === pane.id ? next : kept))
     if (keep) {
       placeLike(pane, split)
       if (pane.section === 'today') pane.pinnedUrl = null
@@ -310,7 +328,7 @@ export function reconcileSplits(core: Core): void {
     })
     for (const it of s.items) if (it.parentId === split.id && it.kind === 'tab' && it.blankWindow === split.blankWindow && !ids.includes(it.id) && ids.length < MAX_PANES) ids.push(it.id)
     if (ids.length !== split.panes.itemIds.length || ids.some((id, i) => id !== split.panes.itemIds[i])) {
-      split.panes.itemIds = ids
+      setPanes(split, ids)
       split.panes.ratios = normalizeRatios(ids.length)
       changed = true
     }
@@ -329,6 +347,8 @@ export function reconcileSplits(core: Core): void {
         changed = true
       }
     }
+    // a window whose focused pane left the split goes to the one kept with the split
+    for (const w of core.windows) if (ids.length && w.paneFocus.has(split.id)) w.paneFocus.set(split.id, ids[focusedIndex(split, w)])
     const focused = itemById(s, ids[Math.max(0, Math.min(ids.length - 1, split.panes.focused ?? 0))])
     if (focused && (split.url !== focused.url || split.title !== focused.title || split.favicon !== focused.favicon)) {
       split.url = focused.url
@@ -350,14 +370,18 @@ export function reconcileSplits(core: Core): void {
     if (w.closed || !w.activeItemId) continue
     const item = itemById(s, w.activeItemId)
     const parent = parentSplit(s, item)
-    if (parent) w.activate(parent.id, { focus: false })
-    else if (!item) {
+    if (parent) {
+      // the tab in front became a pane: this window stays on it
+      w.paneFocus.set(parent.id, item!.id)
+      w.activate(parent.id, { focus: false })
+    } else if (!item) {
       w.activeItemId = null
       w.activate(w.pickItemForSpace(w.space())?.id ?? null, { focus: false })
     }
   }
   // views of items that no longer exist (archived splits take their panes with them)
   const live = new Set(s.items.map((i) => i.id))
+  for (const w of core.windows) for (const id of [...w.paneFocus.keys()]) if (!live.has(id)) w.paneFocus.delete(id)
   let relayout = changed || singles.length > 0 || relayoutAll
   for (const w of core.windows) {
     for (const id of [...w.tabs.views.keys()]) {
@@ -378,7 +402,7 @@ export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record
   const item = itemById(s, explicit ?? w.activeItemId)
   if (!item) return undefined
   if (!explicit && isSplit(item)) {
-    const pane = itemById(s, focusedPaneId(s, item))
+    const pane = itemById(s, focusedPaneId(w, item))
     return pane ? removePane(core, pane, false) : undefined
   }
   if (parentSplit(s, item)) return removePane(core, item, false)
@@ -399,6 +423,7 @@ function setFocus(core: Core, w: SwyrWindow, split: SplitItem, index: number): b
   const n = split.panes.itemIds.length
   if (!n) return false
   const i = ((index % n) + n) % n
+  w.paneFocus.set(split.id, split.panes.itemIds[i])
   core.store.update(() => (split.panes.focused = i))
   if (w.activeItemId !== split.id) w.activate(split.id)
   else {
@@ -426,7 +451,7 @@ export function registerSplitCommands(c: Commands): void {
     const s = core.store.state
     const explicit = str(p.itemId) ?? str(p.id)
     const split = activeSplit(w)
-    const pane = explicit ? itemById(s, explicit) : split ? itemById(s, focusedPaneId(s, split)) : undefined
+    const pane = explicit ? itemById(s, explicit) : split ? itemById(s, focusedPaneId(w, split)) : undefined
     if (!pane) return false
     if (p.keep === true) return removePane(core, pane, true)
     if (!parentSplit(s, pane)) return false
@@ -450,7 +475,7 @@ export function registerSplitCommands(c: Commands): void {
     const split = activeSplit(w)
     if (!split) return false
     const delta = num(p.delta)
-    if (delta !== undefined) return setFocus(core, w, split, focusedIndex(split) + Math.round(delta))
+    if (delta !== undefined) return setFocus(core, w, split, focusedIndex(split, w) + Math.round(delta))
     const idx = paneIndex(split, p.pane)
     if (idx < 0 || idx >= split.panes.itemIds.length) return false
     return setFocus(core, w, split, idx)
