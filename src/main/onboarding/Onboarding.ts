@@ -84,7 +84,7 @@ export function registerOnboardingCommands(c: Commands): void {
   c.register('onboarding.open', ({ core, w }) => {
     if (!w) return null
     const space = w.space()
-    const existing = core.store.state.items.find((i) => isOnboardingItem(i) && i.spaceId === space.id && w.lists(i))
+    const existing = core.store.state.items.find((i) => i.spaceId === space.id && w.lists(i) && isOnboardingItem(w.asShown(i)))
     if (existing) {
       w.activate(existing.id)
       return existing.id
@@ -116,13 +116,17 @@ export function registerOnboardingCommands(c: Commands): void {
     })
     // the onboarding tab turns into a new tab page in place
     for (const item of core.store.state.items.filter(isOnboardingItem)) {
+      // (a window whose own page of the tab went elsewhere keeps it)
+      const at = core.windows.filter((win) => isOnboardingItem(win.asShown(item)))
       core.store.update(() => {
         item.url = NEWTAB_URL
         item.title = 'New Tab'
       })
-      for (const win of core.windows) {
+      for (const win of at) {
         const view = win.tabs.get(item.id)
-        if (view && !view.webContents.isDestroyed()) startLoad(view.webContents, NEWTAB_URL)
+        if (!view || view.webContents.isDestroyed()) continue
+        win.tabs.sentTo(item.id, NEWTAB_URL)
+        startLoad(view.webContents, NEWTAB_URL)
       }
     }
     for (const win of core.windows) {

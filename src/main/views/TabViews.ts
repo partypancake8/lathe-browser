@@ -20,7 +20,7 @@ import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
-import { closeUnlessVetoed, firstLoadStopped, noteFirstLoad, noteHung, pageBeingAsked, startLoad, startNavigation, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
+import { addressWaits, closeUnlessVetoed, firstLoadStopped, noteFirstLoad, noteHung, pageBeingAsked, startLoad, startNavigation, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
 import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
@@ -183,6 +183,29 @@ export class TabViews {
     return [...this.attached]
   }
 
+  /**
+   * the address swyr sent each page here to, until a page commits in it or the load ends: this window's own, while the
+   * item's address can be of another window's page (SwyrWindow.asShown)
+   */
+  private readonly sent = new Map<string, string>()
+
+  /** this window's page of a tab is sent to an address, which the tab lists from now on */
+  sentTo(id: string, url: string): void {
+    if (this.views.has(id)) this.sent.set(id, url)
+  }
+
+  /** this window's page of a tab stays where it is */
+  staysAt(id: string): void {
+    this.sent.delete(id)
+  }
+
+  /** the address this window's page of a tab is on its way to, or the one it was sent to when it has shown none */
+  sentAddress(id: string): string | undefined {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed()) return undefined
+    return !hasShownPage(wc) || wc.isLoadingMainFrame() || wc.isCrashed() || addressWaits(wc) ? this.sent.get(id) : undefined
+  }
+
   ensure(item: Item): WebContentsView {
     const existing = this.views.get(item.id)
     if (existing) {
@@ -197,6 +220,7 @@ export class TabViews {
     const view = (this.saved.has(item.id) || this.keptHistory(item) || this.seeded || item.url.startsWith('blob:') ? null : core.spare.take(ses)) ?? makePageView(ses)
     view.setBackgroundColor('#ffffff')
     view.setBorderRadius(TAB_RADIUS)
+    core.notePage(this.w, item.id)
     this.views.set(item.id, view)
     this.runtime.set(item.id, { loading: true, canGoBack: false, canGoForward: false, zoom: 0 })
     this.wire(item.id, view)
@@ -215,6 +239,7 @@ export class TabViews {
     const existing = this.views.get(item.id)
     if (existing) return existing
     view.setBorderRadius(TAB_RADIUS)
+    this.w.core.notePage(this.w, item.id)
     this.views.set(item.id, view)
     const wc = view.webContents
     this.runtime.set(item.id, {
@@ -237,6 +262,7 @@ export class TabViews {
    */
   private load(item: Item, wc: WebContents): void {
     const url = item.url || 'swyr://newtab'
+    this.sentTo(item.id, url)
     const seed = this.seeded && this.seeded.url === url && Date.now() - this.seeded.at < 5000 ? this.seeded.history : undefined
     this.seeded = null
     const saved = this.saved.get(item.id) ?? seed ?? this.keptHistory(item)
@@ -252,7 +278,7 @@ export class TabViews {
         // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
         // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
         const now = this.w.core.store.state.items.find((i) => i.id === item.id)
-        if (wc.isDestroyed() || now?.url !== url) return
+        if (wc.isDestroyed() || !now || (this.sent.get(item.id) ?? this.w.asShown(now).url) !== url) return
         if (!/^(https?|file):/i.test(url)) return startLoad(wc, httpsFirstLoadUrl(wc, url), false)
         // it loads after all, or the person stopped it: it stays as it is
         if (wc.isLoading() || firstLoadStopped(wc)) return
@@ -528,6 +554,7 @@ export class TabViews {
     this.reviveLater.delete(id)
     this.settled.delete(id)
     this.icons.delete(id)
+    this.sent.delete(id)
     this.w.shownAt.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
@@ -728,9 +755,11 @@ export class TabViews {
       const chain = dl.getURLChain().map(requestedForm)
       // the tab may hold the address as it was typed (no slash after the host, capitals, a #part): compared in the
       // form the engine requests it in, without the #part on either side
-      const wanted = requestedForm(it.url)
+      const wanted = requestedForm(this.sent.get(id) ?? it.url)
       if (!chain.some((u) => u === wanted || u.replace(/^https:/, 'http:') === wanted)) return
       const shown = shownUrl(wc)
+      if (shown) this.sent.delete(id)
+      else this.sent.set(id, 'swyr://newtab')
       if (shown === it.url || isErrorPageUrl(shown)) return
       if (core.speaker(it) !== this.w) {
         // another window's page writes the item: only this page goes to the new tab page, if it never showed one
@@ -755,6 +784,8 @@ export class TabViews {
       if (d.isMainFrame && !d.isSameDocument) syncNav()
     })
     wc.on('did-stop-loading', () => {
+      // the load ended with the page that was there: that page's address is the tab's here again
+      if (hasShownPage(wc) && this.sentAddress(id) === undefined) this.sent.delete(id)
       syncNav()
       core.emitIdle()
       core.wantSpare()
@@ -772,6 +803,7 @@ export class TabViews {
     wc.on('did-navigate', (_e, url) => {
       blockedOnNavigate(this.w, id, url)
       committedInTab(wc, url)
+      if (hasShownPage(wc)) this.sent.delete(id)
       const ended = this.ended.get(wc)
       if (ended && failedUrlOf(url) !== ended.url) {
         clearTimeout(ended.timer)
@@ -936,7 +968,7 @@ export class TabViews {
       core.scheduleBroadcast()
       // closed from the "not responding" sheet: the tab says so (with Reload) instead of loading the page again
       if (takeClosedHung(wc)) {
-        const url = item()?.url || shownUrl(wc)
+        const url = this.addressHere(id) || shownUrl(wc)
         setTimeout(() => this.showEnded(id, wc, PAGE_UNRESPONSIVE, 'PAGE_UNRESPONSIVE', url), 50)
         return
       }
@@ -975,8 +1007,13 @@ export class TabViews {
       ;({ code, name, url } = last)
     }
     this.ended.set(wc, { code, name, url, shownAt: now })
-    const kept = this.w.core.store.state.items.find((i) => i.id === id)?.url
-    showErrorPage(wc, code, name, url, true, kept === url)
+    showErrorPage(wc, code, name, url, true, this.addressHere(id) === url)
+  }
+
+  /** the address a tab has in this window: of its own page here, when another window has one too */
+  private addressHere(id: string): string | undefined {
+    const item = this.w.core.store.state.items.find((i) => i.id === id)
+    return item && this.w.asShown(item).url
   }
 
   /** reload a tab whose renderer process died (crash, out of memory, killed) */
@@ -989,8 +1026,8 @@ export class TabViews {
     // a page that keeps crashing is left alone after a few quick attempts
     const now = Date.now()
     const recent = (this.revived.get(id) ?? []).filter((t) => now - t < 30000)
-    // load the item's URL rather than reload: a crash during a navigation leaves the old entry committed
-    const url = this.w.core.store.state.items.find((i) => i.id === id)?.url || shownUrl(wc) || 'swyr://newtab'
+    // load the tab's URL rather than reload: a crash during a navigation leaves the old entry committed
+    const url = this.addressHere(id) || shownUrl(wc) || 'swyr://newtab'
     if (isInternalUrl(url)) {
       // swyr's own page comes back by itself, not as an error page: it is never left blank, and never reloaded more than once
       // per INTERNAL_REVIVE_MS (a page that dies again soon after reloads when that time is up, if it is on screen
@@ -1089,6 +1126,7 @@ export class TabViews {
     this.reviveLater.delete(id)
     this.settled.delete(id)
     this.icons.delete(id)
+    this.sent.delete(id)
     this.w.shownAt.delete(id)
     this.hiddenSince.delete(id)
     this.refused.delete(id)
@@ -1121,6 +1159,7 @@ export class TabViews {
     this.hiddenSince.clear()
     this.refused.clear()
     this.saved.clear()
+    this.sent.clear()
     this.mru = []
     this.attached = []
   }

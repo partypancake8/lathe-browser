@@ -40,6 +40,15 @@ export const shownUrl = (wc: WebContents): string => {
   return url === BLANK && blank.has(wc) ? '' : url
 }
 
+/**
+ * the address of the page that has arrived in a tab, also while the tab is on its way to another one (getURL gives the
+ * address of a load swyr started before its page is there); '' while none has arrived
+ */
+export const arrivedUrl = (wc: WebContents): string => {
+  const url = wc.mainFrame.url
+  return url === BLANK && blank.has(wc) ? '' : url
+}
+
 /** whether a page of the tab's own has committed in it */
 export const hasShownPage = (wc: WebContents): boolean => shownUrl(wc) !== ''
 

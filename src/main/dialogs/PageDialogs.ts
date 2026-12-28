@@ -193,11 +193,12 @@ function ownerOf(wc: WebContents): Owner | null {
   return null
 }
 
-/** the address the tab showing these contents lists */
+/** the address the tab showing these contents has in its window */
 function addressOf(wc: WebContents): string | undefined {
   for (const w of coreRef?.windows ?? []) {
     const id = w.tabs.idOf(wc)
-    if (id) return coreRef?.store.state.items.find((i) => i.id === id)?.url || undefined
+    const item = id ? coreRef?.store.state.items.find((i) => i.id === id) : undefined
+    if (id) return (item && w.asShown(item).url) || undefined
   }
   return undefined
 }
@@ -316,6 +317,7 @@ function revertItemUrl(wc: WebContents): void {
   for (const w of core.windows) {
     const id = w.closed ? undefined : w.tabs.idOf(wc)
     const item = id ? core.store.state.items.find((i) => i.id === id) : undefined
+    if (id) w.tabs.staysAt(id)
     if (item && item.url !== url && core.speaker(item) === w) core.store.update(() => (item.url = url))
   }
 }
@@ -437,7 +439,7 @@ export function reloadPage(wc: WebContents, hard = false, byPerson: boolean | 'b
   const s = firstCommits.get(wc)
   if (!s || s.committed) return reloadNow(wc, hard, byPerson)
   // the person sent the tab to another address, which loads in a moment: that load is the fresh one
-  if ((addressWaiting.get(wc) ?? 0) > 0) return
+  if (addressWaits(wc)) return
   // no first load on its way: safe as it is (a pop-up's blank page), or the first load ended without a page
   if (!wc.isLoading()) {
     // a tab that came back with its history already names its page: its entry again, as swyr's own first load
@@ -485,6 +487,7 @@ const addressWaiting = new WeakMap<WebContents, number>() // how many are waitin
 export function noteAddressWaiting(wc: WebContents, waiting: boolean): void {
   addressWaiting.set(wc, (addressWaiting.get(wc) ?? 0) + (waiting ? 1 : -1))
 }
+export const addressWaits = (wc: WebContents): boolean => (addressWaiting.get(wc) ?? 0) > 0
 
 /** how long a reload asked for before a page's first commit waits for that first load at most */
 const FIRST_RELOAD_WAIT_MS = 15000
@@ -882,12 +885,14 @@ export function closesAsking(wc: WebContents | undefined | null): wc is WebConte
 /**
  * close pages the way a browser does: each page's beforeunload handlers run first, and a page that asks to stay
  * gets the Leave question. Pages are closed one after the other; proceed runs once every one of them is gone, and
- * a Stay ends it there: that page and the ones after it stay open, proceed does not run. Resolves 'closed' once
- * proceed has run, or 'stayed'.
+ * a Stay ends it there: that page and the ones after it stay open, proceed does not run. before runs ahead of each
+ * page's close. Resolves 'closed' once proceed has run, or 'stayed'.
  */
-export async function closeAsking(pages: WebContents | WebContents[] | undefined, proceed: () => unknown): Promise<'closed' | 'stayed'> {
+export async function closeAsking(pages: WebContents | WebContents[] | undefined, proceed: () => unknown, before?: () => void): Promise<'closed' | 'stayed'> {
   for (const wc of Array.isArray(pages) ? pages : pages ? [pages] : []) {
-    if (closesAsking(wc) && (await closeOne(wc)) === 'stayed') return 'stayed'
+    if (!closesAsking(wc)) continue
+    before?.()
+    if ((await closeOne(wc)) === 'stayed') return 'stayed'
   }
   await Promise.resolve(proceed()).catch(() => undefined)
   return 'closed'

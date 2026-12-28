@@ -527,7 +527,7 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   const { core, w } = ctx
   if (!w) return undefined
   const space = w.space()
-  const existing = core.store.state.items.find((i) => i.spaceId === space.id && i.url.startsWith(url) && w.lists(i))
+  const existing = core.store.state.items.find((i) => i.spaceId === space.id && w.lists(i) && w.asShown(i).url.startsWith(url))
   if (existing) {
     w.activate(existing.id)
     return existing.id
@@ -908,7 +908,7 @@ export function registerPlatformCommands(c: Commands): void {
     let host = str(p.host)
     if (!host) {
       try {
-        host = new URL(w?.activeItem()?.url ?? '').hostname.replace(/^www\./, '')
+        host = new URL(w?.shownTab()?.url ?? '').hostname.replace(/^www\./, '')
       } catch {
         host = undefined
       }

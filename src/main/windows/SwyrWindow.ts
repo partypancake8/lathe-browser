@@ -1,7 +1,7 @@
 // One browser window: BaseWindow + shell view + tab views + overlay view.
 import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
-import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, ViewState, WindowRuntime } from '@shared/types'
+import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, SplitPanes, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
 import { hostOf } from '@shared/url'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowListsItem, windowMayShowItem } from '@shared/ops'
@@ -18,7 +18,7 @@ import { askPagesBeforeWindowCloses, closeAgain, forgetDialogs, onDialogOverlayC
 import { appQuitting, urgentQuitMarked, urgentQuitReason } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { newId } from '../util/id'
-import { archiveItems } from '../commands/builtins'
+import { archiveItems, pagesOf, see } from '../commands/builtins'
 import { rememberPrivateView } from '../security/IpcGuard'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
@@ -26,7 +26,7 @@ import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 import { personIn } from '../extensions/api/personIn'
 import { failedUrlOf } from '../errorpage/ErrorPage'
-import { shownTitle, shownUrl } from '../views/spareMark'
+import { arrivedUrl, shownTitle, shownUrl } from '../views/spareMark'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -252,9 +252,11 @@ export class SwyrWindow {
       runStep(() => {
         if (!this.key || appQuitting() || urgentQuitMarked() || !core.regularWindows().length) return
         const own = core.store.state.items.filter((i) => i.windowKey === this.key && !i.parentId)
-        const empty = new Set(own.filter((i) => i.kind === 'tab' && i.url.startsWith('swyr://newtab')).map((i) => i.id))
+        // (a tab that was shared before can still hold what another window wrote: its page here counts)
+        const seen = see(core, this, own.filter((i) => pagesOf(i).some((id) => core.severalPages.has(id))))
+        const empty = new Set(own.filter((i) => i.kind === 'tab' && (seen.get(i.id) ?? i).url.startsWith('swyr://newtab')).map((i) => i.id))
         if (empty.size) core.store.update((st) => (st.items = st.items.filter((i) => !empty.has(i.id))))
-        archiveItems(core, own.filter((i) => !empty.has(i.id)), 'closed', () => false)
+        archiveItems(core, own.filter((i) => !empty.has(i.id)), 'closed', () => false, seen)
       })
       // a private window's notes and canvases go with the last window on its space (they were never written)
       const owner = this.privateProfileId
@@ -718,8 +720,7 @@ export class SwyrWindow {
   }
 
   /** an item with the address, title and icon of this window's own page of it; as it is with none loaded here */
-  ownPage(item: Item): Item {
-    const url = this.pageAddress(item.id)
+  ownPage(item: Item, url = this.pageAddress(item.id)): Item {
     const wc = this.tabs.get(item.id)?.webContents
     if (item.kind !== 'tab' || !url || !wc) return item
     const own = this.tabs.icons.get(item.id)
@@ -735,21 +736,57 @@ export class SwyrWindow {
   }
 
   /**
-   * an item as this window shows it: a pinned tab or a favorite has a page of its own in each window, and one of them
-   * writes the item (Core.speaker). The other windows go by their own page
+   * an item as this window shows it: for the state sent to its pages (the address bar, the sidebar, the command bar) and
+   * for the commands that ask here. A pinned tab or a favorite has a page of its own in each window, and the item keeps what one of them showed last (Core.speaker): a
+   * window with a page of a tab that another window had one of too goes by its own page, also while that page writes the
+   * item, which can still hold what the other one wrote (settleSpeaker waits for a page that loads). Its address is the
+   * one the page was sent to while that is on its way, else the one it is at
    */
   asShown(item: Item): Item {
+    if (isSplit(item)) return this.ownSplit(item)
     this.core.settleSpeaker(item)
-    return this.core.speaker(item) === this ? item : this.ownPage(item)
+    if (!this.core.severalPages.has(item.id) && this.core.speaker(item) === this) return item
+    return this.ownPage(item, this.tabs.sentAddress(item.id) ?? this.pageAddress(item.id))
   }
 
-  /** a split as this window shows it: with its own focused pane, and that pane's address, title and icon */
-  private ownSplit(split: Item): Item {
-    if (!isSplit(split)) return split
+  /** the tab in front as this window shows it: of a split, the pane this window has focused */
+  shownTab(): Item | undefined {
+    const item = this.frontTab()
+    return item && this.asShown(item)
+  }
+
+  /** the tab in front, or of a split the focused pane, as it is stored */
+  private frontTab(): Item | undefined {
+    return this.core.store.state.items.find((i) => i.id === this.focusedItemId()) ?? this.activeItem()
+  }
+
+  /**
+   * a tab (the one in front by default) as a bookmark takes it: by the page that is there, also while the tab is on its
+   * way to another address. As asShown, which can be the address it is on its way to, while no page has arrived here
+   * yet, with none loaded here, and after the page crashed
+   */
+  arrived(item = this.frontTab()): Item | undefined {
+    if (!item) return undefined
+    const shown = this.asShown(item)
+    const wc = this.tabs.get(item.id)?.webContents
+    if (item.kind !== 'tab' || !wc || wc.isDestroyed() || wc.isCrashed() || wc.getURL().startsWith('view-source:')) return shown
+    const at = arrivedUrl(wc)
+    // (the error page stands for the address that failed)
+    const url = failedUrlOf(at) ?? at
+    return !url || url === shown.url ? shown : this.ownPage(item, url)
+  }
+
+  /**
+   * a split as this window shows it: with its own focused pane, and that pane's address, title and icon. A window that
+   * lists a split it never had a pane of focused takes the one kept with the split, once: its row stays on that pane
+   * when another window's is kept
+   */
+  private ownSplit(split: Item & { panes: SplitPanes }): Item {
     const focused = focusedIndex(split, this)
-    const pane = focused === focusedIndex(split) ? undefined : this.core.store.state.items.find((i) => i.id === split.panes.itemIds[focused])
+    const pane = this.core.store.state.items.find((i) => i.id === split.panes.itemIds[focused])
     if (!pane) return split
-    const { url, title, favicon } = this.tabs.views.has(pane.id) ? this.asShown(pane) : pane
+    if (!this.paneFocus.has(split.id) && this.lists(split)) this.paneFocus.set(split.id, pane.id)
+    const { url, title, favicon } = this.asShown(pane)
     return { ...split, url, title, favicon, panes: { ...split.panes, focused } }
   }
 
@@ -759,8 +796,8 @@ export class SwyrWindow {
 
   viewState(): ViewState {
     const stored = this.core.store.state
-    const several = this.core.windows.length > 1
-    const state = { ...stored, items: stored.items.map((i) => (several && this.tabs.views.has(i.id) ? this.asShown(i) : this.ownSplit(i))) }
+    // (also with one window open: a window that closed can have written the item last)
+    const state = { ...stored, items: stored.items.map((i) => (isSplit(i) || this.tabs.views.has(i.id) ? this.asShown(i) : i)) }
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

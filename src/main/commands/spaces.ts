@@ -4,7 +4,7 @@ import { baseColor, isDark } from '@shared/theme'
 import { spaceById, regularSpaces } from '@shared/ops'
 import { makeSpace } from '../state/defaults'
 import { DEFAULT_SPACE_ICON, isSpaceIcon } from '@shared/spaceIcons'
-import { allMayClose, archiveItems } from './builtins'
+import { allMayClose, archiveItems, pagesOf, see } from './builtins'
 import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 
@@ -151,8 +151,11 @@ export function registerSpaceCommands(c: Commands): void {
     for (const win of core.windows) if (win.activeSpaceId === space.id) win.switchSpace(fallback.id)
     const items = s.items.filter((i) => i.spaceId === space.id)
     // pinned tabs and folders are kept in the archive; Today tabs are closed into it
-    archiveItems(core, items.filter((i) => i.section === 'pinned'), 'manual')
-    archiveItems(core, items.filter((i) => i.section !== 'pinned'), 'closed')
+    // (with the address, title and icon they have in this window, as closing one here keeps it; a split has no page of
+    // its own, only its panes have)
+    const seen = w && !w.gone() ? see(core, w, items.filter((i) => pagesOf(i).some((id) => w.tabs.get(id)))) : undefined
+    archiveItems(core, items.filter((i) => i.section === 'pinned'), 'manual', undefined, seen)
+    archiveItems(core, items.filter((i) => i.section !== 'pinned'), 'closed', undefined, seen)
     core.store.update((st) => {
       st.spaces = st.spaces.filter((x) => x.id !== space.id)
       st.items = st.items.filter((i) => i.spaceId !== space.id)

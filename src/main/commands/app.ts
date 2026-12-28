@@ -131,7 +131,7 @@ export function registerAppCommands(c: Commands): void {
   c.register('shortcuts.open', ({ core, w }) => {
     if (!w) return null
     const url = 'swyr://settings#shortcuts'
-    const existing = core.store.state.items.find((i) => i.spaceId === w.activeSpaceId && i.url.startsWith('swyr://settings') && w.lists(i))
+    const existing = core.store.state.items.find((i) => i.spaceId === w.activeSpaceId && w.lists(i) && w.asShown(i).url.startsWith('swyr://settings'))
     if (existing) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
     return core.commands.run('tab.new', { url }, w)
   })
@@ -154,8 +154,8 @@ export function registerAppCommands(c: Commands): void {
     if (!url || !/^(https?|file):/i.test(url)) return false
     return ctx.core.commands.run('tab.new', { url: `view-source:${url}` }, ctx.w)
   })
-  c.register('page.copyUrlMarkdown', ({ core, w }) => {
-    const item = w ? core.store.state.items.find((i) => i.id === w.focusedItemId()) : undefined
+  c.register('page.copyUrlMarkdown', ({ w }) => {
+    const item = w?.shownTab()
     const wc = w?.activeContents()
     const url = (wc ? shownUrl(wc) : '') || item?.url
     if (!w || !url) return false

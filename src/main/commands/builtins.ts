@@ -13,7 +13,7 @@ import { registerPageCommands } from './pages'
 import { registerDocumentCommands } from './documents' // round 3b
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { focusedPaneId, isSplit, parentSplit, routeSplitClose } from './split'
+import { focusedPaneId, isSplit, parentSplit, routeSplitClose, splitTarget } from './split'
 import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
 import { registerNetworkCommands } from '../network/Network'
@@ -89,8 +89,37 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   return { id: parentSplit(s, target) ? target.id : item.id, target, pages, elsewhere }
 }
 
-/** focus: whether a window that moves on to another tab may give that tab's page the keyboard */
-function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (w: SwyrWindow) => boolean = () => true): void {
+/** the address, title and icon tabs had in one window, by tab id */
+export type Seen = Map<string, Pick<Item, 'url' | 'title' | 'favicon' | 'faviconHost'>>
+
+/**
+ * notes how a window shows these items (a split with its panes), for the archive: called before a close ends their pages,
+ * as asShown reads the live page. What was noted of a page that is gone by now stays
+ */
+export function see(core: Core, w: SwyrWindow, items: Item[], seen: Seen = new Map()): Seen {
+  for (const id of items.flatMap(pagesOf)) {
+    const it = core.store.state.items.find((i) => i.id === id)
+    const wc = w.tabs.get(id)?.webContents
+    if (it && !(seen.has(id) && (!wc || wc.isDestroyed()))) seen.set(id, asSeen(w, it))
+  }
+  return seen
+}
+
+function asSeen(w: SwyrWindow, it: Item): Pick<Item, 'url' | 'title' | 'favicon' | 'faviconHost'> {
+  const { url, title, favicon, faviconHost } = w.asShown(it)
+  return { url, title, favicon, faviconHost }
+}
+
+/** what tab.close noted of the pages it ended, for the tab.close it runs next (by that one's payload) */
+const seenBefore = new WeakMap<object, Seen>()
+
+/**
+ * focus: whether a window that moves on to another tab may give that tab's page the keyboard. seen: the items as the
+ * window that closes them showed them, which is what the archive keeps of them. An item not in it is kept as the window
+ * its stored address follows shows it (Core.speaker; of a split, that of the pane kept as focused), or as it is stored
+ * when there is none
+ */
+function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (w: SwyrWindow) => boolean = () => true, seen: Seen = new Map()): void {
   if (!items.length) return
   const state = core.store.state
   const asked = new Set(items.map((i) => i.id))
@@ -110,6 +139,15 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (
   const below = new Map(roots.map((it) => [it.id, it.kind === 'tab' ? [] : descendantsOf(state, it.id)]))
   const ids = new Set([...roots.map((i) => i.id), ...[...below.values()].flat().map((i) => i.id)])
   const now = Date.now()
+  // (read before the windows move on and the pages go)
+  const shown: Seen = new Map(seen)
+  for (const id of ids) {
+    const it = byId.get(id)
+    if (!it || shown.has(id)) continue
+    const w = core.speaker(byId.get(focusedPaneId(undefined, it) ?? id) ?? it)
+    if (w) shown.set(id, asSeen(w, it))
+  }
+  const as = (it: Item): Item => ({ ...it, ...shown.get(it.id) })
   // windows that show one of these items move on to a neighbor first
   for (const w of core.windows) {
     if (w.activeItemId && ids.has(w.activeItemId)) {
@@ -122,15 +160,15 @@ function archiveItems(core: Core, items: Item[], reason: ArchiveReason, focus: (
   }
   core.store.update((s) => {
     for (const it of roots) {
-      const entry: ArchiveEntry = { id: newId('arch'), item: { ...it }, archivedAt: now, reason }
+      const entry: ArchiveEntry = { id: newId('arch'), item: as(it), archivedAt: now, reason }
       // a split keeps its panes (and their order and layout) so it restores as a split
       if (it.kind === 'split' && it.panes) {
         const panes = it.panes.itemIds.map((pid) => s.items.find((i) => i.id === pid)).filter((i): i is Item => Boolean(i))
-        entry.item = { ...it, panes: { ...it.panes, itemIds: [...it.panes.itemIds], ratios: [...it.panes.ratios] } }
-        entry.children = panes.map((pane) => ({ ...pane }))
+        entry.item = { ...as(it), panes: { ...it.panes, itemIds: [...it.panes.itemIds], ratios: [...it.panes.ratios] } }
+        entry.children = panes.map(as)
       } else if (it.kind !== 'tab') {
         const kids = below.get(it.id) ?? []
-        if (kids.length || isContainer(it)) entry.children = kids.map((k) => ({ ...k, ...(k.panes ? { panes: { ...k.panes, itemIds: [...k.panes.itemIds], ratios: [...k.panes.ratios] } } : {}) }))
+        if (kids.length || isContainer(it)) entry.children = kids.map((k) => ({ ...as(k), ...(k.panes ? { panes: { ...k.panes, itemIds: [...k.panes.itemIds], ratios: [...k.panes.ratios] } } : {}) }))
       }
       s.archive.push(entry)
     }
@@ -201,7 +239,7 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   if (!w) return undefined
   const s = core.store.state
   const space = w.space()
-  const existing = s.items.find((i) => i.spaceId === space.id && i.url.startsWith(url) && w.lists(i))
+  const existing = s.items.find((i) => i.spaceId === space.id && w.lists(i) && w.asShown(i).url.startsWith(url))
   if (existing) {
     w.activate(existing.id)
     return existing.id
@@ -346,15 +384,27 @@ export function registerBuiltins(c: Commands): void {
     // every page the close ends (the tab, the focused pane of a split, or every pane of a split row) gets to run its
     // beforeunload handlers first, and one that asks to stay gets the Leave question; Stay keeps it open
     const closing = p.force === true || !w ? null : closedBy(core, w, p)
+    // the archive keeps what this window showed: noted before each page goes, as closeAsking ends them one by one
+    const seen: Seen = seenBefore.get(p) ?? new Map()
+    const note = (): void => {
+      const named = closing?.target ?? findItem(core, str(p.id) ?? str(p.itemId), w)
+      if (w && named) see(core, w, [named], seen)
+    }
+    note()
     if (closing?.elsewhere) {
       // the close ends the copies in other windows too: every copy that can object is asked, each on its own window,
       // before any is closed, and a Stay keeps them all
       return allMayClose(core, [closing.target]).then((go) => go && core.commands.run('tab.close', { ...p, id: closing.id, force: true, asked: true }, w))
     }
     if (closing && closing.pages.length) {
-      return closeAsking(closing.pages, () => core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w)).then((how) => how === 'closed')
+      const close = (): unknown => {
+        const next = { ...p, id: closing.id, force: true }
+        seenBefore.set(next, seen)
+        return core.commands.run('tab.close', next, w)
+      }
+      return closeAsking(closing.pages, close, note).then((how) => how === 'closed')
     }
-    const routed = routeSplitClose(core, w, p)
+    const routed = routeSplitClose(core, w, p, seen)
     if (routed !== undefined) return routed
     const item = findItem(core, p.id, w)
     if (w && !item && p.id === undefined && !w.activeItemId) {
@@ -388,14 +438,14 @@ export function registerBuiltins(c: Commands): void {
       for (const x of core.windows) x.layout()
       return true
     }
-    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed', focus)
+    archiveItems(core, [item], p.remove === true ? 'manual' : 'closed', focus, seen)
     return true
   })
 
   c.register('tab.reopen', ({ core, w }) => core.commands.run('archive.restore', {}, w))
 
   c.register('tab.duplicate', async ({ core, w }, p) => {
-    const item = findItem(core, p.id, w)
+    const item = splitTarget(core, w, findItem(core, p.id, w))
     if (!item || !w) return undefined
     // the copy keeps the tab's history (Back goes where the original's Back goes), as Chrome's Duplicate does
     const from = w.tabs.historyOf(item.id)
@@ -561,7 +611,8 @@ export function registerBuiltins(c: Commands): void {
   c.register('commandbar.open', ({ w }, p) => {
     if (!w) return false
     const mode = p.mode === 'current' ? 'current' : p.mode === 'tabs' ? 'tabs' : 'new'
-    const current = w.activeItem()
+    // (of a split the pane this window has focused, which the address typed goes to)
+    const current = w.shownTab()
     // a blank tab or an internal swyr:// page opens the bar empty; a web page opens it on its URL
     const prefill = current && !/^(swyr:|about:blank)/.test(current.url) ? current.url : ''
     const query = str(p.query) ?? (mode === 'current' ? prefill : '')
@@ -646,9 +697,9 @@ export function registerBuiltins(c: Commands): void {
 
   // ----- page
   c.register('page.copyUrl', ({ w }) => {
-    const item = w?.activeItem()
+    const item = w?.shownTab()
     if (!item || !w) return false
-    const { url } = w.asShown(item)
+    const { url } = item
     clipboard.writeText(url)
     w.toast('Copied URL')
     return url

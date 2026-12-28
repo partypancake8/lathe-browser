@@ -9,7 +9,6 @@ import type { Bookmark, Item, PersistedState } from '@shared/types'
 import { itemTitle, sortedSpaces, spacesOn } from '@shared/ops'
 import type { Commands } from './Commands'
 import { newId } from '../util/id'
-import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 /** a folder name: trimmed, one line, at most 80 characters; '' is no folder */
@@ -97,10 +96,9 @@ export function registerBookmarkCommands(c: Commands): void {
   /** save a page (the focused tab by default) as a bookmark; one per address and profile, saved again it moves */
   c.register('bookmark.add', ({ core, w }, p) => {
     const s = core.store.state
-    const stored = w ? (str(p.itemId) ? s.items.find((i) => i.id === str(p.itemId)) : w.activeItem()) : undefined
-    const item = stored && w ? w.asShown(stored) : undefined
-    const contents = w?.activeContents()
-    const url = str(p.url) ?? (item?.kind === 'tab' ? item.url : undefined) ?? (contents && !contents.isDestroyed() ? shownUrl(contents) : undefined)
+    // the page that is there, not one the tab is on its way to, which may never come; before a first page the tab's address
+    const item = w?.arrived(str(p.itemId) ? s.items.find((i) => i.id === str(p.itemId)) : undefined)
+    const url = str(p.url) ?? (item?.kind === 'tab' ? item.url : undefined)
     if (!url || !WEB.test(url)) return false
     const title = (str(p.title) ?? (item?.kind === 'tab' && (item.url === url || item.pinnedUrl === url) ? itemTitle(item) : url)).slice(0, 500)
     const space = w?.space()

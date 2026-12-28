@@ -17,6 +17,11 @@
 //       address, whose page names no icon, shows the kept icon and keeps it for the tab
 //   S8  a page that does not write the tab names an icon and moves to another address without a host that names none: its
 //       window shows the default icon there, and the icon of the tab again back at the file: page it came from
+//   S9  window 2's page never finishes loading (an image without an answer): with window 1 on another page of the tab, and
+//       window 2 selected again, window 2's address bar, row, command bar and copied address are its own page's, not
+//       window 1's; so are those of window 1, whose page does not finish either, after window 2 closes
+//   S10 a page on its way: the address window 2's page was sent to shows there from the start, before it has shown
+//       anything too, and after a stop the address of the page that is there, wherever window 1's page is
 // WINICONS2_ONLY=S1[,S2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -46,11 +51,18 @@ const svg = (colour) => `<svg xmlns="http://www.w3.org/2000/svg" width="16" heig
 let hold = false
 let untitled = false
 const held = []
+/** pages at /slow hold an image that is never answered */
+const endless = []
 const server = http.createServer((req, res) => {
   res.setHeader('cache-control', 'no-store')
   if (req.url.endsWith('.svg')) {
     res.setHeader('content-type', 'image/svg+xml')
     return void res.end(svg(req.url === '/icon.svg' ? 'red' : 'green'))
+  }
+  if (req.url.startsWith('/never')) return void endless.push(res)
+  if (req.url.startsWith('/slow')) {
+    res.setHeader('content-type', 'text/html; charset=utf-8')
+    return void res.end(`<!doctype html><title>${req.url}</title><link rel="icon" href="/slow.svg"><p>page</p><img src="/never">`)
   }
   if (!req.url.startsWith('/page')) return void res.writeHead(404).end()
   if (hold) return void held.push(res)
@@ -497,6 +509,123 @@ await part('S8', 'a page that does not write moves on from the page that named i
     } finally {
       await h.t.close()
     }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+/** what a window shows for the tab in front: the address bar, the row's name and icon, Cmd+L's address, Copy URL's */
+const shownIn = async (h, w) => {
+  const bar = () => h.ev((_e, i) => globalThis.__swyr.shellEvalIn(i, `document.querySelector('[data-testid=url-field]')?.title ?? ''`), w)
+  const name = () => h.ev((_e, [i, id]) => globalThis.__swyr.shellEvalIn(i, `document.querySelector('[data-item-id="${id}"] [data-row-label]')?.textContent ?? ''`), [w, h.id])
+  // (the clipboard is the whole Mac's: the text stays in the app)
+  const copied = async (command, payload) => {
+    await h.ev(({ clipboard }) => {
+      globalThis.__copied = null
+      clipboard.writeText = (text) => void (globalThis.__copied = text)
+    })
+    await h.run(w, command, payload)
+    return h.ev(() => globalThis.__copied)
+  }
+  const out = { bar: await bar(), name: await name(), icon: await h.row(w), copy: await copied('page.copyUrl'), rowCopy: await copied('item.copyUrl', { itemId: h.id }) }
+  await h.run(w, 'commandbar.open', { mode: 'current' })
+  out.edit = (await h.t.state()).windows.find((x) => x.id === w).overlay.query
+  await h.run(w, 'commandbar.close')
+  return out
+}
+/** the page on screen in a window: what it shows, and whether it loads */
+const pageIn = (h, w) =>
+  h.ev(({ BaseWindow }, i) => {
+    const wc = BaseWindow.fromId(i).contentView.children[1].webContents
+    return { at: wc.mainFrame.url, loading: wc.isLoading() }
+  }, w)
+
+await part('S9', 'a page that never finishes loading', async () => {
+  ;[hold, untitled] = [false, false]
+  const other = site.replace('127.0.0.1', 'localhost')
+  const wrong = []
+  const check = async (h, w, at, why) => {
+    const { icon, name, ...addresses } = await shownIn(h, w)
+    for (const [what, seen] of Object.entries(addresses)) if (seen !== at) wrong.push(`${why}: ${what} is ${seen}, not ${at}`)
+    if (!name.startsWith(new URL(at).pathname)) wrong.push(`${why}: the row is named ${name}`)
+    // (the icon of a page is told once it is loaded)
+    if (icon !== 'default' && !icon.startsWith(new URL(at).origin)) wrong.push(`${why}: the row's icon is ${icon}`)
+  }
+  for (const first of ['page', 'slow1']) {
+    const h = await start(`${site}/${first}`)
+    try {
+      const { A, id } = h
+      const B = await h.newWindow()
+      await h.run(B, 'tab.activate', { id })
+      await h.shows(B, `${site}/${first}`)
+      if (first === 'page') {
+        await h.js(B, `setTimeout(() => (location.href = ${JSON.stringify(`${other}/slow2`)}), 0); 1`)
+        await until(async () => (await pageIn(h, B)).at === `${other}/slow2`, 'the page of window 2')
+        await h.run(A, 'tab.activate', { id })
+        await until(async () => String(await h.kept()) === String([`${site}/page`, `${site}/icon.svg`, new URL(site).host]), 'the tab to follow window 1')
+        await h.run(B, 'tab.activate', { id })
+        await sleep(500)
+        assert.deepEqual(await pageIn(h, B), { at: `${other}/slow2`, loading: true })
+        await check(h, B, `${other}/slow2`, 'window 2, selected again')
+        assert.deepEqual((await h.kept())[0], `${site}/page`, 'the address kept for the tab')
+      } else {
+        // (the engine holds a script for a page that loads, so window 2 is sent on by its command)
+        await h.run(B, 'tab.navigate', { itemId: id, url: `${other}/slow2` })
+        await until(async () => (await pageIn(h, B)).at === `${other}/slow2`, 'the next page of window 2')
+        await until(async () => (await h.item()).title === '/slow2', 'the title kept')
+        await h.close(B)
+        await sleep(500)
+        assert.deepEqual(await pageIn(h, A), { at: `${site}/slow1`, loading: true })
+        await check(h, A, `${site}/slow1`, 'window 1, after window 2 closed')
+      }
+    } finally {
+      await h.t.close()
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('S10', 'a page on its way', async () => {
+  ;[hold, untitled] = [false, false]
+  const wrong = []
+  const h = await start(`${site}/page?one`)
+  try {
+    const { A, id } = h
+    const check = async (w, at, why) => {
+      const { bar, copy, rowCopy, edit } = await shownIn(h, w)
+      for (const [what, seen] of Object.entries({ bar, copy, rowCopy, edit })) if (seen !== at) wrong.push(`${why}: ${what} is ${seen}, not ${at}`)
+    }
+    const B = await h.newWindow()
+    // window 2 asks for the tab's page, and window 1 moves on before the answer
+    hold = true
+    await h.run(B, 'tab.activate', { id })
+    await until(() => held.length === 1, 'the request of window 2')
+    hold = false
+    await h.run(A, 'tab.navigate', { itemId: id, url: `${site}/page?two` })
+    await h.shows(A, `${site}/page?two`)
+    await until(async () => (await h.item()).url === `${site}/page?two`, 'the address kept')
+    await sleep(300)
+    await check(B, `${site}/page?one`, 'window 2 before its first page')
+    await check(A, `${site}/page?two`, 'window 1')
+    held.shift().end('<!doctype html><title>first</title>first')
+    await until(async () => (await pageIn(h, B)).loading === false, 'the first page of window 2')
+    await check(B, `${site}/page?one`, 'window 2 at its first page')
+    // window 2 is sent on, and window 1 selected before the answer
+    hold = true
+    await h.run(B, 'tab.navigate', { itemId: id, url: `${site}/page?three` })
+    await until(() => held.length === 1, 'the next request of window 2')
+    await check(B, `${site}/page?three`, 'window 2 on its way')
+    await h.run(A, 'tab.activate', { id })
+    await until(async () => (await h.item()).url === `${site}/page?two`, 'the tab to follow window 1')
+    await check(B, `${site}/page?three`, 'window 2 on its way, window 1 selected')
+    await check(A, `${site}/page?two`, 'window 1, selected')
+    await h.run(B, 'tab.stop')
+    await until(async () => (await pageIn(h, B)).loading === false, 'the stop')
+    await sleep(300)
+    await check(B, `${site}/page?one`, 'window 2 after a stop')
+  } finally {
+    hold = false
+    for (const r of held.splice(0)) r.destroy()
+    await h.t.close()
   }
   assert.deepEqual(wrong, [])
 })

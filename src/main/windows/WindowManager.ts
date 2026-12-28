@@ -60,6 +60,11 @@ export class Core {
    */
   private readonly spoke = new Map<string, SwyrWindow | null>()
   /**
+   * the tabs whose page in some window was made while another window had one too: what the item keeps can be another
+   * window's then, so a window goes by its own page (SwyrWindow.asShown), until a page is made with no other there
+   */
+  readonly severalPages = new Set<string>()
+  /**
    * the page an item's icon was named by, for an icon from a page without an address host: only its address tells it from
    * other such pages (SwyrWindow.ownPage). It holds while the item keeps that icon, and is not saved
    */
@@ -138,7 +143,8 @@ export class Core {
    * the window whose page writes the address, title and icon kept in an item. A tab in one window's own list: that
    * window. A pinned tab or a favorite (every window has its own page of it): a window with it on screen, and of
    * several the one where the person last selected it, sent it somewhere or came to it; with none on screen, the one
-   * that wrote it last. The others keep their page and show its address and title themselves (SwyrWindow.asShown), and write nothing
+   * that wrote it last. The others keep their page and write nothing. Each shows its own page's address and title
+   * (SwyrWindow.asShown)
    */
   speaker(item: Item): SwyrWindow | undefined {
     if (item.blankWindow !== undefined) return this.windows.find((w) => w.id === item.blankWindow)
@@ -148,6 +154,12 @@ export class Core {
     const last = this.spoke.get(item.id)
     if (!seen.length && last && having.includes(last)) return last
     return (seen.length ? seen : having).sort((a, b) => (b.shownAt.get(item.id) ?? 0) - (a.shownAt.get(item.id) ?? 0))[0]
+  }
+
+  /** a window makes its page of an item */
+  notePage(w: SwyrWindow, id: string): void {
+    if (this.windows.some((x) => x !== w && x.tabs.get(id))) this.severalPages.add(id)
+    else this.severalPages.delete(id)
   }
 
   /** the person sent this window's page of an item somewhere: from now on the item follows that page */
@@ -532,6 +544,7 @@ export class Core {
   /** tab views of every window for an item (a tab may be loaded in more than one window) */
   destroyItemViews(itemId: string): void {
     for (const w of this.windows) w.tabs.destroy(itemId)
+    this.severalPages.delete(itemId)
     this.store.forgetHistory(itemId)
   }
 

@@ -106,12 +106,10 @@ function setReader(core: Core, wc: WebContents, on: boolean): void {
   core.scheduleBroadcast()
 }
 
-/** the item and page of the focused tab (or focused pane) */
+/** the item, as the window shows it, and page of the focused tab (or focused pane) */
 function active(w: SwyrWindow | undefined): { item: Item | undefined; wc: WebContents | undefined } {
   if (!w) return { item: undefined, wc: undefined }
-  const id = w.focusedItemId()
-  const item = w.core.store.state.items.find((i) => i.id === id)
-  return { item, wc: w.activeContents() }
+  return { item: w.shownTab(), wc: w.activeContents() }
 }
 
 function pageUrl(w: SwyrWindow | undefined): string {
@@ -129,9 +127,9 @@ function openPage(ctx: CommandContext, base: string, url = base): unknown {
   const { core, w } = ctx
   if (!w) return undefined
   const space = w.space()
-  const existing = core.store.state.items.find((i) => i.kind === 'tab' && i.spaceId === space.id && i.url.startsWith(base) && w.lists(i))
+  const existing = core.store.state.items.find((i) => i.kind === 'tab' && i.spaceId === space.id && w.lists(i) && w.asShown(i).url.startsWith(base))
   if (existing) {
-    if (existing.url !== url) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
+    if (w.asShown(existing).url !== url) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
     w.activate(existing.id)
     return existing.id
   }

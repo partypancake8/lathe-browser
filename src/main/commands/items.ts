@@ -298,10 +298,11 @@ function startRename(core: Core, w: SwyrWindow, item: Item): void {
 function rename(core: Core, w: SwyrWindow | undefined, item: Item, p: Record<string, unknown>): boolean {
   if (typeof p.title === 'string') {
     const title = p.title.trim()
+    const shown = w?.asShown(item) ?? item
     // a name the same as the one shown changes nothing (no write): a tab keeps following its page title. The page's
     // own title, or an emptied field, takes a custom name away
     const folderTitle = title || item.title || 'New Folder'
-    const custom = !title || title === (item.title ?? '').trim() || (!item.customTitle && title === itemTitle(item).trim()) ? null : title
+    const custom = !title || title === (shown.title ?? '').trim() || (!item.customTitle && title === itemTitle(shown).trim()) ? null : title
     const same = item.kind === 'folder' ? folderTitle === item.title : custom === (item.customTitle ?? null)
     if (!same)
       core.store.update(() => {
@@ -347,10 +348,10 @@ function runMenuEntry(core: Core, w: SwyrWindow, command: string, payload: unkno
 function openPage(core: Core, w: SwyrWindow, base: string, url: string): Promise<unknown> | unknown {
   const s = core.store.state
   const space = w.space()
-  const match = (i: Item): boolean => i.kind === 'tab' && i.url.startsWith(base) && w.lists(i)
+  const match = (i: Item): boolean => i.kind === 'tab' && w.lists(i) && w.asShown(i).url.startsWith(base)
   const existing = s.items.find((i) => match(i) && i.spaceId === space.id) ?? s.items.find((i) => match(i) && i.section !== 'favorites')
   if (existing) {
-    if (existing.url !== url && url !== base) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
+    if (w.asShown(existing).url !== url && url !== base) return core.commands.run('tab.navigate', { itemId: existing.id, url }, w).then(() => existing.id)
     w.activate(existing.id)
     return existing.id
   }
@@ -448,6 +449,7 @@ export function registerItemCommands(c: Commands): void {
     const at = home ?? w
     if (!home && !w.lists(item)) return false
     core.speaksFor(at, item)
+    at.tabs.sentTo(item.id, url)
     core.store.update(() => (item.url = url))
     const view = at.tabs.get(item.id)
     if (view) loadAfterFirstCommit(view.webContents, url)

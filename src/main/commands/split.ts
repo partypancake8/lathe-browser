@@ -5,7 +5,7 @@ import { nextOrder, sectionItems, favoritesFor, rehomeOrphans } from '@shared/op
 import { resolveWithSettings } from '@shared/url'
 import { MAX_PANES, normalizeRatios, ratiosForDrag, computeLayout } from '../layout/Layout'
 import { newId } from '../util/id'
-import { allMayClose, archiveItems, makeItem, openElsewhere, openElsewhereNotice } from './builtins'
+import { allMayClose, archiveItems, makeItem, openElsewhere, openElsewhereNotice, type Seen } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -33,7 +33,7 @@ export function parentSplit(s: PersistedState, item: Item | undefined): SplitIte
   return isSplit(parent) ? parent : undefined
 }
 
-/** the focused pane of a split in a window (each has its own); with none, or in one that never showed the split, the one kept with it */
+/** the focused pane of a split in a window (each has its own); with none, as in one that never drew the split, the one kept with it */
 export function focusedIndex(split: SplitItem, w?: SwyrWindow): number {
   const own = split.panes.itemIds.indexOf(w?.paneFocus.get(split.id) ?? '')
   if (own >= 0) return own
@@ -199,10 +199,12 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
   const { active, target, current, owner } = join
   const space = w.space()
 
+  // a copy opens at the address this window has, not at the one another window's page of the tab wrote
+  const shown = { active: w.asShown(active), target: target && w.asShown(target) }
   let splitId = ''
   let paneId = ''
   core.store.update((st) => {
-    const fresh = (url: string, from?: Item): Item => {
+    const fresh = (url: string, from?: Pick<Item, 'title' | 'favicon'>): Item => {
       const it = makeItem(st, {
         url,
         section: 'today',
@@ -221,13 +223,13 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
       const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url : 'swyr://newtab'
       pane = fresh(isCodeUrl(url) ? 'swyr://newtab' : url)
     }
-    else if (joinsAsCopy(w, pane, owner)) pane = fresh(pane.url, pane)
+    else if (joinsAsCopy(w, pane, owner)) pane = fresh(shown.target!.url, shown.target)
 
     let split = current
     if (!split) {
       let base = active
       if (active.section === 'favorites') {
-        base = fresh(active.url, active)
+        base = fresh(shown.active.url, shown.active)
         base.order = nextOrder(sectionItems(st, space.id, 'today', w.key))
       }
       const made = makeItem(st, {
@@ -258,8 +260,8 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
   return splitId
 }
 
-/** remove one pane; the tab is archived unless `keep`, in which case it becomes a tab after the split */
-export function removePane(core: Core, pane: Item, keep = false): boolean {
+/** remove one pane; the tab is archived, with the address, title and icon in `seen`, unless `keep`, in which case it becomes a tab after the split */
+export function removePane(core: Core, pane: Item, keep = false, seen?: Seen): boolean {
   const s = core.store.state
   const split = parentSplit(s, pane)
   if (!split) return false
@@ -286,7 +288,7 @@ export function removePane(core: Core, pane: Item, keep = false): boolean {
       others.forEach((it, i) => (it.order = i))
     }
   })
-  if (!keep) archiveItems(core, [pane], 'closed')
+  if (!keep) archiveItems(core, [pane], 'closed', undefined, seen)
   dissolveIfSingle(core, split)
   for (const w of core.windows) w.layout()
   core.scheduleBroadcast()
@@ -394,8 +396,8 @@ export function reconcileSplits(core: Core): void {
   if (relayout) for (const w of core.windows) w.layout()
 }
 
-/** tab.close routing: Cmd+W in a split closes the focused pane; returns undefined to fall through */
-export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record<string, unknown>): boolean | undefined {
+/** tab.close routing: Cmd+W in a split closes the focused pane; returns undefined to fall through. seen: what tab.close noted */
+export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record<string, unknown>, seen: Seen): boolean | undefined {
   const s = core.store.state
   if (!w) return undefined
   const explicit = str(p.id) ?? str(p.itemId)
@@ -403,9 +405,9 @@ export function routeSplitClose(core: Core, w: SwyrWindow | undefined, p: Record
   if (!item) return undefined
   if (!explicit && isSplit(item)) {
     const pane = itemById(s, focusedPaneId(w, item))
-    return pane ? removePane(core, pane, false) : undefined
+    return pane ? removePane(core, pane, false, seen) : undefined
   }
-  if (parentSplit(s, item)) return removePane(core, item, false)
+  if (parentSplit(s, item)) return removePane(core, item, false, seen)
   if (isSplit(item)) {
     // closing the whole split row unloads (favorite) or archives (pinned, today) every pane with it
     for (const id of item.panes.itemIds) core.destroyItemViews(id)
