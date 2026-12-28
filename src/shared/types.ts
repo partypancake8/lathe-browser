@@ -460,7 +460,7 @@ export interface DownloadEntry {
 
 export interface AdblockStats {
   blocked: number
-  /** blocked requests per sidebar item id */
+  /** blocked requests on what a tab's page shows, by sidebar item id: the page of the window the state is for */
   perTab: Record<string, number>
 }
 
