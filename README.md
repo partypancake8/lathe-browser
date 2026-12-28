@@ -245,7 +245,7 @@ node tests/run.mjs dl42-e2e.mjs cmd-k.mjs   # only these files
 node tests/run.mjs --list                   # print the list
 ```
 
-Each file is a process of its own with a profile and a temp folder of its own, and may take 15 minutes (a few may take longer). Files that measure speed run at the end with nothing beside them. A file that fails beside others runs once more alone. If it passes there, the run lists it as "failed in parallel, passed alone"; the run fails when a file fails alone. The output of each file is in `qa/out/test-logs`. A new test that uses something all processes share, such as the clipboard, belongs in one of the lists at the top of `tests/run.mjs`.
+Each file is a process of its own with a temp folder of its own, which also holds the profiles of the apps it starts, and may take 15 minutes (a few may take longer). `tests/speed40-e2e.mjs` runs at the end with nothing beside it, because two of its steps fail when a page is held up for too long. A file that fails beside others runs once more alone. If it passes there, the run lists it as "failed in parallel, passed alone"; the run fails when a file fails alone. The output of each file is in `qa/out/test-logs`. A new test that uses something all processes share, such as the clipboard, belongs in one of the lists at the top of `tests/run.mjs`.
 
 Most of the files start the built app through Playwright with `SWYR_TEST=1`. In that mode:
 

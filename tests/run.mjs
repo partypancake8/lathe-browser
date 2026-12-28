@@ -2,8 +2,8 @@
 //
 //   node tests/run.mjs [--jobs=N] [--list] [file ...]
 //
-// Up to four files run at a time (--jobs=1: one after another), each as a process of its own with a profile and a temp
-// folder of its own. The files in ALONE run after the others, one at a time with nothing beside them. A file that fails
+// Up to four files run at a time (--jobs=1: one after another), each as a process of its own with a temp folder of
+// its own. The files in ALONE run after the others, one at a time with nothing beside them. A file that fails
 // beside others runs once more alone at the end: when it passes there it is listed as "failed in parallel, passed
 // alone". The exit code is 1 when a file fails alone. Named files run instead of the whole list; --list prints the list.
 // Each file's output goes to qa/out/test-logs/<file>.log, and its time to qa/out/test-times.json, which the next run
@@ -20,7 +20,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.join(here, '..')
 const MAX_JOBS = 4
 
-/** files that measure how fast something is: anything that runs beside them changes the result */
+/** S11 and S12 of speed40 fail when a page is held up for too long, which anything that runs beside them can cause too */
 const ALONE = ['speed40-e2e.mjs']
 /** files that write the system's clipboard, which every process shares: never two of them at a time */
 const CLIPBOARD = ['p1-rows.mjs', 'page-parity.mjs', 'parity.mjs', 'round3c-e2e.mjs', 'window-own-tabs-e2e.mjs']
