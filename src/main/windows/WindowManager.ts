@@ -1,5 +1,5 @@
 // The app core: owns the store, the windows and the shared services.
-import { nativeTheme, screen, type WebContents } from 'electron'
+import { app, nativeTheme, screen, type WebContents } from 'electron'
 import type { Item, Rect, SavedWindow } from '@shared/types'
 import { isPrivateItem, onlySpace, regularSpaces, spaceById, spacesOn } from '@shared/ops'
 import { Store } from '../state/Store'
@@ -23,12 +23,14 @@ import { registerPopupCommands } from '../commands/popups'
 import { registerFileCommands } from '../commands/files'
 import { registerBookmarkCommands } from '../commands/bookmarks'
 
-/** what a window showed, and whether it was the one in front (Core.shownNow) */
+/** what a window showed (Core.shownNow) */
 interface ShownWindow {
   spaceId: string
   activeItemId: string | null
-  front: boolean
 }
+
+/** how long the restored windows that go into full screen wait for the other windows' sidebars, and for each other */
+const FULL_WAIT_MS = 4000
 
 export class Core {
   readonly store: Store
@@ -40,6 +42,21 @@ export class Core {
   private readonly made: SwyrWindow[] = []
   readonly test = process.env.SWYR_TEST === '1'
   private focused: SwyrWindow | null = null
+  /** the windows made, front to back: a new one, and one the person comes to, is in front */
+  private readonly stack: SwyrWindow[] = []
+  private rememberQueued = false
+  /** while a quit asks its pages: what each window showed when it began (see rememberWindows) */
+  quitShown: Map<SwyrWindow, ShownWindow> | null = null
+  /** at launch: the restored windows not shown yet. Those that go into full screen wait for them */
+  private readonly unseen = new Set<SwyrWindow>()
+  /** the restored windows that are not shown while the person is in another app (holdBack) */
+  private readonly held = new Set<SwyrWindow>()
+  /** swyr was the active app at some moment since the launch */
+  private wasActive = false
+  /** at launch: the windows that still go into full screen, the one going there now, and the last that did (nextFull) */
+  private toFull: SwyrWindow[] = []
+  private goingFull: SwyrWindow | null = null
+  private wentFull: SwyrWindow | null = null
   /** the main windows open when an urgent quit was marked, the one in front first (see rememberWindows) */
   private atMark: Map<SwyrWindow, SavedWindow> | null = null
   /** forgets a private profile (its space, tabs and session); called when the last window showing it has closed */
@@ -97,6 +114,8 @@ export class Core {
       this.scheduleBroadcast()
     })
     nativeTheme.on('updated', () => this.scheduleBroadcast())
+    this.active()
+    app.on('did-become-active', () => this.comeBack())
     onUrgentMark(() => {
       const open = this.openMain()
       // marked again with every window closed already: the ones noted before still count
@@ -339,6 +358,7 @@ export class Core {
     const w = new SwyrWindow(this, opts)
     this.made.push(w)
     this.focused = w
+    this.toFront(w)
     // (at launch the whole list is written once every window is there)
     if (regular && !this.coming.size) this.rememberWindows()
     this.scheduleBroadcast()
@@ -361,11 +381,12 @@ export class Core {
       this.coming = new Set(keys)
       for (const it of s.items) if (this.ownable(it) && !(it.windowKey && this.coming.has(it.windowKey))) it.windowKey = keys[0]
     }
-    // the window that was in front is made last, so it is in front again
+    // back to front: the window that was in front is made last (SwyrWindow.appear keeps the order as they are shown)
     for (const [i, entry] of [...saved.entries()].reverse()) {
       const bounds = validBounds(entry.bounds) ?? undefined
       const space = spacesOn(s) ? s.spaces.find((x) => x.id === entry.spaceId && !x.incognito) : onlySpace(s, saved[0].spaceId)
-      const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}) })
+      const w = this.createWindow({ spaceId: space?.id, key: keys[i], ...(bounds ? { bounds } : {}), restored: { fullscreen: entry.fullscreen === true, maximized: entry.maximized === true } })
+      this.unseen.add(w)
       // (a favorite is in no space: it belongs to the profile)
       const item = entry.activeItemId ? s.items.find((i) => i.id === entry.activeItemId && (i.section === 'favorites' ? i.profileId === w.space().profileId : i.spaceId === w.activeSpaceId)) : undefined
       if (item && w.lists(item)) w.activate(item.id, { focus: false })
@@ -374,17 +395,147 @@ export class Core {
       out.push(w)
     }
     this.coming = new Set()
+    // (a sidebar that does not load holds the others back no longer than this)
+    if (saved.some((x) => x.fullscreen === true)) {
+      setTimeout(() => {
+        this.unseen.clear()
+        this.nextFull()
+      }, FULL_WAIT_MS)
+    }
     if (!out.length) out.push(this.createWindow())
     this.rememberWindows()
     return out
   }
 
+  private toFront(w: SwyrWindow): void {
+    if (this.stack[0] === w) return
+    const i = this.stack.indexOf(w)
+    if (i >= 0) this.stack.splice(i, 1)
+    this.stack.unshift(w)
+  }
+
+  /** the open windows, front to back */
+  private stacked(): SwyrWindow[] {
+    const open = new Set(this.windows)
+    return this.stack.filter((w) => open.has(w))
+  }
+
+  /** the windows in front of this one, front to back */
+  inFrontOf(w: SwyrWindow): SwyrWindow[] {
+    const all = this.stacked()
+    return all.slice(0, Math.max(0, all.indexOf(w)))
+  }
+
+  /** swyr is the active app. The engine tells it on one system; elsewhere one of the windows has the focus then */
+  private active(): boolean {
+    const is = typeof app.isActive === 'function' ? app.isActive() : this.windows.some((w) => w.win.isFocused())
+    if (is) this.wasActive = true
+    return is
+  }
+
+  /** the person is in one of swyr's windows */
+  private personHere(): boolean {
+    return this.active() && this.windows.some((w) => w.win.isFocused())
+  }
+
   /**
-   * each open window's space and tab, and which window is in front, as the person left them (taken before a quit asks
-   * pages, see rememberWindows)
+   * a restored window whose sidebar loads after the person went on to another app is not shown over that one: it waits
+   * until they are back (comeBack), also when no window is there yet. Not when swyr was not active so far: a launch
+   * shows its windows then, the front one with the focus, as it did before
    */
+  holdBack(w: SwyrWindow): boolean {
+    if (this.active() || !this.wasActive) return false
+    this.held.add(w)
+    return true
+  }
+
+  /** swyr became the active app, or one of its windows got the focus: what waited for the person goes on (once that is over) */
+  private comeBack(): void {
+    // (asked for each time: that swyr was the active app is noted there)
+    this.active()
+    if (!this.held.size && !this.toFull.length && !this.wentFull) return
+    setImmediate(() => {
+      if (appQuitting()) return
+      // (with no window on screen there is none that could get the focus)
+      if (this.active() && (this.personHere() || !this.windows.some((w) => w.win.isVisible()))) {
+        const held = this.stacked()
+          .filter((w) => this.held.delete(w))
+          .reverse()
+        for (const w of held) this.unseen.add(w)
+        for (const w of held) w.appear()
+      }
+      this.nextFull()
+    })
+  }
+
+  /** a restored window is there, its sidebar loaded. full: it was in full screen, and goes there again (nextFull) */
+  restoredSeen(w: SwyrWindow, full: boolean): void {
+    this.unseen.delete(w)
+    if (full) this.toFull.push(w)
+    this.nextFull()
+  }
+
+  /**
+   * the restored windows go into full screen again, one after the other and from back to front, as the system shows the
+   * one that went last. They start once all of the restored windows are shown, or FULL_WAIT_MS after the launch; one
+   * whose sidebar loads later goes when it is there. After them the window in front is shown again, if it is not the one
+   * that went last. Each step is taken while the person is in one of swyr's windows: full screen takes them to another
+   * desktop. In another app they are left alone, and the rest waits until they are back (comeBack); until then the
+   * windows that wait are kept as windows in full screen (SwyrWindow.frameState)
+   */
+  private nextFull(): void {
+    if (this.goingFull || this.unseen.size || appQuitting() || !this.personHere()) return
+    const order = this.stacked()
+    // (one closed meanwhile is out, and one in full screen already)
+    this.toFull = this.toFull.filter((x) => order.includes(x) && !x.win.isFullScreen()).sort((a, b) => order.indexOf(b) - order.indexOf(a))
+    const w = this.toFull.shift()
+    if (!w) return this.frontAgain(order[0])
+    this.goingFull = w
+    const done = (): void => {
+      if (this.goingFull !== w) return
+      this.goingFull = null
+      this.wentFull = w
+      clearTimeout(timer)
+      if (!w.gone()) {
+        w.win.removeListener('enter-full-screen', done)
+        w.win.removeListener('closed', done)
+        w.settleFull()
+      }
+      this.nextFull()
+    }
+    const timer = setTimeout(done, FULL_WAIT_MS)
+    w.win.once('enter-full-screen', done)
+    w.win.once('closed', done)
+    w.win.setFullScreen(true)
+  }
+
+  /** the last of the restored windows went into full screen: the window in front is where the person goes on */
+  private frontAgain(front: SwyrWindow | undefined): void {
+    const last = this.wentFull
+    this.wentFull = null
+    if (!last || !front) return
+    // (its focus came with its full screen, see onWindowFocus)
+    if (front.win.isFocused()) this.focused = front
+    else if (front !== last) front.win.focus()
+  }
+
+  /** each open window's space and tab, front to back, as the person left them (taken before a quit asks pages, see rememberWindows) */
   shownNow(): Map<SwyrWindow, ShownWindow> {
-    return new Map(this.windows.filter((w) => !w.closed).map((w) => [w, { spaceId: w.activeSpaceId, activeItemId: w.activeItemId, front: w === this.focused }]))
+    return new Map(this.stacked().map((w) => [w, { spaceId: w.activeSpaceId, activeItemId: w.activeItemId }]))
+  }
+
+  /**
+   * the tab or space a window shows, its full screen or the order of the windows changed: the list of windows is kept
+   * again, once for the changes of a turn, and goes to disk with the store's next write (250 ms after the last change
+   * and at most 2 s after the first). Not while a quit asks its pages: a page asking to stay is shown on its own tab
+   */
+  rememberSoon(): void {
+    if (this.rememberQueued) return
+    this.rememberQueued = true
+    setImmediate(() => {
+      this.rememberQueued = false
+      if (!appQuitting() && !this.coming.size && !this.quitShown) this.rememberWindows(undefined, true)
+    })
   }
 
   /**
@@ -393,9 +544,9 @@ export class Core {
    * its own window, for the question, and that is not the tab or the window the person had in front.
    * An update restart closes the windows before the quit starts: a window noted at the mark (atMark) and closed since
    * is kept in the list, as it was then. With the mark over and a main window still open, the list is the open windows
-   * again.
+   * again. quiet: no window is told of the change (none shows this list).
    */
-  rememberWindows(shown?: Map<SwyrWindow, ShownWindow>): void {
+  rememberWindows(shown?: Map<SwyrWindow, ShownWindow>, quiet = false): void {
     const open = this.openMain(shown)
     if (open.length && !urgentQuitMarked()) this.atMark = null
     const noted = this.atMark
@@ -408,24 +559,27 @@ export class Core {
     if (list.length) this.store.keepHistoriesOf(new Set(list.flatMap((x) => (x.key ? [x.key] : []))))
     const prev = this.store.state.settings.windows
     if (JSON.stringify(prev ?? []) === JSON.stringify(list)) return
-    this.store.update((s) => (s.settings.windows = list))
+    if (!quiet) return this.store.update((s) => (s.settings.windows = list))
+    this.store.state.settings.windows = list
+    this.store.saveQuietly()
   }
 
-  /** the open main windows (no private and no blank one), the one in front first */
+  /** the open main windows (no private and no blank one), front to back */
   private openMain(shown?: Map<SwyrWindow, ShownWindow>): SwyrWindow[] {
-    const front = shown ? [...shown].find(([, x]) => x.front)?.[0] : this.focused
-    return this.windows.filter((w) => !w.incognito && !w.blank).sort((a, b) => (a === front ? -1 : b === front ? 1 : 0))
+    const now = this.stacked()
+    const then = shown ? [...shown.keys()].filter((w) => now.includes(w)) : []
+    return [...then, ...now.filter((w) => !then.includes(w))].filter((w) => !w.incognito && !w.blank)
   }
 
   /** what is kept of an open window for the next launch */
   private savedEntry(w: SwyrWindow, shown?: Map<SwyrWindow, ShownWindow>): SavedWindow {
     const { items, spaces } = this.store.state
-    const b = w.win.getNormalBounds()
+    const b = w.ordinaryBounds()
     const before = shown?.get(w)
     const keep = before && spaces.some((x) => x.id === before.spaceId) && (!before.activeItemId || items.some((i) => i.id === before.activeItemId))
     const spaceId = keep ? before.spaceId : w.activeSpaceId
     const activeItemId = keep ? before.activeItemId : w.activeItemId
-    return { ...(w.key ? { key: w.key } : {}), bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}) }
+    return { ...(w.key ? { key: w.key } : {}), bounds: { x: b.x, y: b.y, width: b.width, height: b.height }, spaceId, ...(activeItemId ? { activeItemId } : {}), ...w.frameState() }
   }
 
   /** round 3c: remember a main window's bounds (debounced by the window; `now` writes at once) */
@@ -449,7 +603,14 @@ export class Core {
   }
 
   onWindowFocus(w: SwyrWindow): void {
-    this.focused = w
+    // (one going into full screen at launch comes in front for that, also when others still follow it: a link that
+    // arrives then is not for it)
+    if (this.goingFull !== w && !(this.wentFull === w && (this.goingFull || this.toFull.length))) {
+      this.focused = w
+      this.toFront(w)
+    }
+    this.comeBack()
+    this.rememberSoon()
     w.keepPane()
     const id = w.focusedItemId()
     if (id) {
@@ -463,6 +624,11 @@ export class Core {
   onWindowClosed(w: SwyrWindow): void {
     const i = this.made.indexOf(w)
     if (i >= 0) this.made.splice(i, 1)
+    const at = this.stack.indexOf(w)
+    if (at >= 0) this.stack.splice(at, 1)
+    this.unseen.delete(w)
+    this.held.delete(w)
+    runStep(() => this.nextFull())
     if (this.focused === w) this.focused = this.first() ?? null
     if (w.key && !this.regularWindows().length) this.nextKey = w.key
     // an error in one of these steps must not keep a private window's entries, nor skip the write

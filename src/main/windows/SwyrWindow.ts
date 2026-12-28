@@ -1,7 +1,7 @@
 // One browser window: BaseWindow + shell view + tab views + overlay view.
 import { BaseWindow, type WebContents, type WebContentsView } from 'electron'
 import { secretsView } from '../secrets/Secrets'
-import type { Item, OverlayInput, OverlayState, Rect, SidePanelRuntime, Space, SplitPanes, ViewState, WindowRuntime } from '@shared/types'
+import type { Item, OverlayInput, OverlayState, Rect, SavedWindow, SidePanelRuntime, Space, SplitPanes, ViewState, WindowRuntime } from '@shared/types'
 import { baseColor, isDark } from '@shared/theme'
 import { hostOf } from '@shared/url'
 import { blankItems, itemVisibleInSpace, sidebarOrder, sortedSpaces, spaceById, regularSpaces, windowListsItem, windowMayShowItem } from '@shared/ops'
@@ -39,6 +39,8 @@ export interface WindowOptions {
   key?: string
   /** a window that opens beside others: it selects nothing by itself */
   fresh?: boolean
+  /** a window of the last run that comes back at launch, and how its frame was then */
+  restored?: { fullscreen: boolean; maximized: boolean }
 }
 
 /** the world of the script that takes a page out of full screen: out of the page's reach */
@@ -88,7 +90,16 @@ export class SwyrWindow {
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
   private overlaySeq = 0
-  private shown = false
+  /** its sidebar has loaded, and the window was shown (a hidden test run shows none) */
+  private seen = false
+  /** a window of the last run, until it is there again (appear) */
+  private restored: WindowOptions['restored'] | null
+  /** in full screen by itself, not for a page; true from the start for one that comes back to it */
+  private ownFull: boolean
+  /** its place and size when last neither in full screen nor zoomed nor minimized (noteFrame) */
+  private frame: Rect
+  /** whether it was zoomed when last neither in full screen nor minimized: the engine calls no other window zoomed */
+  private zoomed: boolean
   private toastTimer: NodeJS.Timeout | null = null
   /** a notice that waits for the overlay in front to close */
   private waiting: string | null = null
@@ -148,6 +159,9 @@ export class SwyrWindow {
     this.privateProfileId = this.incognito ? space.profileId : null
     this.blank = opts.blank === true && !this.incognito
     this.key = this.incognito || this.blank ? undefined : (opts.key ?? newId('window'))
+    this.restored = opts.restored ?? null
+    this.ownFull = opts.restored?.fullscreen === true
+    this.zoomed = opts.restored?.maximized === true
     const dark = this.blank ? core.systemDark() : isDark(space.theme, core.systemDark())
     const bg = this.blank ? baseColor(undefined, dark) : baseColor(space, dark)
     this.win = new BaseWindow({
@@ -165,6 +179,7 @@ export class SwyrWindow {
       ...offscreenWindowOptions()
     })
     this.id = this.win.id
+    this.frame = this.win.getBounds()
     this.shell = createShellView(bg)
     this.overlay = createOverlayView()
     if (this.incognito) for (const v of [this.shell, this.overlay]) rememberPrivateView(v.webContents)
@@ -177,29 +192,34 @@ export class SwyrWindow {
     }
     this.shell.webContents.on('did-finish-load', () => {
       this.sendState()
-      if (!this.shown && (!core.test || shownTestWindows())) {
-        this.shown = true
-        if (core.test) showOffscreen(this.win)
-        else this.win.show()
-      }
+      this.appear()
     })
     this.overlay.webContents.on('did-finish-load', () => this.sendState())
     this.win.on('resize', () => {
       this.layout()
       this.queueSaveBounds()
     })
-    this.win.on('move', () => this.queueSaveBounds())
+    this.win.on('move', () => {
+      // (a move that changes the size too can be a step on the way into full screen or a zoom: read once it is over)
+      const b = this.win.getBounds()
+      if (b.width === this.frame.width && b.height === this.frame.height) this.noteFrame()
+      this.queueSaveBounds()
+    })
     this.win.on('enter-full-screen', () => {
       this.fullscreen = true
+      this.ownFull = !this.fullPages.some((p) => p.byPage)
       this.layout()
       core.scheduleBroadcast()
+      this.remember()
     })
     this.win.on('leave-full-screen', () => {
       this.fullscreen = false
+      this.ownFull = false
       // left with the green button or the menu: no page stays in full screen in a window that is not
       this.endFullPages(this.fullPages)
       this.layout()
       core.scheduleBroadcast()
+      this.remember()
     })
     this.win.on('focus', () => core.onWindowFocus(this))
     // mouse back/forward buttons on Windows and Linux arrive as app commands
@@ -295,12 +315,68 @@ export class SwyrWindow {
     return this.closed || this.win.isDestroyed()
   }
 
+  /**
+   * the window is shown, once its sidebar has loaded. A window of the last run takes its place among the others, whatever
+   * order their sidebars load in: shown without the focus when another one is in front of it, and those raised over it.
+   * With the person in another app it can wait until they are back (Core.holdBack)
+   */
+  appear(): void {
+    const { core, restored } = this
+    if (this.seen || this.gone() || (restored && core.holdBack(this))) return
+    this.seen = true
+    this.restored = null
+    const front = restored ? core.inFrontOf(this) : []
+    if (!core.test || shownTestWindows()) {
+      if (core.test) showOffscreen(this.win)
+      // (in a test run neither call takes the focus nor shows a window on a display, see NoFocus.ts)
+      if (front.length) this.win.showInactive()
+      else this.win.show()
+      if (restored?.maximized && !this.win.isMaximized()) this.win.maximize()
+    }
+    if (!restored) return
+    for (const w of front.reverse()) if (w.seen && !w.win.isMinimized() && !w.win.isFullScreen()) w.win.moveTop()
+    core.restoredSeen(this, restored.fullscreen)
+  }
+
+  private noteFrame(): void {
+    if (this.win.isFullScreen() || this.win.isMinimized()) return
+    this.zoomed = this.win.isMaximized()
+    if (!this.zoomed) this.frame = this.win.getBounds()
+  }
+
+  /**
+   * its place and size outside full screen, not zoomed nor minimized. The engine's getNormalBounds takes note of them
+   * only when the app itself sets the bounds, the zoom or the full screen, not when the person drags the window or
+   * presses its green button
+   */
+  ordinaryBounds(): Rect {
+    return this.win.isFullScreen() || this.win.isMaximized() || this.win.isMinimized() ? this.frame : this.win.getNormalBounds()
+  }
+
+  /** its full screen and zoom as kept for the next launch: what it comes back to, until it is there */
+  frameState(): Pick<SavedWindow, 'fullscreen' | 'maximized'> {
+    const maximized = this.restored ? this.restored.maximized : this.win.isFullScreen() || this.win.isMinimized() ? this.zoomed : this.win.isMaximized()
+    return { ...(this.ownFull ? { fullscreen: true } : {}), ...(maximized ? { maximized: true } : {}) }
+  }
+
+  /** a window of the last run went into full screen again, or did not: from now on what it is counts */
+  settleFull(): void {
+    this.ownFull = this.win.isFullScreen()
+    this.remember()
+  }
+
+  /** what is kept of this window for the next launch changed (nothing is of a private or a blank one) */
+  private remember(): void {
+    if (this.key) this.core.rememberSoon()
+  }
+
   /** round 3c: persist bounds shortly after the last move or resize */
   private queueSaveBounds(): void {
     if (this.incognito || this.blank) return
     if (this.boundsTimer) clearTimeout(this.boundsTimer)
     this.boundsTimer = setTimeout(() => {
       this.boundsTimer = null
+      if (!this.gone()) this.noteFrame()
       this.core.saveWindowBounds(this)
     }, 400)
   }
@@ -315,7 +391,9 @@ export class SwyrWindow {
   set activeSpaceId(id: string) {
     if (this.incognito) return
     const space = spaceById(this.core.store.state, id)
-    if (space && !space.incognito) this.spaceId = space.id
+    if (!space || space.incognito || space.id === this.spaceId) return
+    this.spaceId = space.id
+    this.remember()
   }
 
   /**
@@ -326,8 +404,10 @@ export class SwyrWindow {
     return this.shownItemId
   }
   set activeItemId(id: string | null) {
-    if (id !== this.shownItemId) this.endFind()
+    if (id === this.shownItemId) return
+    this.endFind()
     this.shownItemId = id
+    this.remember()
   }
 
   space(): Space {

@@ -1638,7 +1638,7 @@
   "requirement": "Every open window comes back after a restart, each with its own size and position.",
   "priority": "P1",
   "status": "done",
-  "evidence": "settings.windows keeps every open main window (bounds, space, selected tab; the one in front first), updated on move, resize, open and close (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (BUGS.md 2440 for the update restart, 2571 for the system shutdown, 2472 for how long the shutdown's mark holds); a window saved on a display that is gone comes back on a connected one (validBounds); each window comes back with its own unpinned tabs (tests/window-own-tabs-e2e.mjs W5)",
+  "evidence": "settings.windows keeps every open main window, front to back (bounds, space, selected tab, own full screen, zoom), updated on move, resize, open, close, window focus, full screen, and tab or space selection (not while quitting) and at quit; launch brings each back; a window the person closed does not come back, except that one closed by hand within the time the mark of an update restart or a system shutdown holds (up to a minute, also when the shutdown is cancelled) can (BUGS.md 2440 for the update restart, 2571 for the system shutdown, 2472 for how long the shutdown's mark holds); a window saved on a display that is gone comes back on a connected one (validBounds); each window comes back with its own unpinned tabs (tests/window-own-tabs-e2e.mjs W5)",
   "check": "tests/p1-rows.mjs: TAB-08 every open window comes back after a restart with its own size, place and space"
  },
  {

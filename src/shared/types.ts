@@ -733,16 +733,21 @@ export interface Settings {
   onboarded?: boolean
   /** bounds of the last moved or resized main window, restored on launch */
   windowBounds?: Rect
-  /** every open main window (not private or blank ones), the one in front first: each comes back at launch with its own bounds and space */
+  /** every open main window (not private or blank ones), front to back: each comes back at launch with its own bounds, space and tab, in this order */
   windows?: SavedWindow[]
 }
 
 export interface SavedWindow {
   /** the window's own key, which its Today items carry; none in a file of a version before windows had their own tabs */
   key?: string
+  /** its place and size outside full screen, and not zoomed */
   bounds: Rect
   spaceId: string
   activeItemId?: string
+  /** the window was in full screen itself (not for a page's own full screen) */
+  fullscreen?: true
+  /** the window was zoomed (maximized) */
+  maximized?: true
 }
 
 export interface WindowRuntime {

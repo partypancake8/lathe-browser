@@ -104,8 +104,6 @@ if (TEST && process.env.SWYR_AUDIO !== '1') {
 }
 
 let core: Core | null = null
-/** what each window showed when a quit began asking its pages (see the quit guard below) */
-let quitShown: ReturnType<Core['shownNow']> | null = null
 /**
  * the windows of the last run are back: an address or a file that comes before that, also from a second start that
  * names one, waits for them. A window opened for it any sooner would be written down as the last run's, and made once
@@ -238,9 +236,11 @@ installQuitGuard(app, {
     if (!core) return Promise.resolve(true)
     // (set before the pages are asked: an urgent quit goes ahead while a question is still up)
     const shown = core.shownNow()
-    quitShown = shown
-    return askPagesBeforeQuit(core).then((goes) => {
-      quitShown = goes ? shown : null
+    const c = core
+    c.quitShown = shown
+    return askPagesBeforeQuit(c).then((goes) => {
+      c.quitShown = goes ? shown : null
+      if (!goes) c.rememberSoon()
       return goes
     })
   },
@@ -249,8 +249,8 @@ installQuitGuard(app, {
   // every open window comes back at the next launch, with the space and tab it shows now: written once, when the quit
   // is really going ahead (never for a quit that was called off)
   committed: () => {
-    core?.rememberWindows(quitShown ?? undefined)
-    quitShown = null
+    core?.rememberWindows(core.quitShown ?? undefined)
+    if (core) core.quitShown = null
     core?.store.flush()
     // from here on a note or canvas change is written the moment it arrives: the process may end any time
     documents().setQuitting()
