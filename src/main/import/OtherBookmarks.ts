@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { BOOKMARK_LIMIT, type BookmarkNode } from '../onboarding/ChromeBookmarks'
+import { BOOKMARK_LIMIT } from '@shared/importer'
+import type { BookmarkNode } from '../onboarding/ChromeBookmarks'
 import { defaultHistoryPath } from './BrowserHistory'
 
 export const SAFARI_BOOKMARKS_PATH = path.join(os.homedir(), 'Library', 'Safari', 'Bookmarks.plist')
@@ -21,7 +22,8 @@ export interface ParsedBookmarks {
   nodes: BookmarkNode[]
   links: number
   folders: number
-  truncated: boolean
+  /** more bookmarks of the file, past the limit of one import */
+  leftOut: number
 }
 
 type Dict = Record<string, unknown>
@@ -60,7 +62,7 @@ const SAFARI_ROOTS: Record<string, string | null> = {
 /** the WebBookmarkTypeList tree of Safari's Bookmarks.plist (already parsed to plain objects) */
 export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
   let links = 0
-  let truncated = false
+  let leftOut = 0
   const walk = (node: unknown, depth: number): BookmarkNode | null => {
     if (!isDict(node) || depth > 24) return null
     const type = node.WebBookmarkType
@@ -68,7 +70,7 @@ export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
       const url = typeof node.URLString === 'string' ? node.URLString : ''
       if (!WEB_URL.test(url)) return null
       if (links >= BOOKMARK_LIMIT) {
-        truncated = true
+        leftOut++
         return null
       }
       links++
@@ -96,7 +98,7 @@ export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
       else nodes.push({ ...parsed, title: as })
     } else nodes.push(parsed)
   }
-  return { nodes, links, folders: countFolders(nodes), truncated }
+  return { nodes, links, folders: countFolders(nodes), leftOut }
 }
 
 /** a minimal XML property list reader (plutil -convert json refuses plists that hold data or date values) */
@@ -212,7 +214,7 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
       kids.get(parent)?.push(r)
     }
     let links = 0
-    let truncated = false
+    let leftOut = 0
     const walk = (r: Row, depth: number): BookmarkNode | null => {
       if (depth > 24) return null
       const type = Number(r.type)
@@ -220,7 +222,7 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
         const url = typeof r.url === 'string' ? r.url : ''
         if (!WEB_URL.test(url)) return null // place: queries, javascript: bookmarklets and the like
         if (links >= BOOKMARK_LIMIT) {
-          truncated = true
+          leftOut++
           return null
         }
         links++
@@ -242,7 +244,7 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
       if (as === null) nodes.push(...parsed.children)
       else nodes.push({ ...parsed, title: as })
     }
-    return { nodes, links: countLinks(nodes), folders: countFolders(nodes), truncated }
+    return { nodes, links: countLinks(nodes), folders: countFolders(nodes), leftOut }
   } finally {
     db?.close()
     cleanup()

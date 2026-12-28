@@ -8,6 +8,7 @@
 import fs from 'node:fs'
 import type { ArchiveEntry, Bookmark, Item, LinkRule, PersistedState, Profile, Settings, SiteSearch, Space, SwyrDocument } from '@shared/types'
 import { spacesOn } from '@shared/ops'
+import { importFailure } from '@shared/importer'
 import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { normalizePattern } from '../linkrules/LinkRules'
@@ -80,21 +81,15 @@ function importableFavicon(v: unknown): string | null {
 
 /** read the file the person picked: at most IMPORT_MAX_BYTES of JSON, or an error that changes nothing */
 export function readImportFile(file: string): Record<string, unknown> {
-  let size: number
+  let raw: unknown
   try {
     const st = fs.statSync(file)
     if (!st.isFile()) throw new ImportRejected(NOT_AN_EXPORT)
-    size = st.size
+    if (st.size > IMPORT_MAX_BYTES) throw new ImportRejected('That file is too large to be a lathe data export.')
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'))
   } catch (err) {
     if (err instanceof ImportRejected) throw err
-    throw new ImportRejected((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'No file was found at that path.' : NOT_AN_EXPORT)
-  }
-  if (size > IMPORT_MAX_BYTES) throw new ImportRejected('That file is too large to be a lathe data export.')
-  let raw: unknown
-  try {
-    raw = JSON.parse(fs.readFileSync(file, 'utf8'))
-  } catch {
-    throw new ImportRejected(NOT_AN_EXPORT)
+    throw new ImportRejected(importFailure(err, { missing: 'No file was found at that path.', wrong: NOT_AN_EXPORT }))
   }
   if (!isObj(raw)) throw new ImportRejected(NOT_AN_EXPORT)
   return raw

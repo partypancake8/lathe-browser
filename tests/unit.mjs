@@ -15,6 +15,8 @@ import { scopedScriptlet, frameStyleScript } from '../src/main/adblock/scriptlet
 import { newRules } from '../src/main/adblock/newRules.ts'
 import { hostMatches as styleHostMatches } from '../src/main/styles/match.ts'
 import { limitTestSwitches } from '../src/main/test/testSwitches.ts'
+import * as linkRules from '../src/main/linkrules/LinkRules.ts'
+import * as importer from '../src/shared/importer.ts'
 import { copyFault, ensureCopy } from './electron-copy.mjs'
 import vm from 'node:vm'
 import fs from 'node:fs'
@@ -1441,5 +1443,119 @@ if (failedAsync) {
     process.exit(1)
   }
 }
+
+const rule = (pattern, url) => linkRules.ruleMatches(pattern, url)
+test('link rules: the host of a rule is matched against the host alone, its path against the path', () => {
+  const maps = '*.google.com/maps*'
+  for (const url of ['https://www.google.com/maps', 'https://docs.google.com/maps/x', 'https://DOCS.Google.com/Maps?q=1', 'https://docs.google.com./maps', 'https://me:pw@docs.google.com/maps']) assert.ok(rule(maps, url), url)
+  for (const url of [
+    'https://evil.example/x.google.com/maps',
+    'https://evil.example/www.google.com/maps/',
+    'https://evil.example/?u=www.google.com/maps',
+    'https://evil.example/#www.google.com/maps',
+    'https://www.google.com@evil.example/maps',
+    'https://www.google.com%2Fmaps@evil.example/maps',
+    'https://www.google.com.evil.example/maps',
+    'https://www.google.com.evil.example/x.google.com/maps',
+    'https://evilgoogle.com/maps',
+    'https://www.google.com/other/maps'
+  ]) assert.ok(!rule(maps, url), url)
+  assert.ok(rule('*.google.*/maps*', 'https://www.google.co.uk/maps'))
+  assert.ok(!rule('*.google.*/maps*', 'https://www.google.example/x/maps'), 'the * of the host goes into the path')
+  assert.ok(rule('github.com/*/issues', 'https://www.github.com/org/repo/issues'), 'a * of the path takes a /')
+  assert.ok(!rule('github.com/*', 'https://evil.example/github.com/x'))
+  assert.ok(rule('*/maps*', 'https://any.example/maps/1'))
+  assert.ok(!rule('/maps*', 'https://any.example/maps/1'), 'a rule with no host')
+})
+test('link rules: capitals and the dot at the end of a host name', () => {
+  assert.ok(rule('GitHub.com', 'https://GITHUB.com./x'))
+  assert.ok(rule('github.com.', 'https://gist.github.com/'))
+  assert.ok(rule('GitHub.com./Org', 'https://github.com/org/repo'))
+  assert.ok(rule('*.github.com', 'https://github.com./'))
+  assert.ok(!rule('github.com', 'https://github.com.evil.example/'))
+})
+test('link rules: a port', () => {
+  assert.ok(rule('localhost:3000', 'http://localhost:3000/app'))
+  assert.ok(rule('http://localhost:3000/', 'http://localhost:3000/'))
+  assert.ok(!rule('localhost:3000', 'http://localhost:3001/'))
+  assert.ok(!rule('localhost:3000', 'http://localhost/'))
+  assert.ok(!rule('localhost:3000', 'http://evil.example:3000/localhost:3000'))
+  assert.ok(!rule('localhost:3000', 'http://localhost:3000@evil.example/'))
+  assert.ok(rule('localhost', 'http://localhost:3000/'), 'no port in the rule is any port')
+  assert.ok(rule('example.com:443', 'https://www.example.com/') && !rule('example.com:443', 'http://example.com/'), 'the port an address leaves out')
+  assert.ok(rule('example.com:80', 'http://example.com/'))
+  assert.ok(rule('localhost:3000/app', 'http://localhost:3000/app/x') && !rule('localhost:3000/app', 'http://localhost:3000/apple'))
+  assert.ok(rule('*.example.com:8443/a*', 'https://x.example.com:8443/abc') && !rule('*.example.com:8443/a*', 'https://x.example.com/abc'))
+  const rules = [{ id: 'any', pattern: 'localhost' }, { id: 'port', pattern: 'localhost:3000' }]
+  assert.equal(linkRules.matchRule(rules, 'http://localhost:3000/').id, 'port')
+  assert.equal(linkRules.matchRule(rules, 'http://localhost:4000/').id, 'any')
+})
+test('link rules: an IPv6 host', () => {
+  assert.ok(rule('[::1]', 'http://[::1]:3000/') && rule('::1', 'http://[::1]/'))
+  assert.ok(rule('[::1]:3000', 'http://[::1]:3000/x') && !rule('[::1]:3000', 'http://[::1]:3001/x'))
+  assert.ok(rule('[2001:DB8:0:0::1]/a', 'https://[2001:db8::1]/a/b') && !rule('[2001:db8::1]', 'https://[2001:db8::2]/'))
+  assert.ok(!rule('[no address]', 'https://example.com/') && !rule('a:b:c', 'https://example.com/'))
+})
+test('link rules: a site with a ?, a #, a name, a password or a * for its port in it is no host, and matches nothing', () => {
+  for (const [pattern, url] of [
+    ['localhost:3000?x=1', 'http://localhost:3000/?x=1'],
+    ['localhost:3000?x=1', 'http://localhost:4000/'],
+    ['localhost:*', 'http://localhost:3000/'],
+    ['localhost:*', 'http://localhost/'],
+    ['localhost:3000#a', 'http://localhost:3000/#a'],
+    ['localhost:3000#a', 'http://localhost/'],
+    ['[::1]:3000?x=1', 'http://[::1]:4000/'],
+    ['[::1]?x', 'http://[::1]/'],
+    ['user:pw@example.com', 'https://example.com/'],
+    ['user:pw@example.com', 'https://user:pw@example.com/'],
+    ['user:pw@example.com:443/a', 'https://example.com/a'],
+    ['https://user:pw@example.com/', 'https://www.example.com/'],
+    ['user@example.com', 'https://example.com/']
+  ]) assert.ok(!rule(pattern, url), `${pattern} matches ${url}`)
+})
+test('link rules: what a * in the host no longer takes', () => {
+  assert.ok(rule('*/docs', 'https://any.example/docs') && !rule('*/docs', 'https://any.example/team/docs'))
+  assert.ok(rule('github*/issues', 'https://github.com/issues') && !rule('github*/issues', 'https://github.com/org/repo/issues'))
+})
+test('link rules: where a * may stop', () => {
+  const at = (glob, p) => rule('x.example/' + glob, 'https://x.example/' + p)
+  assert.ok(at('*', '') && at('a*', 'a') && at('a*a', 'aa') && at('**a**', 'bab') && at('*ab*ab', 'abab') && at('a*b*c', 'a1b2b3c') && at('A*', 'Abc'))
+  assert.ok(!at('a*a', 'a') && !at('*ab*ab', 'ab') && !at('*ab*ab', 'aab') && !at('a*b*c', 'acb') && !at('*b', 'bc') && !at('a.*', 'ab1'))
+})
+test('link rules: many stars and a very long address', () => {
+  // (stopped after a second: matched by trying every place for every star, these take longer than anyone waits)
+  const long = 'https://x.example/' + 'a'.repeat(100_000)
+  const answer = (pattern) => vm.runInNewContext('f()', { f: () => rule(pattern, long) }, { timeout: 1000 })
+  assert.equal(answer('x.example/' + '*a'.repeat(30) + '*b'), false)
+  assert.equal(answer('x.example/' + '*a'.repeat(30) + '*'), true)
+  assert.equal(answer('x.example/' + '*'.repeat(30) + 'b'), false)
+})
+test('link rules: Remove takes the rule with the id, and by pattern one that has no id', () => {
+  const rules = [{ id: 'a', pattern: 'x.example' }, { id: 'b', pattern: 'x.example', sourceApp: 'Mail' }, { pattern: 'x.example' }, { pattern: 'y.example' }]
+  const left = (id, pattern) => linkRules.withoutRule(rules, id, pattern).map((r) => rules.indexOf(r))
+  assert.deepEqual(left('a', 'x.example'), [1, 2, 3])
+  assert.deepEqual(left('none', 'x.example'), [0, 1, 2, 3])
+  assert.deepEqual(left(undefined, 'x.example'), [0, 1, 3])
+  assert.deepEqual(left(undefined, undefined), [0, 1, 2, 3])
+})
+test('why an import failed: a file that could not be read, and one that is not the right kind', () => {
+  const says = { missing: 'missing', wrong: 'wrong' }
+  const why = (code) => importer.importFailure(Object.assign(new Error(`${code}: open '/Users/someone/file'`), { code }), says)
+  assert.equal(why('ENOENT'), 'missing')
+  for (const code of ['EPERM', 'EACCES']) {
+    assert.match(why(code), /^macOS blocked reading that file\. /)
+    assert.equal(importer.importFailure({ code }, { ...says, blocked: 'blocked' }), 'blocked')
+  }
+  for (const code of ['EISDIR', 'EIO', 'EMFILE']) assert.equal(why(code), 'That file could not be read.')
+  // (too large to be read as text, or at all)
+  for (const code of ['ERR_STRING_TOO_LONG', 'ERR_FS_FILE_TOO_LARGE']) assert.equal(why(code), 'That file could not be read.')
+  assert.equal(why('ERR_SQLITE_ERROR'), 'wrong')
+  for (const err of [new SyntaxError('Unexpected token'), null, undefined, 'text']) assert.equal(importer.importFailure(err, says), 'wrong')
+})
+test('the message of an import of bookmarks', () => {
+  assert.equal(importer.bookmarksImported(1), 'Imported 1 bookmark')
+  assert.equal(importer.bookmarksImported(3, 0), 'Imported 3 bookmarks')
+  assert.equal(importer.bookmarksImported(2000, 3000), 'Imported 2000 bookmarks. 3000 more were left out: one import takes 2000 at most')
+})
 
 console.log(`unit: ${n} passed`)

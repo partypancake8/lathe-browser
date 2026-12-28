@@ -11,7 +11,7 @@ import { spacesOn } from '@shared/ops'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../../common/theme'
 import { gradientCss, isDark } from '@shared/theme'
 import { acceleratorLabel, resolveBindings } from '@shared/commands'
-import { IMPORT_FROM_LABEL, NOT_AFFILIATED } from '@shared/importer'
+import { IMPORT_FROM_LABEL, NOT_AFFILIATED, bookmarksImported } from '@shared/importer'
 import type { ArchiveAfter, Space, SpaceTheme } from '@shared/types'
 import { Toggle } from '../settings/ui'
 
@@ -37,7 +37,7 @@ const ARCHIVE: { value: ArchiveAfter; label: string }[] = [
 
 const STEPS = ['Welcome', 'Import', 'Make it yours', 'Defaults', 'Done'] as const
 
-type ImportResult = { error?: string; spaces?: number; bookmarks?: number; pinned?: number } | null
+type ImportResult = { error?: string; spaces?: number; bookmarks?: number; leftOut?: number; pinned?: number } | null
 
 function Card({ children, className = '' }: { children: ReactNode; className?: string }): ReactNode {
   return (
@@ -159,7 +159,7 @@ function ImportStep({ spaces }: { spaces: boolean }): ReactNode {
               ))}
             </div>
           </div>
-          {status(chrome, (r) => `Imported ${r.bookmarks ?? 0} bookmarks.`)}
+          {status(chrome, (r) => `${bookmarksImported(r.bookmarks ?? 0, r.leftOut)}.`)}
         </div>
       </div>
     </>

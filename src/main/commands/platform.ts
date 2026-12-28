@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, ImportSummary, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
 import { plainName } from '@shared/fileNames'
+import { importFailure } from '@shared/importer'
 import { onlySpace, sortedSpaces, spaceById, spacesOn, favoritesFor, nextOrder, siblingsOf } from '@shared/ops'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
@@ -18,7 +19,7 @@ import { registerPreconnectCommands, setPreconnectBlocker } from '../network/Pre
 import { Downloads, useDownloads } from '../downloads/Downloads'
 import { openWarning } from '../downloads/openWarning'
 import { Extensions, WEB_STORE_URL, setExtensions } from '../extensions/Extensions'
-import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
+import { matchRule, normalizePattern, sourceFromPayload, withoutRule } from '../linkrules/LinkRules'
 import { ARC_SIDEBAR_PATH, readSidebarFile, summarize, type ImportedNode, type ImportedSidebar } from '../import/ArcImport'
 import {
   forgetProfileSession,
@@ -1042,9 +1043,8 @@ export function registerPlatformCommands(c: Commands): void {
     return true
   })
   c.register('linkRules.remove', ({ core }, p) => {
-    const id = str(p.id)
     const before = core.store.state.settings.linkRules.length
-    core.store.update((s) => (s.settings.linkRules = s.settings.linkRules.filter((r) => r.id !== id && r.pattern !== str(p.pattern))))
+    core.store.update((s) => (s.settings.linkRules = withoutRule(s.settings.linkRules, str(p.id), str(p.pattern))))
     return core.store.state.settings.linkRules.length < before
   })
 
@@ -1114,17 +1114,17 @@ export function registerPlatformCommands(c: Commands): void {
         file = res.filePaths[0]
       }
     }
+    let sidebar: ImportedSidebar
     try {
-      const sidebar = readSidebarFile(file)
-      const summary = summarize(sidebar)
-      if (p.dryRun === true) return { ...summary, dryRun: true }
-      const { spaceIds, added } = applyImport(core, w, sidebar)
-      if (!core.test) w?.toast(importToast(added, summary.skipped))
-      return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
+      sidebar = readSidebarFile(file)
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      return { error: code === 'ENOENT' ? 'No sidebar file was found at that path.' : spacesOn(core.store.state) ? (err as Error).message : (err as Error).message.replace(' (no spaces found)', '') }
+      return { error: importFailure(err, { missing: 'No sidebar file was found at that path.', wrong: 'That file is not a sidebar export.' }) }
     }
+    const summary = summarize(sidebar)
+    if (p.dryRun === true) return { ...summary, dryRun: true }
+    const { spaceIds, added } = applyImport(core, w, sidebar)
+    if (!core.test) w?.toast(importToast(added, summary.skipped))
+    return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
   })
 
   c.register('data.export', async ({ core }, p) => {
@@ -1142,6 +1142,12 @@ export function registerPlatformCommands(c: Commands): void {
     return file
   })
 
+  /** why a file was refused; nothing is changed by then */
+  const notChecked = (err: unknown): { error: string } => {
+    if (err instanceof ImportRejected) return { error: err.message }
+    console.error('[swyr] data.import', err)
+    return { error: 'Nothing was imported: lathe could not check that file.' }
+  }
   // Import lathe Data: the file Export lathe Data wrote puts spaces, tabs, folders, favorites, archive entries,
   // bookmarks, profiles, the settings a file may carry, notes and canvases back, each checked (state/ImportData.ts).
   // Page styles, what this Mac has installed (extensions) and open private windows stay. Asks first, outside test
@@ -1163,8 +1169,7 @@ export function registerPlatformCommands(c: Commands): void {
       raw = readImportFile(file)
       next = sanitizeImport(raw, core.store.state)
     } catch (err) {
-      if (err instanceof ImportRejected) return { error: err.message }
-      throw err
+      return notChecked(err)
     }
     const question = importQuestion(next, spacesOn(core.store.state))
     if (!core.test) {
@@ -1178,8 +1183,7 @@ export function registerPlatformCommands(c: Commands): void {
     try {
       next = sanitizeImport(raw, core.store.state)
     } catch (err) {
-      if (err instanceof ImportRejected) return { error: err.message }
-      throw err
+      return notChecked(err)
     }
     const docList = next.documents
     const cur = core.store.state

@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Item, PermissionDecision, SiteInfo, SitePermission } from '@shared/types'
 import { itemTitle } from '@shared/ops'
+import { importFailure } from '@shared/importer'
 import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -634,24 +635,24 @@ export function registerPageCommands(c: Commands): void {
       file = res.filePaths[0]
     }
     if (!file) return { error: 'No history file was found for that browser.' }
+    let read: ReturnType<typeof readBrowserHistory>
     try {
-      const { format, visits } = readBrowserHistory(file)
-      // a private window's profile keeps nothing: history imported there goes to the first regular profile, as an
-      // import of spaces or bookmarks from a private window does
-      const s = core.store.state
-      const asked = str(p.profileId) ?? w?.space().profileId
-      const askedProfile = asked ? s.profiles.find((x) => x.id === asked) : undefined
-      const isPrivate = Boolean(askedProfile?.incognito) || Boolean(asked && isPrivateProfileId(asked))
-      const profileId = asked && !isPrivate ? asked : regularProfiles(s)[0]?.id
-      if (!profileId) return { error: 'There is no profile to import into.' }
-      const added = start(core).history.importVisits(profileId, visits)
-      if (!core.test) w?.toast(`Imported ${added} history entries`)
-      return { browser, format, visits: visits.length, added, profileId }
+      read = readBrowserHistory(file)
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code === 'EPERM' || code === 'EACCES') return { error: 'macOS blocked reading that file. Give lathe Full Disk Access in System Settings, or choose a copy of the file.' }
-      return { error: code === 'ENOENT' ? 'No history file was found at that path.' : (err as Error).message }
+      return { error: importFailure(err, { missing: 'No history file was found at that path.', wrong: 'That file is not a browser history database.' }) }
     }
+    const { format, visits } = read
+    // a private window's profile keeps nothing: history imported there goes to the first regular profile, as an
+    // import of spaces or bookmarks from a private window does
+    const s = core.store.state
+    const asked = str(p.profileId) ?? w?.space().profileId
+    const askedProfile = asked ? s.profiles.find((x) => x.id === asked) : undefined
+    const isPrivate = Boolean(askedProfile?.incognito) || Boolean(asked && isPrivateProfileId(asked))
+    const profileId = asked && !isPrivate ? asked : regularProfiles(s)[0]?.id
+    if (!profileId) return { error: 'There is no profile to import into.' }
+    const added = start(core).history.importVisits(profileId, visits)
+    if (!core.test) w?.toast(`Imported ${added} history entries`)
+    return { browser, format, visits: visits.length, added, profileId }
   })
 
   void c.run('pages.start')

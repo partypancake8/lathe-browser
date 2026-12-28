@@ -2,11 +2,12 @@
 import { dialog } from 'electron'
 import fs from 'node:fs'
 import type { ArchiveAfter, Item, OnboardingCompletePayload } from '@shared/types'
+import { IMPORTS, bookmarksImported, importFailure } from '@shared/importer'
 import { onlySpace, regularSpaces, siblingsOf, spaceById, spacesOn } from '@shared/ops'
 import { baseColor, isDark } from '@shared/theme'
 import { newId } from '../util/id'
 import { makeItem } from '../commands/builtins'
-import type { Commands } from '../commands/Commands'
+import type { CommandContext, Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { CHROME_BOOKMARKS_PATH, readChromeBookmarks, type BookmarkNode } from './ChromeBookmarks'
@@ -80,6 +81,44 @@ function addBookmarks(core: Core, spaceId: string, profileId: string, nodes: Boo
   return root.id
 }
 
+/** the toast of an import of bookmarks; one that left some out stays longer, and waits for what is open over the page */
+function tellImported(core: Core, w: SwyrWindow | undefined, { links, leftOut }: ParsedBookmarks): void {
+  const told = bookmarksImported(links, leftOut)
+  if (leftOut) w?.notice(told)
+  else if (!core.test) w?.toast(told)
+}
+
+/**
+ * an import that throws answers { error } like one that fails, and one asked for with `tell` says in its window why it
+ * failed. A page that shows the answer itself asks without it
+ */
+function tellFailures(c: Commands): void {
+  for (const name of IMPORTS) {
+    c.wrap(name, (run) => async (ctx, p) => {
+      let r: unknown
+      try {
+        r = await run(ctx, p)
+      } catch (err) {
+        console.error('[swyr] ' + name, err)
+        r = { error: 'The import stopped before it was done.' }
+      }
+      const error = r && typeof r === 'object' && 'error' in r ? r.error : undefined
+      if (p.tell === true && typeof error === 'string') (ctx.w && !ctx.w.gone() ? ctx.w : ctx.core.current())?.notice(error)
+      return r
+    })
+  }
+}
+
+/** the bookmarks of a file into one folder in Pinned, and the answer of the command */
+function takeBookmarks({ core, w }: CommandContext, p: Record<string, unknown>, parsed: ParsedBookmarks, title: string): object {
+  if (!parsed.links) return { error: 'That file has no bookmarks to import.' }
+  const space = targetSpace(core, w, str(p.spaceId))
+  if (!space) return { error: 'There is no space to import into.' }
+  const folderId = addBookmarks(core, space.id, space.profileId, parsed.nodes, str(p.title) ?? title)
+  tellImported(core, w, parsed)
+  return { bookmarks: parsed.links, folders: parsed.folders, leftOut: parsed.leftOut, folderId, spaceId: space.id }
+}
+
 export function registerOnboardingCommands(c: Commands): void {
   c.register('onboarding.open', ({ core, w }) => {
     if (!w) return null
@@ -150,18 +189,13 @@ export function registerOnboardingCommands(c: Commands): void {
         file = res.filePaths[0]
       }
     }
+    let parsed: ParsedBookmarks
     try {
-      const parsed = readChromeBookmarks(file)
-      if (!parsed.links) return { error: 'That file has no bookmarks to import.' }
-      const space = targetSpace(core, w, str(p.spaceId))
-      if (!space) return { error: 'There is no space to import into.' }
-      const folderId = addBookmarks(core, space.id, space.profileId, parsed.nodes, str(p.title) ?? 'Chrome Bookmarks')
-      if (!core.test) w?.toast(`Imported ${parsed.links} bookmarks`)
-      return { bookmarks: parsed.links, folders: parsed.folders, truncated: parsed.truncated, folderId, spaceId: space.id }
+      parsed = readChromeBookmarks(file)
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      return { error: code === 'ENOENT' ? 'No Chrome bookmarks file was found. Is Chrome installed with a Default profile?' : 'That file is not a Chrome bookmarks file.' }
+      return { error: importFailure(err, { missing: 'No Chrome bookmarks file was found. Is Chrome installed with a Default profile?', wrong: 'That file is not a Chrome bookmarks file.' }) }
     }
+    return takeBookmarks({ core, w }, p, parsed, 'Chrome Bookmarks')
   })
 
   // round 5: Safari and Firefox bookmarks, through the same flow as Chrome's (one folder in Pinned of the current space)
@@ -185,20 +219,14 @@ export function registerOnboardingCommands(c: Commands): void {
           file = res.filePaths[0]
         }
       }
+      let parsed: ParsedBookmarks
       try {
-        const parsed = read(file)
-        if (!parsed.links) return { error: 'That file has no bookmarks to import.' }
-        const space = targetSpace(core, w, str(p.spaceId))
-        if (!space) return { error: 'There is no space to import into.' }
-        const folderId = addBookmarks(core, space.id, space.profileId, parsed.nodes, str(p.title) ?? `${name} Bookmarks`)
-        if (!core.test) w?.toast(`Imported ${parsed.links} bookmarks`)
-        return { bookmarks: parsed.links, folders: parsed.folders, truncated: parsed.truncated, folderId, spaceId: space.id }
+        parsed = read(file)
       } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if (code === 'ENOENT') return { error: missing }
-        if (code === 'EPERM' || code === 'EACCES') return { error: `macOS blocked reading the ${name} bookmarks. Give lathe Full Disk Access in System Settings, Privacy & Security, then try again.` }
-        return { error: `That file is not a ${name} bookmarks file.` }
+        const blocked = `macOS blocked reading the ${name} bookmarks. Give lathe Full Disk Access in System Settings, Privacy & Security, then try again.`
+        return { error: importFailure(err, { missing, blocked, wrong: `That file is not a ${name} bookmarks file.` }) }
       }
+      return takeBookmarks({ core, w }, p, parsed, `${name} Bookmarks`)
     }) satisfies Parameters<Commands['register']>[1]
   c.register(
     'import.safari',
@@ -208,4 +236,6 @@ export function registerOnboardingCommands(c: Commands): void {
     'import.firefox',
     otherBrowser('Firefox', firefoxPlacesPath, readFirefoxBookmarks, { title: 'Choose Firefox\'s places.sqlite', filters: [{ name: 'Firefox places', extensions: ['sqlite'] }] }, 'No Firefox profile with bookmarks was found.')
   )
+  // (those of commands/platform.ts and commands/pages.ts are registered before)
+  tellFailures(c)
 }

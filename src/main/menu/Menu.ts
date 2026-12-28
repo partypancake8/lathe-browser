@@ -8,7 +8,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { appQuitting } from '../util/QuitGuard'
 import { personIn } from '../extensions/api/personIn'
-import { IMPORT_FROM_LABEL } from '@shared/importer'
+import { IMPORTS, IMPORT_FROM_LABEL } from '@shared/importer'
 
 /** where "Report an issue" goes (placeholder until the public repository is final) */
 export const ISSUES_URL = 'https://github.com/partypancake8/lathe-browser/issues'
@@ -105,7 +105,9 @@ export class AppMenu {
       if (appQuitting()) return
       w = this.newWindow()
     }
-    void this.core.commands.run(command, payload, w).catch((err) => console.error('[swyr]', err))
+    // (nothing here shows an answer: a failed import says so itself)
+    const p = IMPORTS.includes(command) ? { ...(payload as object | undefined), tell: true } : payload
+    void this.core.commands.run(command, p, w).catch((err) => console.error('[swyr]', err))
     if (command === 'app.about') this.frontChanges()
   }
 

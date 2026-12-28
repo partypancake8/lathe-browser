@@ -5,6 +5,7 @@ import { Command } from 'cmdk'
 import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
 import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, isOffered, shortcutLabels } from '@shared/commands'
+import { IMPORTS } from '@shared/importer'
 import { itemTitle, spacesOn, windowListsItem } from '@shared/ops'
 import { displayUrl, resolveWithSettings, searchUrl } from '@shared/url'
 import { sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
@@ -357,7 +358,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         kind: 'command',
         run: async () => {
           await close()
-          await invoke(c.name)
+          await invoke(c.name, IMPORTS.includes(c.name) ? { tell: true } : undefined)
         },
         body: (
           <>

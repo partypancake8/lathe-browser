@@ -3,11 +3,9 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { BOOKMARK_LIMIT } from '@shared/importer'
 
 export const CHROME_BOOKMARKS_PATH = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'Default', 'Bookmarks')
-
-/** at most this many bookmarks come in, so a huge file cannot flood the sidebar */
-export const BOOKMARK_LIMIT = 2000
 
 export interface BookmarkLink {
   kind: 'tab'
@@ -26,16 +24,16 @@ const isDict = (v: unknown): v is Dict => typeof v === 'object' && v !== null &&
 
 const ROOT_TITLES: Record<string, string> = { bookmark_bar: 'Bookmarks Bar', other: 'Other Bookmarks', synced: 'Mobile Bookmarks' }
 
-export function parseChromeBookmarks(raw: unknown): { nodes: BookmarkNode[]; links: number; folders: number; truncated: boolean } {
+export function parseChromeBookmarks(raw: unknown): { nodes: BookmarkNode[]; links: number; folders: number; leftOut: number } {
   let links = 0
-  let truncated = false
+  let leftOut = 0
   const walk = (node: unknown, depth: number): BookmarkNode | null => {
     if (!isDict(node) || depth > 24) return null
     if (node.type === 'url') {
       const url = typeof node.url === 'string' ? node.url : ''
       if (!/^(https?|ftp):\/\//i.test(url)) return null
       if (links >= BOOKMARK_LIMIT) {
-        truncated = true
+        leftOut++
         return null
       }
       links++
@@ -61,7 +59,7 @@ export function parseChromeBookmarks(raw: unknown): { nodes: BookmarkNode[]; lin
     }
   }
   const countFolders = (list: BookmarkNode[]): number => list.reduce((n, x) => n + (x.kind === 'folder' ? 1 + countFolders(x.children) : 0), 0)
-  return { nodes, links, folders: countFolders(nodes), truncated }
+  return { nodes, links, folders: countFolders(nodes), leftOut }
 }
 
 export function readChromeBookmarks(file: string): ReturnType<typeof parseChromeBookmarks> {
