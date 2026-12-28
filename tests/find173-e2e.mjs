@@ -1,4 +1,5 @@
-// Find and Replace edits a field the way typing does (BUGS rows 2856, 2860 and 2861). Headless against a local server; the page that keeps its own state of a field is imitated by a fixture here.
+// Find and Replace edits a field the way typing does, and the find count belongs to the page shown (BUGS rows 2856 to
+// 2861). Headless against a local server; the page that keeps its own state of a field is imitated by a fixture here.
 // R1: Replace All in a field whose page keeps track of the value set by its own scripts: the page's state and the form it sends have the new text.
 // R2: fields the engine reports as not rendered (display none, visibility hidden, opacity 0, content-visibility hidden), and disabled, read-only, inert and password fields, are left alone and not counted; one further down or in a box that scrolls is replaced.
 // R3: a match that is not changed is not counted: past the field's limit, already the new text, or put back by the page.
@@ -21,8 +22,22 @@
 // R20: an edit the page answers with another text is not counted, and Replace stops in that element.
 // R21: an email field whose value is the same after the edit is not counted.
 // R22: words and new text that are white space or differ only in it: each match is changed once and counted; one the page puts back exactly as it was is not counted.
+// F1: a link, a reload and Back to a page whose picture is still loading: no count until the page can be searched, then its count and highlights.
+// F2: content replaced by a move within the page, at once and later, also after Back: no count and no highlights, then Enter gives the count of what is there. A move that changes no content keeps the place.
+// F3: the same in a private window, and nothing on disk has the words.
+// F4: in a split the bar closes when the other pane gets the focus, and the highlights go.
+// F5: another overlay in place of the find bar ends the highlights too.
+// F6: content added at the end after a move within the page: no count, and the page is not scrolled at any time, read inside each frame; then Enter goes to a match.
+// F9: two moves in a row leave no old count; a count asked for with Enter after a move stays.
+// F10: content that came before a move is not the move's: the count and the highlights stay.
+// F11: content replaced in an open shadow tree by a move within the page leaves no old count.
+// F12: a limit (row 2859): new content written before the move, in the same run of script, keeps the old count.
+// F13: a limit (row 2859): content past the first 2,000,000 characters of a page, which a look does not read, keeps the old count.
+// F8: a pane taken out of a split and kept as a tab has no highlights, in a split of three and of two (row 2746).
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 import { launch, sleep, tmpDir } from './harness.mjs'
 
 const failed = []
@@ -38,6 +53,7 @@ async function part(name, fn) {
 }
 
 const LOOK = 'background:#fff;color:#000;font:30px sans-serif'
+const words = (n, word = 'zz') => `<p>${word}</p>`.repeat(n)
 const page = (title, body) => `<!doctype html><title>${title}</title><body style="${LOOK}">${body}`
 /** what the page hears of an edit */
 const LISTEN = `<script>window.heard = []; for (const n of ['input', 'change']) document.addEventListener(n, (e) => heard.push([n, e.target.id, e.isTrusted, e.inputType || '']), true)</script>`
@@ -134,13 +150,29 @@ const pages = {
   '/digits': page('Digits', `<input id="d" value="zz1"><script>document.getElementById('d').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\\D/g, '') })</script>`),
   '/named': page('Named', `${['querySelectorAll', 'body', 'documentElement', 'activeElement', 'createTreeWalker', 'execCommand', 'scrollingElement'].map((n) => `<img name="${n}">`).join('')}<form>
     ${['parentElement', 'isConnected', 'closest', 'contains', 'getBoundingClientRect', 'checkVisibility', 'clientWidth', 'scrollLeft', 'isContentEditable', 'focus'].map((n) => `<input name="${n}" type="hidden">`).join('')}
-    <input id="f" value="zz"></form><form contenteditable id="e">zz too<input name="parentElement" type="hidden"><input name="focus" type="hidden"></form>`)
+    <input id="f" value="zz"></form><form contenteditable id="e">zz too<input name="parentElement" type="hidden"><input name="focus" type="hidden"></form>`),
+  '/feed': page('Feed', Array.from({ length: 20 }, (_, i) => `<p style="height:200px">zz ${i}</p>`).join('')),
+  '/three': page('Three', `${words(3)}<a id="slow" href="/slow">go</a>`),
+  '/slow': page('Slow', `${words(4)}<a id="other" href="/slow2">go</a><img src="/never.png">`),
+  '/slow2': page('Slow 2', `${words(2)}<img src="/never.png">`),
+  '/app': page('App', `<div id="main">${words(3)}</div><p id="part" style="margin-top:2000px">a part</p>`),
+  '/long': page('Long', `<div id="main">${words(3)}</div><pre style="height:50px;overflow:hidden">${'filler text '.repeat(200_000)}</pre><div id="end">${words(2)}</div>`),
+  '/shadow': page('Shadow', `<div id="host"></div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p>zz</p><p>zz</p><p>zz</p>'</script>`),
+  '/left': page('Left', words(3)),
+  '/right': page('Right', words(2))
 }
 const sent = []
+const held = new Set()
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
+  if (u.pathname === '/never.png') return held.add(res)
   if (u.pathname === '/send') sent.push(Object.fromEntries(u.searchParams))
   res.writeHead(200, { 'content-type': 'text/html' })
+  // (the start of a page first: the rest, and so its end, comes a second later)
+  if (u.pathname.startsWith('/slow')) {
+    res.write(' '.repeat(2048) + pages[u.pathname].slice(0, 60))
+    return void setTimeout(() => res.end(pages[u.pathname].slice(60)), 1000)
+  }
   res.end(pages[u.pathname] ?? page('Other', 'nothing'))
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -151,7 +183,7 @@ const t = await launch({ userData })
 let W
 const on = (id, command, payload = {}) => t.app.evaluate((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [id, command, payload])
 const winOf = (s, id) => s.windows.find((w) => w.id === id)
-/** runs in the one page on this address (its path) */
+/** runs in the one page on this address (its path), also while it loads */
 const inPage = (p, js) =>
   t.app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).mainFrame.executeJavaScript(code, true), [url(p), js])
 const value = (p, id) => inPage(p, `document.getElementById(${JSON.stringify(id)}).value`)
@@ -168,9 +200,11 @@ const pictured = (p) =>
     }
     return { orange, black }
   }, url(p))
-async function highlighted(p, some) {
+/** toTop: the search did not move the page, so the first match is looked for at the top */
+async function highlighted(p, some, toTop = false) {
   let seen
-  for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) if ((seen = await pictured(p)).black > 0 && seen.orange > 0 === some) return
+  if (toTop) await sleep(500)
+  for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) if (toTop && (await inPage(p, 'scrollTo(0, 0)')), (seen = await pictured(p)).black > 0 && seen.orange > 0 === some) return
   assert.fail(`${some ? 'no highlight' : 'a highlight'} in ${p}: ${JSON.stringify(seen)}`)
 }
 async function open(p, id = W) {
@@ -189,6 +223,15 @@ async function bar(query, id = W, replace = false) {
   assert.equal(typed, query, 'typed in the bar')
 }
 const inBar = (id, js) => t.app.evaluate((_e, [i, code]) => globalThis.__swyr.overlayEvalIn(i, code), [id, js])
+/** the count the find bar shows, as text */
+const shows = (id = W) => inBar(id, `document.querySelector('input[aria-label="Find"]')?.parentElement.querySelector('span')?.textContent ?? null`)
+async function counts(text, what, id = W, ms = 6000) {
+  let seen
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) if ((seen = await shows(id)) === text) return
+  assert.fail(`${what}: the bar shows ${JSON.stringify(seen)}, not ${text}`)
+}
+/** Enter in the find bar */
+const enter = (id = W) => inBar(id, `document.querySelector('input[aria-label="Find"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }))`)
 const all = (query, replacement, id = W) => on(id, 'find.replace', { query, replacement, all: true })
 const undo = (p) => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u).undo(), url(p))
 
@@ -450,7 +493,267 @@ try {
     await sleep(500)
     await highlighted('/undo', false)
   })
+
+  await part('F1 a page whose picture still loads has its own count and highlights', async () => {
+    const tab = await open('/three')
+    await bar('zz')
+    await counts('1/3', 'the first page')
+    await highlighted('/three', true)
+    const at = (p) => t.waitFor((s) => s.items.find((i) => i.id === tab).url === url(p), `at ${p}`)
+    await inPage('/three', `document.getElementById('slow').click()`)
+    await counts('', 'a page not searched yet')
+    await at('/slow')
+    await counts('1/4', 'after a link')
+    await highlighted('/slow', true)
+    await inPage('/slow', 'location.reload()')
+    await counts('', 'while it reloads')
+    await counts('1/4', 'after a reload')
+    await inPage('/slow', `document.getElementById('other').click()`)
+    await at('/slow2')
+    await counts('1/2', 'after the next link')
+    await inPage('/slow2', 'history.back()')
+    await at('/slow')
+    await counts('1/4', 'after Back')
+    await highlighted('/slow', true)
+    await on(W, 'find.close')
+  })
+
+  const appPart = async (id, word) => {
+    const main = (n) => `document.getElementById('main').innerHTML = ${JSON.stringify(words(n, word))}`
+    const tab = await open('/app', id)
+    const at = (p) => t.waitFor((s) => winOf(s, id).activeItemId === tab && s.items.find((i) => i.id === tab).url === url(p), `at ${p}`)
+    const gone = async (p, what) => {
+      await counts('', what, id)
+      await highlighted(p, false)
+      assert.equal(await inBar(id, `document.querySelector('input[aria-label="Find"]').value`), word, 'the words stay in the bar')
+    }
+    await inPage('/app', main(3))
+    await bar(word, id)
+    await counts('1/3', 'the first content', id)
+    await sleep(500)
+    await on(id, 'find.next')
+    await counts('2/3', 'the next match', id)
+    // a move to a part of the page, and an entry written over: the same words, so the place stays
+    await inPage('/app', `location.hash = 'part'`)
+    await at('/app#part')
+    await inPage('/app#part', `history.replaceState({}, '', '/app?x')`)
+    await at('/app?x')
+    await sleep(1500)
+    assert.equal(await shows(id), '2/3', 'the place after a move that changed nothing')
+    assert.ok((await inPage('/app?x', 'scrollY')) > 500, 'the page stays at the part')
+    await inPage('/app?x', `history.pushState({}, '', '/app2'); addEventListener('popstate', () => { ${main(5)} }); ${main(2)}`)
+    await at('/app2')
+    await gone('/app2', 'content replaced at once')
+    await enter(id)
+    await counts('1/2', 'content replaced at once, then Enter', id)
+    await highlighted('/app2', true, true)
+    await inPage('/app2', `history.pushState({}, '', '/app3'); document.getElementById('main').textContent = 'wait'; setTimeout(() => { ${main(6)} }, 700)`)
+    await at('/app3')
+    await gone('/app3', 'content that comes later')
+    await sleep(1500)
+    await gone('/app3', 'once it is there')
+    await enter(id)
+    await counts('1/6', 'content that comes later, then Enter', id)
+    await highlighted('/app3', true, true)
+    await inPage('/app3', 'history.back()')
+    await at('/app2')
+    await gone('/app2', 'after Back')
+    await enter(id)
+    await counts('1/5', 'after Back, then Enter', id)
+    await highlighted('/app2', true, true)
+    await on(id, 'find.close')
+  }
+  await part('F2 content replaced by a move within the page has no count or highlights until Enter, and a move that changes nothing keeps the place', () => appPart(W, 'zz'))
+
+  await part('F3 so it is in a private window, and nothing on disk has the words', async () => {
+    const before = (await t.state()).windows.map((w) => w.id)
+    await on(W, 'window.newIncognito')
+    const s = await t.waitFor((x) => x.windows.length === before.length + 1 && x, 'the private window')
+    const P = (s.windows ?? (await t.state()).windows).find((w) => !before.includes(w.id)).id
+    await appPart(P, 'quizzacious')
+    await sleep(1500)
+    const has = []
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const f = path.join(dir, e.name)
+        if (e.isDirectory()) walk(f)
+        else if (e.isFile()) {
+          try {
+            const b = fs.readFileSync(f)
+            if (b.includes('quizzacious') || b.includes(Buffer.from('quizzacious', 'utf16le'))) has.push(f)
+          } catch {
+            // gone meanwhile
+          }
+        }
+      }
+    }
+    walk(userData)
+    assert.deepEqual(has, [])
+    await on(P, 'window.close')
+    await t.waitFor((x) => x.windows.length === before.length, 'the private window is gone')
+  })
+
+  await part('F4 in a split the bar closes when the other pane gets the focus, and the highlights go', async () => {
+    await open('/left')
+    const split = await on(W, 'split.add', { url: url('/right') })
+    const s = await t.waitFor((x) => winOf(x, W).activeItemId === split && x.items.filter((i) => i.parentId === split && ['Left', 'Right'].includes(i.title)).length === 2 && x, 'the split')
+    const [left, right] = ['Left', 'Right'].map((title) => (s.items ?? []).find((i) => i.parentId === split && i.title === title).id)
+    await t.waitIdle()
+    const focused = async () => {
+      const x = await t.state()
+      return x.items.find((i) => i.id === split).panes.itemIds[winOf(x, W).focusedPane]
+    }
+    const other = { [left]: ['/left', 3, right], [right]: ['/right', 2, left] }
+    for (const how of ['the page gets the focus', 'the split command']) {
+      const [p, n, next] = other[await focused()]
+      await bar('zz')
+      await counts(`1/${n}`, `the pane ${p}`)
+      await highlighted(p, true)
+      if (how === 'the split command') await on(W, 'split.focus', { itemId: next })
+      else await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).emit('focus'), url(other[next][0]))
+      await t.waitFor((x) => !winOf(x, W).overlay, `the bar closed (${how})`)
+      assert.equal(await focused(), next, how)
+      await highlighted(p, false)
+    }
+  })
+
+  await part('F5 another overlay in place of the find bar ends the highlights', async () => {
+    await open('/left')
+    await bar('zz')
+    await counts('1/3', 'the page')
+    await highlighted('/left', true)
+    await on(W, 'commandbar.open')
+    await on(W, 'commandbar.close')
+    await highlighted('/left', false)
+  })
+
+  await part('F6 content added at the end after a move within the page: no count, and the page is not scrolled', async () => {
+    const tab = await open('/feed')
+    await bar('zz')
+    await counts('1/20', 'the page')
+    await sleep(500)
+    for (let i = 2; i <= 4; i++) {
+      await on(W, 'find.next')
+      await counts(`${i}/20`, 'the next match')
+    }
+    // (every place the page is at from here on, read inside each frame and when its scroll listeners are called)
+    await inPage('/feed', `scrollTo(0, 2500); window.places = new Set(); window.frames173 = 0; (function look() { places.add(scrollY); frames173++; requestAnimationFrame(look) })(); addEventListener('scroll', () => places.add(scrollY))`)
+    await sleep(300)
+    await inPage('/feed', `places.clear(); frames173 = 0; history.pushState({}, '', '/feed2'); setTimeout(() => { document.body.insertAdjacentHTML('beforeend', '<p style="height:200px">zz more</p>'.repeat(10)) }, 200)`)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/feed2'), 'the move')
+    await counts('', 'more content')
+    await highlighted('/feed2', false)
+    await sleep(3500)
+    assert.equal(await shows(), '', 'still no count')
+    assert.deepEqual(await inPage('/feed2', '[...places]'), [2500], 'where the page was meanwhile')
+    assert.ok((await inPage('/feed2', 'frames173')) > 20, 'frames were read')
+    await enter()
+    for (const t0 = Date.now(); Date.now() - t0 < 6000 && !/^\d+\/30$/.test(await shows()); await sleep(50));
+    assert.match(await shows(), /^[1-9]\d*\/30$/, 'the count after Enter')
+    await highlighted('/feed2', true)
+    await on(W, 'find.close')
+  })
+
+  await part('F9 after two moves in a row there is no old count, and a count asked for after a move stays', async () => {
+    const tab = await open('/app')
+    await bar('zz')
+    await counts('1/3', 'the page')
+    await sleep(500)
+    await inPage('/app', `history.pushState({}, '', '/app2'); document.getElementById('main').innerHTML = '<p>zz</p><p>zz</p>'; setTimeout(() => history.pushState({}, '', '/app3'), 5)`)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/app3'), 'the second move')
+    await counts('', 'after two moves')
+    await enter()
+    await counts('1/2', 'Enter')
+    await sleep(500)
+    // (the content comes 400 ms after the move, Enter 200 ms later, and the page is looked at again after that)
+    await inPage('/app3', `history.pushState({}, '', '/app4'); setTimeout(() => { document.getElementById('main').innerHTML = '<p>zz</p>'.repeat(4) }, 400)`)
+    await sleep(600)
+    await enter()
+    await sleep(3500)
+    assert.match(await shows(), /^[1-4]\/4$/, 'the count asked for')
+    await on(W, 'find.close')
+  })
+
+  await part('F10 content that came before a move is not the move\'s: the count and the highlights stay', async () => {
+    const tab = await open('/app')
+    await bar('zz')
+    await counts('1/3', 'the page')
+    await sleep(1000)
+    await inPage('/app', `document.getElementById('main').insertAdjacentHTML('beforeend', '<p>zz</p><p>zz</p>')`)
+    await sleep(300)
+    await inPage('/app', `location.hash = 'part'`)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/app#part'), 'the part')
+    await sleep(3500)
+    assert.equal(await shows(), '1/3', 'after the move')
+    await inPage('/app#part', 'history.back()')
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/app'), 'Back')
+    await sleep(3500)
+    assert.equal(await shows(), '1/3', 'after Back')
+    await highlighted('/app', true, true)
+    await on(W, 'find.close')
+  })
+
+  await part('F11 content replaced in an open shadow tree by a move within the page leaves no old count', async () => {
+    const tab = await open('/shadow')
+    await bar('zz')
+    await counts('1/3', 'the page')
+    await sleep(500)
+    await inPage('/shadow', `history.pushState({}, '', '/shadow2'); document.getElementById('host').shadowRoot.innerHTML = '<p>zz</p><p>zz</p>'`)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/shadow2'), 'the move')
+    await counts('', 'after the move')
+    await highlighted('/shadow2', false)
+    await enter()
+    await counts('1/2', 'Enter')
+    await on(W, 'find.close')
+  })
+
+  await part('F12 (a limit, row 2859) new content written before the move, in the same run of script, keeps the old count', async () => {
+    const tab = await open('/app')
+    await bar('zz')
+    await counts('1/3', 'the page')
+    await sleep(500)
+    await inPage('/app', `document.getElementById('main').innerHTML = '<p>zz</p><p>zz</p>'; history.pushState({}, '', '/app2')`)
+    await t.waitFor((s) => s.items.find((i) => i.id === tab).url === url('/app2'), 'the move')
+    await sleep(3500)
+    assert.equal(await shows(), '1/3')
+    await on(W, 'find.close')
+  })
+
+  await part('F13 (a limit, row 2859) content past the first 2,000,000 characters of a page keeps the old count, and content before them does not', async () => {
+    const tab = await open('/long')
+    await bar('zz')
+    await counts('1/5', 'the page')
+    await sleep(500)
+    const at = (p) => t.waitFor((s) => s.items.find((i) => i.id === tab).url === url(p), `at ${p}`)
+    await inPage('/long', `history.pushState({}, '', '/long2'); document.getElementById('end').innerHTML = '<p>zz</p>'`)
+    await at('/long2')
+    await sleep(3500)
+    assert.equal(await shows(), '1/5', 'content at the end')
+    await inPage('/long2', `history.pushState({}, '', '/long3'); document.getElementById('main').innerHTML = '<p>zz</p>'`)
+    await at('/long3')
+    await counts('', 'content at the start')
+    await on(W, 'find.close')
+  })
+
+  await part('F8 a pane taken out of a split and kept as a tab has no highlights', async () => {
+    await open('/left')
+    const split = await on(W, 'split.add', { url: url('/right') })
+    await on(W, 'split.add', { url: url('/three') })
+    const s = await t.waitFor((x) => x.items.filter((i) => i.parentId === split && ['Left', 'Right', 'Three'].includes(i.title)).length === 3, 'a split of three')
+    const pane = (title) => s.items.find((i) => i.parentId === split && i.title === title).id
+    await t.waitIdle()
+    for (const [title, p, n] of [['Left', '/left', 3], ['Right', '/right', 2]]) {
+      await on(W, 'split.focus', { itemId: pane(title) })
+      await bar('zz')
+      await counts(`1/${n}`, title)
+      await highlighted(p, true)
+      assert.equal(await on(W, 'split.remove', { itemId: pane(title), keep: true }), true)
+      await t.waitFor((x) => !winOf(x, W).overlay, `the bar closed (${title})`)
+      await highlighted(p, false)
+    }
+  })
 } finally {
+  for (const res of held) res.destroy()
   await t.close()
   server.closeAllConnections?.()
   server.close()

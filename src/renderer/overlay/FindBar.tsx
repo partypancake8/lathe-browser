@@ -9,11 +9,13 @@ interface Props {
   active: number
   matches: number
   replace?: boolean
+  /** another page, or other content, has come in the tab and is not searched yet */
+  waiting?: boolean
   /** the last Replace stopped before the end, after so many */
   stoppedAt?: number
 }
 
-export function FindBar({ query, active, matches, replace, stoppedAt }: Props): ReactNode {
+export function FindBar({ query, active, matches, replace, waiting, stoppedAt }: Props): ReactNode {
   const [value, setValue] = useState(query)
   const [replacement, setReplacement] = useState('')
   const ref = useRef<HTMLInputElement>(null)
@@ -49,7 +51,7 @@ export function FindBar({ query, active, matches, replace, stoppedAt }: Props): 
               if (e.key === 'Escape') void invoke('find.close')
             }}
           />
-          <span className="shrink-0 px-1 text-[12px] font-medium tabular-nums">{value ? `${active}/${matches}` : ''}</span>
+          <span className="shrink-0 px-1 text-[12px] font-medium tabular-nums">{value && !waiting ? `${active}/${matches}` : ''}</span>
           <button className="icon-btn" title="Previous (⇧⌘G)" onClick={() => invoke('find.prev')}>
             <ChevronUp size={16} />
           </button>

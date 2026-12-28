@@ -858,7 +858,7 @@ export function registerBuiltins(c: Commands): void {
       if (stopped) w.overlayState.stoppedAt = count
       if (count) {
         wc.stopFindInPage('keepSelection')
-        wc.findInPage(query)
+        w.find(query)
       }
       core.scheduleBroadcast()
     }
@@ -879,12 +879,7 @@ export function registerBuiltins(c: Commands): void {
       w.overlayState.query = query
       delete w.overlayState.stoppedAt
     }
-    if (query) wc.findInPage(query)
-    else {
-      wc.stopFindInPage('clearSelection')
-      w.onFindResult(w.activeItemId ?? '', 0, 0)
-    }
-    return true
+    return w.find(query)
   })
   const findStep = (forward: boolean) => ({ core, w }: CommandContext) => {
     const wc = w?.activeContents()
@@ -892,7 +887,7 @@ export function registerBuiltins(c: Commands): void {
     const query = w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind(w)
     if (!query) return core.commands.run('find.open', {}, w)
     if (w.overlayState?.kind !== 'find') w.openOverlay({ kind: 'find', query, active: 0, matches: 0 }, false)
-    wc.findInPage(query, { forward, findNext: true })
+    w.findStep(query, forward)
     return true
   }
   c.register('find.next', findStep(true))

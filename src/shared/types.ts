@@ -182,8 +182,9 @@ export interface BlockedPopup {
 
 export type OverlayState =
   | { kind: 'commandbar'; mode: 'new' | 'current' | 'tabs'; query: string; seq: number }
-  /** stoppedAt: the last Replace stopped before the end, after so many */
-  | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean; stoppedAt?: number }
+  /** waiting: the tab went to another page, or the page to other content, which is not searched yet, so there is no count. stoppedAt: the last Replace
+   *  stopped before the end, after so many */
+  | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean; waiting?: boolean; stoppedAt?: number }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   /** byToolbar: opened by a click in the toolbar, where the pointer is then, not over the sidebar */
   | { kind: 'sidebar'; seq: number; byToolbar?: boolean }

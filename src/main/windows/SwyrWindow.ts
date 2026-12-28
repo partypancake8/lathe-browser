@@ -28,6 +28,7 @@ import { extensionApis } from '../extensions/api'
 import { personIn } from '../extensions/api/personIn'
 import { failedUrlOf } from '../errorpage/ErrorPage'
 import { arrivedUrl, shownTitle, shownUrl } from '../views/spareMark'
+import { PageFind } from './PageFind'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -91,6 +92,8 @@ export class SwyrWindow {
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
   private overlaySeq = 0
+  /** the find bar's search and the page it is in, from the first words asked for until the bar closes */
+  private finding: PageFind | null = null
   /** its sidebar has loaded, and the window was shown (a hidden test run shows none) */
   private seen = false
   /** a window of the last run, until it is there again (appear) */
@@ -398,8 +401,7 @@ export class SwyrWindow {
   }
 
   /**
-   * the item in front. When it changes with the find bar open, the find ends in the old item's focused page, if the item
-   * still leads to it: a pane taken out of a split that was itself removed first is not covered (BUGS.md row 2746)
+   * the item in front. When it changes with the find bar open, the find ends in the page that was searched
    */
   get activeItemId(): string | null {
     return this.shownItemId
@@ -600,6 +602,7 @@ export class SwyrWindow {
 
   layout(): void {
     if (this.gone()) return
+    this.leaveFind()
     // a page in full screen whose tab closed or is no longer in front leaves it
     if (this.fullPages.length) {
       const { ids } = panesInFront(this)
@@ -671,15 +674,66 @@ export class SwyrWindow {
       clearTimeout(this.toastTimer)
       this.toastTimer = null
     }
+    // (another overlay takes the bar's place)
+    if (state.kind !== 'find') this.endFind()
     this.overlayState = { ...state, seq: ++this.overlaySeq } as OverlayState
     this.layout()
     if (focus && !this.overlay.webContents.isDestroyed()) this.overlay.webContents.focus()
     this.core.scheduleBroadcast()
   }
 
-  /** with the find bar open: ends the find of the page in front, before the bar closes or another page comes in front */
+  /** ends the find bar's search in the page it is in, before the bar closes or another page comes in front */
   private endFind(): void {
-    if (this.overlayState?.kind === 'find') this.activeContents()?.stopFindInPage('clearSelection')
+    const f = this.finding
+    this.finding = null
+    f?.end()
+  }
+
+  /** the search belongs to one pane of a split: the bar closes when another one gets the focus, as with another tab */
+  private leaveFind(): void {
+    if (this.overlayState?.kind === 'find' && this.finding && this.finding.itemId !== this.focusedItemId()) this.closeOverlay(false)
+  }
+
+  /** the find bar's words, searched in the page in front (none: the search ends); false with no page there */
+  find(query: string): boolean {
+    const wc = this.activeContents()
+    if (!wc) return false
+    if (query) {
+      const f = this.findHere(wc)
+      if (f) f.search(query)
+      else wc.findInPage(query)
+    } else {
+      this.endFind()
+      wc.stopFindInPage('clearSelection')
+      this.onFindResult(this.focusedItemId() ?? '', 0, 0)
+    }
+    return true
+  }
+
+  /** with the find bar open: on to the next match, or back to the one before */
+  findStep(query: string, forward: boolean): void {
+    const wc = this.activeContents()
+    if (wc) this.findHere(wc)?.step(query, forward)
+  }
+
+  /** the find bar's search in this page, the one in front; null with no find bar */
+  private findHere(wc: WebContents): PageFind | null {
+    const id = this.focusedItemId()
+    if (!id || this.overlayState?.kind !== 'find') return null
+    if (this.finding?.wc === wc) return this.finding
+    this.endFind()
+    return (this.finding = new PageFind(id, wc, (count) => {
+      const o = this.overlayState
+      if (o?.kind !== 'find') return
+      if (count) {
+        delete o.waiting
+        this.onFindResult(id, count.active, count.matches, true)
+      } else {
+        delete o.stoppedAt
+        Object.assign(o, { active: 0, matches: 0, waiting: true })
+        this.core.scheduleBroadcast()
+      }
+    }))
   }
 
   closeOverlay(refocus = true): void {
@@ -722,9 +776,10 @@ export class SwyrWindow {
     }, opts.ms ?? 1600)
   }
 
-  onFindResult(itemId: string, active: number, matches: number): void {
+  /** what the engine found in a page (TabViews). The bar's own search says itself what counts of it: told */
+  onFindResult(itemId: string, active: number, matches: number, told = false): void {
     const o = this.overlayState
-    if (itemId !== this.focusedItemId() || o?.kind !== 'find') return
+    if (itemId !== this.focusedItemId() || o?.kind !== 'find' || (this.finding && !told)) return
     o.active = active
     o.matches = matches
     this.core.scheduleBroadcast()
@@ -778,6 +833,7 @@ export class SwyrWindow {
     if (idx === focusedIndex(item, this)) return this.keepPane()
     this.paneFocus.set(item.id, itemId)
     this.core.store.update(() => (item.panes.focused = idx))
+    this.leaveFind()
     this.tabs.tellSelected()
   }
 
