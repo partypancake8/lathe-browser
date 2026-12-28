@@ -9,9 +9,11 @@ interface Props {
   active: number
   matches: number
   replace?: boolean
+  /** the last Replace stopped before the end, after so many */
+  stoppedAt?: number
 }
 
-export function FindBar({ query, active, matches, replace }: Props): ReactNode {
+export function FindBar({ query, active, matches, replace, stoppedAt }: Props): ReactNode {
   const [value, setValue] = useState(query)
   const [replacement, setReplacement] = useState('')
   const ref = useRef<HTMLInputElement>(null)
@@ -71,6 +73,11 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
                 if (e.key === 'Escape') void invoke('find.close')
               }}
             />
+            {stoppedAt !== undefined && (
+              <span role="status" className="shrink-0 text-[11px] font-medium">
+                Replaced {stoppedAt}, stopped early
+              </span>
+            )}
             <button className="rounded-md px-2 py-1 text-[12px] font-semibold hover:bg-[var(--select)]" onClick={() => run(false)}>
               Replace
             </button>

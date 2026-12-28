@@ -23,9 +23,9 @@ import { registerCertCommands } from '../security/CertErrors'
 import { registerBrowsingDataCommands } from '../privacy/BrowsingData'
 import { isCodeUrl } from '../security/urlPolicy'
 import { askPagesBeforeArchive, closeAsking, closesAsking, reloadPage, startNavigation, stopPage } from '../dialogs/PageDialogs'
-import { runAsGesture } from '../security/UserGesture'
+import { runInPage } from './pageRun'
 import { personIn } from '../extensions/api/personIn'
-import { hasShownPage } from '../views/spareMark'
+import { isInternalUrl } from '../protocol/Protocol'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -261,45 +261,229 @@ function openInternal(ctx: CommandContext, url: string): unknown {
   return core.commands.run('tab.new', { url }, w)
 }
 
-/** how long the page has to start a Find and Replace; after that the page script changes nothing */
-const REPLACE_LIMIT_MS = 3000
-/** the command answers "nothing replaced" this long after the page's own deadline, so a replace the page started in
- *  time has already finished (its edits are synchronous) before the command gives up on it */
-const REPLACE_GRACE_MS = 1000
-// page script: replace the first (or every) case-insensitive match in editable fields; returns the count.
-// deadline and href: the engine may hold this script (a page still loading, a dialog up) and run it much later, or in
-// the next page; it then does nothing, so a replace the command already answered for never changes a page
-const REPLACE_IN_PAGE = String.raw`(query, replacement, all, deadline, href) => {
-  if (Date.now() > deadline || location.href !== href) return 0
+/** how long a page has to say that it can run a script, before a Find and Replace is sent to it */
+const REPLACE_ASK_MS = 3000
+/** how long the page then has to start it; after that the page script changes nothing */
+const REPLACE_START_MS = 1000
+/** the page script begins no edit later than this after its start, and does at most so many edits and enters so many fields */
+const REPLACE_BUDGET_MS = 2000
+const REPLACE_MAX_EDITS = 2000
+const REPLACE_MAX_FIELDS = 1000
+/** how long the command waits for the end of the last edit, which lasts as long as the page's own handlers for it do */
+const REPLACE_LIMIT_MS = 30_000
+/** the world of the script that replaces: out of the page's reach, and past what the page put over its fields' values */
+const REPLACE_WORLD = 1075
+// page script: replace the first (or every) case-insensitive match in the editable fields of the top document that the
+// engine reports as rendered; returns how many it changed, and whether it stopped before the end. A match is selected and
+// typed over (the engine's own editing), from the first to the last, so the page gets the events of an edit from the
+// engine, and Undo takes the edits back one by one. The page's own handlers run at the focus and at every edit and may
+// change anything: the field is looked at again right before each edit.
+// Elements that can be or hold a form, and the document, are read through the prototypes' own getters: a control or an
+// image with a name like "parentElement" can stand in for the property.
+const REPLACE_IN_PAGE = String.raw`(query, replacement, all, budget, maxEdits, maxFields) => {
+  const end = Date.now() + budget
+  let edits = 0
+  let fields = 0
+  let stopped = false
+  const late = () => stopped || (stopped = Date.now() > end)
+  // (asked only with something left to do)
+  const spent = () => late() || (stopped = edits >= maxEdits || fields > maxFields)
+  const getter = (proto, name) => {
+    const get = Object.getOwnPropertyDescriptor(proto, name).get
+    return (o) => get.call(o)
+  }
+  const [parentOf, isConnected] = ['parentElement', 'isConnected'].map((n) => getter(Node.prototype, n))
+  const [bodyOf, activeOf] = ['body', 'activeElement'].map((n) => getter(Document.prototype, n))
+  const contentEditable = getter(HTMLElement.prototype, 'isContentEditable')
+  const editable = (el) => el instanceof HTMLElement && contentEditable(el)
+  const queryAll = (what) => Document.prototype.querySelectorAll.call(document, what)
+  const closest = (el, what) => Element.prototype.closest.call(el, what)
   const esc = query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')
+  // the first match in the text from this place on
+  const next = (text, from) => {
+    const words = new RegExp(esc, 'gi')
+    words.lastIndex = from
+    let m = words.exec(text)
+    while (m && m[0] === replacement) m = words.exec(text)
+    return m && { at: m.index, text: m[0] }
+  }
   let left = all ? Infinity : 1
   let count = 0
-  const swap = (text) => text.replace(new RegExp(esc, 'gi'), (m) => {
-    if (left <= 0) return m
-    left--
-    count++
-    return replacement
-  })
-  const fields = [...document.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search], input[type=url], input[type=email], [contenteditable=""], [contenteditable=true]')]
-  for (const el of fields) {
-    if (left <= 0) break
-    if ('value' in el && el.tagName !== 'DIV') {
-      if (el.readOnly || el.disabled) continue
-      const next = swap(el.value)
-      if (next !== el.value) {
-        el.value = next
-        el.dispatchEvent(new Event('input', { bubbles: true }))
+  const type = (text) => (text ? Document.prototype.execCommand.call(document, 'insertText', false, text) : Document.prototype.execCommand.call(document, 'delete'))
+  // what the engine says of it: rendered, with a box, and not visibility hidden or opacity 0. What is rendered and cannot be
+  // seen for another reason counts as shown. (Without the option for content-visibility: auto, as that is said of fields
+  // further down that are rendered once the page is scrolled there.)
+  const shown = (el) => Element.prototype.checkVisibility.call(el, { opacityProperty: true, visibilityProperty: true }) && Element.prototype.getClientRects.call(el).length > 0
+  const inert = (el) => {
+    if (closest(el, '[inert]')) return true
+    const modal = [...queryAll('dialog:modal')]
+    return modal.length > 0 && !modal.some((d) => Node.prototype.contains.call(d, el))
+  }
+  const focus = (el) => {
+    HTMLElement.prototype.focus.call(el, { preventScroll: true })
+    return activeOf(document) === el
+  }
+  // the fields typed in, with what they held before
+  const edited = new Map()
+  const allowed = (el) => /^(textarea|text|search|url|email)$/.test(el.type)
+  const open = (el) => isConnected(el) && allowed(el) && !el.readOnly && !el.matches(':disabled') && !inert(el)
+  // what a field of this kind makes of the text: the engine trims an email address
+  const kept = (el, text) => {
+    const other = Document.prototype.createElement.call(document, 'input')
+    other.type = el.type
+    other.multiple = el.multiple
+    other.value = text
+    return other.value
+  }
+  const inField = (el) => {
+    if (!open(el) || !next(el.value, 0) || !shown(el)) return
+    fields++
+    if (spent() || !focus(el) || !open(el)) return
+    // (what it holds now: the page may write it anew as it gets the focus)
+    const first = el.value
+    let from = 0
+    while (left > 0) {
+      if (activeOf(document) !== el || !open(el) || !shown(el)) return
+      const now = el.value
+      const m = next(now, from)
+      if (!m || spent()) return
+      const { at, text } = m
+      const then = now.slice(0, at) + replacement + now.slice(at + text.length)
+      from = at + text.length
+      // (typing past the field's limit would cut the new text off)
+      if (el.maxLength >= 0 && then.length > el.maxLength) continue
+      // (an email field has no places to select, and can show spaces that its value does not have: all of it is typed)
+      const whole = el.selectionStart === null
+      if (whole) el.select()
+      else {
+        el.setSelectionRange(at, from)
+        if (el.selectionStart !== at || el.selectionEnd !== from) continue
       }
-    } else {
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-      for (let node = walker.nextNode(); node && left > 0; node = walker.nextNode()) {
-        const next = swap(node.nodeValue || '')
-        if (next !== node.nodeValue) node.nodeValue = next
+      if (activeOf(document) !== el || !open(el) || el.value !== now) return
+      edits++
+      if (!edited.has(el)) edited.set(el, first)
+      type(whole ? then : replacement)
+      // the page made something else of it: a password field is not read, and other text is no replacement
+      if (!allowed(el)) return
+      const is = el.value
+      if (is !== then && !(whole && is === kept(el, then))) return
+      // (all that was new can be what the engine takes out: the value is what it was)
+      if (is !== now) {
+        left--
+        count++
       }
-      el.dispatchEvent(new Event('input', { bubbles: true }))
+      // (by what comes after it, where the engine took out spaces before)
+      from = is === then ? at + replacement.length : Math.max(0, is.length - (then.length - at - replacement.length))
     }
   }
-  return count
+  const hostOf = (el) => {
+    for (let p = parentOf(el); editable(p); p = parentOf(p)) el = p
+    return el
+  }
+  // an element made editable: a match is one in a single piece of text. Places are counted, and texts compared, in the
+  // bare text of the element, all its pieces in a row without white space, as the engine drops white space that is not
+  // shown and makes other spaces of some when it types. After an edit the pieces are read anew, as the engine or the page
+  // can have made others, and the next match is looked for from the end of the new text on. When the bare text is not what
+  // the edit makes of it, the page has changed it: the edit is not counted, and nothing further is changed in this element.
+  const solid = (s) => s.replace(/\s+/g, '')
+  // the index in the text right after so many characters that are no white space
+  const after = (text, length) => {
+    if (!length) return 0
+    for (const m of text.matchAll(/\S+/g)) {
+      if (length <= m[0].length) return m.index + length
+      length -= m[0].length
+    }
+    return text.length
+  }
+  const inEditable = (host) => {
+    const read = (inTime) => {
+      const pieces = []
+      let [text, bare] = ['', '']
+      const walker = Document.prototype.createTreeWalker.call(document, host, NodeFilter.SHOW_TEXT)
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (inTime && pieces.length % 500 === 499 && late()) return null
+        const start = bare.length
+        text += n.data
+        bare += solid(n.data)
+        pieces.push({ n, start, end: bare.length })
+      }
+      return { text, bare, pieces }
+    }
+    const typeable = (n) => {
+      const p = isConnected(n) && parentOf(n)
+      return Boolean(p) && editable(p) && !closest(p, 'textarea, script, style') && hostOf(p) === host && shown(p)
+    }
+    let now = read(true)
+    // the first match at this place of the bare text or after it
+    const first = (from) => {
+      for (const { n, start, end } of now.pieces) {
+        if (end < from) continue
+        let place = Math.max(start, from)
+        let i = after(n.data, place - start)
+        for (let m = next(n.data, i); m; m = next(n.data, i)) {
+          place += solid(n.data.slice(i, m.at)).length
+          if (typeable(n)) return { n, at: m.at, text: m.text, place }
+          if (late()) return null
+          place += solid(m.text).length
+          i = m.at + m.text.length
+        }
+      }
+      return null
+    }
+    if (!now || !first(0) || inert(host) || !shown(host)) return
+    fields++
+    if (spent() || !focus(host)) return
+    const ready = () => isConnected(host) && activeOf(document) === host && !inert(host)
+    const sel = getSelection()
+    const [typed, length] = [solid(replacement), solid(replacement).length]
+    // (words that begin with white space could be found again in the white space the new text ends with)
+    const past = /^\s/.test(query) && /\s$/.test(replacement) ? length + 1 : length
+    // (as it is now: the page may change it as it gets the focus)
+    now = read(true)
+    let m = now && first(0)
+    while (m && left > 0) {
+      if (spent() || !ready()) return
+      const { n, at, text, place } = m
+      const to = at + text.length
+      const selected = () => sel.anchorNode === n && sel.anchorOffset === at && sel.focusNode === n && sel.focusOffset === to
+      sel.setBaseAndExtent(n, at, n, to)
+      if (!selected() || !ready() || !typeable(n) || n.data.slice(at, to) !== text) return
+      const was = now
+      edits++
+      const done = type(replacement)
+      now = read(false)
+      if (!isConnected(host) || now.bare !== was.bare.slice(0, place) + typed + was.bare.slice(place + solid(text).length)) return
+      // (where only white space differs the bare text is the same with the edit and without it)
+      if (solid(text) === typed && (!done || selected() || now.text === was.text)) return
+      left--
+      count++
+      m = first(place + past)
+    }
+  }
+  const had = activeOf(document)
+  const sel = getSelection()
+  const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+  // the engine sends change when the focus leaves an edited field, but not while the find bar has the keyboard
+  const told = (e) => edited.delete(e.target)
+  addEventListener('change', told, true)
+  try {
+    for (const el of queryAll('input, textarea, [contenteditable]')) {
+      if (left <= 0 || late()) break
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) inField(el)
+      else if (editable(el) && !editable(parentOf(el))) inEditable(el)
+    }
+    // the focus goes back to where it was
+    const now = activeOf(document)
+    if (now !== had) {
+      if (now instanceof HTMLElement) HTMLElement.prototype.blur.call(now)
+      if (had instanceof HTMLElement && had !== bodyOf(document) && isConnected(had)) focus(had)
+      if (range && isConnected(range.startContainer) && !(had instanceof HTMLInputElement || had instanceof HTMLTextAreaElement)) sel.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset)
+    }
+    for (const [el, first] of [...edited]) if (el !== activeOf(document) && isConnected(el) && allowed(el) && el.value !== first) el.dispatchEvent(new Event('change', { bubbles: true }))
+  } finally {
+    removeEventListener('change', told, true)
+  }
+  return { count, stopped }
 }`
 
 /**
@@ -651,28 +835,34 @@ export function registerBuiltins(c: Commands): void {
     return true
   })
   // Find and Replace: replaces matches inside the page's editable fields (inputs, text areas, contenteditable)
-  c.register('find.replace', async ({ w }, p) => {
+  c.register('find.replace', async ({ core, w }, p) => {
     const wc = w?.activeContents()
     if (!wc || !w) return 0
     const query = str(p.query) ?? (w.overlayState?.kind === 'find' ? w.overlayState.query : lastFind(w))
     const replacement = typeof p.replacement === 'string' ? p.replacement : ''
     if (!query) return 0
-    // a tab with no page in it yet (its address became a download, or nothing has loaded) has nothing to replace;
-    // the engine would hold the script until that tab finishes a load that never comes, so it is not asked at all
-    if (!hasShownPage(wc) || wc.isCrashed()) return 0
-    // a page that does not run the script in time (still loading, hung, held by a dialog) replaces nothing, and the
-    // script, if it runs later or in another page, sees its deadline or the address and changes nothing either
-    const deadline = Date.now() + REPLACE_LIMIT_MS
-    const args = [query, replacement, p.all === true, deadline, wc.getURL()].map((a) => JSON.stringify(a)).join(', ')
-    const run = runAsGesture(wc, `(${REPLACE_IN_PAGE})(${args})`).catch(() => 0)
-    let timer: NodeJS.Timeout | undefined
-    const late = new Promise<number>((resolve) => (timer = setTimeout(() => resolve(0), REPLACE_LIMIT_MS + REPLACE_GRACE_MS)))
-    const n = Number(await Promise.race([run, late]).finally(() => clearTimeout(timer))) || 0
-    if (n && !wc.isDestroyed()) {
-      wc.stopFindInPage('keepSelection')
-      wc.findInPage(query)
+    // of lathe's own pages only a note has text to edit: the fields of the others are settings, names and searches
+    if (isInternalUrl(wc.getURL()) && !wc.getURL().startsWith('swyr://note')) return 0
+    if (w.overlayState?.kind === 'find') delete w.overlayState.stoppedAt
+    // a tab with no page in it yet, and a page that does not answer in time (still loading, hung, held by a dialog), is
+    // not sent the replace at all: the engine would hold it and run it after the command has answered
+    if (!(await runInPage(wc, 'true', { limitMs: REPLACE_ASK_MS, world: REPLACE_WORLD })).ok || w.activeContents() !== wc) return 0
+    // once started the script begins no edit after its budget, and the command waits well past that for its answer (a
+    // page whose own handlers hold an edit for longer is answered with 0 all the same: BUGS.md row 2861)
+    const args = [query, replacement, p.all === true, REPLACE_BUDGET_MS, REPLACE_MAX_EDITS, REPLACE_MAX_FIELDS].map((a) => JSON.stringify(a)).join(', ')
+    const ran = await runInPage<{ count: number; stopped: boolean }>(wc, `(${REPLACE_IN_PAGE})(${args})`, { limitMs: REPLACE_LIMIT_MS, startLimitMs: REPLACE_START_MS, changesPage: true, world: REPLACE_WORLD, gesture: true })
+    if (!ran.ok) return 0
+    const { count, stopped } = ran.value
+    // the bar, if it is still open on this page, says when it stopped early, and searches again
+    if (w.overlayState?.kind === 'find' && w.activeContents() === wc) {
+      if (stopped) w.overlayState.stoppedAt = count
+      if (count) {
+        wc.stopFindInPage('keepSelection')
+        wc.findInPage(query)
+      }
+      core.scheduleBroadcast()
     }
-    return n
+    return count
   })
   // the words last looked for: one for every regular window, one for each private window (gone with it), so
   // a private window's words never come up in another window
@@ -685,7 +875,10 @@ export function registerBuiltins(c: Commands): void {
     if (!wc || !w) return false
     if (w.incognito) privateFind.set(w, query)
     else regularFind = query
-    if (w.overlayState?.kind === 'find') w.overlayState.query = query
+    if (w.overlayState?.kind === 'find') {
+      w.overlayState.query = query
+      delete w.overlayState.stoppedAt
+    }
     if (query) wc.findInPage(query)
     else {
       wc.stopFindInPage('clearSelection')

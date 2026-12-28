@@ -182,7 +182,8 @@ export interface BlockedPopup {
 
 export type OverlayState =
   | { kind: 'commandbar'; mode: 'new' | 'current' | 'tabs'; query: string; seq: number }
-  | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
+  /** stoppedAt: the last Replace stopped before the end, after so many */
+  | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean; stoppedAt?: number }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
   /** byToolbar: opened by a click in the toolbar, where the pointer is then, not over the sidebar */
   | { kind: 'sidebar'; seq: number; byToolbar?: boolean }
