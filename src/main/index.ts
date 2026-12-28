@@ -9,6 +9,7 @@ import { flushSessionCookies, sessionCookiesRestored } from './profiles/SessionC
 import { installChromeIdentity } from './profiles/ChromeIdentity'
 import { Core } from './windows/WindowManager'
 import { registerIpc } from './ipc'
+import { startDownloadNotices } from './downloads/notices'
 import { startAutoArchive, runAutoArchive } from './archive/AutoArchive'
 import { installTestHook, installTestStdio } from './test/TestHook'
 import { runSiteCheck } from './test/SiteCheck'
@@ -185,6 +186,7 @@ if (!gotLock) {
     sweepSaveStages()
     core = new Core()
     initPlatform(core)
+    startDownloadNotices(core)
     startAccessibility(core)
     installPageDialogs(core)
     core.commands.register('archive.runAuto', ({ core: c }, p) => runAutoArchive(c, typeof p.now === 'number' && Number.isFinite(p.now) ? p.now : undefined))

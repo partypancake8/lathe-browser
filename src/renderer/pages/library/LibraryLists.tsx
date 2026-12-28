@@ -1,9 +1,10 @@
 // Library sections for Styles and Downloads.
 import { useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } from 'lucide-react'
+import { FileNameText } from '../../common/FileName'
 import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
 import { isCommitEnter } from '@shared/keys'
-import { invoke } from '../../common/store'
+import { invoke, useView } from '../../common/store'
 import { Button } from '../settings/ui'
 
 function EmptyCard({ id, title, body }: { id: string; title: string; body: string }): ReactNode {
@@ -88,13 +89,26 @@ function bytes(n: number): string {
   return `${(n / 1024 ** 2).toFixed(1)} MB`
 }
 
+/** the Library is the tab in front in its window, or a pane of it, and the window is not hidden */
+function libraryInFront(): boolean {
+  const vs = useView.getState().vs
+  const active = vs?.state.items.find((i) => i.id === vs.window.activeItemId)
+  const ids = active?.panes?.itemIds ?? [active?.id]
+  return document.visibilityState === 'visible' && Boolean(vs?.state.items.some((i) => ids.includes(i.id) && i.url.startsWith('swyr://library')))
+}
+
 export function DownloadsView(): ReactNode {
   const [list, setList] = useState<DownloadEntry[] | null>(null)
   useEffect(() => {
     let alive = true
     const load = (): void => {
       void invoke('platform.state').then((r) => {
-        if (alive) setList(((r as PlatformRuntime | null)?.downloads ?? []).slice().sort((a, b) => b.startedAt - a.startedAt))
+        if (!alive) return
+        const all = ((r as PlatformRuntime | null)?.downloads ?? []).slice().sort((a, b) => b.startedAt - a.startedAt)
+        setList(all)
+        // looked at, they are not new any more; a tab in the background says nothing
+        const ids = all.filter((d) => d.unseen).map((d) => d.id)
+        if (ids.length && libraryInFront()) void invoke('downloads.seen', { ids })
       })
     }
     load()
@@ -124,7 +138,9 @@ export function DownloadsView(): ReactNode {
             <div key={d.id} className="flex items-center gap-3 border-b border-[var(--card-border)] px-4 py-3 last:border-b-0" data-download={d.id}>
               <File size={18} strokeWidth={1.9} className="shrink-0" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[15px] font-semibold">{d.filename}</div>
+                <div className="truncate text-[15px] font-semibold">
+                  <FileNameText name={d.filename} />
+                </div>
                 <div className="truncate text-[12px]">
                   {d.state === 'completed' ? bytes(d.receivedBytes || d.totalBytes) : d.state === 'progressing' ? `${bytes(d.receivedBytes)} so far` : d.state === 'cancelled' ? 'Cancelled' : 'Failed'}
                 </div>

@@ -13,8 +13,13 @@ export function startPlatformSync(): void {
     const ev = e as unknown as { type?: string; platform?: PlatformRuntime }
     if (ev.type === 'platform' && ev.platform) usePlatform.setState({ p: ev.platform })
   })
+  refreshPlatform()
+}
+
+/** asks for the state once: the overlay is not told of every change */
+export function refreshPlatform(): void {
   void window.swyr
-    .invoke('platform.state')
+    ?.invoke('platform.state')
     .then((p) => {
       if (p && typeof p === 'object') usePlatform.setState({ p: p as PlatformRuntime })
     })

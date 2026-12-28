@@ -83,6 +83,7 @@ export const PAGE_COMMANDS = new Set([
   'cert.info',
   'cert.proceed',
   ...PLATFORM_PAGE_COMMANDS, // round 2c
+  'downloads.seen', // swyr://library: Downloads
   ...PAGE_3A_COMMANDS, // round 3a: swyr://styles, swyr://history
   ...DOCUMENT_PAGE_COMMANDS, // round 3b
   ...APP_PAGE_COMMANDS, // round 3c
@@ -139,6 +140,7 @@ const PAGE_USES: Readonly<Record<string, ReadonlySet<string>>> = {
     'downloads.openFile',
     'downloads.retry',
     'downloads.reveal',
+    'downloads.seen',
     'library.media',
     'library.mediaRecent',
     'media.activate',

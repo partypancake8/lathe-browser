@@ -14,7 +14,7 @@ import {
   type DragStartEvent,
   type PointerSensorOptions
 } from '@dnd-kit/core'
-import { Download, Folder, History } from 'lucide-react'
+import { Folder, History } from 'lucide-react'
 import type { Item, ViewState } from '@shared/types'
 import { itemTitle, spacesOn, windowSpaces } from '@shared/ops'
 import { Favicon } from '../common/Favicon'
@@ -28,6 +28,7 @@ import { TodayList } from './sidebar/TodayList'
 import { SpaceSwitcher } from './sidebar/SpaceSwitcher'
 import { MediaBar } from './MediaBar'
 import { UpdateBar } from './UpdateBar'
+import { DownloadButton, DownloadNotice } from './DownloadNotice'
 import { CaptiveBar } from './CaptiveBar'
 import { DefaultBar } from './DefaultBar'
 import { SidebarToggle } from './urlrow/Toolbar'
@@ -297,14 +298,14 @@ export function Sidebar({ vs, peek = false }: { vs: ViewState; peek?: boolean })
         <CaptiveBar />
         <DefaultBar />
         <UpdateBar />
+        {/* (with the sidebar over the page the toolbar has it) */}
+        {!peek && <DownloadNotice vs={vs} />}
         <div className="flex h-10 shrink-0 items-center gap-1 pt-1">
           <button className="icon-btn" title="Archive" onClick={() => invoke('archive.open')} onContextMenu={(e) => showMenu([{ label: 'Open Library', command: 'library.open' }], e)}>
             <History size={16} strokeWidth={1.9} />
           </button>
           {blank || !on ? <div className="flex-1" /> : <SpaceSwitcher vs={vs} />}
-          <button className="icon-btn" title="Downloads" onClick={() => invoke('downloads.open')}>
-            <Download size={16} strokeWidth={1.9} />
-          </button>
+          <DownloadButton vs={vs} />
         </div>
         {peek && <div className="sr-only">sidebar preview</div>}
       </div>

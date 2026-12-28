@@ -121,6 +121,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: 'downloads.openFile', title: 'Open Downloaded File' },
   { name: 'downloads.reveal', title: 'Show Download in Finder' },
   { name: 'downloads.clear', title: 'Clear Downloads' },
+  { name: 'downloads.seen', title: 'Mark Downloads as Seen' },
   { name: 'adblock.toggle', title: 'Turn Ad Blocker On or Off', palette: true },
   { name: 'adblock.allowSite', title: 'Allow Ads on This Site', palette: true },
   { name: 'linkRules.add', title: 'Add Link Rule' },

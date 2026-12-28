@@ -2,10 +2,12 @@
 import { useEffect, type ReactNode } from 'react'
 import { File, FolderOpen, RotateCw, TriangleExclamationPoint, X } from 'lucide-react'
 import type { DownloadEntry } from '@shared/types'
+import { plainName } from '@shared/fileNames'
+import { FileName } from '../common/FileName'
 import { invoke } from '../common/store'
 import { startPlatformSync, usePlatform } from './urlrow/platform'
 
-function size(n: number): string {
+export function size(n: number): string {
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`
   if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`
@@ -25,8 +27,10 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
   return (
     <div data-download={d.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--row-hover)]">
       <File size={16} strokeWidth={1.9} className="shrink-0" />
-      <button data-download-open="" className="min-w-0 flex-1 text-left" disabled={!done} title={done ? 'Open' : d.filename} onClick={() => invoke('downloads.openFile', { id: d.id })}>
-        <div className="truncate text-[13px] font-semibold">{d.filename}</div>
+      <button data-download-open="" className="min-w-0 flex-1 text-left" disabled={!done} title={done ? 'Open' : plainName(d.filename)} onClick={() => invoke('downloads.openFile', { id: d.id })}>
+        <div className="text-[13px] font-semibold">
+          <FileName name={d.filename} />
+        </div>
         <div className="truncate text-[11px] font-medium">{status(d)}</div>
         {d.dangerous && d.state !== 'cancelled' && (
           <div className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--danger)]">
@@ -61,7 +65,13 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
 export function DownloadsPanel({ windowId }: { windowId: number }): ReactNode {
   useEffect(() => startPlatformSync(), [])
   const p = usePlatform((s) => s.p)
-  if (!p || !p.downloadsPanel.includes(windowId)) return null
+  const open = p?.downloadsPanel.includes(windowId) ?? false
+  // what the panel lists is not new any more, in no window
+  const unseen = open ? (p?.downloads.filter((d) => d.unseen).map((d) => d.id) ?? []).join() : ''
+  useEffect(() => {
+    if (unseen) void invoke('downloads.seen', { ids: unseen.split(',') })
+  }, [unseen])
+  if (!p || !open) return null
   return (
     <div className="no-drag absolute inset-x-2 bottom-11 z-20 flex max-h-[55%] flex-col overflow-hidden rounded-xl border border-[var(--card-border)] bg-[var(--card)] shadow-lg">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--card-border)] pl-3 pr-1">

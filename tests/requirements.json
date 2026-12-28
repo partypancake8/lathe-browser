@@ -1044,7 +1044,7 @@
   "requirement": "A download shows progress while it runs and can be cancelled, leaving no partial file.",
   "priority": "P0",
   "status": "done",
-  "evidence": "qa behaviour check passes",
+  "evidence": "qa behaviour check passes; with the downloads panel closed the downloads button shows a ring while a download runs and a dot once it ended, and a notice in the window whose page started it, or where Retry was clicked since, says the file, its progress and its end (tests/dlind170-e2e.mjs)",
   "check": "qa/behaviour.mjs: a large slow download can be cancelled and leaves no partial file"
  },
  {

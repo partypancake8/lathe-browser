@@ -3,6 +3,8 @@ import { useEffect, type ReactNode } from 'react'
 import { useView, invoke } from '../common/store'
 import { SpaceBackground, activeSpace, useSpaceTheme } from '../common/theme'
 import { Sidebar } from '../shell/Sidebar'
+import { DownloadsPanel } from '../shell/DownloadsPanel'
+import { refreshPlatform } from '../shell/urlrow/platform'
 import { CommandBar } from './CommandBar'
 import { FindBar } from './FindBar'
 import { SpaceEditor } from './SpaceEditor'
@@ -27,12 +29,24 @@ export function App(): ReactNode {
   const { dark } = useSpaceTheme(space, vs?.systemDark ?? false)
   const overlay = vs?.window.overlay ?? null
 
+  const byToolbar = overlay?.kind === 'sidebar' && overlay.byToolbar === true
   useEffect(() => {
     if (overlay?.kind !== 'sidebar') return
-    const leave = (): void => void invoke('sidebar.peek', { show: false })
-    document.documentElement.addEventListener('mouseleave', leave)
-    return () => document.documentElement.removeEventListener('mouseleave', leave)
-  }, [overlay?.kind])
+    refreshPlatform()
+    // opened for the downloads panel from the toolbar, the pointer is not over it yet: a leave counts once it was
+    let entered = !byToolbar
+    const enter = (): void => void (entered = true)
+    const leave = (): void => {
+      if (entered) void invoke('sidebar.peek', { show: false })
+    }
+    const root = document.documentElement
+    root.addEventListener('mousemove', enter)
+    root.addEventListener('mouseleave', leave)
+    return () => {
+      root.removeEventListener('mousemove', enter)
+      root.removeEventListener('mouseleave', leave)
+    }
+  }, [overlay?.kind, byToolbar])
 
   if (!vs || !overlay) return null
 
@@ -65,6 +79,7 @@ export function App(): ReactNode {
         <div className="h-full pr-2">
           <SpaceBackground space={space} dark={dark} className="h-full overflow-hidden rounded-r-xl" style={{ boxShadow: '0 12px 32px rgba(0,0,0,0.25)' }}>
             <Sidebar vs={vs} peek />
+            <DownloadsPanel windowId={vs.window.id} />
           </SpaceBackground>
         </div>
       )

@@ -8,6 +8,7 @@ import { IconOrMark, usePageMark } from '../../common/brand/LatheMark'
 import { AddressText } from '../../common/AddressText'
 import { invoke } from '../../common/store'
 import { focusedItem } from '../SplitRow'
+import { ToolbarDownloads } from '../DownloadNotice'
 import { ExtensionActions } from './ExtensionActions'
 import { startPlatformSync, usePlatform } from './platform'
 
@@ -80,6 +81,7 @@ export function Toolbar({ vs }: { vs: ViewState }): ReactNode {
           </>
         )}
         <ExtensionActions vs={vs} divider={web} />
+        {hidden && <ToolbarDownloads vs={vs} />}
       </div>
     </div>
   )

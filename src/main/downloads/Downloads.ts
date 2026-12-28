@@ -34,6 +34,7 @@ let current: Downloads | null = null
 export function useDownloads(d: Downloads): void {
   current = d
 }
+export const theDownloads = (): Downloads | null => current
 
 /**
  * what an extension asked for one download (chrome.downloads.download): filename, a path inside the downloads folder
@@ -501,6 +502,12 @@ function isWhole(item: DownloadItem, file: string): boolean {
   return item.getState() === 'progressing' && total > 0 && item.getReceivedBytes() === total && fileStamp(file).split(' ')[1] === String(total)
 }
 
+/** a retried download is the window's where Retry was clicked, not its first window's; without one it is no window's */
+function belongsTo(d: DownloadEntry, windowId: number | undefined): void {
+  if (windowId === undefined) delete d.windowId
+  else d.windowId = windowId
+}
+
 /** rows whose path a later download was given, and the file there at that time (fileStamp) */
 const takenOver = new WeakMap<DownloadEntry, string>()
 
@@ -570,6 +577,8 @@ interface Restart {
   id: string
   source: Source
   entry: DownloadEntry
+  /** the window where Retry was clicked */
+  windowId?: number
   timer: NodeJS.Timeout
 }
 
@@ -604,6 +613,8 @@ export class Downloads {
   private readonly parts = new Map<string, { path: string; stamp: string }>()
   /** downloads under way that are to replace a file without a save panel, and the hidden file each is written to */
   private readonly replacing = new Map<DownloadItem, string>()
+  /** told after each change of the list, beside the host */
+  readonly watchers: Array<() => void> = []
   /** the clean-up of the quit ran: an answered file that the engine calls completed after it is put in its place at once */
   private quitting = false
 
@@ -629,13 +640,31 @@ export class Downloads {
     })
   }
 
-  /** the list changed: each entry says whether Retry can do anything for it, then the windows are told */
+  /** the list changed: each entry says whether it ended and whether Retry can do anything for it, then the windows are told */
   private changed(): void {
     for (const d of this.list) {
+      if (d.state === 'progressing') {
+        delete d.endedAt
+        delete d.unseen
+      } else if (d.endedAt === undefined) {
+        d.endedAt = Date.now()
+        // (one that failed while its save panel is up is news; one cancelled there is not)
+        if (!d.asking || d.state === 'interrupted') d.unseen = true
+      }
+      if (d.asking && d.state === 'cancelled') delete d.unseen
       if ((d.state === 'interrupted' || d.state === 'cancelled') && !this.canResume(d) && !this.canRestart(d)) d.noRetry = true
       else delete d.noRetry
     }
     this.host.changed()
+    for (const told of this.watchers) runStep(told)
+  }
+
+  /** a downloads panel lists these rows: the ones that ended are not new any more */
+  markSeen(ids: readonly unknown[]): boolean {
+    const now = this.list.filter((d) => d.unseen && ids.includes(d.id))
+    for (const d of now) delete d.unseen
+    if (now.length) this.changed()
+    return now.length > 0
   }
 
   /** the engine can go on with it where it stopped */
@@ -779,6 +808,7 @@ export class Downloads {
       answeredPaths.set(item, () => savePath)
       this.replacing.set(item, hidden)
     }
+    const from = again ? again.windowId : windowFor(page)?.id
     const entry: DownloadEntry = {
       id: newId('dl'),
       filename: path.basename(savePath),
@@ -791,7 +821,9 @@ export class Downloads {
       dangerous: isDangerousDownload(path.basename(savePath)),
       ...(origin ? { profileId: origin.profileId } : {}),
       ...(origin?.incognito ? { incognito: true } : {}),
-      ...(saveAs ? { saveAs: true } : {})
+      ...(saveAs ? { saveAs: true } : {}),
+      ...(from !== undefined ? { windowId: from } : {}),
+      ...(panel ? { asking: true } : {})
     }
     // the path is held until the download ends, however it ends
     const release = reservePath(panel ? hidden : savePath)
@@ -966,6 +998,8 @@ export class Downloads {
 
   /** a Retry that saved nothing: the row it replaced comes back, and can be tried again */
   private putBack(r: Restart): void {
+    delete r.entry.endedAt // it ended again now
+    belongsTo(r.entry, r.windowId)
     this.list.unshift(r.entry)
     this.sources.set(r.entry.id, r.source)
     this.changed()
@@ -1090,6 +1124,7 @@ export class Downloads {
       this.endCancelled(q)
       return
     }
+    delete q.entry.asking
     q.replaces = !q.unconfirmed && fs.existsSync(target)
     this.setPlace(q, target)
     if (q.item.getState() === 'completed') void this.settleFile(q)
@@ -1439,12 +1474,14 @@ export class Downloads {
    * Retry from the panel: a download Chromium can continue (the server keeps the file and the part is on disk) goes on
    * where it stopped; any other failed or cancelled one starts again from its address in the same profile, as a new
    * row in place of the old one (asking where to save again when the old one did). The old row comes back when the
-   * server's answer is not the file, or does not come in time. Returns how, or false when there is nothing to retry.
+   * server's answer is not the file, or does not come in time. windowId: the window where it was asked for, whose download
+   * it is from then on. Returns how, or false when there is nothing to retry.
    */
-  retry(id: string): 'resumed' | 'restarted' | false {
+  retry(id: string, windowId?: number): 'resumed' | 'restarted' | false {
     const d = this.get(id)
     if (!d || (d.state !== 'interrupted' && d.state !== 'cancelled')) return false
     if (this.canResume(d)) {
+      belongsTo(d, windowId)
       this.resume(id)
       return 'resumed'
     }
@@ -1459,6 +1496,7 @@ export class Downloads {
       id: newId('r'),
       source,
       entry: d,
+      windowId,
       timer: setTimeout(() => {
         this.takeRestart(waiting.id)
         this.putBack(waiting)

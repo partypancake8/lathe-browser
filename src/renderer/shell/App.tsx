@@ -9,6 +9,7 @@ import { SpaceBackground, activeSpace, useSpaceTheme } from '../common/theme'
 import { Sidebar } from './Sidebar'
 import { SplitDividers, useTabDragWatcher } from './SplitDropZones'
 import { DownloadsPanel } from './DownloadsPanel'
+import { DownloadNews } from './DownloadNotice'
 import { TOOLBAR, Toolbar } from './urlrow/Toolbar'
 import { SidePanelFrame } from './SidePanelFrame'
 import { createPointerDrag } from '../common/drag'
@@ -87,6 +88,7 @@ export function App(): ReactNode {
         )}
       </div>
       <SplitDividers vs={vs} />
+      <DownloadNews vs={vs} />
       <SidePanelFrame vs={vs} />
     </SpaceBackground>
   )

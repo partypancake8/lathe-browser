@@ -184,7 +184,8 @@ export type OverlayState =
   | { kind: 'commandbar'; mode: 'new' | 'current' | 'tabs'; query: string; seq: number }
   | { kind: 'find'; query: string; active: number; matches: number; seq: number; replace?: boolean }
   | { kind: 'spaceEdit'; spaceId: string; seq: number }
-  | { kind: 'sidebar'; seq: number }
+  /** byToolbar: opened by a click in the toolbar, where the pointer is then, not over the sidebar */
+  | { kind: 'sidebar'; seq: number; byToolbar?: boolean }
   | { kind: 'toast'; message: string; wide?: boolean; seq: number }
   | DialogOverlay
   // round 2a
@@ -456,6 +457,14 @@ export interface DownloadEntry {
   noRetry?: boolean
   /** saved, but the disk refused the mark that makes macOS check a downloaded file: the panel warns, opening asks */
   unmarked?: boolean
+  /** the window whose page started it, or where Retry was clicked since: it shows the notice; none for an extension's download */
+  windowId?: number
+  /** its save panel was not answered with a path: unless it failed, the notice, the ring and the dot leave it out */
+  asking?: boolean
+  /** when it ended (ms); none while it is under way */
+  endedAt?: number
+  /** it ended, and no downloads panel has listed it since */
+  unseen?: boolean
 }
 
 export interface AdblockStats {
