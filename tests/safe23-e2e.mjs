@@ -21,7 +21,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
 import { isInternalAddress, isInternalHost } from '../src/main/extensions/api/patterns.ts'
@@ -148,10 +148,7 @@ try {
     const ext = await t.dispatch('extensions.loadUnpacked', { path: path.join(repo, 'tests/fixtures/safe23') })
     extId = ext?.id ?? ''
     const run = (step, args) =>
-      Promise.race([
-        ev((_e, [n, a]) => globalThis.__safe23Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]),
-        sleep(25000).then(() => ({ error: 'no answer' }))
-      ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+      within(ev((_e, [n, a]) => globalThis.__safe23Driver?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [step, args ?? {}]), 25000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
     const call = (ns, fn, ...args) => run('call', { ns, fn, args })
     if (/^[a-p]{32}$/.test(extId)) {
       await ev(

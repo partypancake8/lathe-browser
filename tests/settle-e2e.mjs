@@ -12,6 +12,8 @@
 //       whose server answers only after 1 s, is not stopped: the tab ends on the link and its request completes.
 //   S5  an address whose server answers 204 (no page: nothing commits, fails or downloads) is requested exactly once
 //       for each lost load, over 20 lost loads: a load made again is never made a third time once it began.
+// The attempts of a part take turns in a few tabs: one is made at a time, in the tab in front, and while its tab is
+// watched for what may still follow, the next one is made in another tab.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { launch, sleep, tmpDir } from './harness.mjs'
@@ -70,20 +72,59 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const A = (p) => `http://127.0.0.1:${server.address().port}${p}`
 const ATTEMPTS = Number(process.env.SETTLE_ATTEMPTS) || 64
 
+/**
+ * makes attempts 0, 1, 2 ... in `tabs` tabs of one app while more(i) says so. go({ tab, i, asked }) makes one, in its
+ * tab, in front since before it was called; from asked() on, called once swyr's navigation was asked for, the other
+ * tabs take their turn. tab: { id, wc }, the tab and the number of its page
+ */
+async function sweep(t, tabs, more, go) {
+  const made = []
+  for (let n = 0; n < tabs; n++) {
+    const url = A('/tab?n=' + n)
+    const id = await t.dispatch('tab.new', { url })
+    await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'tab', 'the tab', 10000)
+    made.push({ id, wc: await t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u).id, url) })
+  }
+  let next = 0
+  let front = Promise.resolve()
+  const errors = []
+  await Promise.all(
+    made.map(async (tab) => {
+      while (!errors.length) {
+        const before = front
+        let asked
+        front = new Promise((r) => (asked = r))
+        await before
+        try {
+          if (errors.length || !more(next)) return
+          const i = next++
+          await t.dispatch('tab.activate', { id: tab.id })
+          await go({ tab, i, asked })
+        } catch (err) {
+          errors.push(err)
+        } finally {
+          asked()
+        }
+      }
+    })
+  )
+  if (errors.length) throw errors[0]
+}
+
 /** the tab's page, its address and whether it is loading */
-const tabState = (t) =>
-  t.app.evaluate(({ webContents }) => {
-    const w = webContents.getAllWebContents().find((x) => /^http:\/\/127\.0\.0\.1:\d+\//.test(x.getURL()))
+const tabState = (t, tab) =>
+  t.app.evaluate(({ webContents }, id) => {
+    const w = webContents.fromId(id)
     return w ? { url: w.getURL(), loading: w.isLoading() } : null
-  })
+  }, tab.wc)
 
 /** waits until the tab stops loading, on `url` when one is given (5 s at most), and gives its state */
-async function settled(t, url) {
+async function settled(t, tab, url) {
   const t0 = Date.now()
   let end = null
   while (Date.now() - t0 < 5000) {
     await sleep(100)
-    end = await tabState(t)
+    end = await tabState(t, tab)
     if (end && !end.loading && (!url || end.url === url)) break
   }
   return end
@@ -91,14 +132,15 @@ async function settled(t, url) {
 
 /**
  * one attempt: arms the main process to run `command` (a swyr command) `delay` ms after the page starts its own
- * navigation, clicks the page's button, and records the main frame's navigation starts and commits from then on
+ * navigation, clicks the page's button, and records the main frame's navigation starts and commits from then on.
+ * Resolves once the command was given
  */
-async function attempt(t, { delay, command, payload, onCommitOf, click }) {
+async function attempt(t, { tab, i, asked }, { command, payload, onCommitOf, click }) {
   await t.app.evaluate(({ webContents }, a) => {
-    const wc = webContents.getAllWebContents().find((w) => /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()))
+    const wc = webContents.fromId(a.wc)
     if (!wc) throw new Error('no page')
     const g = globalThis
-    const rec = (g.__settle = { asked: 0, events: [] })
+    const rec = ((g.__settle ??= {})[a.i] = { asked: 0, events: [] })
     wc.once('will-navigate', () =>
       setTimeout(() => {
         rec.asked = Date.now()
@@ -123,8 +165,10 @@ async function attempt(t, { delay, command, payload, onCommitOf, click }) {
       wc.off('did-start-navigation', onStart)
       wc.off('did-navigate', onCommit)
     }, 6000)
-  }, { delay, command, payload, onCommitOf, click })
+  }, { wc: tab.wc, i, delay: i % 16, command, payload, onCommitOf, click })
   await t.app.evaluate(() => globalThis.__swyr.evalInActiveTab(`setTimeout(() => document.getElementById('b').click(), 0); 1`))
+  for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(20)) if (await t.app.evaluate((_e, n) => globalThis.__settle[n].asked, i)) break
+  asked()
 }
 
 /**
@@ -132,8 +176,8 @@ async function attempt(t, { delay, command, payload, onCommitOf, click }) {
  * swyr's was asked for, and 'lost' when, besides, nothing swyr started began in the main frame up to `until` ms after
  * that commit (or up to the click, when one was made)
  */
-async function verdict(t, pageUrl, until) {
-  const rec = await t.app.evaluate(() => globalThis.__settle)
+async function verdict(t, i, pageUrl, until) {
+  const rec = await t.app.evaluate((_e, n) => globalThis.__settle[n], i)
   const commit = rec.events.find((e) => e.kind === 'commit' && e.url.includes(pageUrl))
   const raced = Boolean(rec.asked && commit && commit.at >= rec.asked)
   const click = rec.events.find((e) => e.kind === 'click')
@@ -147,18 +191,19 @@ await part('S1 a lost address load is started again', async () => {
   const t = await launch({ userData: tmpDir('swyr-settle-s1-') })
   try {
     await t.waitFor((x) => x.windows?.length === 1, 'started')
-    const id = await t.dispatch('tab.new', { url: A('/form?i=0') })
     let raced = 0
     const lost = []
-    for (let i = 0; i < ATTEMPTS; i++) {
-      if (i > 0) await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
+    await sweep(t, 3, (i) => i < ATTEMPTS, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
       const target = A('/frames?i=' + i)
-      await attempt(t, { delay: i % 16, command: 'tab.navigate', payload: { url: target } })
-      const end = await settled(t, target)
-      const v = await verdict(t, '/done', 300)
+      await attempt(t, at, { command: 'tab.navigate', payload: { url: target } })
+      const end = await settled(t, tab, target)
+      const v = await verdict(t, i, '/done', 300)
       if (v.raced) raced++
       if (!end || end.url !== target || end.loading) {
         const seen = v.rec.events.map((e) => `${e.kind} ${e.at - v.rec.asked}${e.url ? ' ' + new URL(e.url).pathname : ''}${e.byPage ? ' by the page' : ''}`).join(', ')
@@ -166,7 +211,7 @@ await part('S1 a lost address load is started again', async () => {
         await t.dispatch('tab.stop', { itemId: id })
         await sleep(300)
       }
-    }
+    })
     console.log(`settle: S1 ${raced} of ${ATTEMPTS} attempts had the page commit after the tab navigation was asked for; ${lost.length} lost`)
     assert.deepEqual(lost, [], 'every tab navigation ends on its address and stops loading within 5 s')
     assert.ok(raced >= 1, 'the sweep reached the moment the page commits its own navigation at least once')
@@ -179,19 +224,20 @@ await part('S2 a lost Reload after a form sent with POST is not started again', 
   const t = await launch({ userData: tmpDir('swyr-settle-s2-') })
   try {
     await t.waitFor((x) => x.windows?.length === 1, 'started')
-    const id = await t.dispatch('tab.new', { url: A('/postform?i=0') })
     let raced = 0
     let lostCount = 0
     const wrong = []
-    for (let i = 0; i < ATTEMPTS; i++) {
-      if (i > 0) await t.dispatch('tab.navigate', { itemId: id, url: A('/postform?i=' + i) })
+    await sweep(t, 4, (i) => i < ATTEMPTS, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/postform?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Post form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
-      await attempt(t, { delay: i % 16, command: 'tab.reload', payload: { itemId: id } })
-      const end = await settled(t)
+      await attempt(t, at, { command: 'tab.reload', payload: { itemId: id } })
+      const end = await settled(t, tab)
       await sleep(700)
-      const v = await verdict(t, '/posted', 300)
+      const v = await verdict(t, i, '/posted', 300)
       if (v.raced) raced++
       if (v.lost) lostCount++
       const posts = log.filter((e) => e.method === 'POST' && e.body === 'i=' + i).length
@@ -204,7 +250,7 @@ await part('S2 a lost Reload after a form sent with POST is not started again', 
         await t.dispatch('tab.stop', { itemId: id })
         await sleep(300)
       }
-    }
+    })
     console.log(`settle: S2 ${raced} of ${ATTEMPTS} attempts had the posted page commit after the reload was asked for, ${lostCount} with the reload lost`)
     assert.deepEqual(wrong, [], 'the form reaches the server once and the tab stops loading')
     assert.ok(raced >= 1, 'the sweep reached the moment the page commits its own navigation at least once')
@@ -217,22 +263,23 @@ await part('S3 a lost Back is not started again', async () => {
   const t = await launch({ userData: tmpDir('swyr-settle-s3-') })
   try {
     await t.waitFor((x) => x.windows?.length === 1, 'started')
-    const id = await t.dispatch('tab.new', { url: A('/before?i=0') })
     let raced = 0
     let lostCount = 0
     const wrong = []
-    for (let i = 0; i < ATTEMPTS; i++) {
-      if (i > 0) await t.dispatch('tab.navigate', { itemId: id, url: A('/before?i=' + i) })
+    await sweep(t, 4, (i) => i < ATTEMPTS, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/before?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.url === A('/before?i=' + i), 'the first page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
-      await attempt(t, { delay: i % 16, command: 'tab.back', payload: { itemId: id } })
-      const end = await settled(t)
+      await attempt(t, at, { command: 'tab.back', payload: { itemId: id } })
+      const end = await settled(t, tab)
       await sleep(600)
-      const v = await verdict(t, '/done', 300)
+      const v = await verdict(t, i, '/done', 300)
       if (v.raced) raced++
       if (!end || end.loading) wrong.push(`attempt ${i}: the tab is still loading ${JSON.stringify(end)}`)
       // a Back that begins well after the page's commit is one started again: it acts from the page that came in
@@ -240,14 +287,14 @@ await part('S3 a lost Back is not started again', async () => {
       if (v.lost) {
         lostCount++
         if (!end?.url.includes('/done?i=' + i)) wrong.push(`attempt ${i}: the Back was lost, yet the tab is on ${end?.url}`)
-        const after = log.filter((e) => e.at > v.commit.at && !e.path.startsWith('/favicon'))
+        const after = log.filter((e) => e.at > v.commit.at && e.path.endsWith('?i=' + i))
         if (after.length) wrong.push(`attempt ${i}: requests after the page's commit: ${after.map((e) => e.path).join(' ')}`)
       }
       if (!end || end.loading) {
         await t.dispatch('tab.stop', { itemId: id })
         await sleep(300)
       }
-    }
+    })
     console.log(`settle: S3 ${raced} of ${ATTEMPTS} attempts had the page commit after Back was asked for, ${lostCount} with Back lost`)
     assert.deepEqual(wrong, [], 'a lost Back leaves the tab on the page the page went to, with no request after')
     assert.ok(raced >= 1, 'the sweep reached the moment the page commits its own navigation at least once')
@@ -260,18 +307,19 @@ await part('S4 a slow link clicked while a lost load is watched is not stopped',
   const t = await launch({ userData: tmpDir('swyr-settle-s4-') })
   try {
     await t.waitFor((x) => x.windows?.length === 1, 'started')
-    const id = await t.dispatch('tab.new', { url: A('/form?i=0') })
     let lostCount = 0
     const wrong = []
-    for (let i = 0; i < ATTEMPTS * 1.5 && lostCount < 4; i++) {
-      if (i > 0) await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
+    await sweep(t, 4, (i) => i < ATTEMPTS * 1.5 && lostCount < 4, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
-      await attempt(t, { delay: i % 16, command: 'tab.navigate', payload: { url: A('/frames?i=' + i) }, onCommitOf: '/done', click: "document.getElementById('slow').click()" })
+      await attempt(t, at, { command: 'tab.navigate', payload: { url: A('/frames?i=' + i) }, onCommitOf: '/done', click: "document.getElementById('slow').click()" })
       await sleep(1200)
-      const end = await settled(t)
-      const v = await verdict(t, '/done', 0)
+      const end = await settled(t, tab)
+      const v = await verdict(t, i, '/done', 0)
       if (!end || end.loading) wrong.push(`attempt ${i}: the tab is still loading ${JSON.stringify(end)}`)
       // swyr starts a lost load again LOST_START_MS (0.4 s) after the page's commit: none may begin that late
       const late = v.commit ? v.begun.filter((e) => e.at >= v.commit.at + 350) : []
@@ -288,7 +336,7 @@ await part('S4 a slow link clicked while a lost load is watched is not stopped',
         await t.dispatch('tab.stop', { itemId: id })
         await sleep(300)
       }
-    }
+    })
     console.log(`settle: S4 ${lostCount} attempt(s) had the address load lost before the link was clicked`)
     assert.deepEqual(wrong, [], 'the link the person clicked is not stopped and the tab ends on it')
     assert.ok(lostCount >= 1, 'the sweep lost an address load before the click at least once')
@@ -301,20 +349,21 @@ await part('S5 a lost load whose server answers 204 reaches the server once', as
   const t = await launch({ userData: tmpDir('swyr-settle-s5-') })
   try {
     await t.waitFor((x) => x.windows?.length === 1, 'started')
-    const id = await t.dispatch('tab.new', { url: A('/form?i=0') })
     let lostCount = 0
     const perLost = []
     const wrong = []
-    for (let i = 0; i < 400 && lostCount < 20; i++) {
-      if (i > 0) await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
+    await sweep(t, 6, (i) => i < 400 && lostCount < 20, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
-      await attempt(t, { delay: i % 16, command: 'tab.navigate', payload: { url: A('/nocontent?i=' + i) } })
+      await attempt(t, at, { command: 'tab.navigate', payload: { url: A('/nocontent?i=' + i) } })
       // the watch, its stop, a load made again and any further one have all had their time
       await sleep(3500)
-      const end = await settled(t)
-      const v = await verdict(t, '/done', 300)
+      const end = await settled(t, tab)
+      const v = await verdict(t, i, '/done', 300)
       const hits = log.filter((e) => e.path === '/nocontent?i=' + i).length
       if (hits > 1) wrong.push(`attempt ${i}: the server got ${hits} requests for one load`)
       if (!end || end.loading) wrong.push(`attempt ${i}: the tab is still loading ${JSON.stringify(end)}`)
@@ -327,7 +376,7 @@ await part('S5 a lost load whose server answers 204 reaches the server once', as
         await t.dispatch('tab.stop', { itemId: id })
         await sleep(300)
       }
-    }
+    })
     console.log(`settle: S5 ${lostCount} lost load(s) of an address answered with 204; requests per lost load: ${perLost.join(' ')}`)
     assert.deepEqual(wrong, [], 'one request reaches the server for each load')
     assert.ok(lostCount >= 20, 'the sweep lost 20 loads')

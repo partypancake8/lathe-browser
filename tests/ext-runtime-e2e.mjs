@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('ext-runtime-e2e', 6)
@@ -329,7 +329,7 @@ try {
   await check('C1 quitting with an extension on ends swyr cleanly (no crash on the way out)', async () => {
     const ended = new Promise((resolve) => t.app.process().once('exit', (code, signal) => resolve({ code, signal })))
     await t.app.evaluate(({ app }) => void setTimeout(() => app.quit(), 50)).catch(() => undefined)
-    const r = await Promise.race([ended, sleep(15000).then(() => 'still running 15 s after the quit')])
+    const r = await within(ended, 15000, () => 'still running 15 s after the quit')
     assert.deepEqual(r, { code: 0, signal: null }, 'swyr ended with ' + JSON.stringify(r))
   })
 } finally {

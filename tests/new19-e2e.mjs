@@ -21,7 +21,7 @@ import http from 'node:http'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 const require = createRequire(path.join(repo, 'package.json'))
@@ -292,10 +292,7 @@ try {
 
   // the test extensions, each with a hidden driver page (chrome.* calls run in its worker)
   const run = (key, step, args) =>
-    Promise.race([
-      ev((_e, [g, n, a]) => globalThis[g]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__n19${key}`, step, args ?? {}]),
-      sleep(40000).then(() => ({ error: 'no answer' }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, [g, n, a]) => globalThis[g]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__n19${key}`, step, args ?? {}]), 40000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const call = (key, ns, fn, ...args) => run(key, 'call', { ns, fn, args })
   if (wants('N1', 'N3', 'N5')) {
     for (const key of Object.keys(EXT)) {
@@ -631,7 +628,7 @@ if (wants('N6', 'N6q')) {
       const pid = B.app.process().pid
       const exited = new Promise((r) => B.app.process().once('exit', r))
       process.kill(pid, 'SIGKILL')
-      await Promise.race([exited, sleep(5000)])
+      await within(exited, 5000, () => undefined)
       crashed = true
     } finally {
       if (!crashed) await B.close({ keepProfile: true }).catch(() => undefined)

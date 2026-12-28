@@ -23,7 +23,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import * as P from '../src/main/extensions/api/patterns.ts'
 
@@ -483,14 +483,14 @@ try {
   await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.emit('focus'), W1)
   await sleep(300)
   const flow = (wcId) => inWc(wcId, `chrome.identity.launchWebAuthFlow({ url: ${JSON.stringify(at('/auth'))}, interactive: true }).then((u) => u, (e) => 'error: ' + e.message)`)
-  const fromB = await Promise.race([flow(fullPageB), sleep(10000).then(() => 'no answer')])
+  const fromB = await within(flow(fullPageB), 10000, () => 'no answer')
   console.log('M7 from B with A window current', JSON.stringify(fromB))
   check('M7 the sign-in runs in the calling extension profile (not the current window profile)', () => assert.match(String(fromB), /who=B$/))
   const W3 = await t.dispatch('window.newIncognito', {})
   await sleep(800)
   await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.emit('focus'), W3)
   await sleep(300)
-  const fromA = await Promise.race([flow(fullPage), sleep(10000).then(() => 'no answer')])
+  const fromA = await within(flow(fullPage), 10000, () => 'no answer')
   console.log('M7 from A with a private window current', JSON.stringify(fromA))
   check('M7 the sign-in never runs in a private window', () => assert.match(String(fromA), /who=A$/))
   // a second window on the same private space (New Window from the private window) is just as private
@@ -499,7 +499,7 @@ try {
   const w4 = (await t.state()).windows.find((w) => w.id === W4)
   await ev(({ BaseWindow }, id) => BaseWindow.fromId(id)?.emit('focus'), W4)
   await sleep(300)
-  const fromA2 = await Promise.race([flow(fullPage), sleep(10000).then(() => 'no answer')])
+  const fromA2 = await within(flow(fullPage), 10000, () => 'no answer')
   const panelInPrivate = await inWc(fullPage, `chrome.sidePanel.open({ windowId: ${W4} }).then(() => 'opened', (e) => 'error: ' + e.message)`)
   console.log('M7 second private window', JSON.stringify({ W4, incognito: w4?.incognito, fromA2, panelInPrivate }))
   check('M7 a second window on the private space is private too: no sign-in there, no side panel there', () => {
@@ -576,10 +576,7 @@ try {
   console.log('--- M2 native host lifetimes')
   let silent0 = pids('silent')
   const t0 = Date.now()
-  const oneShot = await Promise.race([
-    inWc(fullPage, `chrome.runtime.sendNativeMessage(${JSON.stringify(SILENT)}, { q: 1 }).then((r) => ({ reply: r }), (e) => ({ error: e.message }))`),
-    sleep(9000).then(() => 'no answer')
-  ])
+  const oneShot = await within(inWc(fullPage, `chrome.runtime.sendNativeMessage(${JSON.stringify(SILENT)}, { q: 1 }).then((r) => ({ reply: r }), (e) => ({ error: e.message }))`), 9000, () => 'no answer')
   const oneShotMs = Date.now() - t0
   const oneShotPid = newPids('silent', silent0)[0] ?? -1
   const oneShotGone = await waitFor(() => !alive(oneShotPid), 10000)

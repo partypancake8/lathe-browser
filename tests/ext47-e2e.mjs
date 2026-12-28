@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import { debuggerPayloadWithoutCredentials as clean } from '../src/main/extensions/api/patterns.ts'
 
@@ -182,10 +182,7 @@ try {
       [partition, id, key]
     )
     const inPage = (js, ms = 20000) =>
-      Promise.race([
-        ev((_e, [k, j]) => globalThis[k].webContents.executeJavaScript(j, true), [key, js]),
-        sleep(ms).then(() => ({ pending: true }))
-      ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+      within(ev((_e, [k, j]) => globalThis[k].webContents.executeJavaScript(j, true), [key, js]), ms, () => ({ pending: true })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
     const run = (step, args, ms) => inPage(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step, args: args ?? {} })})`, ms)
     await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
     return { key, run, inPage, call: (ns, fn, ...args) => run('call', { ns, fn, args }) }

@@ -1,16 +1,29 @@
 // Shared launcher for headless checks: starts the built app through the __swyr test hook.
 import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { ensureCopy } from './electron-copy.mjs'
+import { electronCopy } from './electron-copy.mjs'
 
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(repo, 'package.json'))
 const { _electron } = require('playwright')
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** p, or what `late` gives after ms. The timer ends with the race: one left running keeps a finished test file from ending. */
+export async function within(p, ms, late) {
+  const over = Symbol('over')
+  let timer
+  try {
+    const v = await Promise.race([p, new Promise((r) => (timer = setTimeout(r, ms, over)))])
+    return v === over ? late() : v
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /*
  * Temp folder cleanup. Every folder the harness makes with mkdtemp (launch profiles, tmpDir() folders) is
@@ -59,14 +72,7 @@ for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
  * with a part missing is made again, and this throws, before anything starts, when no whole copy can be made.
  */
 export function testElectron() {
-  const src = path.join(repo, 'node_modules/electron/dist/Electron.app')
-  const exe = path.join(src, 'Contents/MacOS/Electron')
-  if (process.platform !== 'darwin') return require('electron')
-  const version = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/electron/package.json'), 'utf8')).version
-  const dir = path.join(os.tmpdir(), 'swyr-test-electron', `${version}-${Math.round(fs.statSync(exe).mtimeMs)}`)
-  const bin = path.join(dir, 'Electron.app/Contents/MacOS/Electron')
-  ensureCopy(src, dir)
-  return bin
+  return electronCopy(repo) ?? require('electron')
 }
 
 /*
@@ -219,6 +225,15 @@ function checkDumps(d) {
   return d.lines
 }
 
+/**
+ * waits until the process that writes a launch's dumps is gone (5 s at most): it goes on for a moment after the app, and
+ * a crash as the app ended is in its folder only then. It is known by the folder, which it is started with.
+ */
+async function dumpsWritten(d) {
+  if (process.platform !== 'darwin') return
+  for (const t0 = Date.now(); Date.now() - t0 < 5000; await sleep(50)) if (spawnSync('pgrep', ['-f', d.dir]).status !== 0) return
+}
+
 // before the cleanup above removes the folders
 process.prependListener('exit', () => {
   for (const d of dumpFolders) checkDumps(d)
@@ -284,9 +299,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
   })
   // the guard says it passed the downloads folder. No answer in time fails the launch; an error (the connection to the
   // app is gone) does not: how such an app ended is looked at below
-  let limit
-  const guard = await Promise.race([app.evaluate(() => globalThis.__downloadsGuard ?? 'none').catch(() => null), new Promise((r) => (limit = setTimeout(r, 30000, 'late')))])
-  clearTimeout(limit)
+  const guard = await within(app.evaluate(() => globalThis.__downloadsGuard ?? 'none').catch(() => null), 30000, () => 'late')
   if (refused()) throw new Error(refused())
   if (guard === 'none' || guard === 'late') {
     app.process().kill('SIGKILL')
@@ -329,11 +342,9 @@ export async function launch({ userData, log, onboarding = false, require: prelo
   // the line stays listed for the end of the test file too: a test that catches the error does not hide the crash
   const crashError = (line) => new Error(line)
   const withTimeout = (p, ms, label) =>
-    Promise.race([
-      p,
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout: ' + label)), ms)),
-      crashed.then((line) => Promise.reject(crashError(line)))
-    ])
+    within(Promise.race([p, crashed.then((line) => Promise.reject(crashError(line)))]), ms, () => {
+      throw new Error('timeout: ' + label)
+    })
   const api = {
     app,
     userData: dir,
@@ -368,10 +379,9 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
       if (!watch.end) {
-        const limit = sleep(QUIT_LIMIT_MS).then(() => 'limit')
         // a close the test tool gives up on early (its connection to the app is gone) says nothing about the quit: the
         // app has the rest of the limit to end
-        const how = await Promise.race([app.close().then(() => 'closed', () => Promise.race([ended, limit])), limit])
+        const how = await within(app.close().then(() => 'closed', () => ended), QUIT_LIMIT_MS, () => 'limit')
         if (how === 'limit' && !watch.end) {
           // the harness's own stop of an app whose quit did not finish: not a crash, but a failure unless declared
           if (watch.slowQuit) {
@@ -384,8 +394,9 @@ export async function launch({ userData, log, onboarding = false, require: prelo
           proc.kill('SIGKILL')
         }
         // the process 'exit' event can come after the app reports closed: its end is what is judged
-        await Promise.race([ended, sleep(5000)])
+        await within(ended, 5000, () => undefined)
       }
+      await dumpsWritten(dumps)
       checkDumps(dumps)
       if (!keepProfile && userData === undefined) removeOwned(dir)
       if (watch.crash) throw crashError(watch.crash)

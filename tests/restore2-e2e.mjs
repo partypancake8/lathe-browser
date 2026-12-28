@@ -10,7 +10,7 @@
 //   S4  a pane never crosses the private line, either way
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('restore2', 8)
@@ -42,7 +42,7 @@ async function quit(t) {
   if (proc.exitCode !== null) return
   const gone = new Promise((r) => proc.once('exit', r))
   await t.app.evaluate(({ app }) => setTimeout(() => app.quit(), 10)).catch(() => undefined)
-  const done = await Promise.race([gone.then(() => true), sleep(15000).then(() => false)])
+  const done = await within(gone.then(() => true), 15000, () => false)
   if (!done) {
     proc.kill('SIGKILL')
     throw new Error('quit did not finish within 15 s')

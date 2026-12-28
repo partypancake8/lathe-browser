@@ -16,7 +16,7 @@ import http from 'node:http'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 const require = createRequire(path.join(repo, 'package.json'))
@@ -240,10 +240,7 @@ try {
   // the test extensions, each with a hidden driver page (chrome.* calls run in its worker)
   const exts = {}
   const run = (key, step, args) =>
-    Promise.race([
-      ev((_e, [g, n, a]) => globalThis[g]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__n14${key}`, step, args ?? {}]),
-      sleep(20000).then(() => ({ error: 'no answer' }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(ev((_e, [g, n, a]) => globalThis[g]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__n14${key}`, step, args ?? {}]), 20000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const call = (key, ns, fn, ...args) => run(key, 'call', { ns, fn, args })
   for (const key of Object.keys(EXT)) {
     const ext = await t.dispatch('extensions.loadUnpacked', { path: EXT[key] })

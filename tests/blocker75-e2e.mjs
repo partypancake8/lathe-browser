@@ -123,8 +123,9 @@ const ask = net.fetch.bind(net)
 net.fetch = (url, init) => ask(/^https:\\/\\/raw\\.githubusercontent\\.com\\//.test(String(url)) ? ${JSON.stringify(at('/lists/'))} + String(url).split('/').pop() : url, init)
 `
 )
-// a look at the lists every 100 ms, so a due set is fetched again at the earliest 2.4 s after the last time
-Object.assign(process.env, { SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: '100' })
+// a look at the lists every 50 ms, so a due set is fetched again at the earliest 1.2 s after the last time. That has to be
+// longer than a refresh takes with a file that is asked for four times: a refresh that began late would end after setDue
+Object.assign(process.env, { SWYR_ADBLOCK_REFRESH_MS: '100', SWYR_ADBLOCK_CHECK_MS: '50', SWYR_ADBLOCK_RETRY_MS: '100' })
 delete process.env.SWYR_ADBLOCK_FILTERS
 delete process.env.SWYR_ADBLOCK_RESOURCES
 
@@ -394,7 +395,7 @@ try {
   })
 
   await part('R10', 'a worker thread that hangs is ended and the lists are used', async () => {
-    Object.assign(process.env, { BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' })
+    Object.assign(process.env, { BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '400' })
     try {
       await (await start())()
       await until(() => has('easylist', 1), (v) => v === true, 'the lists')
@@ -454,8 +455,8 @@ try {
     }
     // the app's own limit of a minute, so that a slow start of a worker is not taken for a hang
     await withLog({ BLOCKER75_WORKER: 'no file' }, check([['no file', 'missing'], ['throws', 'missing'], ['fails', 'error'], ['ends', 'error'], ['garbage', 'bad engine']]))
-    // below the 2.4 s after which a set that is still due is fetched once more
-    await withLog({ BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '1000' }, check([['hangs', 'time limit']]))
+    // below the 1.2 s after which a set that is still due is fetched once more
+    await withLog({ BLOCKER75_WORKER: 'hangs', SWYR_ADBLOCK_WORKER_MS: '400' }, check([['hangs', 'time limit']]))
   })
 
   await part('R12', 'the error log has no entry when the worker thread parsed the lists', async () => {

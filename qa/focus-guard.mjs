@@ -16,15 +16,16 @@ import { fileURLToPath } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const outDir = path.join(here, 'out')
 const source = path.join(here, 'focus-guard-probe.swift')
+// tests/run.mjs gives each test file a temp folder of its own, and names the one all of them share
+const shared = path.join(process.env.SWYR_TEST_SHARED_TMP || os.tmpdir(), 'swyr-focus-guard')
 
 /** the compiled sampler, cached by the hash of its source */
 function probeBinary() {
   const src = fs.readFileSync(source)
   const hash = crypto.createHash('sha1').update(src).digest('hex').slice(0, 12)
-  const dir = path.join(os.tmpdir(), 'swyr-focus-guard')
-  const bin = path.join(dir, `probe-${hash}`)
+  const bin = path.join(shared, `probe-${hash}`)
   if (fs.existsSync(bin)) return bin
-  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(shared, { recursive: true })
   const tmp = `${bin}.${process.pid}`
   const r = spawnSync('swiftc', ['-O', '-suppress-warnings', '-o', tmp, source], { encoding: 'utf8' })
   if (r.status !== 0) throw new Error('focus guard: could not compile the sampler\n' + (r.stderr || r.error?.message || ''))
@@ -59,7 +60,7 @@ export function startFocusGuard(suite, { root = process.pid, write = true, quiet
     }
   }
   // the sampler appends its lines to a file: a suite that sits in a synchronous call cannot stall it
-  const log = path.join(os.tmpdir(), 'swyr-focus-guard', `${suite}-${process.pid}-${started}.log`)
+  const log = path.join(shared, `${suite}-${process.pid}-${started}.log`)
   fs.writeFileSync(log, '')
   const child = spawn(bin, ['--root', String(root), '--interval', '100', '--out', log], { stdio: 'ignore' })
   child.unref()

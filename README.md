@@ -236,7 +236,18 @@ CI runs on pushes and pull requests: typecheck, lint, build, audit and four unit
 
 **Tests**
 
-`npm test` runs the files listed in `tests/run.mjs` one after another and stops at the first failure. Most of them start the built app through Playwright with `SWYR_TEST=1`. In that mode:
+`npm test` builds the app and runs the files listed in `tests/run.mjs`, up to four at a time. `node tests/run.mjs` does the same without the build:
+
+```sh
+node tests/run.mjs                          # the whole list, four files at a time
+node tests/run.mjs --jobs=1                 # one after another
+node tests/run.mjs dl42-e2e.mjs cmd-k.mjs   # only these files
+node tests/run.mjs --list                   # print the list
+```
+
+Each file is a process of its own with a profile and a temp folder of its own, and may take 15 minutes (a few may take longer). Files that measure speed run at the end with nothing beside them. A file that fails beside others runs once more alone. If it passes there, the run lists it as "failed in parallel, passed alone"; the run fails when a file fails alone. The output of each file is in `qa/out/test-logs`. A new test that uses something all processes share, such as the clipboard, belongs in one of the lists at the top of `tests/run.mjs`.
+
+Most of the files start the built app through Playwright with `SWYR_TEST=1`. In that mode:
 
 - windows stay hidden, there is no Dock icon, and pages are muted (`SWYR_AUDIO=1` turns sound on);
 - `SWYR_USER_DATA` points to a temporary profile;

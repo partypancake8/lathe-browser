@@ -43,7 +43,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 import * as P from '../src/main/extensions/api/patterns.ts'
 
@@ -226,10 +226,7 @@ async function start(env = {}, opts = {}) {
   const partition = profile.partition || `persist:profile-${profile.id}`
   const exts = {}
   const run = (key, step, args) =>
-    Promise.race([
-      t.app.evaluate((_e, [d, n, a]) => globalThis[d]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__g2${key}`, step, args ?? {}]),
-      sleep(20000).then(() => ({ error: 'no answer' }))
-    ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+    within(t.app.evaluate((_e, [d, n, a]) => globalThis[d]?.webContents.executeJavaScript(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'run', step: n, args: a })})`, true), [`__g2${key}`, step, args ?? {}]), 20000, () => ({ error: 'no answer' })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
   const driver = async (key) => {
     const id = exts[key].id
     await t.app.evaluate(
@@ -1058,7 +1055,7 @@ try {
 
   // X4: a site pattern with a user name in front of the host is refused, never put to the person
   await t.dispatch('extensions.openPopup', { id: exts.optwild.id })
-  const x4 = await Promise.race([call('optwild', 'permissions', 'request', { origins: ['http://a.gate2.test@b.gate2.test/*'] }), sleep(3000).then(() => ({ timedOut: true }))])
+  const x4 = await within(call('optwild', 'permissions', 'request', { origins: ['http://a.gate2.test@b.gate2.test/*'] }), 3000, () => ({ timedOut: true }))
   const x4Prompt = (await t.state()).windows.some((w) => w.overlay?.kind === 'permission' && w.overlay.extension?.id === exts.optwild.id)
   console.log('X4', JSON.stringify({ x4, x4Prompt }))
   check('X4 permissions.request refuses a site pattern with a user name', () => {
@@ -1070,7 +1067,7 @@ try {
   const y1 = {}
   for (const name of ['constructor', 'toString', '__proto__', 'noSuchPermission']) {
     await t.dispatch('extensions.openPopup', { id: exts.optwild.id })
-    y1[name] = await Promise.race([call('optwild', 'permissions', 'request', { permissions: [name] }), sleep(3000).then(() => ({ timedOut: true }))])
+    y1[name] = await within(call('optwild', 'permissions', 'request', { permissions: [name] }), 3000, () => ({ timedOut: true }))
   }
   const y1Prompt = (await t.state()).windows.some((w) => w.overlay?.kind === 'permission' && w.overlay.extension?.id === exts.optwild.id)
   console.log('Y1', JSON.stringify({ y1, y1Prompt }))

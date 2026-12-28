@@ -123,6 +123,8 @@ await part('D2', 'closing a pane or a split loaded in two windows asks both page
   for (const [name, command, whole] of [['pane', 'split.remove', false], ['tab', 'tab.close', false], ['row', 'tab.close', true]]) {
     const tab = await draft(at('/draft?d2' + name))
     const split = await dispatchIn(A, 'split.add', { url: at('/side' + name) })
+    // a page takes the focus once more as its first load commits, which moves the pane in front in both windows (row 2757)
+    await until(async () => (await contentsOf(at('/side' + name))).length, 'the page beside it')
     await alsoInB(tab)
     const payload = { id: whole ? split : tab.id }
     await stays(tab, ['leave', 'stay'], command, payload)

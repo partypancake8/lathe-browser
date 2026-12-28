@@ -33,6 +33,8 @@ const LIST_CHECK_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_A
 const REFRESH_GAP_MS = 24 * LIST_CHECK_MS
 /** a file of the lists that has not come whole after this long, all tries for it together, counts as failed */
 const FILE_LIMIT_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_FILE_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_FILE_MS) : 60_000
+/** how long until a file that failed is asked for again */
+const FILE_RETRY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_RETRY_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_RETRY_MS) : 500
 /** test runs only: a filter list file in place of the bundled and downloaded lists */
 const TEST_FILTERS = (() => {
   const file = process.env.SWYR_TEST === '1' ? process.env.SWYR_ADBLOCK_FILTERS : undefined
@@ -308,7 +310,7 @@ export class Adblock {
           return body
         } catch (err) {
           if (tries === 4 || limit.signal.aborted) throw gone === tries ? new Gone((err as Error).message) : err
-          await new Promise((r) => setTimeout(r, 500))
+          await new Promise((r) => setTimeout(r, FILE_RETRY_MS))
         }
       }
     } finally {

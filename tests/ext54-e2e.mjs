@@ -14,7 +14,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('ext54', 6)
@@ -190,10 +190,7 @@ try {
       [partition, id]
     )
     const run = (step, args, ms = 15000) =>
-      Promise.race([
-        ev((_e, m) => globalThis.__e54.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`, true), JSON.stringify({ type: 'run', step, args: args ?? {} })),
-        sleep(ms).then(() => ({ pending: true }))
-      ]).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
+      within(ev((_e, m) => globalThis.__e54.webContents.executeJavaScript(`chrome.runtime.sendMessage(${m})`, true), JSON.stringify({ type: 'run', step, args: args ?? {} })), ms, () => ({ pending: true })).catch((e) => ({ error: String(e?.message ?? e).split('\n')[0] }))
     await until(() => run('hello', {}, 2000), (v) => v === true, 'the worker answers', 15000)
     const dispatchIn = (w, command, payload) => ev((_e, a) => globalThis.__swyr.dispatchIn(a.w, a.command, a.payload), { w, command, payload })
     const W1 = s0.windows.find((w) => !w.incognito).id

@@ -1,6 +1,7 @@
 // The copy of Electron.app that test runs start (tests/harness.mjs testElectron): how it is made, and checked before each use.
 import path from 'node:path'
 import fs from 'node:fs'
+import os from 'node:os'
 import { execFileSync } from 'node:child_process'
 
 const PLIST = 'Electron.app/Contents/Info.plist'
@@ -74,4 +75,18 @@ export function ensureCopy(src, dir) {
   }
   const fault = copyFault(src, dir)
   if (fault) throw new Error(`the test copy of Electron in ${dir} is not whole (${fault}); no app was started`)
+}
+
+/**
+ * The program test runs start, in a whole copy of the Electron.app of `repo`: one copy for each Electron build. A full
+ * run gives every file a temp folder of its own and names the shared one, where the copy is, in SWYR_TEST_SHARED_TMP.
+ */
+export function electronCopy(repo) {
+  const src = path.join(repo, 'node_modules/electron/dist/Electron.app')
+  if (process.platform !== 'darwin') return null
+  const version = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/electron/package.json'), 'utf8')).version
+  const made = Math.round(fs.statSync(path.join(src, 'Contents/MacOS/Electron')).mtimeMs)
+  const dir = path.join(process.env.SWYR_TEST_SHARED_TMP || os.tmpdir(), 'swyr-test-electron', `${version}-${made}`)
+  ensureCopy(src, dir)
+  return path.join(dir, 'Electron.app/Contents/MacOS/Electron')
 }
