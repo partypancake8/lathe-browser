@@ -3,6 +3,7 @@ import { useEffect, type ReactNode } from 'react'
 import { File, FolderOpen, RotateCw, TriangleExclamationPoint, X } from 'lucide-react'
 import type { DownloadEntry } from '@shared/types'
 import { plainName } from '@shared/fileNames'
+import { lostText, placeText } from '@shared/downloadText'
 import { FileName } from '../common/FileName'
 import { invoke } from '../common/store'
 import { startPlatformSync, usePlatform } from './urlrow/platform'
@@ -15,7 +16,7 @@ export function size(n: number): string {
 }
 
 function status(d: DownloadEntry): string {
-  if (d.state === 'completed') return size(d.receivedBytes || d.totalBytes)
+  if (d.state === 'completed') return lostText(d) || size(d.receivedBytes || d.totalBytes)
   if (d.state === 'cancelled') return 'Cancelled'
   if (d.state === 'interrupted') return 'Failed'
   return d.totalBytes > 0 ? `${size(d.receivedBytes)} of ${size(d.totalBytes)}` : size(d.receivedBytes)
@@ -23,7 +24,9 @@ function status(d: DownloadEntry): string {
 
 function Row({ d }: { d: DownloadEntry }): ReactNode {
   const pct = d.totalBytes > 0 ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0
-  const done = d.state === 'completed'
+  // a file that is not there any more is not opened or shown
+  const done = d.state === 'completed' && !d.lost
+  const place = placeText(d)
   return (
     <div data-download={d.id} className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--row-hover)]">
       <File size={16} strokeWidth={1.9} className="shrink-0" />
@@ -32,7 +35,12 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
           <FileName name={d.filename} />
         </div>
         <div className="truncate text-[11px] font-medium">{status(d)}</div>
-        {d.dangerous && d.state !== 'cancelled' && (
+        {place && (
+          <div data-download-place="" className="mt-0.5 break-words text-[11px] font-medium">
+            {place}
+          </div>
+        )}
+        {d.dangerous && d.state !== 'cancelled' && !d.lost && (
           <div className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--danger)]">
             <TriangleExclamationPoint size={12} strokeWidth={2.2} className="shrink-0" />
             <span className="truncate">{d.unmarked ? 'Not checked by macOS. Open only if you trust it.' : 'Can run code. Open only if you trust it.'}</span>
@@ -44,7 +52,7 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
           </div>
         )}
       </button>
-      {d.state === 'progressing' ? (
+      {d.inPlace ? null : d.state === 'progressing' ? (
         <button className="icon-btn !h-6 !w-6" title="Cancel" aria-label="Cancel download" onClick={() => invoke('downloads.cancel', { id: d.id })}>
           <X size={14} strokeWidth={2} />
         </button>
@@ -52,7 +60,7 @@ function Row({ d }: { d: DownloadEntry }): ReactNode {
         <button className="icon-btn !h-6 !w-6" title="Show in Finder" aria-label="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
           <FolderOpen size={14} strokeWidth={2} />
         </button>
-      ) : d.noRetry ? null : (
+      ) : d.noRetry || d.lost ? null : (
         // failed or cancelled: Retry goes on where it stopped when the server allows it, else starts again
         <button data-download-retry="" className="icon-btn !h-6 !w-6" title="Retry" aria-label="Retry download" onClick={() => invoke('downloads.retry', { id: d.id })}>
           <RotateCw size={14} strokeWidth={2} />
@@ -71,6 +79,12 @@ export function DownloadsPanel({ windowId }: { windowId: number }): ReactNode {
   useEffect(() => {
     if (unseen) void invoke('downloads.seen', { ids: unseen.split(',') })
   }, [unseen])
+  // as it opens: are the files still there?
+  const loaded = Boolean(p) && open
+  useEffect(() => {
+    const listed = loaded ? (usePlatform.getState().p?.downloads.filter((d) => d.state === 'completed').map((d) => d.id) ?? []) : []
+    if (listed.length) void invoke('downloads.seen', { ids: [], look: listed })
+  }, [loaded])
   if (!p || !open) return null
   return (
     <div className="no-drag absolute inset-x-2 bottom-11 z-20 flex max-h-[55%] flex-col overflow-hidden rounded-xl border border-[var(--card-border)] bg-[var(--card)] shadow-lg">

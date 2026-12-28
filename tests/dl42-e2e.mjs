@@ -3,9 +3,9 @@
 // server only; a save panel is never shown (its answer comes through the test hook).
 //   P1  two downloads of one name that ask where to save: the second panel suggests another name, both files stay
 //   P2  a download that does not ask, started while a panel suggests its name, takes another name
-//   P3  a panel answered with the path another download is being saved to gets a free name beside it
+//   P3  a panel answered with the path another download is being saved to: the one that ends first has it, the other a free name
 //   Q1  every finished download carries the macOS quarantine mark: a plain one, one answered through a save panel, an
-//       extension's own (C1: the part of a failed one, which has its final name already, too)
+//       extension's own (C1: the part of a failed one too)
 //   C1  Clear on a failed download that could still go on removes its partial file and frees its name
 //   C2  closing a private window does the same for its failed downloads
 //   R1  Retry of a download the person was asked about asks again
@@ -298,7 +298,7 @@ try {
     assert.deepEqual(files(), ['plain (1).pdf', 'plain.pdf'])
   })
 
-  await part('P3', 'a panel answered with a path another download is being saved to: a free name beside it', async () => {
+  await part('P3', 'a panel answered with a path another download is being saved to: the one that ends first has it, both are there', async () => {
     await t.dispatch('settings.set', { askDownloadLocation: true })
     await panels(true)
     await pageDownload(A('/slow/one.txt'))
@@ -310,8 +310,9 @@ try {
     await until(list, (l) => l[0].state === 'completed', 'the second download')
     letGo()
     await until(list, (l) => l.every((d) => d.state === 'completed'), 'both downloads')
-    assert.equal(files().length, 2, 'one replaced the other: ' + files())
-    assert.equal(read('one.txt'), HALF + HALF)
+    assert.deepEqual(files().sort(), ['ONE.txt', 'one (1).txt'], 'one replaced the other')
+    assert.equal(read('one (1).txt'), HALF + HALF)
+    assert.deepEqual((await list()).map((d) => d.taken ?? ''), ['', 'one.txt'])
   })
 
   await part('Q1', 'finished downloads carry the quarantine mark', async () => {
@@ -347,7 +348,7 @@ try {
     await until(list, (l) => l[0]?.state === 'interrupted', 'the download failed', 30000)
     await sleep(500)
     assert.ok(files().length === 1, 'no partial file to begin with: ' + files())
-    assert.match(mark(path.join(dir, 'part.bin')) ?? 'no mark', /;lathe;/, 'the part is not marked as downloaded')
+    assert.match(mark(path.join(dir, files()[0])) ?? 'no mark', /;lathe;/, 'the part is not marked as downloaded')
     await t.dispatch('downloads.clear')
     assert.equal((await list()).length, 0)
     await until(files, (f) => f.length === 0, 'the partial file gone', 4000)

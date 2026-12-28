@@ -25,8 +25,8 @@
 //      file is kept, and its row finds it
 //   L16 swyr quits before the download is in its place, which is on another disk, and another program takes the free name
 //      in the downloads folder just before the file is moved there: that file stays
-//   L17 as L8, and the hidden name of the file cannot be removed once as the file gets its place: it is gone after a cancel
-//      while the file is marked, once the download is finished, and after a quit while the file is marked
+//   L17 as L8, and the hidden name of the file cannot be removed once as the file gets its place: it is gone once the download
+//      is finished, also after a cancel while the file is marked, which leaves the file, and after a quit while it is marked
 //   L18 as L12 with a suggested name that swyr numbered: the free name counts on
 //   L19 downloads that waited behind the panel of a closed window do not count against new ones that ask without a window
 //   L20 a private window whose save panel is up, while another shows the same private space: the file is saved, as one
@@ -640,7 +640,7 @@ await part('L16', 'a file put at the free name in the downloads folder as swyr q
 
 await part('L17', 'a hidden name that could not be removed at first', async () => {
   const wrong = []
-  for (const [then, left] of [['cancel', {}], ['finish', { 'leak.bin': 'file' }], ['quit', { 'leak.bin': 'file' }]]) {
+  for (const [then, left] of [['cancel', { 'leak.bin': 'file' }], ['finish', { 'leak.bin': 'file' }], ['quit', { 'leak.bin': 'file' }]]) {
     const { t, h, A } = await start()
     try {
       const B = await asking(h, A, 'window.new', ['/file'])
@@ -653,7 +653,7 @@ await part('L17', 'a hidden name that could not be removed at first', async () =
       assert.equal(row.state, 'progressing', 'the test came too late')
       assert.equal(h.hidden().length, 1, 'the hidden name was removed')
       if (then === 'cancel') await h.inWin(A, 'downloads.cancel', { id: row.id })
-      if (then !== 'quit') await t.waitFor((s) => s.downloads[0]?.state === (then === 'cancel' ? 'cancelled' : 'completed'), 'the download to end')
+      if (then !== 'quit') await t.waitFor((s) => s.downloads[0]?.state === 'completed', 'the download to end')
     } finally {
       await t.close()
     }

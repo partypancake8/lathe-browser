@@ -1,17 +1,17 @@
 // Downloads (BUGS.md rows 1176, 1183, 1184 and 2243). Hidden launches with a temporary profile and folders and a local
 // server; a save panel is answered through the test hook.
 //   O1  Open and Show on a finished row are refused once an extension's new download has overwritten its file, and while
-//       one is being written to its path after the file was removed; the new row opens
+//       one is on its way to its path after the file was removed; the new row opens
 //   O2  Open and Show still work on a file the person changed
 //   O3  O1 for a file replaced by way of a save panel
 //   M1  a cut download that is started over: its new partial file carries the quarantine mark while it runs
-//   F1  Cancel in the list while a finished file in its place is being marked removes it, with and without a save panel
+//   F1  Cancel in the list while a finished file in its place is being marked does nothing and leaves it, with and without a save panel
 //   F2  F1 when another file is at the path by then: that file stays
 //   Q1  a quit removes the partial files of a failed, a running and a private window's failed download, also of one
 //       that was to overwrite a file; that older file and a finished one stay
-//   Q2  a quit leaves a file that someone else put where the partial file of a failed download was
+//   Q2  the failure of a download, and a quit after it, leave a file that someone else put at its path
 //   Q3  a quit leaves an older file that the person changed while a download that was to overwrite it ran, and a file
-//       put in place of a running download's partial file before the download failed
+//       put at the path of a running download before that failed
 // DL80_ONLY=M1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -153,12 +153,12 @@ try {
     assert.equal(now.path, old.path, 'not the same path')
     assert.deepEqual(await opens(old), [false, false])
     assert.deepEqual(await opens(now), [true, true])
-    // no file at the path: the new one is written there from the start
+    // no file at the path: the new one comes there at its end
     const file = path.join(dir, 'same.bin')
     fs.unlinkSync(file)
     await overwrite('/slow/last.bin', 'same.bin')
-    await until(() => fs.existsSync(file) && fs.statSync(file).size, (n) => n === HALF.length, 'the new download writing')
-    assert.deepEqual(await opens(now), [false, false], 'the unfinished file')
+    await until(list, (l) => l[0]?.url === A('/slow/last.bin') && l[0].receivedBytes === HALF.length, 'the new download writing')
+    assert.deepEqual(await opens(now), [false, false], 'no file yet')
     letGo()
     await done('/slow/last.bin')
     assert.deepEqual(await opens(now), [false, false])
@@ -188,7 +188,8 @@ try {
 
   await part('M1', 'the new partial file of a download started over is marked', async () => {
     await get('/over/again.bin')
-    const file = path.join(dir, 'again.bin')
+    const [part] = await until(files, (f) => f.length === 1 && f[0].startsWith('.swyr-saving-'), 'the first partial file')
+    const file = path.join(dir, part)
     await until(() => mark(file), (m) => m.includes(';lathe;'), 'the first partial file marked')
     const first = fs.statSync(file).ino
     await until(() => slow.length, (n) => n === 1, 'the second answer', 30000)
@@ -199,27 +200,25 @@ try {
     await done('/over/again.bin')
   })
 
-  await part('F1', 'Cancel while a finished file in its place is being marked removes it', async () => {
+  await part('F1', 'Cancel while a finished file in its place is being marked leaves it', async () => {
     await env('SWYR_TEST_QUARANTINE', 'slow')
     await get('/as/plain.bin')
     await until(files, (f) => f.join() === 'plain.bin' && fs.statSync(path.join(dir, 'plain.bin')).size === 13, 'the file in its place')
     await sleep(300)
     let [d] = await list()
     assert.equal(d.state, 'progressing', 'the test came too late')
-    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
-    assert.deepEqual(files(), [])
-    assert.equal((await list())[0].state, 'cancelled')
+    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), false)
+    assert.deepEqual(files(), ['plain.bin'])
+    assert.equal((await list())[0].state, 'progressing')
     await saveTo('/as/asked.bin', path.join(dir, 'chosen.bin'))
-    await until(files, (f) => f.join() === 'chosen.bin', 'the file at the path answered')
+    await until(files, (f) => f.join() === 'chosen.bin,plain.bin', 'the file at the path answered')
     await sleep(300)
     ;[d] = await list()
     assert.equal(d.state, 'progressing', 'the test came too late')
-    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
-    assert.deepEqual(files(), [])
+    assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), false)
     // the marking ends after the cancel
-    await sleep(2500)
-    assert.deepEqual((await list()).map((x) => x.state), ['cancelled', 'cancelled'])
-    assert.deepEqual(files(), [])
+    await until(list, (l) => l.length === 2 && l.every((x) => x.state === 'completed'), 'both finished')
+    assert.deepEqual(files(), ['chosen.bin', 'plain.bin'])
   })
 
   await part('F2', 'Cancel while a finished file is being marked leaves another file at its path', async () => {
@@ -261,13 +260,17 @@ try {
   })
 
   await part('Q2', "a quit leaves someone else's file", async () => {
-    await get('/cut/failed.bin')
-    await until(list, (l) => l[0]?.state === 'interrupted', 'the failed download', 30000)
-    await until(files, (f) => f.join() === 'failed.bin', 'the partial file')
     const file = path.join(dir, 'failed.bin')
+    await get('/cut/failed.bin')
+    await until(files, (f) => f.length === 1 && f[0].startsWith('.swyr-saving-'), 'the partial file')
+    fs.writeFileSync(file, 'theirs, while it ran', { flag: 'wx' })
+    await until(list, (l) => l[0]?.state === 'interrupted', 'the failed download', 30000)
+    assert.equal(read(file), 'theirs, while it ran', 'the other file after the failure')
+    assert.equal(files().length, 2, 'it and the partial file')
     fs.writeFileSync(file + '.new', 'not swyr')
     fs.renameSync(file + '.new', file)
     await quit()
+    assert.deepEqual(files(), ['failed.bin'])
     assert.equal(read(file), 'not swyr')
   })
 
@@ -294,7 +297,7 @@ try {
     fs.renameSync(fresh + '.new', fresh)
     letGo()
     await failed('/held/fresh.bin')
-    assert.equal(files().length, 4, 'two partial files and the two files of the person')
+    assert.equal(files().length, 5, 'three partial files and the two files of the person')
     await quit()
     assert.deepEqual(files(), ['fresh.bin', 'older.bin'])
     assert.equal(read(older), 'older edited')

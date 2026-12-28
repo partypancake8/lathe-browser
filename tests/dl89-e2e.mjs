@@ -8,7 +8,7 @@
 //  V1  a private window closed right after its save panel was answered leaves the finished file at the place answered
 //  P1  an old mark probe left by a crash is removed when its folder is probed; other files stay (row 1186)
 //  Q1  a quit removes the partial file of a failed download that was started over, and leaves a file of the person's
-//      that the engine went on with (row 2321)
+//      put at the path of another one that went on (row 2321)
 //  Q2  a quit during a long copy to another disk gives the copy up and keeps the file (row 2310)
 // DL89_ONLY=W1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
@@ -256,14 +256,13 @@ try {
   // these end with the quit
   await part('Q1', 'a quit removes the new partial file of a download that was started over', async () => {
     const failed = (p) => until(list, (l) => l[0]?.url === A(p) && l[0].state === 'interrupted', p + ' failed', 30000)
-    const again = path.join(dir, 'again.bin')
     const inodes = new Set()
     await get('/late/again.bin')
-    await until(() => (fs.existsSync(again) && inodes.add(fs.statSync(again).ino), inodes.size), (n) => n === 2, 'a second partial file')
+    await until(() => (files().forEach((f) => inodes.add(fs.statSync(path.join(dir, f)).ino)), inodes.size), (n) => n === 2, 'a second partial file')
     await failed('/late/again.bin')
     const theirs = path.join(dir, 'theirs.bin')
     let ino = 0
-    // the person puts a file in place of the second partial file as the engine is about to go on with that
+    // the person puts a file at the path of a download as the engine is about to go on with that
     onRequest = (p, n) => {
       if (p !== '/late/theirs.bin' || n !== 3) return
       fs.writeFileSync(theirs + '.new', 'P'.repeat(200 * 1024))
@@ -272,7 +271,7 @@ try {
     }
     await get('/late/theirs.bin')
     await failed('/late/theirs.bin')
-    assert.deepEqual(files(), ['again.bin', 'theirs.bin'])
+    assert.equal(files().length, 3, 'two partial files and the one of the person')
     assert.equal(fs.statSync(theirs).ino, ino)
     await sleep(500)
     await quit()

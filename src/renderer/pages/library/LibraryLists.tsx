@@ -1,6 +1,7 @@
 // Library sections for Styles and Downloads.
 import { useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } from 'lucide-react'
+import { lostText, placeText } from '@shared/downloadText'
 import { FileNameText } from '../../common/FileName'
 import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
 import { isCommitEnter } from '@shared/keys'
@@ -101,11 +102,16 @@ export function DownloadsView(): ReactNode {
   const [list, setList] = useState<DownloadEntry[] | null>(null)
   useEffect(() => {
     let alive = true
+    let looked = false
     const load = (): void => {
       void invoke('platform.state').then((r) => {
         if (!alive) return
         const all = ((r as PlatformRuntime | null)?.downloads ?? []).slice().sort((a, b) => b.startedAt - a.startedAt)
         setList(all)
+        // as it opens: are the files still there?
+        const listed = looked ? [] : all.filter((d) => d.state === 'completed').map((d) => d.id)
+        looked = true
+        if (listed.length) void invoke('downloads.seen', { ids: [], look: listed }).then(load)
         // looked at, they are not new any more; a tab in the background says nothing
         const ids = all.filter((d) => d.unseen).map((d) => d.id)
         if (ids.length && libraryInFront()) void invoke('downloads.seen', { ids })
@@ -118,6 +124,12 @@ export function DownloadsView(): ReactNode {
       window.clearInterval(timer)
     }
   }, [])
+  // a file that is not there any more: its row says so at once
+  const act = async (command: string, id: string): Promise<void> => {
+    if (await invoke(command, { id })) return
+    const now = (await invoke('platform.state')) as PlatformRuntime | null
+    setList((was) => was?.map((d) => now?.downloads.find((x) => x.id === d.id) ?? d) ?? null)
+  }
   return (
     <div data-library="downloads">
       <div className="mb-1 flex items-center gap-3">
@@ -142,16 +154,21 @@ export function DownloadsView(): ReactNode {
                   <FileNameText name={d.filename} />
                 </div>
                 <div className="truncate text-[12px]">
-                  {d.state === 'completed' ? bytes(d.receivedBytes || d.totalBytes) : d.state === 'progressing' ? `${bytes(d.receivedBytes)} so far` : d.state === 'cancelled' ? 'Cancelled' : 'Failed'}
+                  {d.state === 'completed' ? lostText(d) || bytes(d.receivedBytes || d.totalBytes) : d.state === 'progressing' ? `${bytes(d.receivedBytes)} so far` : d.state === 'cancelled' ? 'Cancelled' : 'Failed'}
                 </div>
-                {d.unmarked && d.state === 'completed' && <div className="truncate text-[12px] font-semibold text-[var(--danger)]">Not checked by macOS. Open only if you trust it.</div>}
+                {placeText(d) && (
+                  <div className="break-words text-[12px]" data-download-place="">
+                    {placeText(d)}
+                  </div>
+                )}
+                {d.unmarked && d.state === 'completed' && !d.lost && <div className="truncate text-[12px] font-semibold text-[var(--danger)]">Not checked by macOS. Open only if you trust it.</div>}
               </div>
-              {d.state === 'completed' && (
+              {d.state === 'completed' && !d.lost && (
                 <>
-                  <button className="icon-btn" title="Open" onClick={() => invoke('downloads.openFile', { id: d.id })}>
+                  <button className="icon-btn" title="Open" onClick={() => void act('downloads.openFile', d.id)}>
                     <ExternalLink size={16} strokeWidth={1.9} />
                   </button>
-                  <button className="icon-btn" title="Show in Finder" onClick={() => invoke('downloads.reveal', { id: d.id })}>
+                  <button className="icon-btn" title="Show in Finder" onClick={() => void act('downloads.reveal', d.id)}>
                     <FolderOpen size={16} strokeWidth={1.9} />
                   </button>
                 </>

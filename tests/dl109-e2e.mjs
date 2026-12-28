@@ -5,7 +5,7 @@
 //   R1  started over, a sign-in page comes: refused, and the older file is as it was
 //   R2  the same when the older file is a web page and the page is sent under the file's type and disposition
 //   Q1  a quit while such a download runs leaves the older file and no hidden one
-//   Q2  the same quit removes the partial file of a failed download whose name an empty file held for a moment (stood in for)
+//   Q2  the same quit removes the partial file of a failed download
 // DL109_ONLY=K1 runs only that part; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -85,6 +85,8 @@ const files = () => fs.readdirSync(dir).sort()
 let t = null
 /** the files after the quit of Q1 */
 let left = null
+/** the partial file of its failed download */
+let failing = ''
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
 const list = async () => (await t.state()).downloads
 
@@ -154,42 +156,26 @@ try {
   await part('Q1', 'a quit leaves the older file of a running download and no hidden file', async () => {
     for (const f of files()) fs.unlinkSync(at(f))
     // the failed download of Q2, which is looked at after the same quit
-    const failing = at('failing.bin')
-    const empty = path.join(tmpDir('swyr-dl109-empty-'), 'empty')
-    fs.writeFileSync(empty, '')
-    // the first look at the partial file's path finds another, empty file there, as when the engine moves its file there
-    await ev((_e, [file, empty]) => {
-      const fs = process.getBuiltinModule('node:fs')
-      const real = fs.lstatSync
-      let looks = 0
-      globalThis.__dl109Looks = () => looks
-      fs.lstatSync = (p, ...rest) => {
-        const st = real(p, ...rest)
-        if (p !== file || looks > 1) return st
-        if (!looks++) setImmediate(() => (looks = 2))
-        else looks = 1
-        return real(empty, ...rest)
-      }
-    }, [failing, empty])
     await ev(({ webContents }, [from, u]) => void webContents.getAllWebContents().find((w) => w.getURL() === from).downloadURL(u), [A('/page'), A('/cut/failing.bin')])
     await until(list, (l) => l[0]?.url === A('/cut/failing.bin') && l[0].state === 'interrupted', 'the failed download', 30000)
-    assert.equal(await ev(() => globalThis.__dl109Looks()), 2, 'the empty file was not seen')
+    const early = files()
+    assert.match(early.join(), /^\.swyr-saving-[^,]+$/)
     fs.writeFileSync(at('running.bin'), 'older')
     assert.equal((await call('download', { url: A('/rest/running.bin'), filename: 'running.bin', conflictAction: 'overwrite' })).err, undefined)
     await until(list, (l) => l[0]?.url === A('/rest/running.bin') && l[0].receivedBytes === HALF, 'the first part')
-    const [hidden, ...others] = files()
-    assert.match(hidden, /^\.swyr-saving-/)
-    assert.deepEqual(others, ['failing.bin', 'running.bin'])
+    const hidden = files().filter((f) => f.startsWith('.swyr-saving-'))
+    assert.equal(hidden.length, 2, 'the partial files of both')
+    failing = early[0]
     await t.close()
     t = null
     left = files()
-    assert.deepEqual(left.filter((f) => f !== 'failing.bin'), ['running.bin'])
+    assert.deepEqual(left.filter((f) => f !== failing), ['running.bin'])
     assert.equal(fs.readFileSync(at('running.bin'), 'utf8'), 'older')
   })
 
-  await part('Q2', 'the quit removed the partial file whose name an empty file held first', async () => {
+  await part('Q2', 'the quit removed the partial file of the failed download', async () => {
     assert.ok(left, 'Q1 did not come to its quit')
-    assert.ok(!left.includes('failing.bin'))
+    assert.ok(!left.includes(failing))
   })
 } finally {
   if (t) await t.close().catch(() => undefined)

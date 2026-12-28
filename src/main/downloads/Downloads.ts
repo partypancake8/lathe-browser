@@ -1,5 +1,7 @@
-// Downloads: will-download on every profile session, saved straight into the downloads folder, or asking where for each
-// download when the person turned that on in Settings (and for Save Link As); progress kept as runtime state for the
+// Downloads: will-download on every profile session, saved into the downloads folder, or asking where for each
+// download when the person turned that on in Settings (and for Save Link As). A download is written under a hidden name and
+// moved to its place once it is whole; a file that is there by then stays, unless it is the very file the person chose to
+// replace or an extension asked to overwrite. Progress kept as runtime state for the
 // sidebar panel, where a failed or cancelled download can be retried. swyr never opens a download by itself: files open only
 // from the panel, and files that run code (dmg, pkg, app, sh, command, js, jar...) are flagged and ask first.
 import { app, dialog, type BaseWindow, type DownloadItem, type Session, type WebContents } from 'electron'
@@ -12,7 +14,7 @@ import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { isDangerousDownload, trimHiddenTail } from '../security/urlPolicy'
 import { classify } from '../security/IpcGuard'
-import { fitName, isReserved, pathKey, reservePath, uniquePath } from './fileNames'
+import { fitName, isReserved, isTaken, pathKey, reservePath, uniquePath } from './fileNames'
 import { fileHead, isPageName, startsAsPage } from './content'
 import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
 
@@ -109,8 +111,9 @@ function folderInside(dir: string, filename: string, create: boolean): string | 
   // cur: the real folder reached so far (checked); shown: the same folder as a path under `dir`
   let cur = root
   let shown = dir
-  for (const part of filename.split('/').slice(0, -1)) {
-    if (!part || part === '.' || part === '..') return null
+  const parts = filename.split('/').slice(0, -1)
+  if (parts.some((x) => !x || x === '.' || x === '..')) return null
+  for (const [i, part] of parts.entries()) {
     const next = path.join(cur, part)
     let st: fs.Stats | null
     try {
@@ -133,7 +136,7 @@ function folderInside(dir: string, filename: string, create: boolean): string | 
     if (st && !st.isDirectory()) return null
     if (!st) {
       // nothing below a missing folder exists yet: the rest stays inside
-      if (!create) return path.join(shown, part)
+      if (!create) return path.join(shown, ...parts.slice(i))
       try {
         fs.mkdirSync(next)
       } catch {
@@ -165,26 +168,22 @@ export function requestedFilenameRefusal(filename: string): string | null {
  * where an extension's download goes: its filename inside the downloads folder (folders made as needed), a free name
  * unless it asked to overwrite a plain file; anything that would land outside the folder falls back to a free name
  * in the folder itself. Without create (a save panel still to be answered) nothing is made: the path is where the
- * file would go.
+ * file would go. older: which file is there now that it asked to overwrite (plainStamp), '' for none.
  */
-export function requestedSavePath(dir: string, r: RequestedDownload, fallback: string, create = true): string {
-  if (!r.filename) return uniquePath(dir, fallback)
+function requestedPlace(dir: string, r: RequestedDownload, fallback: string, create: boolean): { path: string; older: string } {
+  if (!r.filename) return { path: uniquePath(dir, fallback), older: '' }
   const asked = trimHiddenTail(path.basename(r.filename)) || 'download'
   const name = fitName(asked)
   const parent = folderInside(dir, r.filename, create)
-  if (!parent) return uniquePath(dir, name)
+  if (!parent) return { path: uniquePath(dir, name), older: '' }
   const target = path.join(parent, name)
   // overwrite replaces a file that is there, never the file of another download still under way, nor one that only has
-  // the name this one was shortened to (the extension did not ask for that file)
+  // the name this one was shortened to (the extension did not ask for that file), nor a folder or a link
   if (r.conflict === 'overwrite' && name === asked && !isReserved(target)) {
-    try {
-      // only a plain file is replaced, never a folder or a link
-      if (fs.lstatSync(target).isFile()) return target
-    } catch {
-      return target
-    }
+    const older = plainStamp(target)
+    if (older || !isTaken(target)) return { path: target, older }
   }
-  return uniquePath(parent, path.basename(target))
+  return { path: uniquePath(parent, path.basename(target)), older: '' }
 }
 
 /** Save Link As: the link downloads through the normal path, and the person picks where (test runs: the folder) */
@@ -257,21 +256,21 @@ interface SaveQuestion {
   entry: DownloadEntry
   /** the path the panel suggests (its folders are made only when that path is the answer) */
   suggested: string
+  /** the downloads folder it was made for */
+  dir: string
   ext?: RequestedDownload
   fallback: string
-  /** where the file is written until the answer */
+  /** where the file is written, and where it is until it has its name */
   hidden: string
   win: BaseWindow | null
   key: BaseWindow | 'app'
   /** null: cancelled; undefined: not answered yet */
   target?: string | null
-  /** a file was at the path answered when the answer came */
-  replaces?: boolean
-  /** its window closed before the answer: nobody was asked about replacing a file, so it only ever takes a free name */
-  unconfirmed?: boolean
+  /** the file that was at the path as the panel was answered with it (plainStamp): the one file it may replace; '' for none */
+  older?: string
   /** it waited behind the panel of a window that closed: asked about without a window, and not counted for SAVE_PANELS_WAITING */
   moved?: boolean
-  /** the name a free one is made from, once answered: the one chosen, or for an `unconfirmed` download its own, without a number swyr gave it */
+  /** the name a free one is made from, once answered: the one chosen, or the download's own without a number swyr gave it, when that was suggested */
   name?: string
   release: () => void
   /** lets go of the suggested path, held until the answer so that no other download takes or suggests it */
@@ -284,6 +283,8 @@ interface SaveQuestion {
   copy?: string
   /** the file is in its place, but its hidden name could not be removed then: this path */
   second?: string
+  /** the file is where it stays */
+  settled?: boolean
   /** swyr quits: placeNow sees to the file */
   left?: boolean
   log: (typeof saveAsTest.log)[number]
@@ -305,18 +306,15 @@ export const wasRefused = (item: DownloadItem): boolean => item.getState() === '
 
 /** the save question of each download that has one */
 const questions = new WeakMap<DownloadItem, SaveQuestion>()
-/** finished downloads whose file cancelMarking removed: the engine still calls them completed */
-const cancelledMarking = new WeakSet<DownloadItem>()
 /**
  * a download's state for extensions. The engine calls a download with a save panel completed while its file still waits
  * for the panel's answer or is being marked or moved: it is under way until the file is in its place and
- * marking it was tried. One ended by a cancel that swyr took (cancelWaiting, cancelMarking) is cancelled.
+ * marking it was tried. One ended by a cancel that swyr took (cancelWaiting) is cancelled.
  */
 export function stateForExtensions(item: DownloadItem): ReturnType<DownloadItem['getState']> {
   const state = item.getState()
   if (state !== 'completed') return state
   if (wasRefused(item)) return 'interrupted'
-  if (cancelledMarking.has(item)) return 'cancelled'
   const q = questions.get(item)
   if (!q || q.entry.state === 'completed') return 'completed'
   return q.target === null ? 'cancelled' : 'progressing'
@@ -346,17 +344,16 @@ export const failureText = (item: DownloadItem): string => (misplaced.has(item) 
 /** told when a finished download was cancelled, or its file was put in its place or could not be: the engine has no event for that */
 export const onSettled = new WeakMap<DownloadItem, () => void>()
 
-/** downloads written under a hidden name: where they really go ('' until their save panel is answered) */
+/** where each download goes, not its hidden name ('' until its save panel is answered) */
 const answeredPaths = new WeakMap<DownloadItem, () => string>()
 /**
- * the path to report for a download (an extension's downloads API): the item's own save path, except for one written
- * under a hidden name: the path of the file it is to replace, or, with a save panel, '' until the answer and then the
- * path answered ('' again after cancelWaiting); '' for one ended by cancelMarking, for a refused one (what is at its
- * path, if anything, is not its file), and for a finished one that is to replace a file, until it has
+ * the path to report for a download (an extension's downloads API), which is written under a hidden name: its place, or,
+ * with a save panel, '' until the answer and then the path answered ('' again after cancelWaiting); '' for a refused one (what is at its
+ * path, if anything, is not its file), and for a finished one that may replace a file, until it has its place
  */
 export function shownSavePath(item: DownloadItem): string {
-  if (wasRefused(item) || cancelledMarking.has(item)) return ''
-  if (questions.get(item)?.replaces && item.getState() === 'completed' && stateForExtensions(item) === 'progressing') return ''
+  if (wasRefused(item)) return ''
+  if (questions.get(item)?.older && item.getState() === 'completed' && stateForExtensions(item) === 'progressing') return ''
   const answered = answeredPaths.get(item)
   return answered ? answered() : item.getSavePath()
 }
@@ -419,39 +416,47 @@ function otherAnswer(was: Answer, now: Answer, unseen = false): boolean {
   return (isPage(now) && !isPage(was)) || (isFile(was) && !isFile(now) && !goesOn) || isErrorInPlace(was, now)
 }
 
+/** what is at a path (a link itself, not what it leads to), undefined for nothing */
+function statOf(p: string): fs.BigIntStats | undefined {
+  try {
+    return fs.lstatSync(p, { bigint: true })
+  } catch {
+    return undefined
+  }
+}
+const stampOf = (st: fs.BigIntStats): string => `${st.ino} ${st.size} ${st.mtimeNs} ${st.dev}`
 /** which file is at a path and when it was last written ('' for none) */
 function fileStamp(p: string): string {
-  try {
-    const st = fs.lstatSync(p)
-    return `${st.ino} ${st.size} ${st.mtimeMs}`
-  } catch {
-    return ''
-  }
+  const st = statOf(p)
+  return st ? stampOf(st) : ''
+}
+/** the same, for a plain file: '' for a folder, a link or anything else too */
+function plainStamp(p: string): string {
+  const st = statOf(p)
+  return st?.isFile() ? stampOf(st) : ''
 }
 
-/** a finished download takes the place of an older file, with that file's permissions; false when it could not be moved there */
-function replaceFile(from: string, to: string): boolean {
-  try {
-    const st = fs.lstatSync(to)
-    if (st.isFile()) fs.chmodSync(from, st.mode & 0o777)
-  } catch {
-    /* the older file is gone, or the permissions could not be changed */
-  }
-  try {
-    fs.renameSync(from, to)
-    return true
-  } catch {
-    return false
-  }
-}
+/** the file each download has put in its place, as it was then */
+const ownFiles = new WeakMap<DownloadEntry, fs.BigIntStats>()
+/** rows whose file a later download replaced, one that is listed where the row is */
+const replacedRows = new WeakSet<DownloadEntry>()
+/** rows at whose path another download's file was put since: what is there now is only theirs when it is their own file */
+const sharedPath = new WeakSet<DownloadEntry>()
 
-/** a path in a folder at which nothing is (a link that leads nowhere counts as something), numbered as other downloads are */
-const freeIn = (dir: string, name: string): string => uniquePath(dir, name, (x) => isReserved(x) || fileStamp(x) !== '')
+/** the same file on the same disk, written to since or not */
+const isSameFile = (own: fs.BigIntStats, now: fs.BigIntStats): boolean => own.dev === now.dev && own.ino === now.ino
+
+/** the file at a path a file was just moved to, if it is that file still (it can have another number there); else the file as it was */
+function movedTo(at: string, was: fs.BigIntStats): fs.BigIntStats {
+  const now = statOf(at)
+  return now?.isFile() && now.size === was.size && now.mtimeNs === was.mtimeNs ? now : was
+}
 
 /**
- * moves a file to a path where nothing is; false when something is there, which stays as it is. A second name is made and
- * the first one removed, as a rename would replace a file that came just before; a disk without second names gets a rename
- * right after a look.
+ * moves a file to a path where nothing is; false when something is there (a folder and a link count), which stays as it is.
+ * A second name is made and the first one removed: the system refuses the second name when the path is taken, in the same
+ * step, where a rename would replace a file that came just before. A disk without second names: the path is taken with an
+ * empty file, which the system also refuses when something is there, and the file is renamed over that one.
  */
 function moveIfFree(from: string, to: string): boolean {
   try {
@@ -459,9 +464,8 @@ function moveIfFree(from: string, to: string): boolean {
   } catch (err) {
     const { code } = err as NodeJS.ErrnoException
     if (code === 'EXDEV') throw err
-    if (code === 'EEXIST' || fileStamp(to)) return false
-    fs.renameSync(from, to)
-    return true
+    if (code === 'EEXIST' || isTaken(to)) return false
+    return moveOverOwn(from, to)
   }
   try {
     fs.unlinkSync(from)
@@ -471,26 +475,145 @@ function moveIfFree(from: string, to: string): boolean {
   return true
 }
 
-/** whether a file was made since a time and this process has it open for writing: the engine writes its downloads from here */
-function isWrittenSince(p: string, since: number): boolean {
+function moveOverOwn(from: string, to: string): boolean {
+  let own: fs.BigIntStats
   try {
-    const st = fs.lstatSync(p)
-    if (st.birthtimeMs < since) return false
-    for (const name of fs.readdirSync('/dev/fd')) {
-      try {
-        const open = fs.fstatSync(Number(name))
-        if (open.ino !== st.ino || open.dev !== st.dev) continue
-        // a write of nothing is refused for a file that is open for reading
-        fs.writeSync(Number(name), Buffer.alloc(0), 0, 0, 0)
-        return true
-      } catch {
-        /* closed meanwhile, or open for reading */
-      }
+    const f = fs.openSync(to, 'wx', 0o600)
+    try {
+      own = fs.fstatSync(f, { bigint: true })
+    } finally {
+      fs.closeSync(f)
     }
-  } catch {
-    /* no file there */
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
   }
-  return false
+  /** the empty file made here is there, and still empty */
+  const isOwn = (): boolean => {
+    const now = statOf(to)
+    return now !== undefined && now.isFile() && now.dev === own.dev && now.ino === own.ino && now.size === 0n
+  }
+  // written to, or another file by now: it is someone else's
+  if (!isOwn()) return false
+  try {
+    fs.renameSync(from, to)
+    return true
+  } catch (err) {
+    if (isOwn()) fs.unlinkSync(to)
+    throw err
+  }
+}
+
+/**
+ * a finished file gets the path wanted, or else a free name beside it, in one step each (moveIfFree); what is there stays.
+ * When 21 names were taken one after the other it gets one with a random ending, and should that be taken too it stays where it is.
+ * take is told each path before it is tried. Returns the path the file has.
+ */
+function putFree(from: string, wanted: string, name: string, take?: (p: string) => void, put = moveIfFree): string {
+  const dir = path.dirname(wanted)
+  for (let to = wanted, tries = 0; ; tries++) {
+    take?.(to)
+    if (put(from, to)) return to
+    if (tries > 20) return from
+    // (with each name called taken, uniquePath gives the random ending)
+    to = tries < 20 ? uniquePath(dir, name) : uniquePath(dir, name, () => true)
+  }
+}
+
+/** as moveIfFree, for whatever was set aside: a link is made anew, a folder takes the place of an empty one made there */
+function moveAnyIfFree(from: string, to: string): boolean {
+  const st = statOf(from)
+  if (!st?.isSymbolicLink() && !st?.isDirectory()) return moveIfFree(from, to)
+  try {
+    if (st.isDirectory()) fs.mkdirSync(to)
+    else fs.symlinkSync(fs.readlinkSync(from), to)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
+  }
+  if (st.isDirectory()) {
+    try {
+      fs.renameSync(from, to)
+    } catch (err) {
+      fs.rmdirSync(to)
+      throw err
+    }
+  } else removeHidden(from)
+  return true
+}
+
+/** a path with the name as its folder has it: the disk also finds a file by other letter cases */
+function trueName(p: string): string {
+  try {
+    const name = path.basename(fs.realpathSync.native(p))
+    const own = path.join(path.dirname(p), name)
+    return pathKey(own) === pathKey(p) ? own : p
+  } catch {
+    return p
+  }
+}
+
+/** what replaceThat had to move out of the way and could not leave under its own name: its old path, the new one, and which it is */
+type Displaced = (was: string, now: string, st: fs.BigIntStats | undefined) => void
+
+/**
+ * a finished file takes the place of the one file it may replace, older (plainStamp). What is at the path is first moved to a
+ * hidden name and looked at there: a rename right over it would also replace a file that came after the look. Anything but
+ * that file goes back, and so does that file when the download cannot have the path after all: under its own name, else under
+ * a free one, else it stays under the hidden one; displaced is told of the last two. Returns the file that was replaced;
+ * undefined when there was none to replace, and the download has to take a free name. keepMode: it gets that file's permissions
+ */
+function replaceThat(from: string, to: string, older: string, keepMode: boolean, displaced: Displaced): fs.BigIntStats | undefined {
+  if (!older || plainStamp(to) !== older) return undefined
+  const own = trueName(to)
+  const aside = hiddenIn(path.dirname(to))
+  try {
+    fs.renameSync(to, aside)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw err
+  }
+  const st = statOf(aside)
+  const back = (): void => {
+    let at = aside
+    try {
+      at = putFree(aside, own, path.basename(own), undefined, moveAnyIfFree)
+    } catch {
+      /* it stays under its hidden name */
+    }
+    if (at !== own) displaced(own, at, st)
+  }
+  if (!st?.isFile() || stampOf(st) !== older) {
+    back()
+    return undefined
+  }
+  try {
+    if (keepMode) fs.chmodSync(from, Number(st.mode) & 0o777)
+  } catch {
+    /* it keeps its own */
+  }
+  let done = false
+  try {
+    done = moveIfFree(from, to)
+  } finally {
+    if (!done) back()
+  }
+  if (!done) return undefined
+  removeHidden(aside)
+  // (replaced, but the disk did not let it go)
+  if (isTaken(aside)) displaced(own, aside, st)
+  return st
+}
+
+const HIDDEN = '.swyr-saving-'
+/** a path as a row tells it: the folder and the name */
+const inFolder = (p: string): string => path.join(path.basename(path.dirname(p)), path.basename(p))
+/** a hidden name in a folder, for a file until it is in its place */
+function hiddenIn(dir: string): string {
+  for (;;) {
+    const p = path.join(dir, HIDDEN + newId('dl'))
+    if (!isTaken(p)) return p
+  }
 }
 
 /**
@@ -508,9 +631,6 @@ function belongsTo(d: DownloadEntry, windowId: number | undefined): void {
   else d.windowId = windowId
 }
 
-/** rows whose path a later download was given, and the file there at that time (fileStamp) */
-const takenOver = new WeakMap<DownloadEntry, string>()
-
 /** the hidden file a download waiting for its save panel is written to, and the partial name Chromium may give it */
 function removeHidden(hidden: string): void {
   for (const f of [hidden, hidden + '.crdownload']) {
@@ -521,6 +641,9 @@ function removeHidden(hidden: string): void {
     }
   }
 }
+
+/** how many rows a list that is opened looks for the files of */
+const LOOKS_AT_ONCE = 200
 
 const COPY_STEP = 4 * 1024 * 1024
 /** copies a file in steps, as long as goOn says so: a copy in one piece keeps the process from ending until it is done */
@@ -604,15 +727,8 @@ export class Downloads {
   private readonly panels = new Map<BaseWindow | 'app', SaveQuestion[]>()
   /** downloads written under a hidden name that is still on disk (or may be), by entry id, until moved or removed */
   private readonly hiddenFiles = new Map<string, SaveQuestion>()
-  /** finished downloads whose file is in its place and is being marked, by entry id */
-  private readonly marking = new Map<string, { item: DownloadItem; q?: SaveQuestion }>()
-  /**
-   * partial files to remove at the quit, of stopped downloads without a save panel, by entry id, as they were at the stop (fileStamp);
-   * '' for one that is to replace a file: it is under a hidden name, and goes whatever its stamp
-   */
-  private readonly parts = new Map<string, { path: string; stamp: string }>()
-  /** downloads under way that are to replace a file without a save panel, and the hidden file each is written to */
-  private readonly replacing = new Map<DownloadItem, string>()
+  /** downloads under way without a save panel, and the hidden file each is written to */
+  private readonly writing = new Map<DownloadItem, string>()
   /** told after each change of the list, beside the host */
   readonly watchers: Array<() => void> = []
   /** the clean-up of the quit ran: an answered file that the engine calls completed after it is put in its place at once */
@@ -797,16 +913,20 @@ export class Downloads {
       if (again) this.putBack(again)
       return
     }
-    const savePath = ext ? requestedSavePath(dir, ext, item.getFilename(), !panel) : uniquePath(dir, item.getFilename())
-    // until the panel is answered the file is written under a hidden name in the folder, then moved
-    // (a fresh id: a name nothing else uses; uniquePath would drop its leading dot). So is one that is to replace a file
-    // (an extension may overwrite one), beside that file: the older file is there until the new one was judged.
-    const replaces = !panel && fileStamp(savePath) !== ''
-    const hidden = panel || replaces ? path.join(panel ? dir : path.dirname(savePath), `.swyr-saving-${newId('dl')}`) : savePath
+    // older: a file there that an extension asked to overwrite, the one it may replace (with a panel its answer says which)
+    const { path: savePath, older } = ext ? requestedPlace(dir, ext, item.getFilename(), !panel) : { path: uniquePath(dir, item.getFilename()), older: '' }
+    // the file is written under a hidden name (a fresh id: a name nothing else uses) and moved once it is whole: beside its
+    // place, or with a panel in the downloads folder until that is answered. The engine would replace a file that came
+    // to the path meanwhile, and write into one put in place of its own.
+    const hidden = hiddenIn(panel ? dir : path.dirname(savePath))
     item.setSavePath(hidden)
-    if (replaces) {
-      answeredPaths.set(item, () => savePath)
-      this.replacing.set(item, hidden)
+    // the name a free one is made from, without a number swyr gave it
+    const ownName = path.basename(ext?.filename ?? item.getFilename())
+    // without a panel: where the file goes, and once it is there where it is
+    let place = savePath
+    if (!panel) {
+      answeredPaths.set(item, () => place)
+      this.writing.set(item, hidden)
     }
     const from = again ? again.windowId : windowFor(page)?.id
     const entry: DownloadEntry = {
@@ -827,7 +947,6 @@ export class Downloads {
     }
     // the path is held until the download ends, however it ends
     const release = reservePath(panel ? hidden : savePath)
-    if (!panel) this.takeOver(savePath)
     this.list.unshift(entry)
     this.items.set(entry.id, item)
     // Retry asks for the address the download started from, not where its redirects ended (often a short-lived link)
@@ -836,7 +955,7 @@ export class Downloads {
     if (panel) {
       const log = { window: win?.id ?? 0, suggested: savePath }
       saveAsTest.log.push(log)
-      q = { item, entry, suggested: savePath, ext, fallback: item.getFilename(), hidden, win, key, release, releaseSuggested: reservePath(savePath), log }
+      q = { item, entry, suggested: savePath, dir, ext, fallback: item.getFilename(), hidden, win, key, release, releaseSuggested: reservePath(savePath), log }
       const asked = q
       questions.set(item, q)
       answeredPaths.set(item, () => (typeof asked.target === 'string' ? asked.target : ''))
@@ -846,11 +965,6 @@ export class Downloads {
       queue.push(q)
       if (queue.length === 1) void this.nextPanel(key)
     }
-    // the first file seen at the path (its inode; '' when it stopped before one was seen), or the new one it was started
-    // over in: another one may be the person's
-    let own: string | undefined
-    // when the engine last let go of the bytes it had, to start over in a new file (0 once that file was seen)
-    let over = 0
     // the partial file marked last (its inode): a download started over goes on in a new file
     let marked = ''
     // the engine starts a cut download over by itself when it cannot go on: seen as a stop, fewer bytes than before or
@@ -870,36 +984,25 @@ export class Downloads {
       if (swapped === undefined) {
         watch(item.getState())
         swapped = this.isSwapped(item, answer, began, path.basename(savePath), hidden)
-        if (!swapped && replaces && !replaceFile(hidden, savePath)) {
-          misplaced.add(item)
-          swapped = true
+        if (!swapped && !panel) {
+          try {
+            place = this.putInPlace(entry, hidden, savePath, ownName, older)
+          } catch {
+            this.keep(entry, hidden, ownName)
+            misplaced.add(item)
+            swapped = true
+          }
         }
       }
       return swapped
     })
     item.on('updated', (_e, state) => {
-      if (item.getReceivedBytes() < last) over = Date.now()
       watch(state)
       if (began.length < 512 && item.getReceivedBytes() > 0 && !this.restarted.has(item) && item.getContentDisposition() === answer.disposition && item.getMimeType() === answer.mime) began = fileHead(hidden)
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes()
       entry.state = state === 'interrupted' ? 'interrupted' : 'progressing'
-      const now = fileStamp(hidden)
-      const inode = now.split(' ')[0]
-      if (!q) {
-        // an empty file that the engine does not write to holds the name for a moment, until the partial file is moved there
-        const holdsName = (): boolean => now.split(' ')[1] === '0' && !isWrittenSince(hidden, 0)
-        if (own === undefined && (state === 'interrupted' || (inode && !holdsName()))) own = inode
-        // made since then and written by the engine from its first byte. One it goes on with after some bytes can be a
-        // file the person put there meanwhile.
-        if (over && last === 0 && inode && inode !== own && isWrittenSince(hidden, over)) {
-          own = inode
-          over = 0
-        }
-        if (state === 'interrupted' && replaces) this.parts.set(entry.id, { path: hidden, stamp: '' })
-        else if (state === 'interrupted' && inode && inode === own) this.parts.set(entry.id, { path: hidden, stamp: now })
-        else this.parts.delete(entry.id)
-      }
+      const inode = fileStamp(hidden).split(' ')[0]
       // the file being written is marked, and again when another file is there
       if (inode && inode !== marked) {
         marked = inode
@@ -908,35 +1011,29 @@ export class Downloads {
       this.changed()
     })
     item.once('done', (_e, ended) => {
-      this.parts.delete(entry.id)
-      this.replacing.delete(item)
+      this.writing.delete(item)
       const refused = ended === 'completed' && wasRefused(item)
       const state = refused ? 'interrupted' : ended
-      // its own file only: not the one it was to replace
-      if (!q && (refused || (replaces && ended !== 'completed'))) {
-        try {
-          fs.unlinkSync(hidden)
-        } catch {
-          /* gone already */
-        }
-      }
+      // (one that could not be put in its place is kept)
+      if (!q && state !== 'completed' && !misplaced.has(item) && !ownFiles.has(entry)) removeHidden(hidden)
       entry.receivedBytes = item.getReceivedBytes()
       entry.totalBytes = item.getTotalBytes() || entry.receivedBytes
       entry.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted'
       this.items.delete(entry.id)
       if (!q) {
         release()
-        if (!replaces) entry.path = item.getSavePath() || entry.path
-        entry.filename = path.basename(entry.path)
-        entry.dangerous = isDangerousDownload(entry.filename)
         if (state === 'completed') {
-          placed.set(item, { path: entry.path, stamp: fileStamp(entry.path) })
+          entry.path = place
+          entry.filename = path.basename(place)
+          // (a hidden name does not tell the type)
+          entry.dangerous = isDangerousDownload(place === hidden ? ownName : entry.filename)
+          placed.set(item, { path: entry.path, stamp: this.ownStamp(entry) })
           // shown as finished (and so open to a click) once it is marked
           entry.state = 'progressing'
-          this.marking.set(entry.id, { item })
+          entry.inPlace = true
           void quarantineFile(entry.path).then((mark) => {
-            // cancelled meanwhile
-            if (!this.marking.delete(entry.id)) return
+            // tried once more, for when it could not be removed at the move
+            if (place !== hidden) removeHidden(hidden)
             this.finish(entry, mark)
             this.changed()
           })
@@ -1005,9 +1102,70 @@ export class Downloads {
     this.changed()
   }
 
+  /**
+   * the finished file of a download without a save panel goes to its place: older, an extension asked to overwrite that file.
+   * Returns the path it has; throws when it cannot be moved
+   */
+  private putInPlace(entry: DownloadEntry, hidden: string, wanted: string, name: string, older: string): string {
+    const place = this.settleAt(entry, hidden, wanted, name, older, true)
+    if (place !== wanted) entry.taken = path.basename(wanted)
+    return place
+  }
+
+  /**
+   * moves a finished file to the path wanted, in place of the one file it may replace (older) or when nothing is there, else
+   * to a free name beside it, and keeps which file it is. Rows of a file that was replaced are told
+   */
+  private settleAt(entry: DownloadEntry, from: string, wanted: string, name: string, older: string, keepMode: boolean, take?: (p: string) => void): string {
+    const was = statOf(from)
+    const replaced = replaceThat(from, wanted, older, keepMode, (old, now, st) => {
+      const hidden = path.basename(now).startsWith(HIDDEN)
+      entry.moved = { from: path.basename(old), to: hidden ? `the hidden file ${inFolder(now)}` : path.basename(now) }
+      // rows of that file do not take what is at their path for it
+      for (const d of this.list) {
+        const own = ownFiles.get(d)
+        if (own && st && isSameFile(own, st)) sharedPath.add(d)
+      }
+    })
+    const at = replaced ? wanted : putFree(from, wanted, name, take)
+    if (was) ownFiles.set(entry, movedTo(at, was))
+    for (const d of this.list) {
+      const own = d === entry ? undefined : ownFiles.get(d)
+      if (!own) continue
+      if (pathKey(d.path) === pathKey(at)) sharedPath.add(d)
+      // (a row does not tell of a download that is not listed where it is)
+      if (replaced && isSameFile(own, replaced) && d.incognito === entry.incognito && (!d.incognito || d.profileId === entry.profileId)) replacedRows.add(d)
+    }
+    return at
+  }
+
+  /** the stamp of the file a download put in its place, as it was then */
+  private ownStamp(entry: DownloadEntry): string {
+    const own = ownFiles.get(entry)
+    return own ? stampOf(own) : ''
+  }
+
+  /**
+   * a finished file that could not be put in its place is not lost: it gets a free name in the folder it is in, or
+   * keeps its hidden one when that fails too. Its row, a failed one, says where it is
+   */
+  private keep(entry: DownloadEntry, hidden: string, name: string): void {
+    if (!fileStamp(hidden)) return
+    let at = hidden
+    try {
+      at = putFree(hidden, uniquePath(path.dirname(hidden), name), name)
+    } catch {
+      /* it stays */
+    }
+    entry.path = at
+    entry.kept = inFolder(at)
+    void quarantineFile(at)
+  }
+
   /** a file is in its place and its mark was tried: finished; one that could not be marked warns, and asks before it opens */
   private finish(entry: DownloadEntry, mark: MarkResult): void {
     entry.state = 'completed'
+    delete entry.inPlace
     if (mark !== 'failed') return
     entry.unmarked = true
     entry.dangerous = true
@@ -1100,32 +1258,34 @@ export class Downloads {
   }
 
   /**
-   * a panel's answer: Cancel stops the download; a path becomes its place (the suggested one: its folders made now).
-   * CLOSED: the person asked for the file and did not cancel it, so it goes to the suggested path, or a free name beside it
+   * a panel's answer: Cancel stops the download; the path answered is its place (the folders of a suggested one are made now).
+   * The panel asked about a plain file that is there now, and that file is the one it may replace. CLOSED: the person
+   * asked for the file and did not cancel it, so it goes to the suggested path, and nobody was asked about replacing
    */
   private answer(q: SaveQuestion, answer: string | null | typeof CLOSED): void {
-    q.unconfirmed = answer === CLOSED
     let target = answer === CLOSED ? q.suggested : answer
     q.log.answer = target
     q.releaseSuggested()
-    if (target !== null && path.resolve(target) === path.resolve(q.suggested)) {
-      const dir = this.directory()
-      target = q.ext ? requestedSavePath(dir, q.ext, q.fallback, true) : target
-    }
-    if (target !== null) {
-      q.name = q.unconfirmed ? path.basename(q.ext?.filename ?? q.fallback) : path.basename(target)
-      // the path another download under way is saved to (its file may not be there yet): a free name beside it
-      if (isReserved(target) && !q.unconfirmed) target = uniquePath(path.dirname(target), q.name)
-      else if (q.unconfirmed && (isReserved(target) || fileStamp(target))) target = freeIn(path.dirname(target), q.name)
-    }
     if (target === null) {
       q.target = null
       q.release()
       this.endCancelled(q)
       return
     }
+    const isSuggested = path.resolve(target) === path.resolve(q.suggested)
+    q.name = isSuggested ? path.basename(q.ext?.filename ?? q.fallback) : path.basename(target)
+    q.older = answer === CLOSED ? '' : plainStamp(target)
+    if (isSuggested && q.ext?.filename) {
+      const { dir } = q
+      const parent = path.dirname(target)
+      // a folder on the way is something else by now, or leads out of the downloads folder: the downloads folder itself
+      if (path.resolve(parent) !== path.resolve(dir) && folderInside(dir, q.ext.filename, true) !== parent) {
+        q.entry.badFolder = path.relative(dir, parent)
+        target = uniquePath(dir, path.basename(target))
+        q.older = ''
+      }
+    }
     delete q.entry.asking
-    q.replaces = !q.unconfirmed && fs.existsSync(target)
     this.setPlace(q, target)
     if (q.item.getState() === 'completed') void this.settleFile(q)
     this.changed()
@@ -1146,30 +1306,32 @@ export class Downloads {
   }
 
   /**
-   * moves a file to its place, in one step: that of an `unconfirmed` download, and at a quit one that takes a free name.
-   * Something put there meanwhile stays: the download gets a free name beside it. (On a disk without second names there is
-   * a small gap between the look and the rename, see moveIfFree.) When 21 names were taken one after the other it gets one
-   * with a random ending, and should that be taken too the file stays where it is, for its row to show
+   * moves a finished file to the path answered (settleAt). Something else there stays, and the download gets a free name beside
+   * it, which its row says. A file whose names were all taken stays where it is, for its row to show. One from another
+   * folder goes to that of its place under a hidden name first, as a copy to another disk does
    */
-  private moveToFree(q: SaveQuestion, from: string): void {
-    for (let tries = 0; typeof q.target === 'string'; tries++) {
-      if (moveIfFree(from, q.target)) {
-        if (fileStamp(from)) q.second = from
-        return
-      }
-      const dir = path.dirname(q.target)
-      const name = q.name ?? path.basename(q.target)
-      if (tries > 20) {
-        q.copy = undefined
-        this.setPlace(q, from)
-        // the hidden name does not tell the type
-        q.entry.dangerous = isDangerousDownload(name)
-        return
-      }
-      // (with each name called taken, uniquePath gives the random ending)
-      this.setPlace(q, tries < 20 ? freeIn(dir, name) : uniquePath(dir, name, () => true))
-      this.takeOver(q.target, q.entry)
+  private move(q: SaveQuestion, from: string): void {
+    const wanted = q.target
+    if (typeof wanted !== 'string') return
+    if (from === q.hidden && path.dirname(from) !== path.dirname(wanted)) {
+      const near = hiddenIn(path.dirname(wanted))
+      fs.renameSync(from, near)
+      q.hidden = from = near
     }
+    const name = q.name ?? path.basename(wanted)
+    const at = this.settleAt(q.entry, from, wanted, name, q.older ?? '', false, (p) => {
+      if (p !== q.target) this.setPlace(q, p)
+    })
+    q.settled = true
+    if (at !== wanted) q.entry.taken = path.basename(wanted)
+    if (at !== from) {
+      if (isTaken(from)) q.second = from
+      return
+    }
+    q.copy = undefined
+    this.setPlace(q, from)
+    // the hidden name does not tell the type
+    q.entry.dangerous = isDangerousDownload(name)
   }
 
   /** the hidden name that was left beside a file in its place is tried once more */
@@ -1208,35 +1370,6 @@ export class Downloads {
   }
 
   /**
-   * cancels a finished download whose file is in its place and is being marked: the file is removed. False when there is
-   * none, or when the file there is not the one that was put there.
-   */
-  private cancelMarking(id: string): boolean {
-    const m = this.marking.get(id)
-    const own = m && placed.get(m.item)
-    const d = this.list.find((x) => x.id === id)
-    if (!own || !d || fileStamp(own.path) !== own.stamp) return false
-    try {
-      fs.unlinkSync(own.path)
-    } catch {
-      return false
-    }
-    this.marking.delete(id)
-    cancelledMarking.add(m.item)
-    if (m.q) {
-      this.dropSecond(m.q)
-      m.q.target = null
-      m.q.release()
-      this.hiddenFiles.delete(id)
-    }
-    d.state = 'cancelled'
-    d.path = ''
-    this.changed()
-    onSettled.get(m.item)?.()
-    return true
-  }
-
-  /**
    * the finished file goes where the panel's answer says, marked before it has its name there. On another disk it is
    * copied under a hidden name first, and marked again: a copy does not keep the mark.
    */
@@ -1244,15 +1377,10 @@ export class Downloads {
     let target = q.target
     if (typeof target !== 'string') return
     const place = target
-    // right before a move, in the same step: a cancel does nothing while it runs, so no move is stopped halfway
+    // right before a move: a cancel does nothing while it runs, so no move is stopped halfway
     const startMove = (): void => {
       if (q.target === null || q.left) throw new Error('cancelled')
       q.stoppable = false
-      this.takeOver(place, q.entry)
-    }
-    const move = async (from: string): Promise<void> => {
-      if (q.unconfirmed) this.moveToFree(q, from)
-      else await fs.promises.rename(from, place)
     }
     q.stoppable = true
     try {
@@ -1260,35 +1388,34 @@ export class Downloads {
       startMove()
       try {
         testOtherDisk()
-        await move(q.hidden)
+        this.move(q, q.hidden)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
         q.stoppable = true
-        q.copy = path.join(path.dirname(place), `.swyr-saving-${newId('dl')}`)
+        q.copy = hiddenIn(path.dirname(place))
         await copyInSteps(q.hidden, q.copy, () => q.target !== null && !q.left)
         await quarantineFile(q.copy)
         startMove()
-        await move(q.copy)
+        this.move(q, q.copy)
         await fs.promises.unlink(q.hidden).catch(() => undefined)
         q.copy = undefined
       }
       target = q.target ?? place
-      placed.set(q.item, { path: target, stamp: fileStamp(target) })
+      placed.set(q.item, { path: target, stamp: this.ownStamp(q.entry) })
+      q.entry.inPlace = true
+      this.changed()
       // whatever way it came, the file in its place is the one that has to be marked
-      this.marking.set(q.entry.id, { item: q.item, q })
       const mark = await quarantineFile(target)
-      // cancelled meanwhile: cancelMarking has done the rest
-      if (!this.marking.delete(q.entry.id)) return
       this.dropSecond(q)
       this.finish(q.entry, mark)
     } catch {
       q.stoppable = false
-      // cancelled, or it could not be moved there: the hidden file goes too, nothing is left under a name the person never sees
       if (q.copy) await fs.promises.unlink(q.copy).catch(() => undefined)
       if (q.left) return
-      await fs.promises.unlink(q.hidden).catch(() => undefined)
-      // cancelled: cancelWaiting has done the rest
-      if (q.target === null) return
+      // cancelled: the hidden file goes too, cancelWaiting has done the rest
+      if (q.target === null) return void (await fs.promises.unlink(q.hidden).catch(() => undefined))
+      // it could not be moved there
+      this.keep(q.entry, q.hidden, q.name ?? path.basename(place))
       refusals.set(q.item, () => true)
       misplaced.add(q.item)
       q.entry.state = 'interrupted'
@@ -1304,19 +1431,19 @@ export class Downloads {
    * closed the panel's window, the answer may be on its way: the quit is held once for QUIT_ANSWER_MS (not one the
    * watchdog ends), and the file removed after it if there is still no answer. In a private space the file went already as
    * its last window closed (forgetProfile). Removed too is that of a download not called completed yet: the engine can
-   * leave it there when it ends during the quit. A file that is whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it is
-   * to replace a file; the parts of stopped downloads without a save panel are seen to by dropParts
+   * leave it there when it ends during the quit. A file that is whole though not called completed yet (isWhole) is judged and put in its place, when its panel was answered or it has
+   * none; the parts of stopped downloads without a save panel are seen to by dropParts
    */
   private dropWaitingFiles(forced: boolean): void {
     this.quitting = true
     if (!forced && this.hold === 'no' && this.ending.size) this.hold = 'due'
     const held = (q: SaveQuestion): boolean => !forced && (this.hold === 'due' || this.hold === 'on') && this.ending.has(q)
     this.dropParts()
-    for (const [item, hidden] of this.replacing) {
+    for (const [item, hidden] of [...this.writing]) {
       if (!isWhole(item, hidden)) continue
       quarantineFileNow(hidden)
-      // a file that is not refused replaces the older one here
-      if (refusals.get(item)?.()) removeHidden(hidden)
+      // a file that is not refused is put in its place here
+      if (refusals.get(item)?.() && !misplaced.has(item)) removeHidden(hidden)
     }
     for (const queue of this.panels.values()) {
       for (const q of queue) {
@@ -1341,13 +1468,11 @@ export class Downloads {
     }
   }
 
-  /** the files in `parts` go: one whose name is known when its stamp is still the one it stopped with */
+  /** the parts of stopped downloads without a save panel go: the engine removes them */
   private dropParts(): void {
-    for (const [id, part] of [...this.parts]) {
+    for (const item of [...this.writing.keys()]) {
       try {
-        // under a hidden name: the engine removes it
-        if (!part.stamp) this.items.get(id)?.cancel()
-        else if (fileStamp(part.path) === part.stamp) fs.unlinkSync(part.path)
+        if (item.getState() === 'interrupted') item.cancel()
       } catch {
         /* the quit goes on */
       }
@@ -1363,43 +1488,36 @@ export class Downloads {
     // once: the engine can call it completed after the quit's clean-up saw to its file
     if (typeof q.target !== 'string' || q.left) return
     q.left = true
-    // in its place already, under a hidden name too
-    if (q.second) {
-      this.dropSecond(q)
-      return removeHidden(q.hidden)
+    // in its place already: a hidden name of it goes, and the file a copy was made of. Not when it is not there any more, as
+    // with a disk that has gone: what is left under a hidden name is kept then
+    if (q.settled) {
+      const own = ownFiles.get(q.entry)
+      const now = statOf(q.target)
+      if (own && now && isSameFile(own, now)) {
+        this.dropSecond(q)
+        if (q.target !== q.hidden) removeHidden(q.hidden)
+        return
+      }
     }
     if (!fileStamp(q.hidden)) {
-      // moved already: its row has its path. Or gone while it was copied to another disk: a part of a copy is removed, and
-      // a whole one is the file now
+      // gone while it was copied to another disk: a part of a copy is removed, and a whole one is the file now
       const size = q.copy && fileStamp(q.copy).split(' ')[1]
       if (!q.copy || !size) return
       if (size !== String(q.item.getReceivedBytes())) return removeHidden(q.copy)
       q.hidden = q.copy
       q.copy = undefined
     }
-    if (q.copy) {
-      try {
-        fs.unlinkSync(q.copy)
-      } catch {
-        try {
-          // the copy is gone and a file of its size is at the path answered: the hidden file is not needed
-          if (!q.stoppable && !fs.existsSync(q.copy) && fs.statSync(q.target).size === fs.statSync(q.hidden).size) return removeHidden(q.hidden)
-        } catch {
-          /* no file can be read there: the hidden file is kept */
-        }
-      }
-    }
+    if (q.copy) removeHidden(q.copy)
     quarantineFileNow(q.hidden)
     try {
       testOtherDisk()
-      if (q.unconfirmed) this.moveToFree(q, q.hidden)
-      else fs.renameSync(q.hidden, q.target)
+      this.move(q, q.hidden)
     } catch {
-      // there already
-      if (!fileStamp(q.hidden)) return
+      if (!isTaken(q.hidden)) return
       try {
-        this.setPlace(q, freeIn(path.dirname(q.hidden), q.name ?? path.basename(q.target)))
-        this.moveToFree(q, q.hidden)
+        q.older = ''
+        this.setPlace(q, uniquePath(path.dirname(q.hidden), q.name ?? path.basename(q.target)))
+        this.move(q, q.hidden)
       } catch {
         /* it stays under its hidden name */
       }
@@ -1411,7 +1529,8 @@ export class Downloads {
   private dropHidden(q: SaveQuestion): void {
     if (this.hiddenFiles.get(q.entry.id) !== q) return
     this.hiddenFiles.delete(q.entry.id)
-    removeHidden(q.hidden)
+    // (one that is in its place, or that the quit has seen to, can have its hidden name for good)
+    if (!q.settled && !q.left) removeHidden(q.hidden)
   }
 
   /**
@@ -1443,20 +1562,53 @@ export class Downloads {
     }
   }
 
-  /** a download is given a path: the other rows of that path are told apart from it from now on */
-  private takeOver(p: string, own?: DownloadEntry): void {
-    const key = pathKey(p)
-    for (const d of this.list) if (d !== own && !takenOver.has(d) && pathKey(d.path) === key) takenOver.set(d, fileStamp(d.path))
+  /**
+   * a finished download's own file is not at its path now: nothing is there, or the file of another download. A file nobody
+   * knows is taken for its own, as many editors save by putting a new file in place of the old one, but not once another
+   * download's file was put at the path. A link there to its file will do. undefined when it is there, and when the disk
+   * does not say
+   */
+  private async lostFile(d: DownloadEntry): Promise<DownloadEntry['lost']> {
+    const own = ownFiles.get(d)
+    try {
+      const now = await fs.promises.stat(d.path, { bigint: true })
+      if (!own || isSameFile(own, now)) return undefined
+      const ofAnother = (x: DownloadEntry): boolean => {
+        const other = ownFiles.get(x)
+        return other !== undefined && isSameFile(other, now)
+      }
+      if (!sharedPath.has(d) && !this.list.some(ofAnother)) return undefined
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined
+    }
+    return replacedRows.has(d) ? 'replaced' : 'gone'
   }
 
-  /**
-   * a row, to open or show its file; undefined for a finished one whose path a later download was given, once the file
-   * there has changed since.
-   */
-  get(id: string): DownloadEntry | undefined {
+  /** looks for the files of finished downloads, one after the other, and has each row say what was found */
+  private async lookFor(rows: DownloadEntry[]): Promise<void> {
+    let news = false
+    for (const d of rows) {
+      const lost = d.state === 'completed' ? await this.lostFile(d) : undefined
+      if (lost === d.lost) continue
+      if (lost) d.lost = lost
+      else delete d.lost
+      news = true
+    }
+    if (news) this.changed()
+  }
+
+  /** a list of downloads was opened with these rows: are their files still there? At most LOOKS_AT_ONCE, newest first */
+  async look(ids: readonly unknown[], viewer?: { incognito: boolean; profileId: string }): Promise<void> {
+    await this.lookFor(this.visibleTo(viewer).filter((d) => ids.includes(d.id)).slice(0, LOOKS_AT_ONCE))
+  }
+
+  /** a finished download whose file is there now, to open or show it; undefined for any other, and its row then says so */
+  async withFile(id: string): Promise<DownloadEntry | undefined> {
     const d = this.list.find((x) => x.id === id)
-    const then = d && takenOver.get(d)
-    return d?.state === 'completed' && then !== undefined && fileStamp(d.path) !== then ? undefined : d
+    if (d?.state !== 'completed') return undefined
+    await this.lookFor([d])
+    return d.lost ? undefined : d
   }
 
   /** downloads the network cut: resume the ones Chromium can continue (the server keeps the file); returns how many */
@@ -1478,7 +1630,7 @@ export class Downloads {
    * it is from then on. Returns how, or false when there is nothing to retry.
    */
   retry(id: string, windowId?: number): 'resumed' | 'restarted' | false {
-    const d = this.get(id)
+    const d = this.list.find((x) => x.id === id)
     if (!d || (d.state !== 'interrupted' && d.state !== 'cancelled')) return false
     if (this.canResume(d)) {
       belongsTo(d, windowId)
@@ -1509,10 +1661,13 @@ export class Downloads {
     return 'restarted'
   }
 
-  /** Cancel in the list; for one the engine has finished its own cancel does nothing, swyr may still stop it */
+  /**
+   * Cancel in the list; for one the engine has finished its own cancel does nothing, swyr may still stop it. Not once its file
+   * is in its place: it may have replaced another one there, and both would be gone
+   */
   cancel(id: string): boolean {
     const q = this.hiddenFiles.get(id)
-    if ((q && this.cancelWaiting(q)) || this.cancelMarking(id)) return true
+    if (q && this.cancelWaiting(q)) return true
     const item = this.items.get(id)
     if (!item) return false
     item.cancel()

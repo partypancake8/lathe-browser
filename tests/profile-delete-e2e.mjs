@@ -261,12 +261,14 @@ try {
     await download(A('/d2page'), '/slow/stop.bin')
     await rowIs('keep.bin', 'progressing')
     await rowIs('stop.bin', 'progressing')
-    await until(async () => fs.readdirSync(dir).some((f) => f.startsWith('stop')), Boolean, 'the partial file')
+    // written under hidden names until they are whole
+    const parts = () => fs.readdirSync(dir).filter((f) => f.startsWith('.swyr-saving-'))
+    await until(async () => parts().length, (n) => n === 2, 'the two partial files')
     await remove(p)
     letGo()
     await rowIs('keep.bin', 'completed')
     await sleep(500)
-    const seen = { rows: (await rows('stop.bin')).length, files: fs.readdirSync(dir).filter((f) => f.startsWith('stop')), cookies: await cookies(p.partition) }
+    const seen = { rows: (await rows('stop.bin')).length, files: [...parts(), ...fs.readdirSync(dir).filter((f) => f.startsWith('stop'))], cookies: await cookies(p.partition) }
     assert.deepEqual(seen, { rows: 0, files: [], cookies: [] }, JSON.stringify(seen))
     assert.equal(fs.statSync(path.join(dir, 'keep.bin')).size, 2000)
   })
@@ -291,7 +293,7 @@ try {
       await remove(p)
       letGo()
       await sleep(1200)
-      const seen = { rows: (await rows(name)).length, cookies: await cookies(p.partition), files: fs.readdirSync(dir).filter((f) => f.startsWith(kind)) }
+      const seen = { rows: (await rows(name)).length, cookies: await cookies(p.partition), files: fs.readdirSync(dir).filter((f) => f.startsWith(kind) || f.startsWith('.swyr-saving-')) }
       assert.deepEqual(seen, { rows: 0, cookies: [], files: [] }, JSON.stringify(seen))
     })
     held = []

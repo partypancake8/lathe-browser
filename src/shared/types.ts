@@ -465,6 +465,18 @@ export interface DownloadEntry {
   endedAt?: number
   /** it ended, and no downloads panel has listed it since */
   unseen?: boolean
+  /** something else had the name it was to get, this one, so it was saved under the name in filename */
+  taken?: string
+  /** the folder accepted for it, inside the downloads folder, that could not be used: it was saved in the downloads folder itself */
+  badFolder?: string
+  /** a file that was moved out of its way and could not get its name back: that name, and where the file is now */
+  moved?: { from: string; to: string }
+  /** under way still, but its file is in its place and is being marked: Cancel does nothing any more */
+  inPlace?: boolean
+  /** failed as its finished file could not be put in its place: the folder and name the file has instead */
+  kept?: string
+  /** finished, and the last look at its path (as a list was opened, or by a click) found nothing there, or a later download's file */
+  lost?: 'gone' | 'replaced'
 }
 
 export interface AdblockStats {

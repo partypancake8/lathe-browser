@@ -8,7 +8,8 @@ import type { DownloadEntry } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { plainName } from '@shared/fileNames'
-import { platformRuntime } from '../commands/platform'
+import { movedText } from '@shared/downloadText'
+import { platformRuntime, viewerOf } from '../commands/platform'
 import { personIn } from '../extensions/api/personIn'
 import { theDownloads } from './Downloads'
 
@@ -24,9 +25,13 @@ export function shortName(name: string, max = 40): string {
 }
 
 function message(d: DownloadEntry): string {
+  return [state(d), movedText(d)].filter(Boolean).join('. ')
+}
+
+function state(d: DownloadEntry): string {
   const name = shortName(plainName(d.filename))
   if (d.state === 'progressing') return `Downloading ${name}`
-  if (d.state === 'completed') return `Downloaded ${name}`
+  if (d.state === 'completed') return d.taken ? `Downloaded as ${name}` : d.badFolder ? `Downloaded ${name} to another folder` : `Downloaded ${name}`
   return d.state === 'cancelled' ? `Download cancelled: ${name}` : `Download failed: ${name}`
 }
 
@@ -98,7 +103,11 @@ function sidebarForPanel(core: Core, w: SwyrWindow): void {
 export function startDownloadNotices(core: Core): void {
   const downloads = theDownloads()
   if (!downloads) return
-  core.commands.register('downloads.seen', (_ctx, p) => downloads.markSeen(Array.isArray(p.ids) ? p.ids : []))
+  core.commands.register('downloads.seen', async ({ w }, p) => {
+    // look: rows of a list that was just opened, whose files are looked for
+    if (Array.isArray(p.look)) await downloads.look(p.look, viewerOf(w))
+    return downloads.markSeen(Array.isArray(p.ids) ? p.ids : [])
+  })
   // the overlay knows that the panel is open before the sidebar comes over the page for it
   core.commands.wrap('downloads.open', (open) => async (ctx, p) => {
     const is = await open(ctx, p)

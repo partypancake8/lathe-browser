@@ -1,10 +1,10 @@
 // Finished downloads (BUGS.md rows 2351, 2322 and 2430). Hidden launch with a temporary profile and folder, the test
 // extension and a local server; a save panel is answered through the test hook, and the question before a file that runs
 // code opens is stood in for.
-//   C1  Cancel in the list while a finished download without a save panel is being marked: search and onChanged say
-//       interrupted by the person, for a page's download and for the extension's own
+//   C1  Cancel in the list while a finished download without a save panel is being marked does nothing: its file stays, and
+//       search and onChanged say complete, for a page's download and for the extension's own
 //   C2  the same Cancel for a file that has replaced an older one, by a save panel and by an extension's overwrite: the
-//       downloaded file is removed and the older one is not brought back
+//       downloaded file stays
 //   W1  Open on a file that runs code, answered with Open after a later download has replaced the file: refused; the
 //       file opens when it was not replaced
 // DL92_ONLY=C1 runs only that part; every part runs even when an earlier one failed.
@@ -104,7 +104,7 @@ try {
     return d
   }
 
-  await part('C1', 'extensions are told of a Cancel while a finished download is being marked', async () => {
+  await part('C1', 'a Cancel while a finished download is being marked does nothing, for extensions too', async () => {
     await env('SWYR_TEST_QUARANTINE', 'slow')
     for (const own of [false, true]) {
       const name = own ? 'own.bin' : 'plain.bin'
@@ -112,20 +112,14 @@ try {
       else await get('/as/' + name)
       const d = await inPlace(name, at(name))
       const { id } = await record('/as/' + name)
-      assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
-      assert.equal(read(at(name)), null)
+      assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), false)
+      assert.equal(read(at(name)), 'new ' + name)
+      await finished('/as/' + name)
       const now = await record('/as/' + name)
-      assert.deepEqual([now.state, now.error, now.filename, now.exists], ['interrupted', 'USER_CANCELED', '', false], name)
-      const told = await until(() => events(id), (l) => l.some((e) => e.state?.current === 'interrupted'), name + ': the extension told', 3000)
-      const last = told.findLast((e) => e.state)
-      assert.equal(last.state.current, 'interrupted')
-      assert.equal(last.error?.current, 'USER_CANCELED')
-      assert.match((await call('removeFile', id)).err ?? '', /Download must be complete/)
-      // the marking ends after the cancel
-      await sleep(2000)
-      assert.equal((await list())[0].state, 'cancelled')
-      assert.equal((await record('/as/' + name)).state, 'interrupted')
-      assert.equal((await events(id)).findLast((e) => e.state).state.current, 'interrupted')
+      assert.deepEqual([now.state, now.error, path.basename(now.filename), now.exists], ['complete', undefined, name, true], name)
+      const told = await until(() => events(id), (l) => l.some((e) => e.state), name + ': the extension told', 3000)
+      assert.deepEqual(told.filter((e) => e.state).map((e) => e.state.current), ['complete'])
+      assert.equal(read(at(name)), 'new ' + name)
     }
   })
 
@@ -147,9 +141,9 @@ try {
         assert.equal((await call('download', { url: A('/as/' + name), filename: path.basename(file), conflictAction: 'overwrite' })).err, undefined)
       }
       const d = await inPlace(name, file)
-      assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), true)
-      assert.equal(read(file), null)
-      assert.equal((await list())[0].state, 'cancelled')
+      assert.equal(await t.dispatch('downloads.cancel', { id: d.id }), false)
+      await finished('/as/' + name)
+      assert.equal(read(file), 'new ' + name)
     }
   })
 

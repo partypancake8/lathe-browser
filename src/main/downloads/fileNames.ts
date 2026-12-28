@@ -5,23 +5,35 @@ import path from 'node:path'
 import { trimHiddenTail } from '../security/urlPolicy'
 
 /**
- * paths given to downloads still under way: the file appears only when a download ends, so a second download of the
- * same name that starts meanwhile must not be given the same path (it would replace the first one's file)
+ * paths given to downloads still under way, and how many hold each: the file appears only when a download ends, so a
+ * second download of the same name that starts meanwhile is given another path
  */
-const reserved = new Set<string>()
+const reserved = new Map<string, number>()
 /** one key for every spelling the disk takes for the same file (macOS ignores case and how an accent is written) */
 export const pathKey = (p: string): string => path.resolve(p).normalize('NFD').toUpperCase().toLowerCase().normalize('NFC')
 export const isReserved = (p: string): boolean => reserved.has(pathKey(p))
-const takenOrReserved = (p: string): boolean => isReserved(p) || fs.existsSync(p)
+/** something is at the path: a folder or a link counts, also a link that leads nowhere */
+export function isTaken(p: string): boolean {
+  try {
+    fs.lstatSync(p)
+    return true
+  } catch {
+    return false
+  }
+}
+const takenOrReserved = (p: string): boolean => isReserved(p) || isTaken(p)
 
-/** hold a path for a download under way; returns the function that lets it go (once) */
+/** hold a path for a download under way (more than one may hold it); returns the function that lets it go (once) */
 export function reservePath(p: string): () => void {
   const key = pathKey(p)
-  reserved.add(key)
+  reserved.set(key, (reserved.get(key) ?? 0) + 1)
   let held = true
   return () => {
-    if (held) reserved.delete(key)
+    if (!held) return
     held = false
+    const left = (reserved.get(key) ?? 1) - 1
+    if (left) reserved.set(key, left)
+    else reserved.delete(key)
   }
 }
 

@@ -6,6 +6,7 @@ import { useEffect, type ReactNode } from 'react'
 import { Download, File, Files, FolderOpen, TriangleExclamationPoint } from 'lucide-react'
 import type { DownloadEntry, ViewState } from '@shared/types'
 import { plainName } from '@shared/fileNames'
+import { lostText, placeText } from '@shared/downloadText'
 import { FileName } from '../common/FileName'
 import { invoke } from '../common/store'
 import { size } from './DownloadsPanel'
@@ -75,6 +76,8 @@ interface Said {
   spoken: string
   state: 'progressing' | 'completed' | 'failed' | 'cancelled'
   part: number | null
+  /** the text is more than a few words: it is not cut off, or can be read by pointing at it */
+  long?: boolean
 }
 
 function say(list: DownloadEntry[]): Said {
@@ -84,7 +87,8 @@ function say(list: DownloadEntry[]): Said {
   const n = (state: DownloadEntry['state']): number => list.filter((d) => d.state === state).length
   const failed = n('interrupted')
   const cancelled = n('cancelled')
-  const bad = [failed ? `${failed} failed` : '', cancelled ? `${cancelled} cancelled` : ''].filter(Boolean)
+  const lost = list.filter((d) => d.lost).length
+  const bad = [failed ? `${failed} failed` : '', cancelled ? `${cancelled} cancelled` : '', lost ? `${lost} not there any more` : ''].filter(Boolean)
   if (list.some(runs)) {
     const part = progress(list)
     const got = list.reduce((sum, d) => sum + d.receivedBytes, 0)
@@ -92,9 +96,13 @@ function say(list: DownloadEntry[]): Said {
     return { title, plain, text: [`Downloading…${far}`, ...bad].join(', '), spoken: [`Downloading ${one ? plain : `${list.length} files`}`, ...bad].join(', '), state: 'progressing', part }
   }
   const state = failed ? 'failed' : cancelled ? 'cancelled' : 'completed'
-  const done = n('completed')
-  const text = !bad.length ? 'Downloaded' : one ? (failed ? 'Download failed' : 'Download cancelled') : [done ? `${done} downloaded` : '', ...bad].filter(Boolean).join(', ')
-  return { title, plain, text, spoken: `${plain}: ${text}`, state, part: null }
+  const done = n('completed') - lost
+  // when another file has a new name because of one of them, both new names are told
+  const moved = list.filter((d) => d.moved).map(placeText)
+  const saved = one?.badFolder ? 'Saved in another folder' : one?.taken ? 'Saved under a new name' : 'Downloaded'
+  const short = !bad.length ? saved : one ? (failed ? 'Download failed' : cancelled ? 'Download cancelled' : lostText(one)) : [done ? `${done} downloaded` : '', ...bad].filter(Boolean).join(', ')
+  const text = (one && moved.length && !bad.length ? moved : [short, ...moved]).join('. ')
+  return { title, plain, text, spoken: `${plain}: ${text}`, state, part: null, long: moved.length > 0 }
 }
 
 /** the downloads the notice is about; none while the panel, which lists them, is on screen */
@@ -108,8 +116,8 @@ function useAbout(vs: ViewState): DownloadEntry[] {
 function Notice({ vs, list, bar }: { vs: ViewState; list: DownloadEntry[]; bar: boolean }): ReactNode {
   // it can go while the pointer is over it, when the panel opens
   useEffect(() => () => holdNotice(false), [])
-  const { title, plain, text, state, part } = say(list)
-  const done = list.filter((d) => d.state === 'completed').sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0]
+  const { title, plain, text, state, part, long } = say(list)
+  const done = list.filter((d) => d.state === 'completed' && !d.lost).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0]
   // whoever looks at the file in its folder has seen what the notice is about
   const reveal = async (): Promise<void> => {
     if (await invoke('downloads.reveal', { id: done.id })) await invoke('downloads.seen', { ids: list.map((d) => d.id) })
@@ -129,11 +137,11 @@ function Notice({ vs, list, bar }: { vs: ViewState; list: DownloadEntry[]; bar: 
       onBlur={() => holdNotice(false)}
     >
       <Icon size={bar ? 14 : 16} strokeWidth={1.9} className="shrink-0" />
-      <button className={`min-w-0 text-left ${bar ? 'flex items-center gap-1.5 pr-1.5 text-[12.5px]' : 'flex-1 text-[13px]'}`} title={plain} data-download-notice-open="" onClick={() => void showDownloads(vs, true)}>
+      <button className={`min-w-0 text-left ${bar ? 'flex items-center gap-1.5 pr-1.5 text-[12.5px]' : 'flex-1 text-[13px]'}`} title={long ? `${plain}: ${text}` : plain} data-download-notice-open="" onClick={() => void showDownloads(vs, true)}>
         <span data-download-title="" className={`block min-w-0 font-semibold ${bar ? 'max-w-[150px]' : ''}`}>
           {list.length === 1 ? <FileName name={title} /> : title}
         </span>
-        <span className={`block font-medium tabular-nums ${bar ? 'shrink-0 whitespace-nowrap' : 'truncate text-[11px]'}`} data-download-text="">
+        <span className={`block font-medium tabular-nums ${bar ? (long ? 'max-w-[320px] truncate' : 'shrink-0 whitespace-nowrap') : long ? 'break-words text-[11px]' : 'truncate text-[11px]'}`} data-download-text="">
           {text}
         </span>
         {!bar && state === 'progressing' && (

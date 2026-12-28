@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ExtensionSetting, ImportSummary, Item, LinkRule, PersistedState, PlatformRuntime, Profile, RequestBlockingState, Settings, Space } from '@shared/types'
+import { plainName } from '@shared/fileNames'
 import { onlySpace, sortedSpaces, spaceById, spacesOn, favoritesFor, nextOrder, siblingsOf } from '@shared/ops'
 import { defaultSettings, makeSpace } from '../state/defaults'
 import { iconFromEmoji } from '../state/migrateIcons'
@@ -164,7 +165,7 @@ function checkLoginItem(): void {
 }
 
 /** the profile a window shows, for filtering private downloads (undefined: no filter, as the test hook asks) */
-function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: string } | undefined {
+export function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: string } | undefined {
   if (!w || !P) return undefined
   const space = w.closed ? undefined : w.space()
   const profile = space ? P.core.store.state.profiles.find((x) => x.id === space.profileId) : undefined
@@ -961,9 +962,10 @@ export function registerPlatformCommands(c: Commands): void {
   c.register('downloads.cancel', (_ctx, p) => Boolean(P && str(p.id) && P.downloads.cancel(str(p.id)!)))
   c.register('downloads.retry', (_ctx, p) => (P && str(p.id) ? P.downloads.retry(str(p.id)!) : false))
   c.register('downloads.clear', ({ w }, p) => (P ? P.downloads.clear(viewerOf(w), typeof p.from === 'number' && Number.isFinite(p.from) ? p.from : undefined) : 0))
-  c.register('downloads.openFile', async ({ core }, p) => {
-    const d = P?.downloads.get(str(p.id) ?? '')
-    if (!d || d.state !== 'completed') return false
+  // (a row whose file is not there says so from then on, and nothing is asked of the system)
+  c.register('downloads.openFile', async ({ core, w }, p) => {
+    const d = await P?.downloads.withFile(str(p.id) ?? '')
+    if (!d) return false
     if (d.dangerous) {
       // a file that runs code asks first in real use: a test run shows no question and never records the file as opened,
       // unless it stands in for the dialog (SWYR_TEST_OPEN_QUESTION=1)
@@ -976,20 +978,22 @@ export function registerPlatformCommands(c: Commands): void {
         ...openWarning(d, isDangerousDownload(d.filename))
       })
       if (r.response !== 0) return false
-      // looked at again: a later download can have replaced the file while the question was up
-      if (P?.downloads.get(d.id)?.state !== 'completed') return false
+      // looked at again: the file can have gone, or a later download replaced it, while the question was up
+      if (!(await P?.downloads.withFile(d.id))) return false
     }
     // test runs record what would open instead of putting another app on screen
     if (core.test) {
       testShellLog.push({ action: 'open', path: d.path })
       return true
     }
-    return (await shell.openPath(d.path)) === ''
+    if ((await shell.openPath(d.path)) === '') return true
+    if (await P?.downloads.withFile(d.id)) w?.toast(`macOS could not open ${plainName(d.filename)}`, { wide: true })
+    return false
   })
-  c.register('downloads.reveal', ({ core }, p) => {
-    const d = P?.downloads.get(str(p.id) ?? '')
+  c.register('downloads.reveal', async ({ core }, p) => {
     // finished, as for opening: one still being marked is not handed to Finder either
-    if (!d || d.state !== 'completed') return false
+    const d = await P?.downloads.withFile(str(p.id) ?? '')
+    if (!d) return false
     if (core.test) {
       testShellLog.push({ action: 'reveal', path: d.path })
       return true
