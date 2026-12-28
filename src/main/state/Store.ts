@@ -8,6 +8,7 @@ import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
 import { isCodeUrl } from '../security/urlPolicy'
+import { moveSplitsOut } from '../livefolders/splits'
 import { archivedItems, cleanHistory, closedToWrite, fitClosed, historiesToWrite, readClosed, readHistories, withoutPicked, type ClosedHistories, type Histories, type TabHistory, type TabPage } from './tabHistories'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
 
@@ -212,6 +213,8 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
   // an item saved with a section no list shows (an older tab.new took any string) goes back to its default section
   repairSections(out)
   rehomeOrphans(out)
+  // an older version left a split made from a Live Folder's page inside the folder, where a refresh took it away
+  moveSplitsOut(out)
   if (!out.spaces.length) {
     const space = base.spaces[0]
     space.profileId = out.profiles[0].id

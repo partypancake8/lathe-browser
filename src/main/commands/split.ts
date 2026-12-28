@@ -6,6 +6,7 @@ import { resolveWithSettings } from '@shared/url'
 import { MAX_PANES, normalizeRatios, ratiosForDrag, computeLayout } from '../layout/Layout'
 import { newId } from '../util/id'
 import { allMayClose, archiveItems, makeItem, openElsewhere, openElsewhereNotice, type Seen } from './builtins'
+import { moveSplitsOut } from '../livefolders/splits'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -367,6 +368,8 @@ export function reconcileSplits(core: Core): void {
     core.store.changed()
     relayoutAll = true
   }
+  // a split made from a Live Folder's page, or restored inside one, is no entry of it
+  if (moveSplitsOut(s)) core.store.changed()
   // every window shows a valid item: a pane shows as its split, a missing item gives way to the space's next one
   for (const w of core.windows) {
     if (w.closed || !w.activeItemId) continue
