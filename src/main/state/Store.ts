@@ -815,6 +815,11 @@ export class Store {
     this.notify()
   }
 
+  /** persist after a direct mutation without telling the windows */
+  saveQuietly(): void {
+    this.scheduleWrite()
+  }
+
   notify(): void {
     if (this.notifyQueued) return
     this.notifyQueued = true

@@ -1046,18 +1046,21 @@ export class TabViews {
       next.push(id)
     })
     this.attached = next
-    // round 2c: tell the extensions host which tab has focus (the focused pane when a split is shown)
-    const focused = this.w.focusedItemId()
-    const selected = focused && next.includes(focused) ? focused : (next[0] ?? null)
-    if (selected && selected !== this.selected) {
-      this.selected = selected
-      const v = this.views.get(selected)
-      if (v) extensionsService()?.tabSelected(v.webContents)
-    }
+    this.tellSelected()
     // (a pane behind another pane's full screen is still in front: its video does not go to picture-in-picture)
     const front = full ? panesInFront(this.w).ids : []
     const left = hidden.filter((id) => !front.includes(id))
     if (left.length || shown.length) this.w.media.onVisibility(left, shown)
+  }
+
+  /** round 2c: tell the extensions host which tab has focus (the focused pane when a split is shown) */
+  tellSelected(): void {
+    const focused = this.w.focusedItemId()
+    const selected = focused && this.attached.includes(focused) ? focused : (this.attached[0] ?? null)
+    if (!selected || selected === this.selected) return
+    this.selected = selected
+    const v = this.views.get(selected)
+    if (v) extensionsService()?.tabSelected(v.webContents)
   }
 
   /**

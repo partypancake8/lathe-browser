@@ -80,7 +80,7 @@ function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: 
   const explicit = str(p.id) ?? str(p.itemId)
   const item = findItem(core, explicit, w)
   if (!item) return null
-  const target = !explicit && isSplit(item) ? s.items.find((i) => i.id === focusedPaneId(s, item)) : item
+  const target = !explicit && isSplit(item) ? s.items.find((i) => i.id === focusedPaneId(w, item)) : item
   if (!target) return null
   const ids = isSplit(target) ? target.panes.itemIds : [target.id]
   const pages = ids.map((id) => w.tabs.get(id)?.webContents).filter(closesAsking)

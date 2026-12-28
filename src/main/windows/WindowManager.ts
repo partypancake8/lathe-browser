@@ -438,6 +438,7 @@ export class Core {
 
   onWindowFocus(w: SwyrWindow): void {
     this.focused = w
+    w.keepPane()
     const id = w.focusedItemId()
     if (id) {
       w.noteShown(id)
