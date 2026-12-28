@@ -98,9 +98,9 @@ const FAIL_PROBE_GAP_MS = 60_000
 const RECHECK_MS = testLooks() || 20_000
 /** how often it is asked whether the Mac is online */
 const ONLINE_POLL_MS = testLooks() || 15_000
-/** test runs only: how often to look in place of both */
+/** test runs only: how often to look in place of both; 0, for the times above, unless the switch is a number over 0 */
 function testLooks(): number {
-  return process.env.SWYR_TEST === '1' ? Number(process.env.SWYR_TEST_NETWORK_LOOKS_MS) || 0 : 0
+  return process.env.SWYR_TEST === '1' && Number(process.env.SWYR_TEST_NETWORK_LOOKS_MS) > 0 ? Number(process.env.SWYR_TEST_NETWORK_LOOKS_MS) : 0
 }
 /**
  * the second try after a wake comes with the first look at the network at least this long after it that finds the Mac

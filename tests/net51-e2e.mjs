@@ -564,19 +564,67 @@ net.fetch = async (url, init) => {
     }
   })
 
-  // a look at the network every 2 s, where the app looks every 15 s, and every 20 s for a sign-in page
-  process.env.SWYR_TEST_NETWORK_LOOKS_MS = '2000'
-  if (wanted('W9', 'W10', 'W22')) await start()
+  // W9 and W22 wait for the app's own times: a look every 15 s at whether the Mac is online, and one every 20 s for a
+  // sign-in page. The limits are close above these, so longer times fail
+  assert.equal(process.env.SWYR_TEST_NETWORK_LOOKS_MS, undefined)
+  if (wanted('W9', 'W22')) {
+    await start()
+    // when the app asked whether the Mac is online, noted from here to the end of W22, and what it is told
+    await t.app.evaluate(({ net }) => {
+      const real = net.isOnline
+      const g = (globalThis.__online = { at: [], off: false })
+      net.isOnline = () => (g.at.push(Date.now()), g.off ? false : real.call(net))
+    })
+  }
 
   await part('W9', 'the sign-in row goes once signed in, also after a check without an answer', async () => {
     probeAnswer = 302
     assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), 'portal')
     probeAnswer = 'cut'
     const n = probes
-    await until(() => probes, (v) => v > n, 'the first check again', 25000)
+    const found = Date.now()
+    await until(() => probes, (v) => v > n, 'the first check again (20 s)', 25000)
+    assert.ok(Date.now() - found > 18000, `the first check again came after ${Date.now() - found} ms, not after 20 s`)
     probeAnswer = 200
-    await until(signInRow, (v) => v === null, 'the row to go', 25000)
+    await until(signInRow, (v) => v === null, 'the row to go (20 s more)', 25000)
   })
+
+  await part('W22', 'no sign-in row for an error answer or without a network', async () => {
+    // no row of W9 is left, should that have failed
+    probeAnswer = 200
+    assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), 'open')
+    for (const [status, says] of [[503, 'unknown'], [404, 'unknown'], [204, 'unknown'], [511, 'portal'], [200, 'open'], [302, 'portal']]) {
+      probeAnswer = status
+      assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), says, `an answer with ${status}`)
+      if (says === 'open') assert.equal(await signInRow(), null)
+      if (status === 503) assert.equal(await signInRow(), null, 'a row for an error answer')
+    }
+    assert.ok(await signInRow())
+    probeAnswer = 'cut'
+    await t.app.evaluate(() => void (globalThis.__online.off = true))
+    try {
+      await until(signInRow, (v) => v === null, 'the row to go offline (15 s)', 20000)
+    } finally {
+      await t.app.evaluate(() => void (globalThis.__online.off = false))
+      probeAnswer = 200
+    }
+    // the look that found the Mac offline may have come soon by chance: the time between looks, over W9 and this part
+    const looks = await t.app.evaluate(() => globalThis.__online.at)
+    const gaps = looks.slice(1).map((at, i) => at - looks[i])
+    console.log('W22 measured: between looks', gaps.join(', '), 'ms')
+    if (wanted('W9')) assert.ok(gaps.length >= 2, `${looks.length} looks since the start of W9`)
+    for (const ms of gaps) assert.ok(ms > 13000 && ms < 20000, `${ms} ms between two looks, not 15 s`)
+  })
+
+  // W10 is about the second try, not about when the app looks: a look every 2 s
+  if (wanted('W10')) {
+    process.env.SWYR_TEST_NETWORK_LOOKS_MS = '2000'
+    try {
+      await start()
+    } finally {
+      delete process.env.SWYR_TEST_NETWORK_LOOKS_MS
+    }
+  }
 
   await part('W10', 'a page that still failed right after a wake loads once the network works', async () => {
     const later = http.createServer(answer)
@@ -642,29 +690,6 @@ net.fetch = async (url, init) => {
     await loaded(site('www.example.com', '/n11'))
     assert.ok(!(await t.dispatch('httpsFirst.testLog')).some((e) => e.event === 'http'), 'an http page was loaded')
   })
-
-  await part('W22', 'no sign-in row for an error answer or without a network', async () => {
-    for (const [status, says] of [[503, 'unknown'], [404, 'unknown'], [204, 'unknown'], [511, 'portal'], [200, 'open'], [302, 'portal']]) {
-      probeAnswer = status
-      assert.equal(await t.dispatch('network.captiveCheck', { probeUrl: PROBE }), says, `an answer with ${status}`)
-      if (says === 'open') assert.equal(await signInRow(), null)
-      if (status === 503) assert.equal(await signInRow(), null, 'a row for an error answer')
-    }
-    assert.ok(await signInRow())
-    probeAnswer = 'cut'
-    await t.app.evaluate(({ net }) => {
-      globalThis.__isOnline = net.isOnline
-      net.isOnline = () => false
-    })
-    try {
-      await until(signInRow, (v) => v === null, 'the row to go offline', 20000)
-    } finally {
-      await t.app.evaluate(({ net }) => void (net.isOnline = globalThis.__isOnline))
-      probeAnswer = 200
-    }
-  })
-
-  delete process.env.SWYR_TEST_NETWORK_LOOKS_MS
 
   await part('W23', 'the failed load of a tab restored at launch runs the network check', async () => {
     const userData = tmpDir('swyr-net51-restore-')
