@@ -432,7 +432,7 @@ async function sweepOne(core: Core, w: SwyrWindow, site: SweepSite, adblock: boo
   } catch {
     /* the page went away */
   }
-  if (id) row.blocked = platformRuntime().adblockStats.perTab[id] ?? 0
+  if (id) row.blocked = platformRuntime(w).adblockStats.perTab[id] ?? 0
   row.ms = Date.now() - t0
   if (id) await limit(Promise.resolve(core.commands.run('tab.close', { id, force: true }, w)), 10_000, 'close tab').catch(() => undefined)
   return row

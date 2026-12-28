@@ -20,7 +20,7 @@ import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDeci
 import { attachPermissions, forgetFrames, frameAnswersFor, removeFrameAnswer, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession, regularProfiles } from '../profiles/Profiles'
-import { blockedOnTab, platformRuntime } from './platform'
+import { blockedOnPage, platformRuntime } from './platform'
 import { certificateExceptionFor } from '../security/CertErrors'
 import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
@@ -169,6 +169,8 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
   const web = /^(https?|file):/i.test(url)
   const s = core.store.state
   const plat = platformRuntime()
+  // this window's own page: another window's page of the same pinned tab or favorite has a count of its own
+  const blocked = item && wc ? blockedOnPage(wc) : { count: 0, hosts: [] }
   const profileId = item?.profileId ?? w?.space().profileId
   const bareHost = host.replace(/^www\./, '')
   return {
@@ -181,8 +183,8 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     web,
     adblockEnabled: s.settings.adblock !== false,
     adblockAllowed: Boolean(bareHost && /^https?:/i.test(url) && hostAllowed(bareHost, s.settings.adblockAllow ?? [])),
-    blockedCount: item ? (plat.adblockStats.perTab[item.id] ?? 0) : 0,
-    blocked: item ? blockedOnTab(item.id) : [],
+    blockedCount: blocked.count,
+    blocked: blocked.hosts,
     certificateException: Boolean(wc && !wc.isDestroyed() && certificateExceptionFor(wc.session, url)),
     requestBlocking: profileId ? plat.requestBlocking?.[profileId] : undefined,
     styles: web ? stylesFor(s.styles ?? [], url, false) : [],

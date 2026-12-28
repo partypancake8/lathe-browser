@@ -170,10 +170,11 @@ function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: s
   return { incognito: Boolean(profile?.incognito || space?.incognito), profileId: space?.profileId ?? '' }
 }
 
-/** what the ad blocker blocked on a tab's current page, by host (most first), each with its addresses */
-export function blockedOnTab(itemId: string): { host: string; count: number; urls: string[] }[] {
+/** what the ad blocker blocked on what a tab's page shows: how many, and by host (most first), each with its addresses */
+export function blockedOnPage(wc: WebContents): { count: number; hosts: { host: string; count: number; urls: string[] }[] } {
+  const record = P?.adblock.blockedOn(wc.id)
   const by = new Map<string, string[]>()
-  for (const url of P?.adblock.blockedOn(itemId) ?? []) {
+  for (const url of record?.urls ?? []) {
     let host: string
     try {
       host = new URL(url).hostname
@@ -182,7 +183,19 @@ export function blockedOnTab(itemId: string): { host: string; count: number; url
     }
     by.set(host, [...(by.get(host) ?? []), url])
   }
-  return [...by].map(([host, urls]) => ({ host, count: urls.length, urls })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+  const hosts = [...by].map(([host, urls]) => ({ host, count: urls.length, urls })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+  return { count: record?.count ?? 0, hosts }
+}
+
+/** the blocked counts of a window's own pages, by tab; without a window, each tab's in the first window with a count for it */
+function blockedPerTab(p: NonNullable<typeof P>, w: SwyrWindow | undefined): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const x of w ? [w] : p.core.windows)
+    for (const [id, { webContents: wc }] of x.tabs.views) {
+      const record = id in out || !wc || wc.isDestroyed() ? undefined : p.adblock.blockedOn(wc.id)
+      if (record) out[id] = record.count
+    }
+  return out
 }
 
 /** Clear Browsing Data: a profile's finished downloads leave the list (all, or those started since `from`) */
@@ -190,7 +203,7 @@ export function clearDownloadsList(profileId: string, from?: number, incognito =
   return P ? P.downloads.clear({ incognito, profileId }, from) : 0
 }
 
-/** platform runtime state; with a window, downloads are the ones that window may list */
+/** platform runtime state; with a window, downloads are the ones that window may list and blocked counts are its own pages' */
 
 export { testAppLinks } from './appLinks'
 /** downloads a test run would have opened or shown in Finder (test runs open nothing) */
@@ -208,7 +221,7 @@ export function platformRuntime(w?: SwyrWindow, extensions?: PlatformRuntime['ex
   return {
     extensions: extensions ?? listedExtensions(P),
     downloads: P.downloads.visibleTo(viewerOf(w)).map((d) => ({ ...d })),
-    adblockStats: { blocked: P.adblock.stats.blocked, perTab: { ...P.adblock.stats.perTab } },
+    adblockStats: { blocked: P.adblock.blocked, perTab: blockedPerTab(P, w) },
     downloadsPanel: [...P.panels],
     defaultBrowser: P.defaultBrowser,
     adblockLists: P.adblock.lists,
@@ -252,15 +265,9 @@ export function activePartition(core: Core): string {
   return partitionOf(core.first()?.activeContents()?.session)
 }
 
-function itemIdFor(core: Core, id: number | undefined): string | undefined {
-  if (id === undefined) return undefined
+function isTab(core: Core, id: number): boolean {
   const wc = webContents.fromId(id)
-  if (!wc) return undefined
-  for (const w of core.windows) {
-    const item = w.tabs.idOf(wc)
-    if (item) return item
-  }
-  return undefined
+  return Boolean(wc && core.windows.some((w) => w.tabs.idOf(wc)))
 }
 
 // ----- private windows never reach state.json
@@ -457,7 +464,7 @@ export function initPlatform(core: Core): void {
     {
       enabled: () => core.store.state.settings.adblock !== false,
       allowList: () => core.store.state.settings.adblockAllow ?? [],
-      itemIdFor: (id) => itemIdFor(core, id),
+      isTab: (id) => isTab(core, id),
       changed: notifyPlatform
     },
     path.join(userData, 'adblock')
