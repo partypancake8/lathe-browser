@@ -1,9 +1,14 @@
-// Live Folders: splits made from their pages; hidden launches, local pages:
+// Live Folders: splits made from their pages, and answers that are no list; hidden launches, local pages and feeds:
 //   L1  a split made from an entry's page stays, just after the folder, when the entry drops off the list
 //   L2  the same when the page went elsewhere before a Today tab was dragged in, with the entry still listed
 //   L3  Delete Live Folder leaves such a split, with both of its panes
 //   L4  a state file with a split inside a Live Folder, or with panes whose split is gone, loads with each of them listed
 //   L5  a Live Folder restored from the archive with a split inside has the split after it
+//   L6  an ordinary page, also one that holds elements named like a feed, or a feed that is cut off, in answer to the feed's address keeps
+//       the entries and shows an error; an empty feed empties the folder
+//   L7  the same for a GitHub search that answers without a list of results
+//   L8  a feed with a warning of its server printed ahead of it is read
+//   L9  a feed cut off after an entry whose text names the feed's end tag keeps the entries and shows an error
 //   L10 a split in a folder inside a restored Live Folder comes out too
 // LIVEFOLDERS_ONLY=L1[,L2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
@@ -17,7 +22,13 @@ watchdog('live-folders', 8)
 const only = (process.env.LIVEFOLDERS_ONLY || '').split(',').filter(Boolean)
 const failed = []
 
+/** what the feed's address answers with */
+let answer = { type: 'application/rss+xml', body: '' }
 const server = http.createServer((req, res) => {
+  if (req.url === '/feed') {
+    res.writeHead(200, { 'content-type': answer.type, 'cache-control': 'no-store' })
+    return res.end(answer.body)
+  }
   const name = req.url.replace(/[^a-z0-9]/gi, '')
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>${name}</title><p>${name}</p>`)
@@ -82,7 +93,7 @@ async function standsAfter(t, folder, split, urls) {
   await drawn(t, split)
 }
 
-if (['L1', 'L2', 'L3'].some((x) => !only.length || only.includes(x))) {
+if (['L1', 'L2', 'L3', 'L6', 'L7', 'L8', 'L9'].some((x) => !only.length || only.includes(x))) {
   const t = await launch({})
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'window')
@@ -145,6 +156,91 @@ if (['L1', 'L2', 'L3'].some((x) => !only.length || only.includes(x))) {
       assert.ok(!byId(s, lf) && !s.items.some((i) => i.title === 'six'), 'the folder and its own entries went')
       assert.deepEqual(byId(s, split)?.panes.itemIds.map((id) => byId(s, id)?.url), [A('/five'), A('/mine3')])
       await drawn(t, split)
+    })
+
+    const item = (n) => `<item><title>${n}</title><link>${A(`/${n}`)}</link></item>`
+    const rss = (...names) => `<?xml version="1.0"?>\n<!-- a comment with <html> in it -->\n<rss version="2.0"><channel><title>F</title>${names.map(item).join('')}</channel></rss>`
+    await part('L6', 'an answer that is no feed keeps the entries and shows an error', async () => {
+      answer = { type: 'application/rss+xml', body: rss('seven', 'eight') }
+      const lf = await t.dispatch('liveFolder.new', { name: 'Feed', source: 'rss', sourceConfig: { url: A('/feed') } })
+      let s = await t.waitFor((s) => kidsOf(s, lf).length === 2, 'the entries')
+      const before = kidsOf(s, lf).map((i) => i.id)
+      const at = byId(s, lf).live.lastRefreshedAt
+      const refused = async (what, type, body) => {
+        answer = { type, body }
+        const r = await t.dispatch('liveFolder.refresh', { itemId: lf })
+        s = await t.state()
+        assert.deepEqual(kidsOf(s, lf).map((i) => i.id), before, `${what}: the entries`)
+        assert.equal(r.ok, false, `${what}: the refresh passed`)
+        assert.ok(byId(s, lf).live.error, `${what}: no error on the folder`)
+        assert.equal(byId(s, lf).live.lastRefreshedAt, at, `${what}: counted as refreshed`)
+      }
+      await refused('a sign-in page', 'text/html', '<!doctype html><html><head><title>Sign in</title></head><body><p>Sign in to go on</p></body></html>')
+      await refused('a page that holds feed elements', 'text/html', '<html><head><script>const none = "<rss></rss>"</script></head><body><fb:feed></fb:feed></body></html>')
+      await refused('an empty answer', 'text/plain', '')
+      await refused('a feed cut off in the middle', 'application/rss+xml', rss('seven', 'eight').slice(0, 130))
+      await until(
+        () => shellJs(t, `document.querySelector('[data-item-id="${lf}"]')?.outerHTML.includes(${JSON.stringify(byId(s, lf).live.error)}) ?? false`),
+        'the error on the row',
+        5000
+      )
+      answer = { type: 'application/rss+xml', body: rss() }
+      assert.deepEqual(await t.dispatch('liveFolder.refresh', { itemId: lf }), { ok: true, count: 0 })
+      s = await t.state()
+      assert.deepEqual(kidsOf(s, lf), [], 'a feed with no entries empties the folder')
+      assert.equal(byId(s, lf).live.error, null)
+    })
+
+    await part('L8', 'a feed with a warning printed ahead of it is read', async () => {
+      const warning = '<br />\n<b>Warning</b>:  something is old in <b>feed.php</b> on line <b>3</b><br />\n'
+      answer = { type: 'text/html', body: warning + rss('nine') }
+      const lf = await t.dispatch('liveFolder.new', { name: 'Feed', source: 'rss', sourceConfig: { url: A('/feed') } })
+      assert.deepEqual(await t.dispatch('liveFolder.refresh', { itemId: lf }), { ok: true, count: 1 })
+      answer.body = warning + rss('ten', 'nine')
+      assert.deepEqual(await t.dispatch('liveFolder.refresh', { itemId: lf }), { ok: true, count: 2 })
+      const s = await t.state()
+      assert.deepEqual(kidsOf(s, lf).map((i) => i.title), ['ten', 'nine'])
+      assert.equal(byId(s, lf).live.error, null)
+    })
+
+    await part('L9', "a feed cut off after an entry that names the feed's end tag keeps the entries and shows an error", async () => {
+      const whole = rss('eleven', 'twelve').replace('</item>', '<description><![CDATA[close with </rss>]]></description></item>') + '\n<!-- made in 0.2 s -->\n'
+      answer = { type: 'application/rss+xml', body: whole }
+      const lf = await t.dispatch('liveFolder.new', { name: 'Feed', source: 'rss', sourceConfig: { url: A('/feed') } })
+      assert.deepEqual(await t.dispatch('liveFolder.refresh', { itemId: lf }), { ok: true, count: 2 })
+      const before = kidsOf(await t.state(), lf).map((i) => i.id)
+      answer.body = whole.slice(0, whole.indexOf('twelve'))
+      const r = await t.dispatch('liveFolder.refresh', { itemId: lf })
+      const s = await t.state()
+      assert.deepEqual(kidsOf(s, lf).map((i) => i.id), before)
+      assert.equal(r.ok, false)
+      assert.ok(byId(s, lf).live.error)
+    })
+
+    await part('L7', 'a GitHub search that answers without a list of results keeps the entries and shows an error', async () => {
+      // the app's own fetch answers in place of the network
+      const answers = (body) =>
+        t.app.evaluate((_e, b) => {
+          globalThis.fetch = async () => new Response(b, { status: 200 })
+        }, body)
+      await answers(JSON.stringify({ total_count: 1, incomplete_results: false, items: [{ title: 'Fix it', html_url: A('/pull/9'), number: 9, repository_url: 'x/a/b' }] }))
+      const lf = await t.dispatch('liveFolder.new', { name: 'PRs', source: 'github-prs', sourceConfig: { query: 'repo:a/b' } })
+      let s = await t.waitFor((s) => kidsOf(s, lf).length === 1, 'the entry')
+      const before = kidsOf(s, lf).map((i) => i.id)
+      for (const [what, body] of [
+        ['no list', { message: 'Sign in' }],
+        ['a search that ran out of time', { total_count: 0, incomplete_results: true, items: [] }]
+      ]) {
+        await answers(JSON.stringify(body))
+        const r = await t.dispatch('liveFolder.refresh', { itemId: lf })
+        s = await t.state()
+        assert.deepEqual(kidsOf(s, lf).map((i) => i.id), before, `${what}: the entries`)
+        assert.equal(r.ok, false, `${what}: the refresh passed`)
+        assert.ok(byId(s, lf).live.error, `${what}: no error on the folder`)
+      }
+      await answers(JSON.stringify({ total_count: 0, incomplete_results: false, items: [] }))
+      assert.deepEqual(await t.dispatch('liveFolder.refresh', { itemId: lf }), { ok: true, count: 0 })
+      assert.deepEqual(kidsOf(await t.state(), lf), [], 'a search with no results empties the folder')
     })
   } finally {
     await t.close()

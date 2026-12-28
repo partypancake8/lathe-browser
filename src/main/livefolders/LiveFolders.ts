@@ -1,10 +1,10 @@
 // Live Folders: pinned folders that fill themselves from a source (GitHub pull requests or issues, an RSS or Atom feed).
 import fs from 'node:fs'
 import type { Item, LiveFolderConfig, LiveFolderInfo, LiveFolderSource } from '@shared/types'
-import { childrenOf, sameUrl } from '@shared/ops'
+import { childrenOf, pageAddress, sameUrl } from '@shared/ops'
 import { newId } from '../util/id'
 import type { Core } from '../windows/WindowManager'
-import { githubQuery, parseFeed, parseFixture, type LiveEntry } from './feed'
+import { githubQuery, parseFeed, parseFixture, parseGithub, type LiveEntry } from './feed'
 import { secrets } from '../secrets/Secrets'
 
 export const LIVE_SOURCES: LiveFolderSource[] = ['github-prs', 'github-issues', 'rss', 'test']
@@ -99,14 +99,7 @@ export async function fetchEntries(core: Core, live: LiveFolderInfo): Promise<Li
       const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'swyr' }
       if (token) headers.authorization = `Bearer ${token}`
       const url = `https://api.github.com/search/issues?q=${encodeURIComponent(q)}&per_page=${MAX_ENTRIES}&sort=updated&order=desc`
-      const json = JSON.parse(await fetchText(url, headers)) as { items?: Array<{ title?: string; html_url?: string; number?: number; repository_url?: string }> }
-      return (json.items ?? [])
-        .filter((i) => typeof i.html_url === 'string')
-        .map((i) => {
-          const repo = (i.repository_url ?? '').split('/').slice(-1)[0]
-          const prefix = repo && i.number ? `${repo}#${i.number} ` : ''
-          return { title: `${prefix}${i.title ?? ''}`.trim() || String(i.html_url), url: String(i.html_url) }
-        })
+      return parseGithub(JSON.parse(await fetchText(url, headers)))
     }
     default:
       throw new Error('unknown source')
@@ -127,7 +120,7 @@ export function applyEntries(core: Core, folder: Item, entries: LiveEntry[]): nu
   const now = Date.now()
   const seen = new Set<string>()
   const unique = entries.filter((e) => {
-    const key = e.url.replace(/#.*$/, '').replace(/\/$/, '')
+    const key = pageAddress(e.url)
     if (seen.has(key)) return false
     seen.add(key)
     return true

@@ -281,10 +281,15 @@ export function siblingsOf(s: PersistedState, where: { section: Section; spaceId
   return sectionItems(s, where.spaceId ?? '', where.section, where.windowKey)
 }
 
+/** an address without the part from its first "#" on, and without a slash at its end */
+export function pageAddress(url: string): string {
+  const hash = url.indexOf('#')
+  return (hash < 0 ? url : url.slice(0, hash)).replace(/\/$/, '')
+}
+
 /** URLs compare equal ignoring a trailing slash and the fragment */
 export function sameUrl(a: string | null | undefined, b: string | null | undefined): boolean {
-  const norm = (u: string): string => u.replace(/#.*$/, '').replace(/\/$/, '')
-  return norm(a ?? '') === norm(b ?? '')
+  return pageAddress(a ?? '') === pageAddress(b ?? '')
 }
 
 /** a pinned or favorite tab that navigated away from its pinned URL */
