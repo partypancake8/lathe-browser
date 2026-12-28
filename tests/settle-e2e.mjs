@@ -7,7 +7,8 @@
 //   S2  a Reload lost that way after a form was sent with POST is not started again: the form reaches the server
 //       exactly once (a reload of the page that came in its place would send it again) and the tab stops loading.
 //   S3  a Back lost that way is not started again: the tab ends on the page the page itself went to, not on an
-//       earlier entry, and no request follows.
+//       earlier entry, and no request follows. Over the whole part the server gets the first loads of the attempts, the
+//       addresses of Backs that did begin, and nothing else.
 //   S4  a link the person clicks right after the page's commit, while a lost address load is being watched, and
 //       whose server answers only after 1 s, is not stopped: the tab ends on the link and its request completes.
 //   S5  an address whose server answers 204 (no page: nothing commits, fails or downloads) is requested exactly once
@@ -266,9 +267,13 @@ await part('S3 a lost Back is not started again', async () => {
     let raced = 0
     let lostCount = 0
     const wrong = []
+    const from = log.length
+    /** the addresses the server may be asked for, and how often */
+    const due = new Map([0, 1, 2, 3].map((n) => ['/tab?n=' + n, 1]))
     await sweep(t, 4, (i) => i < ATTEMPTS, async (at) => {
       const { tab, i } = at
       const { id } = tab
+      for (const p of ['/before', '/form', '/done']) due.set(`${p}?i=${i}`, 1)
       await t.dispatch('tab.navigate', { itemId: id, url: A('/before?i=' + i) })
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.url === A('/before?i=' + i), 'the first page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
@@ -281,6 +286,11 @@ await part('S3 a lost Back is not started again', async () => {
       await sleep(600)
       const v = await verdict(t, i, '/done', 300)
       if (v.raced) raced++
+      // a Back that began loads an address of its own attempt once more
+      for (const e of v.begun) {
+        const p = e.url.slice(A('').length)
+        if (due.has(p) && p.endsWith('?i=' + i)) due.set(p, due.get(p) + 1)
+      }
       if (!end || end.loading) wrong.push(`attempt ${i}: the tab is still loading ${JSON.stringify(end)}`)
       // a Back that begins well after the page's commit is one started again: it acts from the page that came in
       if (v.commit && v.begun.some((e) => e.at > v.commit.at + 300)) wrong.push(`attempt ${i}: a Back began ${v.begun.at(-1).at - v.commit.at} ms after the page's commit`)
@@ -295,6 +305,13 @@ await part('S3 a lost Back is not started again', async () => {
         await sleep(300)
       }
     })
+    // the other attempts run beside each one, so what belongs to none of them is looked for here
+    for (const e of log.slice(from)) {
+      if (e.path.startsWith('/favicon')) continue
+      const left = e.method === 'GET' ? (due.get(e.path) ?? 0) : 0
+      if (left) due.set(e.path, left - 1)
+      else wrong.push(`a request no attempt made: ${e.method} ${e.path}`)
+    }
     console.log(`settle: S3 ${raced} of ${ATTEMPTS} attempts had the page commit after Back was asked for, ${lostCount} with Back lost`)
     assert.deepEqual(wrong, [], 'a lost Back leaves the tab on the page the page went to, with no request after')
     assert.ok(raced >= 1, 'the sweep reached the moment the page commits its own navigation at least once')
