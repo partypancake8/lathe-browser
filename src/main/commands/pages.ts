@@ -1,7 +1,7 @@
 // Round 3a page commands: Styles, Site Settings, Reader, History, capture, print and save (copy as Markdown
 // and view source are in app.ts). registerPageCommands runs from the builtins; 'pages.start' wires the services to every
 // web contents (styles, history, reader state) and to every profile session (permissions).
-import { app, clipboard, ClipboardItem, dialog, type WebContents } from 'electron'
+import { app, clipboard, ClipboardItem, dialog, type Session, type WebContents } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,6 +18,7 @@ import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../
 import { showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
 import { attachPermissions, forgetFrames, frameAnswersFor, removeFrameAnswer, respond as respondPermission } from '../sitesettings/PermissionPrompts'
+import { adsAllowedOn, dropStyle, privateSessionOf, putStyle, stylesOf } from '../sitesettings/privateSites'
 import { attachScreenShare } from '../sitesettings/ScreenShare'
 import { onProfileSession, regularProfiles } from '../profiles/Profiles'
 import { blockedOnPage, platformRuntime } from './platform'
@@ -112,6 +113,14 @@ function active(w: SwyrWindow | undefined): { item: Item | undefined; wc: WebCon
   return { item: w.shownTab(), wc: w.activeContents() }
 }
 
+/**
+ * the session whose answers for sites a command reads or changes: that of the page in front, and in a private window with
+ * no page there still the private one. Without a session they are the saved answers of the regular profiles
+ */
+function answersOf(core: Core, w: SwyrWindow | undefined): Session | undefined {
+  return active(w).wc?.session ?? privateSessionOf(core, w) ?? undefined
+}
+
 function pageUrl(w: SwyrWindow | undefined): string {
   const { item, wc } = active(w)
   return (wc && !wc.isDestroyed() ? shownUrl(wc) : '') || item?.url || ''
@@ -166,6 +175,8 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
   }
   const web = /^(https?|file):/i.test(url)
   const s = core.store.state
+  const own = privateSessionOf(core, w)
+  const ses = answersOf(core, w)
   const plat = platformRuntime()
   // this window's own page: another window's page of the same pinned tab or favorite has a count of its own
   const blocked = item && wc ? blockedOnPage(wc) : { count: 0, hosts: [] }
@@ -180,16 +191,16 @@ function siteInfo(core: Core, w: SwyrWindow | undefined): SiteInfo {
     favicon: item?.favicon ?? null,
     web,
     adblockEnabled: s.settings.adblock !== false,
-    adblockAllowed: Boolean(bareHost && /^https?:/i.test(url) && hostAllowed(bareHost, s.settings.adblockAllow ?? [])),
+    adblockAllowed: Boolean(bareHost && /^https?:/i.test(url) && hostAllowed(bareHost, adsAllowedOn(core, own))),
     blockedCount: blocked.count,
     blocked: blocked.hosts,
     certificateException: Boolean(wc && !wc.isDestroyed() && certificateExceptionFor(wc.session, url)),
     requestBlocking: profileId ? plat.requestBlocking?.[profileId] : undefined,
-    styles: web ? stylesFor(s.styles ?? [], url, false) : [],
+    styles: web ? stylesFor(stylesOf(core, own), url, false) : [],
     zoom: wc && !wc.isDestroyed() ? wc.getZoomLevel() : 0,
-    permissions: origin ? decisions(core, origin, wc?.session) : {},
+    permissions: origin ? decisions(core, origin, ses) : {},
     appLinks: origin
-      ? Object.entries(appLinkDecisions(core, origin, wc?.session))
+      ? Object.entries(appLinkDecisions(core, origin, ses))
           .map(([scheme, decision]) => ({ scheme, decision }))
           .sort((a, b) => a.scheme.localeCompare(b.scheme))
       : [],
@@ -321,24 +332,26 @@ export function registerPageCommands(c: Commands): void {
   c.register('pages.start', ({ core }) => Boolean(start(core)))
 
   // ----- Styles
-  c.register('style.save', ({ core }, p) => saveStyle(core, p as Record<string, unknown> & { hostPattern: string }))
-  c.register('style.toggle', ({ core }, p) => {
-    const style = core.store.state.styles.find((s) => s.id === str(p.id))
+  c.register('style.save', ({ core, w }, p) => saveStyle(core, privateSessionOf(core, w), p as Record<string, unknown> & { hostPattern: string }))
+  c.register('style.toggle', ({ core, w }, p) => {
+    const own = privateSessionOf(core, w)
+    const style = stylesOf(core, own).find((s) => s.id === str(p.id))
     if (!style) return false
     const enabled = typeof p.enabled === 'boolean' ? p.enabled : !style.enabled
-    core.store.update(() => (style.enabled = enabled))
+    putStyle(core, own, { ...style, enabled })
     return enabled
   })
-  c.register('style.delete', ({ core }, p) => {
+  c.register('style.delete', ({ core, w }, p) => {
+    const own = privateSessionOf(core, w)
     const id = str(p.id)
-    const before = core.store.state.styles.length
-    core.store.update((s) => (s.styles = s.styles.filter((x) => x.id !== id)))
-    return core.store.state.styles.length < before
+    if (!id || !stylesOf(core, own).some((x) => x.id === id)) return false
+    dropStyle(core, own, id)
+    return true
   })
-  c.register('style.list', ({ core }) => core.store.state.styles)
+  c.register('style.list', ({ core, w }) => stylesOf(core, privateSessionOf(core, w)))
   // sharing: a style travels as a "swyr-style:" code (base64url JSON) that anyone can install
   c.register('style.export', ({ core, w }, p) => {
-    const style = core.store.state.styles.find((s) => s.id === str(p.id))
+    const style = stylesOf(core, privateSessionOf(core, w)).find((s) => s.id === str(p.id))
     if (!style) return null
     const { hostPattern, colors, font, fontScale, css, js, hiddenSelectors } = style
     const code = STYLE_CODE_PREFIX + Buffer.from(JSON.stringify({ v: 1, hostPattern, colors, font, fontScale, css, js, hiddenSelectors }), 'utf8').toString('base64url')
@@ -347,6 +360,8 @@ export function registerPageCommands(c: Commands): void {
     return code
   })
   c.register('style.import', async ({ core, w }, p) => {
+    // (asked before the question: the private window can close while it is up)
+    const own = privateSessionOf(core, w)
     const text = (str(p.code) ?? str(p.text) ?? (await clipboard.readText())).trim()
     if (!text.startsWith(STYLE_CODE_PREFIX)) return { error: 'That is not a lathe style code.' }
     try {
@@ -362,7 +377,7 @@ export function registerPageCommands(c: Commands): void {
       const hasJs = typeof data.js === 'string' && Boolean(data.js.trim())
       const remote = typeof data.css === 'string' ? remoteCssTargets(data.css) : []
       if (!(await confirmStyleImport(core, w, hostPattern, hasJs, remote))) return { error: 'Not installed.' }
-      const style = saveStyle(core, { ...data, hiddenSelectors, id: undefined, enabled: true } as unknown as Record<string, unknown> & { hostPattern: string })
+      const style = saveStyle(core, own, { ...data, hiddenSelectors, id: undefined, enabled: true } as unknown as Record<string, unknown> & { hostPattern: string })
       if (!style) return { error: 'That style code has no site.' }
       w?.toast(`Installed a style for ${style.hostPattern}`)
       return style
@@ -372,21 +387,22 @@ export function registerPageCommands(c: Commands): void {
   })
   c.register('style.forActiveSite', ({ core, w }) => {
     const url = pageUrl(w)
-    return /^(https?|file):/i.test(url) ? stylesFor(core.store.state.styles ?? [], url, false) : []
+    return /^(https?|file):/i.test(url) ? stylesFor(stylesOf(core, privateSessionOf(core, w)), url, false) : []
   })
   c.register('style.siteDefaults', ({ w }) => ({ hostPattern: sitePattern(pageUrl(w)), url: pageUrl(w) }))
   c.register('style.pickElement', async ({ core, w }) => {
     const { wc } = active(w)
     const url = pageUrl(w)
     if (!w || !wc || !/^(https?|file):/i.test(url)) return null
+    const own = privateSessionOf(core, w)
     if (w.overlayState && w.overlayState.kind !== 'toast') w.closeOverlay()
     wc.focus()
     const picked = await runInPage<string | null>(wc, PICKER_SCRIPT, { limitMs: PICKER_LIMIT_MS, startLimitMs: PICKER_START_MS, changesPage: true, world: PICKER_WORLD, gesture: true })
     const selector = picked.ok ? picked.value : null
     if (typeof selector !== 'string' || !selector) return null
-    const style = siteStyle(core, url)
+    const style = siteStyle(core, own, url)
     if (!style) return null
-    saveStyle(core, { id: style.id, hostPattern: style.hostPattern, enabled: true, hiddenSelectors: [...style.hiddenSelectors, selector] })
+    saveStyle(core, own, { id: style.id, hostPattern: style.hostPattern, enabled: true, hiddenSelectors: [...style.hiddenSelectors, selector] })
     w.toast('Element hidden')
     return selector
   })
@@ -397,7 +413,7 @@ export function registerPageCommands(c: Commands): void {
   c.register('style.panel', ({ w }, p) => toggleOverlay(w, 'stylePanel', p))
   c.register('style.edit', async (ctx) => {
     // "Edit code" from the panel: the site's style in the code editor
-    const style = siteStyle(ctx.core, pageUrl(ctx.w))
+    const style = siteStyle(ctx.core, privateSessionOf(ctx.core, ctx.w), pageUrl(ctx.w))
     if (!style) return false
     ctx.w?.closeOverlay(false)
     return ctx.core.commands.run('style.open', { id: style.id }, ctx.w)
@@ -411,14 +427,14 @@ export function registerPageCommands(c: Commands): void {
     const perm = str(p.permission) as SitePermission | undefined
     if (!origin || !perm || !SITE_PERMISSIONS.includes(perm)) return false
     const value = p.value === 'allow' || p.value === 'deny' ? (p.value as PermissionDecision) : null
-    const ses = active(w).wc?.session
+    const ses = answersOf(core, w)
     setDecision(core, origin, perm, value, ses)
     return decisions(core, origin, ses)
   })
   c.register('siteSettings.resetPermissions', ({ core, w }, p) => {
     const origin = str(p.origin) ?? originOf(pageUrl(w))
     if (!origin) return false
-    const ses = active(w).wc?.session
+    const ses = answersOf(core, w)
     for (const perm of Object.keys(decisions(core, origin, ses)) as SitePermission[]) setDecision(core, origin, perm, null, ses)
     for (const scheme of Object.keys(appLinkDecisions(core, origin, ses))) setAppLinkDecision(core, origin, scheme, null, ses)
     // and what was answered for it in a frame on another page, or for frames on its own
@@ -442,7 +458,7 @@ export function registerPageCommands(c: Commands): void {
     if (p.value !== undefined && p.value !== null && p.value !== 'allow' && p.value !== 'deny') return false
     if (p.value === 'allow' && neverAppScheme(scheme)) return false
     const value = p.value === 'allow' || p.value === 'deny' ? (p.value as PermissionDecision) : null
-    const ses = active(w).wc?.session
+    const ses = answersOf(core, w)
     if (!setAppLinkDecision(core, origin, scheme, value, ses)) return false
     return appLinkDecisions(core, origin, ses)
   })

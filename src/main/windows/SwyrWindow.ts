@@ -20,6 +20,7 @@ import { runStep } from '../util/errorLog'
 import { newId } from '../util/id'
 import { archiveItems, pagesOf, see } from '../commands/builtins'
 import { rememberPrivateView } from '../security/IpcGuard'
+import { withPrivateSites } from '../sitesettings/privateSites'
 import { documents } from '../documents/DocumentStore'
 import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
@@ -877,7 +878,7 @@ export class SwyrWindow {
   viewState(): ViewState {
     const stored = this.core.store.state
     // (also with one window open: a window that closed can have written the item last)
-    const state = { ...stored, items: stored.items.map((i) => (isSplit(i) || this.tabs.views.has(i.id) ? this.asShown(i) : i)) }
+    const state = withPrivateSites(this, { ...stored, items: stored.items.map((i) => (isSplit(i) || this.tabs.views.has(i.id) ? this.asShown(i) : i)) })
     // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
     const archive = state.archive.filter((a) => this.mayShowItem(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }

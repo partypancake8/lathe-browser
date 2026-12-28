@@ -48,6 +48,7 @@ import { attachWebAuthn } from '../security/WebAuthn'
 import { forgetCertExceptions } from '../security/CertErrors'
 import { forgetClientCertificates } from '../security/ClientCerts'
 import { forgetProfileFrames } from '../sitesettings/SiteSettings'
+import { adsAllowedOn, privateSessionOf, setAdsAllowedOn } from '../sitesettings/privateSites'
 import { forgetQuietSites } from '../sitesettings/PermissionPrompts'
 import { clearRecentMedia } from '../media/Media'
 import { forgetAllowedHttp, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
@@ -463,7 +464,7 @@ export function initPlatform(core: Core): void {
   const adblock = new Adblock(
     {
       enabled: () => core.store.state.settings.adblock !== false,
-      allowList: () => core.store.state.settings.adblockAllow ?? [],
+      allowList: (ses) => adsAllowedOn(core, ses),
       isTab: (id) => isTab(core, id),
       changed: notifyPlatform
     },
@@ -760,7 +761,11 @@ export function registerPlatformCommands(c: Commands): void {
     return platformRuntime(w)
   })
 
-  c.register('settings.set', ({ core }, p) => {
+  c.register('settings.set', ({ core, w }, given) => {
+    const own = privateSessionOf(core, w)
+    // the sites a private window allows ads on are its session's own (sitesettings/privateSites.ts), not a saved setting
+    const { adblockAllow, ...rest } = given
+    const p = own ? rest : given
     // secrets never go through settings: the GitHub token is set with liveFolder.setToken, which encrypts it
     if ('githubToken' in p || p.key === 'githubToken') throw new Error('settings.set does not take githubToken; use liveFolder.setToken')
     // every key is checked for its type, shape and range (state/settingsInput.ts); a value that fails, or a key
@@ -769,21 +774,29 @@ export function registerPlatformCommands(c: Commands): void {
     core.store.update((s) => {
       refused = applySettingsInput(s.settings, p)
     })
+    if (own && 'adblockAllow' in given) {
+      const checked: Partial<Settings> = {}
+      refused.push(...applySettingsInput(checked as Settings, { adblockAllow }))
+      if (checked.adblockAllow) setAdsAllowedOn(core, own, checked.adblockAllow)
+    }
     if (refused.length && !core.test) console.warn('[swyr] settings.set refused', refused.join(', '))
     if ('spacesEnabled' in p) core.gatherWindows()
     core.shortcuts.reloadBindings()
     if ('sidebarWidth' in p || 'addressBarInFullScreen' in p) for (const w of core.windows) w.layout()
-    return core.store.state.settings
+    return own ? { ...core.store.state.settings, adblockAllow: adsAllowedOn(core, own) } : core.store.state.settings
   })
 
-  c.register('settings.reset', ({ core }) => {
+  c.register('settings.reset', ({ core, w }) => {
+    const own = privateSessionOf(core, w)
     core.store.update((s) => {
       const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible, addressBarInFullScreen: s.settings.addressBarInFullScreen, appsReadPages: s.settings.appsReadPages, spacesEnabled: s.settings.spacesEnabled }
-      s.settings = { ...defaultSettings(), adblockAllow: [], ...keep }
+      // (a private window takes the sites ads are allowed on off its session's list, not off the saved one)
+      s.settings = { ...defaultSettings(), adblockAllow: own ? (s.settings.adblockAllow ?? []) : [], ...keep }
     })
+    if (own) setAdsAllowedOn(core, own, [])
     core.shortcuts.reloadBindings()
     for (const w of core.windows) w.layout()
-    return core.store.state.settings
+    return own ? { ...core.store.state.settings, adblockAllow: adsAllowedOn(core, own) } : core.store.state.settings
   })
 
   // ----- extensions
@@ -914,11 +927,12 @@ export function registerPlatformCommands(c: Commands): void {
       }
     }
     if (!host) return false
-    const list = core.store.state.settings.adblockAllow ?? []
+    const own = privateSessionOf(core, w)
+    const list = adsAllowedOn(core, own)
     const allow = typeof p.allow === 'boolean' ? p.allow : !hostAllowed(host, list)
     const h = host.toLowerCase()
     // blocking again: an entry for a parent domain allows this host too, so it goes as well
-    core.store.update((s) => (s.settings.adblockAllow = allow ? [...new Set([...list, h])] : list.filter((x) => !hostAllowed(h, [x]))))
+    setAdsAllowedOn(core, own, allow ? [...new Set([...list, h])] : list.filter((x) => !hostAllowed(h, [x])))
     w?.toast(allow ? `Ads allowed on ${h}` : `Blocking ads on ${h}`)
     return allow
   })

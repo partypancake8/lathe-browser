@@ -2,11 +2,12 @@
 // web page (tabs and split panes). CSS goes in with webContents.insertCSS and the returned keys are
 // kept, so turning a style off or editing it updates the page at once without a reload. Style JavaScript cannot be
 // taken back, so when a style whose JS ran is turned off, deleted or edited, the page reloads to reset its state.
-import type { WebContents } from 'electron'
+import type { Session, WebContents } from 'electron'
 import type { Style, StyleSavePayload } from '@shared/types'
 import { newId } from '../util/id'
 import type { Core } from '../windows/WindowManager'
 import { patternNamesSite, sitePattern, styleCss, stylesFor } from './match'
+import { putStyle, stylesOf } from '../sitesettings/privateSites'
 import { reloadPage } from '../dialogs/PageDialogs'
 
 interface Applied {
@@ -75,7 +76,7 @@ export class StyleApplier {
       doc.css.clear()
     }
     const url = wc.getURL()
-    const want = doc.suspended || !WEB_URL.test(url) ? [] : stylesFor(this.core.store.state.styles ?? [], url)
+    const want = doc.suspended || !WEB_URL.test(url) ? [] : stylesFor(stylesOf(this.core, wc.session), url)
     const wantIds = new Set(want.map((s) => s.id))
     for (const [id, entry] of [...doc.css]) {
       if (!wantIds.has(id)) {
@@ -129,11 +130,11 @@ const strArr = (v: unknown): string[] | undefined =>
   Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean))] : undefined
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
-/** create or update a style from a style.save payload */
-export function saveStyle(core: Core, p: Partial<StyleSavePayload> & Record<string, unknown>): Style | null {
+/** create or update a style from a style.save payload; own: the session of the private window it is for, which keeps it in memory */
+export function saveStyle(core: Core, own: Session | null, p: Partial<StyleSavePayload> & Record<string, unknown>): Style | null {
   const s = core.store.state
   if (!Array.isArray(s.styles)) s.styles = []
-  const existing = typeof p.id === 'string' ? s.styles.find((x) => x.id === p.id) : undefined
+  const existing = typeof p.id === 'string' ? stylesOf(core, own).find((x) => x.id === p.id) : undefined
   const hostPattern = (optStr(p.hostPattern) ?? existing?.hostPattern ?? '').trim()
   if (!hostPattern) return null
   const colorsIn = p.colors && typeof p.colors === 'object' ? (p.colors as Record<string, unknown>) : undefined
@@ -162,20 +163,16 @@ export function saveStyle(core: Core, p: Partial<StyleSavePayload> & Record<stri
   }
   if (font) next.font = font
   if (fontScale !== undefined) next.fontScale = fontScale
-  core.store.update((st) => {
-    const i = st.styles.findIndex((x) => x.id === next.id)
-    if (i >= 0) st.styles[i] = next
-    else st.styles.push(next)
-  })
+  putStyle(core, own, next)
   return next
 }
 
 /** the style a page's "Hide element" and quick controls write to: the first plain style for the site */
-export function siteStyle(core: Core, url: string): Style | null {
+export function siteStyle(core: Core, own: Session | null, url: string): Style | null {
   const pattern = sitePattern(url)
   if (!pattern) return null
-  const own = (core.store.state.styles ?? []).find((s) => s.hostPattern === pattern)
-  return own ?? saveStyle(core, { hostPattern: pattern, enabled: true })
+  const first = stylesOf(core, own).find((s) => s.hostPattern === pattern)
+  return first ?? saveStyle(core, own, { hostPattern: pattern, enabled: true })
 }
 
 /**

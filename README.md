@@ -176,7 +176,7 @@ Cmd+S does not save the page here. Save Page As is Cmd+Shift+S.
 - Clear Browsing Data removes history, cookies and site data, and the downloads list for a time range you choose. It can also clear cached files, but the cache is emptied whole, whatever the range.
 - Search suggestions are fetched from your search engine without cookies. Text shaped like a web address, a file path or a sign-in is held back, though some private text can still pass for ordinary words.
 
-A private window has its own session, held in memory. Its history is not recorded, its notes and canvases are not saved, and it gets no search suggestions. When the last window of that private session closes, its tabs, cookies, site data, permission answers and downloads list go with it. Files you downloaded stay on disk. BUGS.md lists cases where traces can remain after an error.
+A private window has its own session, held in memory. Its history is not recorded, its notes and canvases are not saved, and it gets no search suggestions. When the last window of that private session closes, its tabs, cookies, site data, permission answers and downloads list go with it, and so do the sites you allowed ads on and the styles and hidden elements you set there. Files you downloaded stay on disk, and so do bookmarks and link rules you added there and changes to notes and canvases that were already saved. A file you open with Open File from a private window opens in a regular one. BUGS.md lists cases where traces can remain after an error.
 
 **What pages can and cannot do**
 

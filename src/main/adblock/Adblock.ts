@@ -72,7 +72,8 @@ const frameKey = (f: { processId: number; routingId: number }): string => `${f.p
 
 export interface AdblockHost {
   enabled(): boolean
-  allowList(): string[]
+  /** the sites ads are allowed on in a session: the same array until they change */
+  allowList(ses: Session): string[]
   /** whether a webContents is the page of a tab in some window */
   isTab(webContentsId: number): boolean
   changed(): void
@@ -459,15 +460,15 @@ export class Adblock {
     }
   }
 
-  private pageAllowed(pageUrl: string | undefined): boolean {
-    const allow = this.host.allowList()
+  private pageAllowed(pageUrl: string | undefined, ses: Session): boolean {
+    const allow = this.host.allowList(ses)
     if (!allow.length) return false
     const h = hostOfUrl(pageUrl)
     return Boolean(h) && hostAllowed(h, allow)
   }
 
-  private active(pageUrl: string | undefined): boolean {
-    return this.host.enabled() && !this.pageAllowed(pageUrl)
+  private active(pageUrl: string | undefined, ses: Session): boolean {
+    return this.host.enabled() && !this.pageAllowed(pageUrl, ses)
   }
 
   /**
@@ -478,11 +479,11 @@ export class Adblock {
    * WORKER_PAGE_MS. A changed allow list, a page or frame that starts loading and a page that opens or closes end that sooner.
    */
   private workerPage(from: string, ses: Session): string | undefined {
-    if (!this.pageAllowed(from)) return undefined
+    if (!this.pageAllowed(from, ses)) return undefined
     const { origin } = new URL(from)
     let known = this.workerSites.get(ses)
     if (!known) this.workerSites.set(ses, (known = new Map()))
-    const allow = this.host.allowList()
+    const allow = this.host.allowList(ses)
     const last = known.get(origin)
     if (last && last.allow === allow && Date.now() - last.at < WORKER_PAGE_MS) return last.ok ? from : undefined
     const ok = this.onlyAllowedShow(origin, ses)
@@ -494,7 +495,7 @@ export class Adblock {
     let shown = false
     for (const wc of webContents.getAllWebContents()) {
       if (wc.isDestroyed() || wc.session !== ses) continue
-      if (this.pageAllowed(wc.getURL())) {
+      if (this.pageAllowed(wc.getURL(), ses)) {
         if (new URL(wc.getURL()).origin === origin) shown = true
         continue
       }
@@ -556,7 +557,7 @@ export class Adblock {
         callback(this.beforeRequest(details, details.webContents, ses))
       })
       ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-        callback(this.headersReceived(details, details.webContents))
+        callback(this.headersReceived(details, details.webContents, ses))
       })
     }
     if (this.preloadPath) {
@@ -622,7 +623,7 @@ export class Adblock {
       return up ? { redirectURL: up.redirectUrl } : {}
     }
     const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : details.webContentsId === undefined ? this.workerPage(details.referrer, ses) : undefined
-    if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
+    if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl, ses) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
     let out: Electron.CallbackResponse = {}
     try {
       this.engine.onBeforeRequest(details as Electron.OnBeforeRequestListenerDetails, (res) => {
@@ -644,9 +645,9 @@ export class Adblock {
    * header. The blocker package's own answer is not used, because it joins all of them into one header with the list's
    * rules first, where a directive of the site that the list also names no longer counts.
    */
-  private listPolicy(details: BlockDetails, wc: WebContents | undefined): string | undefined {
+  private listPolicy(details: BlockDetails, wc: WebContents | undefined, ses: Session): string | undefined {
     const pageUrl = details.resourceType === 'mainFrame' ? details.url : wc && !wc.isDestroyed() ? wc.getURL() : undefined
-    if (!this.active(pageUrl)) return undefined
+    if (!this.active(pageUrl, ses)) return undefined
     try {
       return this.engine.getCSPDirectives(fromElectronDetails(details as Electron.OnBeforeRequestListenerDetails)) || undefined
     } catch {
@@ -655,9 +656,9 @@ export class Adblock {
   }
 
   /** a session hook's answer: the response headers with the lists' policy added, or no change */
-  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined): Electron.HeadersReceivedResponse {
+  private headersReceived(details: BlockDetails & { responseHeaders?: Record<string, string[]> }, wc: WebContents | undefined, ses: Session): Electron.HeadersReceivedResponse {
     this.answered(details)
-    const policy = /^(main|sub)Frame$/.test(details.resourceType) ? this.listPolicy(details, wc) : undefined
+    const policy = /^(main|sub)Frame$/.test(details.resourceType) ? this.listPolicy(details, wc, ses) : undefined
     if (!policy) return {}
     const headers = { ...details.responseHeaders }
     const name = Object.keys(headers).find((k) => k.toLowerCase() === CSP_HEADER) ?? CSP_HEADER
@@ -674,10 +675,10 @@ export class Adblock {
       if (r.redirectURL) return { redirectUrl: r.redirectURL }
       return null
     },
-    addedHeaders: (_ses, d) => {
+    addedHeaders: (ses, d) => {
       const details = electronDetails(d)
       this.answered(details)
-      const policy = this.listPolicy(details, tabContents(d.tabId))
+      const policy = this.listPolicy(details, tabContents(d.tabId), ses)
       return policy ? [{ name: CSP_HEADER, value: policy }] : null
     },
     sendHeaders: (_ses, url, hints) => {
@@ -710,7 +711,7 @@ export class Adblock {
   }
 
   private async frameCosmetics(wc: WebContents, frame: WebFrameMain, url: string): Promise<void> {
-    if (wc.isDestroyed() || !this.active(wc.getURL()) || !this.active(url)) return
+    if (wc.isDestroyed() || !this.active(wc.getURL(), wc.session) || !this.active(url, wc.session)) return
     // never as a user gesture: that would give the frame the engine's user activation (pop-ups, UserGesture.ts)
     const run = (code: string): void => {
       try {
@@ -744,7 +745,7 @@ export class Adblock {
       async (event, sender, url, msg) => {
         // true: the question was taken. The page script sends the names of a refused one again later (preload/adblockWatch.ts)
         if (sender.role !== 'webPage') return undefined
-        if (typeof url !== 'string' || url.length > URL_LIMIT || !this.sessions.has(event.sender.session) || !this.active(url)) return undefined
+        if (typeof url !== 'string' || url.length > URL_LIMIT || !this.sessions.has(event.sender.session) || !this.active(url, event.sender.session)) return undefined
         // the engine injects through event.sender; each scriptlet runs in its own function scope (see scriptlets.ts)
         const wc = event.sender
         const first = !msg || typeof msg !== 'object'
@@ -788,15 +789,15 @@ export class Adblock {
       const rec = this.earlyScripts.get(sender.wc)
       if (rec && rec.frame === frameKey(f) && rec.url === f.url && Array.isArray(failed)) rec.ran = new Set(rec.given.filter((_code, i) => !failed.includes(i)))
     })
-    handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => sender.role === 'webPage' && this.sessions.has(event.sender.session) && this.hidesByContent(event.senderFrame?.url), { subframes: true })
+    handleEvent(COSMETIC_CHANNELS[1], roles, async (event, sender) => sender.role === 'webPage' && this.sessions.has(event.sender.session) && this.hidesByContent(event.senderFrame?.url, event.sender.session), { subframes: true })
   }
 
   /**
    * whether what a page contains (its ids, classes and links) can bring in more hiding rules: not while the blocker is
    * off or the site is allowed, nor where the lists switch their general rules off. Such a page is not watched at all.
    */
-  private hidesByContent(url: string | undefined): boolean {
-    if (!url || !this.active(url) || !this.engine.config.enableMutationObserver) return false
+  private hidesByContent(url: string | undefined, ses: Session): boolean {
+    if (!url || !this.active(url, ses) || !this.engine.config.enableMutationObserver) return false
     const { hostname, domain } = parse(url)
     const none = { getRulesFromDOM: false, getRulesFromHostname: false, getInjectionRules: false, getExtendedRules: false }
     return this.engine.matchCosmeticFilters({ url, hostname: hostname ?? '', domain: domain ?? '', classes: [], hrefs: [], ids: [], callerContext: undefined, ...none }).allowGenericHides
@@ -817,7 +818,7 @@ export class Adblock {
     } catch {
       return []
     }
-    if (!/^https?:/i.test(url) || url.length > URL_LIMIT || !this.sessions.has(wc.session) || !this.active(url)) return []
+    if (!/^https?:/i.test(url) || url.length > URL_LIMIT || !this.sessions.has(wc.session) || !this.active(url, wc.session)) return []
     const scripts: string[] = []
     const collect = {
       insertCSS: async () => undefined,

@@ -225,7 +225,7 @@ export function SiteSettings({ vs }: { vs: ViewState }): ReactNode {
           )}
         </Group>
         <Group title="Zoom">
-          <Line icon={<ZoomIn size={16} strokeWidth={1.9} />} label={`${zoomPct}%`} detail={zoomPct === 100 ? 'Actual size' : 'Zoomed for this tab'}>
+          <Line icon={<ZoomIn size={16} strokeWidth={1.9} />} label={`${zoomPct}%`} detail={zoomPct === 100 ? 'Actual size' : isFile ? 'Zoomed for this file' : 'Zoomed for this site'}>
             <Button onClick={() => run('zoom.out')} title="Zoom out" aria-label="Zoom out">−</Button>
             <Button onClick={() => run('zoom.in')} title="Zoom in" aria-label="Zoom in">+</Button>
             <Button disabled={info.zoom === 0} onClick={() => run('zoom.reset')} aria-label="Reset zoom">Reset</Button>
