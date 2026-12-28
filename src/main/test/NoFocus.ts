@@ -109,6 +109,12 @@ export function installNoFocus(): void {
       note('window.moveTop')
     }
   )
+  // (a zoom shows a hidden window)
+  patch(protos, 'maximize', () =>
+    function (this: unknown) {
+      note('window.maximize')
+    }
+  )
   // show never activates; a window is only shown (inactive) when it sits outside every display
   const showInactive = (BaseWindow.prototype as unknown as { showInactive: AnyFn }).showInactive
   const showOffDisplay = function (this: unknown): void {

@@ -439,6 +439,11 @@ await part('R3 a window in full screen comes back in full screen', async () => {
     await sleep(800)
     await quit(t)
     assert.equal('fullscreen' in savedWindows(dir)[0], false, 'a page in full screen is not the window in full screen')
+    t = await launch({ userData: dir, require: [framesModule()] })
+    await t.waitFor((s) => s.items.find((i) => i.id === page)?.title === 'film' && s.windows[0].loaded.includes(page), 'the page again')
+    await sleep(800)
+    assert.deepEqual(await calls(t), [], 'nothing sent the window into full screen after the restart')
+    assert.equal((await t.state()).windows[0].fullscreen, false, 'an ordinary window after the restart')
   } finally {
     await t.close().catch(() => undefined)
   }
@@ -475,7 +480,11 @@ await part('R4 a zoomed window comes back zoomed', async () => {
       const all = await t.app.evaluate(() => globalThis.__calls)
       return all.some((c) => c.name === 'maximize') && all.map((c) => c.name)
     }, 'the zoom')
-    assert.ok(calls.indexOf('showInactive') >= 0 && calls.indexOf('showInactive') < calls.indexOf('maximize'), `zoomed once it is shown: ${calls}`)
+    // (the test mode puts the window off the displays and shows it there first, with showInactive; the app's own call for
+    // the only window is show)
+    assert.deepEqual(calls.filter((c) => c.startsWith('show') || c === 'maximize'), ['showInactive', 'show', 'maximize'], 'zoomed once, after the app showed it')
+    const { width, height } = await t.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getBounds())
+    assert.deepEqual([width, height], [box(110).width, box(110).height], 'made with the size otherwise')
   } finally {
     await t.close().catch(() => undefined)
   }

@@ -1,5 +1,6 @@
-// One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
-// unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
+// One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent (pages typed in since they
+// last loaded are extra); background tabs are unloaded after a while out of sight or under memory pressure, and come
+// back with their history when selected.
 import { app, type WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { makePageView } from './SparePage'
@@ -114,7 +115,10 @@ const UNSAVED_WORK = `(() => {
   }
 })()`
 
-/** keys that change no text: moving about, modifiers, function and media keys */
+/**
+ * keys that do not count as typing: moving about, modifiers, function and media keys. Some can change text all the same:
+ * in a code editor Tab indents, and Alt with an arrow key can move a line (BUGS.md row 2798)
+ */
 const QUIET_KEY = /^(Escape|Tab|Shift|Control|Alt|Meta|AltGraph|CapsLock|NumLock|ScrollLock|Fn|FnLock|Hyper|Super|Symbol|SymbolLock|OS|Arrow\w+|Home|End|PageUp|PageDown|ContextMenu|Help|PrintScreen|Pause|F\d+|Audio\w+|Media\w+|Brightness\w+|LaunchApp\w+)$/
 
 /**
