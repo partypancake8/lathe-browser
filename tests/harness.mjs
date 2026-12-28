@@ -44,9 +44,12 @@ function removeOwned(dir) {
   }
 }
 
-/** Makes a temp folder (mkdtemp under the system temp folder) that the harness removes at process exit. */
+/**
+ * Makes a temp folder (mkdtemp under the system temp folder) that the harness removes at process exit. Its path is the
+ * real one: macOS names its temp folder through a link (/var), and an extension's id follows from the path it is given.
+ */
 export function tmpDir(prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
   ownedTemp.add(dir)
   if (process.env.SWYR_TEST_LEDGER) {
     try {
