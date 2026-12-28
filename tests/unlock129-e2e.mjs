@@ -6,10 +6,11 @@
 //   U3  a worker whose host ended goes idle and ends, as in Chrome, and the first popup asks for the prompt; one that
 //       has work goes on and names the same browser as before
 //   U4  a worker whose host ended goes on for as long as it waits for another host's answer, debugs a tab or waits for a
-//       chrome.windows.remove call (the person is asked first), then ends; a call left open by the extension before it
-//       was turned off and on counts no more; a second host that ends within 10 minutes lets the worker go after them;
-//       a host that cannot be started does not, for the worker after one that lost its connection and rested, and for
-//       an extension that never had one; a worker woken after the 40 s has the browser's identity
+//       chrome.windows.remove call (the person is asked first), each of them open before the host ends, then ends; a call
+//       left open by the extension before it was turned off and on counts no more; a second host that ends within 10
+//       minutes lets the worker go after them; a host that cannot be started does not, for the worker after one that lost
+//       its connection and rested, and for an extension that never had one; a worker woken after the 40 s has the
+//       browser's identity
 //   U5  with the library's method that swyr counts calls at gone, native messaging works and no worker is let go
 // UNLOCK129_ONLY=U3,U4 runs only those parts.
 import assert from 'node:assert/strict'

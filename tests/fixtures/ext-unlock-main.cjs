@@ -64,9 +64,11 @@ app.whenReady().then(async () => {
       const { id } = await globalThis.__swyr.dispatch('extensions.loadUnpacked', { path: ext, profileId: profile.id })
       const running = () => Object.values(ses.serviceWorkers.getAllRunning()).some((w) => w.scope.includes(id))
       const page = () => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === `chrome-extension://${id}/popup.html`)
-      const endHost = () => {
+      const lastHost = () => host().findLast((l) => l.what === 'started')?.pid
+      /** ends the host of the worker's port: the one started last, or this one when a single message started another since */
+      const endHost = (pid = lastHost()) => {
         try {
-          process.kill(host().findLast((l) => l.what === 'started').pid, 'SIGKILL')
+          process.kill(pid, 'SIGKILL')
         } catch {
           /* gone: the extension did not connect again */
         }
@@ -82,7 +84,7 @@ app.whenReady().then(async () => {
         while (running() && Date.now() - t0 < ms) await sleep(500)
         return Date.now() - t0
       }
-      return { id, host, running, page, endHost, held, inPage, ask, stored, idle }
+      return { id, host, running, page, lastHost, endHost, held, inPage, ask, stored, idle }
     }
     let popup = Promise.resolve()
     /** opens the popup, runs fn with the worker's instance and closes the popup; a profile has one popup, so one at a time */
@@ -103,18 +105,23 @@ app.whenReady().then(async () => {
       await until(() => x.host().length >= 2)
       return x
     }
-    /** workers whose host ended while something they wait for in swyr is open, each of another extension */
+    /**
+     * workers whose host ended while something they wait for in swyr is open, each of another extension. swyr looks for
+     * such work 3 s after the host ended. What it must find is open before the host is ended: a call made after that can
+     * reach swyr too late on a busy machine, and the worker is then let go at once and not after its call (as in 'late')
+     */
     const work = async () => {
       const [forSlow, forDebug, forClose, forLate, forNeverStarted] = standIns
       const slow = async () => {
         const x = await connected(forSlow)
-        // a message to a host that answers after 45 s, sent 1 s after the port's host ended
+        // a message to a host that answers after 45 s; the port's host ends while that answer is waited for
+        const portHost = x.lastHost()
         const first = await inPopup(x, async (instance) => {
-          await x.ask({ name: 'slow-next', ms: 1000 })
+          await x.ask({ name: 'slow-now' })
           return instance
         })
-        x.endHost()
         await until(() => x.host().some((l) => l.what === 'slow'))
+        x.endHost(portHost)
         // a running worker with nothing to do has 30 s: past that and the answer
         await sleep(48000)
         const answered = x.running()
@@ -161,11 +168,13 @@ app.whenReady().then(async () => {
         }
         const W2 = await askingWindow()
         const worker = await inPopup(x, async (instance) => {
-          await x.ask({ name: 'close-next', windowId: W2 })
+          await x.ask({ name: 'close-now', windowId: W2 })
           return instance
         })
-        x.endHost()
         await until(() => globalThis.__swyrLeaveTest.asking())
+        // swyr counts a call once it has been open for 1 s
+        await sleep(1500)
+        x.endHost()
         await sleep(48000)
         const waits = x.running()
         // the person closes the window without an answer to the question: the extension's call is over
@@ -176,9 +185,9 @@ app.whenReady().then(async () => {
         say('close', { waits, wentOn: closed?.instance === worker, thenIdle: closeIdle < 50000 })
         // the extension is turned off and on while its call is open: the call no longer counts for the new worker
         const W3 = await askingWindow()
-        await inPopup(x, () => x.ask({ name: 'close-next', windowId: W3 }))
-        x.endHost()
+        await inPopup(x, () => x.ask({ name: 'close-now', windowId: W3 }))
         await until(() => globalThis.__swyrLeaveTest.asking())
+        x.endHost()
         await sleep(1500)
         const starts = () => x.host().filter((l) => l.what === 'started').length
         const started = starts()

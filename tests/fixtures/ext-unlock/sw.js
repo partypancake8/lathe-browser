@@ -21,8 +21,7 @@ async function setState(next) {
 /** set by 'slow-next': this many ms after the port ended, one message to a host that takes long, its answer kept in the storage */
 let slowNext = 0
 const askSlowly = () => chrome.runtime.sendNativeMessage(HOST, { id: 'slow', type: 'slow' }).then((r) => chrome.storage.local.set({ slow: { instance, id: r.id } }))
-/** set by 'close-next': 1 s after the port ended, closes this window; what comes after is kept in the storage */
-let closeNext = 0
+/** 'close-now' closes this window; what comes after is kept in the storage */
 const closeWindow = (id) => chrome.windows.remove(id).then(() => chrome.storage.local.set({ closed: { instance } }))
 function connect() {
   if (port) return
@@ -36,8 +35,6 @@ function connect() {
     port = null
     if (slowNext) setTimeout(askSlowly, slowNext)
     slowNext = 0
-    if (closeNext) setTimeout(closeWindow, 1000, closeNext)
-    closeNext = 0
     for (const w of waiting.values()) w.reject(new Error('line gone'))
     waiting.clear()
   })
@@ -99,7 +96,14 @@ chrome.runtime.onMessage.addListener((m, _s, answer) => {
     return true
   }
   if (m.name === 'slow-next') answer((slowNext = m.ms))
-  if (m.name === 'close-next') answer((closeNext = m.windowId))
+  if (m.name === 'slow-now') {
+    void askSlowly()
+    answer(true)
+  }
+  if (m.name === 'close-now') {
+    void closeWindow(m.windowId)
+    answer(true)
+  }
   if (m.name === 'debug') {
     chrome.debugger.attach({ tabId: m.tabId }, '1.3').then(() => answer('attached'), (e) => answer(e.message))
     return true
