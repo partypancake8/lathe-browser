@@ -76,10 +76,14 @@ const itemByUrl = (s, part) => s.items.find((i) => i.kind === 'tab' && (i.url ||
 /** send input events to 'page' (the active tab or focused pane), 'shell' or 'overlay' of the first window */
 const send = (target, events) => ev((_e, [target, evs]) => globalThis.__swyr.sendInput(target, evs), [target, events])
 
-const key = (keyCode, modifiers = []) => [
-  { type: 'keyDown', keyCode, modifiers },
-  { type: 'keyUp', keyCode, modifiers }
-]
+/** a key press; Option goes down first, as under a finger: the app then asks the page whether it is in a text field */
+const key = (keyCode, modifiers = []) => {
+  const press = [
+    { type: 'keyDown', keyCode, modifiers },
+    { type: 'keyUp', keyCode, modifiers }
+  ]
+  return modifiers.join() === 'alt' ? [{ type: 'keyDown', keyCode: 'Alt', modifiers }, { wait: 150 }, ...press, { type: 'keyUp', keyCode: 'Alt' }] : press
+}
 const typeText = (text) => [...text].map((ch) => ({ type: 'char', keyCode: ch }))
 const enter = (modifiers = []) => [{ type: 'keyDown', keyCode: 'Return', modifiers }, { type: 'char', keyCode: '\r', modifiers }, { type: 'keyUp', keyCode: 'Return', modifiers }]
 const escape = () => [{ type: 'keyDown', keyCode: 'Escape' }, { type: 'keyUp', keyCode: 'Escape' }]

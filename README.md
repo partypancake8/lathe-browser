@@ -166,6 +166,8 @@ Type in the command bar to search, open an address, switch to an open tab or run
 
 Cmd+S does not save the page here. Save Page As is Cmd+Shift+S.
 
+Option with a digit, Ctrl+N and Ctrl+Shift+E also type a character or move and select in text, so they are left to a text field that has the keyboard. Some fields are not recognised, and some other parts of a page are taken for one. Outside a field a press does nothing while the page has not said yet that the keyboard is not in one, for example while it is busy: press again.
+
 </details>
 
 <details>

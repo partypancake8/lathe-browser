@@ -4,7 +4,8 @@ import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel
 import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRequestHost, isInternalHost, isInternalAddress } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSuggestTemplate, cleanSearchTemplate } from '../src/shared/url.ts'
 import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
-import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator } from '../src/shared/commands.ts'
+import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator, isFieldKey } from '../src/shared/commands.ts'
+import { Layout, findShortcut, parseAccelerator } from '../src/main/shortcuts/keys.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
 import { sidebarOrder, sameUrl, awayFromPinned, isWithin, depthOf, descendantsOf, windowSpaces, rowLabel, isSection, onlySpace, repairSections, settleSpaces } from '../src/shared/ops.ts'
 
@@ -756,6 +757,67 @@ test('extension keys: the Edit menu, system and app menu keys are the app\'s', (
   }
   for (const k of ['Shift+Cmd+Y', 'Ctrl+Shift+P', 'Ctrl+Shift+K']) assert.equal(isReservedAccelerator(k), false, k)
   assert.equal(isReservedAccelerator('Shift+Cmd+Y', ['Cmd+Shift+Y']), true, 'a key the built menu holds')
+})
+
+test('shortcuts: the default keys a text field keeps are Option+digit, Ctrl+N and Ctrl+Shift+E', () => {
+  const kept = DEFAULT_BINDINGS.filter((b) => isFieldKey(b.accelerator)).map((b) => b.accelerator)
+  assert.deepEqual(kept, [...'123456789'].map((n) => 'Alt+' + n).concat('Ctrl+N', 'Ctrl+Shift+E'))
+  for (const k of [...'ABDEFHKLNOPTVY'].map((c) => 'Ctrl+' + c).concat('Alt+E', 'Alt+Shift+8', 'Alt+Left', 'Alt+Shift+Right', 'Alt+Backspace', 'Alt+Delete', 'Ctrl+Backspace', 'Ctrl+Shift+A', 'Ctrl+Alt+B')) assert.equal(isFieldKey(k), true, k)
+  for (const k of ['Cmd+A', 'Cmd+Left', 'Cmd+Alt+E', 'Ctrl+Cmd+F', 'Ctrl+1', 'Ctrl+Tab', 'Ctrl+Shift+L', 'Ctrl+Alt+N', 'Ctrl+M', 'F6', 'Alt+F5']) assert.equal(isFieldKey(k), false, k)
+})
+
+test('shortcuts: on the imitated layouts and keys checked here, a key of a menu item runs the command of that item', () => {
+  const PLACES = ['Backquote', ...'1234567890'].map((c) => (c.length === 1 ? 'Digit' + c : c)).concat('Minus', 'Equal', [...'QWERTYUIOP'].map((c) => 'Key' + c), 'BracketLeft', 'BracketRight', [...'ASDFGHJKL'].map((c) => 'Key' + c), 'Semicolon', 'Quote', 'Backslash', [...'ZXCVBNM'].map((c) => 'Key' + c), 'Comma', 'Period', 'Slash')
+  // what each place types, without and with Shift
+  const layouts = {
+    us: ["`1234567890-=qwertyuiop[]asdfghjkl;'\\zxcvbnm,./", '~!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:"|ZXCVBNM<>?'],
+    'A and Q, W and Z swapped, digits with Shift': ['²&é"\'(-è_çà)=azertyuiop^$qsdfghjklmù*wxcvbn,;:!', '~1234567890°+AZERTYUIOP¨£QSDFGHJKLM%µWXCVBN?./§'],
+    'Y and Z swapped': ["^1234567890ß´qwertzuiopü+asdfghjklöä#yxcvbnm,.-", '°!"§$%&/()=?`QWERTZUIOPÜ*ASDFGHJKLÖÄ\'YXCVBNM;:_'],
+    'letters by frequency': ["`1234567890[]',.pyfgcrl/=aoeuidhtns-\\;qjkxbmwvz", '~!@#$%^&*(){}"<>PYFGCRL?+AOEUIDHTNS_|:QJKXBMWVZ'],
+    'another script': ['ё1234567890-=йцукенгшщзхъфывапролджэ\\ячсмитьбю.', 'Ё!"№;%:?*()_+ЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭ/ЯЧСМИТЬБЮ,'],
+    'another script with punctuation at letters': ["§1234567890-=/'קראטוןםפ][שדגכעיחלךף,\\זסבהנמצתץ.", "±!@#$%^&*)(_+QWERTYUIOP}{ASDFGHJKL:\"|ZXCVBNM><?"]
+  }
+  const table = DEFAULT_BINDINGS.map((b) => parseAccelerator(b.accelerator, b))
+  const char = (b) => b.accelerator.replace(/Plus$/, '+').slice(-1).toLowerCase()
+  const action = (m) => JSON.stringify(bindingAction(m.binding))
+  const unshifted = (c) => "-=[];',./\\`"['_+{}:"<>?|~'.indexOf(c)]
+  let menuKeys = 0
+  for (const [name, rows] of Object.entries(layouts)) {
+    const [plain, shifted] = rows.map((r) => [...r])
+    assert.deepEqual([plain.length, shifted.length], [PLACES.length, PLACES.length], name)
+    const seen = new Layout()
+    const none = { meta: false, control: false, alt: false, shift: false }
+    PLACES.forEach((code, i) => seen.learn({ ...none, code, key: plain[i] }))
+    for (const layout of [seen, new Layout()])
+      PLACES.forEach((code, i) => {
+        for (const mods of ['meta', 'meta shift', 'meta alt', 'meta alt shift', 'control', 'control shift', 'control alt', 'control meta', 'alt']) {
+          const has = Object.fromEntries(Object.keys(none).map((m) => [m, mods.split(' ').includes(m)]))
+          // (with Option the character is another one: the letter is known once the key was seen)
+          if (has.alt && layout !== seen) continue
+          const key = has.alt ? '∆' : (has.shift ? shifted : plain)[i]
+          const m = findShortcut(table, layout, { ...has, code, key })
+          const typed = [plain[i], ...(has.shift ? [shifted[i].toLowerCase(), unshifted(shifted[i])] : [])]
+          // the menu bar goes by the character: an item with this one and these modifiers
+          const items = table.filter((x) => !x.binding.raw && /^(Key|Digit|Minus|Equal|Bracket|Comma|Period)/.test(x.code) && x.meta === has.meta && x.ctrl === has.control && x.alt === has.alt && x.shift === has.shift && typed.includes(char(x.binding)))
+          if (!items.length) continue
+          menuKeys++
+          assert.ok(m && items.some((x) => action(x) === action(m)), `${name}: ${mods} ${code} runs ${m?.binding.id}, the menu has ${items.map((x) => x.binding.id)}`)
+        }
+      })
+  }
+  assert.ok(menuKeys > 300, String(menuKeys))
+  // a letter goes by the character, on the first press already; a layout of another script by the place
+  const run = (code, key, layout = new Layout()) => findShortcut(table, layout, { meta: true, control: false, alt: false, shift: false, code, key })?.binding.id
+  assert.deepEqual([run('KeyQ', 'a'), run('KeyA', 'q'), run('KeyW', 'z'), run('KeyZ', 'w'), run('KeyQ', 'й'), run('KeyQ', "'")], [undefined, 'app.quit', undefined, 'tab.close', 'app.quit', undefined])
+  const script = new Layout()
+  script.learn({ meta: false, control: false, alt: false, shift: false, code: 'KeyA', key: 'ש' })
+  assert.equal(run('KeyQ', '/', script), 'app.quit')
+  // another layout was chosen: what the keys typed before counts no more
+  script.clear()
+  assert.equal(run('KeyQ', '/', script), undefined)
+  // the keypad's keys go by their own names
+  assert.deepEqual(['1', '9'].map((n) => run('Numpad' + n, n)), [undefined, undefined])
+  assert.deepEqual([run('Digit1', '&'), run('Digit6', '-'), run('BracketRight', '+'), run('BracketLeft', 'ü'), run('Slash', '-')], ['tab.goTo:1', 'zoom.out', 'zoom.in', 'tab.back', 'zoom.out'])
 })
 
 test('extension keys: text-editing and input-source keys stay with the page', () => {

@@ -112,13 +112,18 @@ try {
 
   step('a rebound key works from the page at once, the old key stops, Opt+1 jumps to the first favorite')
   const press = (accel, urlPattern) =>
-    t.app.evaluate(({ webContents }, a) => {
+    t.app.evaluate(async ({ webContents }, a) => {
       const mods = a.accel.split('+').slice(0, -1).map((m) => ({ Cmd: 'meta', Ctrl: 'control', Shift: 'shift', Opt: 'alt' })[m])
       const key = a.accel.split('+').pop()
       const wc = webContents.getAllWebContents().find((w) => new RegExp(a.urlPattern).test(w.getURL()))
       if (!wc) return false
+      // Option goes down first, as under a finger: the app then asks the page whether it is in a text field
+      const alt = mods.includes('alt')
+      if (alt) wc.sendInputEvent({ type: 'keyDown', keyCode: 'Alt', modifiers: mods })
+      if (alt) await new Promise((r) => setTimeout(r, 150))
       wc.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods })
       wc.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods })
+      if (alt) wc.sendInputEvent({ type: 'keyUp', keyCode: 'Alt' })
       return true
     }, { accel, urlPattern })
   const barOpen = (s) => /command/i.test(s.windows[0].overlay?.kind || '')

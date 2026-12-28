@@ -6,6 +6,7 @@ import { itemTitle } from '@shared/ops'
 import type { CommandContext, Commands } from './Commands'
 import { registerOnboardingCommands } from '../onboarding/Onboarding'
 import { acceleratorFromInput } from './platform'
+import { onUsKeyboard } from '../shortcuts/Shortcuts'
 import { ISSUES_URL } from '../menu/Menu'
 import { aboutPanelOptions } from '../menu/About'
 import { runInPage } from './pageRun'
@@ -121,7 +122,7 @@ export function registerAppCommands(c: Commands): void {
         if (input.type !== 'keyDown') return
         e.preventDefault() // also keeps menu accelerators from firing
         if (input.code === 'Escape' && !input.meta && !input.control && !input.alt) return done(null)
-        const accel = acceleratorFromInput(input)
+        const accel = acceleratorFromInput(onUsKeyboard(input))
         if (accel) done(accel)
       }
       const timer = setTimeout(() => done(null), 15000)

@@ -3,7 +3,7 @@
 // the Help menu carries Keyboard Shortcuts, Report an Issue and About lathe, and the dock menu lives here too.
 import { app, Menu, webContents, type MenuItemConstructorOptions } from 'electron'
 import { spacesOn, windowSpaces } from '@shared/ops'
-import { NOT_IN_PRIVATE_WINDOWS, bindingAction } from '@shared/commands'
+import { NOT_IN_PRIVATE_WINDOWS, bindingAction, isWithoutCmd } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { appQuitting } from '../util/QuitGuard'
@@ -148,6 +148,26 @@ export class AppMenu {
     ]
   }
 
+  /**
+   * each command here with Control or Option and without Cmd gets a hidden item with the same key, before the shown ones:
+   * the menu bar gives a key to its first item that has it. So Shortcuts.menuMayRun is asked for a key that reaches the
+   * menu bar, and not for the shown item when it is chosen, which cannot be told from a key as it runs
+   */
+  private withKeyItems(menus: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
+    const keys: MenuItemConstructorOptions[] = []
+    const look = (items: MenuItemConstructorOptions['submenu']): void => {
+      for (const it of Array.isArray(items) ? (items as MenuItemConstructorOptions[]) : []) {
+        const { label, accelerator, click } = it
+        look(it.submenu)
+        if (!accelerator || !click || it.enabled === false || !isWithoutCmd(accelerator)) continue
+        keys.push({ label, accelerator, visible: false, click: (...a) => void (this.core.shortcuts.menuMayRun() && click(...a)) })
+      }
+    }
+    look(menus)
+    const [first, ...rest] = menus
+    return keys.length && Array.isArray(first.submenu) ? [{ ...first, submenu: [...keys, ...first.submenu] }, ...rest] : menus
+  }
+
   refresh(): void {
     const s = this.core.store.state
     const w = this.core.current()
@@ -171,7 +191,7 @@ export class AppMenu {
     if (sig === this.signature) return
     this.signature = sig
     this.built = front
-    Menu.setApplicationMenu(Menu.buildFromTemplate(this.template()))
+    Menu.setApplicationMenu(Menu.buildFromTemplate(this.withKeyItems(this.template())))
   }
 
   /** the dock icon's menu */

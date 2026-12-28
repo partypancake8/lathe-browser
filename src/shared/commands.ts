@@ -576,6 +576,33 @@ export function isTextEditingKey(norm: string): boolean {
   return false
 }
 
+/** the Control keys of a text field that select with Shift, and with Option go by words (with Shift selecting too) */
+const CONTROL_SHIFT_TEXT_KEYS = 'abefnpv'.split('')
+const CONTROL_OPTION_TEXT_KEYS = 'bf'.split('')
+
+/**
+ * whether a shortcut's key types a character or edits text in a text field, which then gets the key instead: Option
+ * with any key but the F keys, and the system's text keys with Control. Never a key with Command. (Wider than
+ * isTextEditingKey for Control: that one says which keys no extension may ask for.)
+ */
+export function isFieldKey(accelerator: string): boolean {
+  const parts = (normalizeAccelerator(accelerator) ?? '').split('+')
+  const key = parts.pop() ?? ''
+  const has = (m: string): boolean => parts.includes(m)
+  if (has('cmd') || /^f\d+$/.test(key)) return false
+  if (has('ctrl') && has('alt')) return CONTROL_OPTION_TEXT_KEYS.includes(key)
+  if (has('alt')) return true
+  if (!has('ctrl')) return false
+  if (ARROWS.includes(key) || ['backspace', 'delete', 'enter', "'"].includes(key)) return true
+  return has('shift') ? CONTROL_SHIFT_TEXT_KEYS.includes(key) : key === '/' || CONTROL_TEXT_KEYS.includes(key)
+}
+
+/** whether a shortcut has Control or Option and no Command; every key isFieldKey names is one */
+export function isWithoutCmd(accelerator: string): boolean {
+  const parts = (normalizeAccelerator(accelerator) ?? '').split('+').slice(0, -1)
+  return !parts.includes('cmd') && (parts.includes('ctrl') || parts.includes('alt'))
+}
+
 /** whether an accelerator is a key the app keeps: a reserved key, a text-editing key or one the app menu holds (menuKeys) */
 export function isReservedAccelerator(accelerator: string, menuKeys: Iterable<string> = []): boolean {
   const norm = normalizeAccelerator(accelerator)

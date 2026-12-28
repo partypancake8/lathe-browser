@@ -11,68 +11,23 @@
 // swyr binding always wins a key both declare.
 // Round 3c: the full default table lives in src/shared/commands.ts; this module also lists, changes and
 // resets bindings (shortcuts.list / shortcuts.set / shortcuts.reset) with conflict checks.
-import { Menu, type Event, type Input, type MenuItem } from 'electron'
+// The keys that also type or edit text (Option+1, Ctrl+N: isFieldKey) are left to a text field that has the keyboard
+// (FieldFocus.ts), and to a page that has not said yet whether it is in one: that press then runs nothing. Such a key can
+// come back from a slow page much later and is then offered to the menu bar.
+// A key with Control or Option and without Cmd that the handler passed to a page runs no command of the menu bar, however
+// late it comes back: see `passed`. (Keys with Cmd that the handler passes, for example the pageFirst keys, are the menu
+// bar's when the page leaves them.)
+// A key is known by the character it types, as the menu bar knows it, not by its place (keys.ts).
+import { app, Menu, systemPreferences, type Event, type Input, type MenuItem, type WebContents } from 'electron'
 import type { ShortcutEntry } from '@shared/types'
 import { spacesOn } from '@shared/ops'
-import { DEFAULT_BINDINGS, MENU_ROLE_ACCELERATORS, bindingAction, bindingTitle, isOffered, isSpaceCommand, isReservedAccelerator, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
+import { DEFAULT_BINDINGS, MENU_ROLE_ACCELERATORS, bindingAction, bindingTitle, isFieldKey, isOffered, isSpaceCommand, isReservedAccelerator, normalizeAccelerator, resolveBindings, type Binding } from '@shared/commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
+import { FieldFocus } from './FieldFocus'
+import { Layout, findShortcut, parseAccelerator, pressIs, type Matcher } from './keys'
 
-interface Matcher {
-  meta: boolean
-  ctrl: boolean
-  alt: boolean
-  shift: boolean
-  code: string
-  binding: Binding
-}
-
-const NAMED_CODES: Record<string, string> = {
-  up: 'ArrowUp',
-  down: 'ArrowDown',
-  left: 'ArrowLeft',
-  right: 'ArrowRight',
-  tab: 'Tab',
-  '=': 'Equal',
-  plus: 'Equal',
-  '-': 'Minus',
-  '[': 'BracketLeft',
-  ']': 'BracketRight',
-  ',': 'Comma',
-  '.': 'Period',
-  '/': 'Slash',
-  '\\': 'Backslash',
-  ';': 'Semicolon',
-  "'": 'Quote',
-  '`': 'Backquote',
-  enter: 'Enter',
-  escape: 'Escape',
-  space: 'Space',
-  backspace: 'Backspace',
-  delete: 'Delete'
-}
-
-export function keyCode(key: string): string {
-  const k = key.toLowerCase()
-  if (NAMED_CODES[k]) return NAMED_CODES[k]
-  if (/^[a-z]$/.test(k)) return `Key${k.toUpperCase()}`
-  if (/^[0-9]$/.test(k)) return `Digit${k}`
-  return key
-}
-
-export function parseAccelerator(accel: string, binding: Binding): Matcher {
-  const parts = accel.endsWith('++') ? [...accel.slice(0, -2).split('+'), 'plus'] : accel.split('+')
-  const m: Matcher = { meta: false, ctrl: false, alt: false, shift: false, code: '', binding }
-  for (const raw of parts.filter(Boolean)) {
-    const p = raw.toLowerCase()
-    if (p === 'cmd' || p === 'command' || p === 'cmdorctrl' || p === 'commandorcontrol' || p === 'meta') m.meta = true
-    else if (p === 'ctrl' || p === 'control') m.ctrl = true
-    else if (p === 'alt' || p === 'option') m.alt = true
-    else if (p === 'shift') m.shift = true
-    else m.code = keyCode(raw)
-  }
-  return m
-}
+export { parseAccelerator }
 
 /** a key press no swyr binding uses, offered to the extension keyboard commands; true when one ran */
 export type ExtensionKeyHandler = (input: Input, w: SwyrWindow) => boolean
@@ -116,9 +71,17 @@ export function setExtensionKeys(handler: ExtensionKeyHandler | null): void {
   extensionKeys = handler
 }
 
+/** the keyboard layout as the keys pressed so far show it */
+const layout = new Layout()
+
 /** whether a key press is the accelerator (Electron syntax, normalized by parseAccelerator) */
-export function inputMatches(m: Pick<Matcher, 'meta' | 'ctrl' | 'alt' | 'shift' | 'code'>, input: Input): boolean {
-  return m.code === input.code && m.meta === input.meta && m.ctrl === input.control && m.alt === input.alt && m.shift === input.shift
+export function inputMatches(m: Omit<Matcher, 'binding'>, input: Input): boolean {
+  return pressIs(m, layout, input)
+}
+
+/** a key press as if made on a US keyboard, for the Settings recorder: its code is that of the key that types the character */
+export function onUsKeyboard(input: Input): Input {
+  return { ...input, code: layout.codes(input)[0] ?? input.code }
 }
 
 export type SetResult = { ok: true; accelerator: string } | { ok: false; error: string; conflict?: { id: string; title: string } }
@@ -128,9 +91,68 @@ export class Shortcuts {
   private raw: Matcher[] = []
   /** while the Settings recorder listens, no shortcut fires */
   paused = false
+  private readonly fields = new FieldFocus()
+  /** the contents each key press is for */
+  private readonly from = new WeakMap<Event, WebContents>()
+  /**
+   * contents that handleInput passed a key to with Option or Control and without Cmd, for example a text key (isFieldKey).
+   * It can still come back from there, however late. Each of these contents is, at any time, either `open`, and then the
+   * menu bar's items for such keys refuse (menuMayRun), or has its menu shortcuts off, so what comes back from it does not
+   * reach the menu bar. The next key going down in it opens it; the focus coming back does not. (With them off, a key with
+   * Cmd that is still on its way back is lost to the menu bar too)
+   */
+  private readonly passed = new WeakSet<WebContents>()
+  /** the contents the last key went down in, until it loses the focus */
+  private open: WebContents | undefined
+  /**
+   * by the code of a key held down: whether it runs its shortcut. Decided as the key goes down, for all its repeats: one
+   * that was left to the page stays with the page
+   */
+  private readonly presses = new Map<string, boolean>()
 
   constructor(private readonly core: Core) {
     this.reloadBindings()
+    // another keyboard layout was chosen: what the keys typed is out of date
+    systemPreferences.subscribeNotification('com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged', () => layout.clear())
+    // before any handleInput of the contents
+    app.on('web-contents-created', (_e, wc) => {
+      wc.on('before-input-event', (e, input) => {
+        this.fields.key(wc, input)
+        if (!(input.type === 'keyDown' && input.isAutoRepeat)) this.presses.delete(input.code)
+        if (input.type !== 'keyDown') return
+        this.from.set(e, wc)
+        if (this.open !== wc) {
+          this.shut()
+          this.open = wc
+          if (this.passed.has(wc)) wc.setIgnoreMenuShortcuts(false)
+        }
+        layout.learn(input)
+      })
+      wc.on('before-mouse-event', (_ev, mouse) => {
+        if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') this.fields.mouse(wc, mouse.type === 'mouseDown')
+      })
+      wc.on('focus', () => this.fields.focused(wc))
+      wc.on('blur', () => {
+        this.fields.forget(wc)
+        if (this.open === wc) this.shut()
+      })
+      wc.on('did-start-navigation', (d) => {
+        if (d.isMainFrame && !d.isSameDocument) this.fields.forget(wc)
+      })
+      wc.on('did-frame-navigate', () => this.fields.forget(wc))
+    })
+  }
+
+  /** closes the open contents. If in `passed`, no key that comes back from it reaches the menu bar until one goes down there */
+  private shut(): void {
+    const wc = this.open
+    this.open = undefined
+    if (wc && !wc.isDestroyed() && this.passed.has(wc)) wc.setIgnoreMenuShortcuts(true)
+  }
+
+  /** whether the menu bar may run a key with Option or Control and without Cmd that reached it, see `passed` */
+  menuMayRun(): boolean {
+    return !this.open || this.open.isDestroyed() || !this.passed.has(this.open)
   }
 
   reloadBindings(): void {
@@ -167,17 +189,31 @@ export class Shortcuts {
    * runs it only if the page does not handle the key
    */
   handleInput(event: Event, input: Input, w: SwyrWindow, page = false): void {
-    if (input.type !== 'keyDown' || this.paused) return
-    for (const m of this.raw) {
-      if (inputMatches(m, input)) {
-        const action = bindingAction(m.binding)
-        // a binding whose command is not available in this build leaves the key to the page
-        if (!this.core.commands.has(action.command)) return
-        if (page && m.binding.pageFirst && !m.binding.raw) return
-        event.preventDefault()
-        void this.core.commands.run(action.command, action.payload, w).catch((err) => console.error('[swyr]', err))
-        return
+    if (input.type !== 'keyDown') return
+    const from = this.from.get(event)
+    this.decide(event, input, w, page, from)
+    const modifier = input.key === 'Alt' || input.key === 'Control' || input.key === 'Shift'
+    if (from && !event.defaultPrevented && !modifier && (input.alt || input.control) && !input.meta) this.passed.add(from)
+  }
+
+  /** runs what the key is bound to and keeps the key from the page, or leaves it to the page */
+  private decide(event: Event, input: Input, w: SwyrWindow, page: boolean, from: WebContents | undefined): void {
+    if (this.paused) return
+    const m = findShortcut(this.raw, layout, input)
+    if (m) {
+      const action = bindingAction(m.binding)
+      // a binding whose command is not available in this build leaves the key to the page
+      if (!this.core.commands.has(action.command)) return
+      if (page && m.binding.pageFirst && !m.binding.raw) return
+      if (from && isFieldKey(m.binding.accelerator)) {
+        const run = input.isAutoRepeat ? this.presses.get(input.code) === true : this.fields.now(from) === false
+        this.presses.set(input.code, run)
+        // the field's key, or not known: this press runs nothing, now or later
+        if (!run) return
       }
+      event.preventDefault()
+      void this.core.commands.run(action.command, action.payload, w).catch((err) => console.error('[swyr]', err))
+      return
     }
     // no swyr binding uses the key: an extension's keyboard command may
     if (!input.isAutoRepeat && extensionKeys) {
