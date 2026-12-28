@@ -58,6 +58,11 @@
 //   L3  the same for an address from outside the app: it opens in the window in front, also when the other one has it open
 //   L4  the same for an entry under Played earlier in the Library
 //   L5  the same for a bookmark, a visit in History, a link in a page and a note
+//   M1  a pinned tab plays out of sight in one window while the other shows it on another page: the media bar of the
+//       first has the title and icon of the page that plays, also after that page changes its title
+//   M2  what starts to play there is listed under Played earlier in the Library with its own address, title and icon, and
+//       the other page's entry stays
+//   M3  the tab plays a page in each window: the Library has a row for each, with its own address, title and icon
 // The second start is a `second-instance` event sent to the app, not a second process, the File and Dock menu clicks are
 // calls of the menu items, the shutdown is the event
 // alone, and which window has the focus is a stand-in (isFocused, focus, a `focus` event sent to it): hidden windows
@@ -82,8 +87,40 @@ const FAVORITE = 'This favorite is also open in another window. Finish there, th
 const CHANGED = 'This tab was changed in another window'
 const RELOAD = 'This page was used since it loaded. Reload it, then move the tab'
 
+/** two seconds of a tone (8 kHz, 8-bit mono); test runs keep every page muted */
+const TONE = (() => {
+  const n = 16000
+  const b = Buffer.alloc(44 + n)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(8000, 24)
+  b.writeUInt32LE(8000, 28)
+  b.writeUInt16LE(1, 32)
+  b.writeUInt16LE(8, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n, 40)
+  for (let i = 0; i < n; i++) b[44 + i] = 128 + Math.round(60 * Math.sin((i / 8000) * 2 * Math.PI * 440))
+  return b
+})()
+
 const server = http.createServer((req, res) => {
   const name = req.url.replace(/[^a-z0-9]/gi, '')
+  if (req.url === '/tone.wav') {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': TONE.length })
+    return res.end(TONE)
+  }
+  if (req.url.endsWith('.svg')) {
+    res.writeHead(200, { 'content-type': 'image/svg+xml' })
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>')
+  }
+  if (req.url.startsWith('/song')) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    return res.end(`<!doctype html><title>${name}</title><link rel="icon" href="${req.url}.svg"><p>${name}</p><audio src="/tone.wav" loop></audio>`)
+  }
   const stay = req.url.startsWith('/draft') ? '<script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = "x" }</script>' : ''
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>${name}</title><p>${name}</p><textarea></textarea>${stay}`)
@@ -1706,6 +1743,120 @@ await part('L5', 'a bookmark, a visit, a link and a note', async () => {
     await until(async () => (await h.win(A)).activeItemId === id, 'the note in the window asked')
     assert.equal((await h.win(B)).activeItemId, before.activeItemId)
     assert.deepEqual((await h.ev(() => globalThis.__raised)).filter(([w]) => w === B), [])
+  } finally {
+    await t.close()
+  }
+})
+
+/** a pinned tab on /songx in window A, which shows it, and on /songy in window B, which shows another tab */
+async function songs() {
+  const x = await start()
+  const { t, h, A } = x
+  try {
+    const song = (name) => ({ url: at(`/${name}`), title: name, favicon: at(`/${name}.svg`) })
+    const [sx, sy] = [song('songx'), song('songy')]
+    const id = await h.inWin(A, 'tab.new', { url: sx.url, section: 'pinned' })
+    await h.shows(A, id, sx.url, 'the first window')
+    const { id: B, tab } = await h.newWindow(A)
+    await h.inWin(B, 'tab.activate', { id })
+    await h.shows(B, id, sx.url, 'the second window')
+    const wcB = await h.wcOf(B)
+    await h.js(wcB, `setTimeout(() => { location.href = ${JSON.stringify(sy.url)} }, 0); 1`)
+    await h.shows(B, id, sy.url, 'the second window, sent on')
+    const wcA = await h.wcOf(A)
+    assert.notEqual(wcA, wcB)
+    const away = async () => {
+      await h.inWin(B, 'tab.activate', { id: tab })
+      await h.inWin(A, 'tab.activate', { id })
+      await h.shows(A, id, sx.url, 'the first window again')
+      // the tab's own record is the first window's page from here on
+      let kept
+      await until(async () => {
+        const it = await h.item(id)
+        kept = [it.url, it.title, it.favicon]
+        return JSON.stringify(kept) === JSON.stringify([sx.url, sx.title, sx.favicon])
+      }, 'the record').catch(() => {
+        throw new Error(`the tab keeps ${JSON.stringify(kept)}`)
+      })
+    }
+    return {
+      ...x, B, id, sx, sy, wcA, wcB, away,
+      play: async (w, wc) => {
+        assert.equal(await h.js(wc, `document.querySelector('audio').play().then(() => true, (e) => String(e))`), true)
+        await until(async () => (await h.win(w)).media?.playing === true, 'the page to play')
+        // the engine tells of the sound a moment later, and that marks the tab as playing again (BUGS.md 2791)
+        await until(() => h.ev(({ webContents }, i) => webContents.fromId(i).isCurrentlyAudible(), wc), 'the sound')
+      },
+      /** the Library's Media section, opened in window A: a script run in it */
+      library: async () => {
+        await h.inWin(A, 'library.open', { section: 'media' })
+        const wc = await until(() => h.ev(({ webContents }) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://library'))?.id), 'the Library')
+        return (code) => h.js(wc, code)
+      }
+    }
+  } catch (err) {
+    await t.close()
+    throw err
+  }
+}
+const named = ({ url, title, favicon }) => ({ url, title, favicon })
+const byUrl = (list) => [...list].sort((a, b) => a.url.localeCompare(b.url))
+
+await part('M1', 'the media bar names the page that plays', async () => {
+  const { t, h, B, id, sy, wcB, play, away } = await songs()
+  try {
+    await play(B, wcB)
+    await away()
+    const bar = () =>
+      h.ev(
+        (_e, i) =>
+          globalThis.__swyr.shellEvalIn(i, `(() => { const b = document.querySelector('[data-media]'); return b && JSON.stringify([b.dataset.media, b.querySelector('button').textContent.trim(), b.querySelector('button').title, b.querySelector('img')?.src ?? null]) })()`),
+        B
+      )
+    const says = async (title, why) => {
+      let seen
+      await until(async () => (seen = await bar()) === JSON.stringify([id, title, `Go to ${title}`, sy.favicon]), 'the media bar', 5000).catch(() => {
+        throw new Error(`${why}: the media bar has ${seen}, not ${title}`)
+      })
+    }
+    await says('songy', 'out of sight')
+    await h.js(wcB, `document.title = 'songy, second verse'; 1`)
+    await says('songy, second verse', 'a new title')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('M2', 'Played earlier lists the page that played', async () => {
+  const { t, h, A, B, id, sx, sy, wcA, wcB, play, away, library } = await songs()
+  try {
+    await away()
+    await play(A, wcA)
+    await h.inWin(A, 'media.close', { itemId: id })
+    const recent = async () => (await h.inWin(A, 'library.mediaRecent')).map((m) => ({ ...named(m), windowId: m.windowId }))
+    assert.deepEqual(await recent(), [{ ...sx, windowId: A }], 'the first page')
+    await play(B, wcB)
+    await h.inWin(B, 'media.close', { itemId: id })
+    assert.deepEqual(await recent(), [{ ...sy, windowId: B }, { ...sx, windowId: A }], 'both pages')
+    const inLibrary = await library()
+    const rows = () => inLibrary(`JSON.stringify([...document.querySelectorAll('[data-media-recent-entry]')].map((e) => [e.dataset.mediaRecentEntry, e.querySelector('.font-semibold').textContent]))`)
+    await until(async () => (await rows()) === JSON.stringify([[sy.url, sy.title], [sx.url, sx.title]]), 'the entries in the Library')
+  } finally {
+    await t.close()
+  }
+})
+
+await part('M3', 'the Library has a row for each page that plays', async () => {
+  const { t, h, A, B, sx, sy, wcA, wcB, play, away, library } = await songs()
+  try {
+    await away()
+    await play(A, wcA)
+    await play(B, wcB)
+    const list = byUrl(await h.inWin(A, 'library.media'))
+    assert.deepEqual(list.map((m) => ({ ...named(m), windowId: m.windowId, playing: m.playing })), [{ ...sx, windowId: A, playing: true }, { ...sy, windowId: B, playing: true }])
+    const inLibrary = await library()
+    const rows = () => inLibrary(`JSON.stringify([...document.querySelectorAll('[data-library="media"] [data-media]')].map((e) => [e.querySelector('.font-semibold').textContent, e.querySelector('img')?.src ?? null]).sort())`)
+    await until(async () => (await rows()) === JSON.stringify([[sx.title, sx.favicon], [sy.title, sy.favicon]]), 'the rows in the Library')
   } finally {
     await t.close()
   }

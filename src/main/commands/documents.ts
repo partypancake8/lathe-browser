@@ -298,8 +298,9 @@ export function mediaEntries(core: Core, viewer?: SwyrWindow): MediaEntry[] {
     if ((w.privateProfileId ?? null) !== (viewer?.privateProfileId ?? null)) continue
     const ids = new Set<string>([...(w.media.current ? [w.media.current] : []), ...w.media.playing])
     for (const id of ids) {
-      const item = core.store.state.items.find((i) => i.id === id)
-      if (!item || !w.tabs.get(id)) continue
+      const kept = core.store.state.items.find((i) => i.id === id)
+      if (!kept || !w.tabs.get(id)) continue
+      const item = w.media.pageOf(kept)
       out.push({ itemId: id, windowId: w.id, title: itemTitle(item), url: item.url, favicon: item.favicon, playing: w.media.playing.has(id) })
     }
   }

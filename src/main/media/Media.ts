@@ -1,6 +1,6 @@
 // Media: which tab of a window plays audio or video, sidebar controls, and automatic picture-in-picture.
 import type { WebContents, WebFrameMain } from 'electron'
-import type { CaptureState, MediaEntry, MediaRuntime, TabRuntime } from '@shared/types'
+import type { CaptureState, Item, MediaEntry, MediaRuntime, TabRuntime } from '@shared/types'
 import { itemTitle } from '@shared/ops'
 import type { Commands } from '../commands/Commands'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -198,10 +198,21 @@ export class MediaTracker {
     })
   }
 
+  /**
+   * the item with the address, title and icon of this window's page of it, which is the one that plays here. A pinned
+   * tab or a favorite has a page in each window, and the item keeps those of only one of them; a tab in one window's
+   * own list has one page, and the item is as that page wrote it. A name the person gave the tab stays
+   */
+  pageOf(item: Item): Item {
+    const shared = item.windowKey === undefined && item.blankWindow === undefined
+    return shared ? this.w.ownPage(item) : item
+  }
+
   /** note a tab that started playing in the session's media history (never for private windows) */
   private record(id: string, wc: WebContents): void {
     if (this.w.space().incognito) return
-    const item = this.w.core.store.state.items.find((i) => i.id === id)
+    const kept = this.w.core.store.state.items.find((i) => i.id === id)
+    const item = kept && this.pageOf(kept)
     const url = item?.url || (wc.isDestroyed() ? '' : shownUrl(wc))
     if (!url) return
     remember({ itemId: id, windowId: this.w.id, title: item ? itemTitle(item) : url, url, favicon: item?.favicon ?? null, playing: true }, item?.profileId ?? this.w.space().profileId)
@@ -295,7 +306,7 @@ export class MediaTracker {
     if (!id) return null
     const item = this.w.core.store.state.items.find((i) => i.id === id)
     if (!item || !this.w.tabs.get(id)) return null
-    return { itemId: id, title: itemTitle(item), playing: this.playing.has(id) }
+    return { itemId: id, title: itemTitle(this.pageOf(item)), playing: this.playing.has(id) }
   }
 
   /**
