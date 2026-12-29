@@ -77,6 +77,12 @@ function bind(t) {
       // the page is told its new size
       await sleep(300)
     },
+    /** whether a window shows a page at an address that has a live renderer and is not loading */
+    live: (id, url) =>
+      ev(({ BaseWindow }, [i, u]) => {
+        const wc = BaseWindow.fromId(i).contentView.children.find((x) => x.webContents?.getURL() === u)?.webContents
+        return Boolean(wc) && !wc.isCrashed() && !wc.isLoading()
+      }, [id, url]),
     leave: (id, url) => h.js(id, url, 'document.exitFullscreen().then(() => true)'),
     /** the menu bar's item: whether it is ticked, after a click when asked for one */
     item: (click = false) =>
@@ -169,6 +175,8 @@ const parts = {
       if (name === 'move') before.views.at(-1).url = at('three')
       await h.back(w, before, `F2 ${name}: the layout before`)
       await t.waitIdle()
+      // a crashed page is loaded again a moment after the crash, and until then it is not loading: waitIdle returns at once
+      await until(() => h.live(w, before.views.at(-1).url), `F2 ${name}: the page back and loaded`)
     }
     // the sidebar hidden before stays hidden
     await h.inWin(w, 'sidebar.toggle')
