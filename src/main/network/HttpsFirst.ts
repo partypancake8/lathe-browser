@@ -311,7 +311,8 @@ export function httpsFirstRestore<E extends { url: string; pageState?: string }>
 /**
  * the HTTPS attempt failed: the "no secure connection" page, or the http page for a site already allowed. When it
  * failed because the Mac is offline or the name did not resolve, it is the ordinary error page instead, for the http
- * address: loading that again (Retry, or the network coming back) is upgraded like any other http address.
+ * address: Retry there, and the load made when the network is back, try https again (ErrorPage.ts retryCutOff, or the
+ * upgrade of that http address), unless http no longer waits for the person (httpWaits).
  */
 function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, name: string): void {
   clear(wc)
@@ -323,6 +324,15 @@ function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, na
     if (wc.isDestroyed()) return
     startLoad(wc, target, false)
   })
+}
+
+/**
+ * whether an http address waits for the person in this tab: HTTPS-first is on, and the host is a public one they have not
+ * continued to
+ */
+export function httpWaits(wc: WebContents, url: string): boolean {
+  const host = hostOf(url)
+  return enabled() && !wc.isDestroyed() && mayUpgradeHost(host) && !isAllowed(wc.session, host) && !captiveExempt(wc, host)
 }
 
 function watchTab(wc: WebContents): void {

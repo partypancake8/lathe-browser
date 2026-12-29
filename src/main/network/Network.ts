@@ -21,7 +21,7 @@
 // downloads resume). Certificate errors and other failures stay on their error page.
 import { app, net, powerMonitor, webContents, type ConfigureHostResolverOptions, type WebContents } from 'electron'
 import { classify } from '../security/IpcGuard'
-import { isErrorPageUrl } from '../errorpage/ErrorPage'
+import { isErrorPageUrl, retryCutOff } from '../errorpage/ErrorPage'
 import type { CaptivePortalRuntime, SecureDnsChoice, Settings } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { Commands } from '../commands/Commands'
@@ -174,6 +174,8 @@ function reloadErrorTabs(): number {
     // only swyr's error page in a tab (the internal page there), never anything else
     if (!target || classify(wc)?.role !== 'internalPage') continue
     n++
+    // a try over https that the network cut off is made again over https
+    if (retryCutOff(wc, false)) continue
     // as the page's own Retry: the error page's entry is replaced, not added to
     void runAsGesture(wc, `location.replace(${JSON.stringify(target)})`).catch(() => undefined)
   }

@@ -1,7 +1,7 @@
 // Friendly error page: a tab whose main-frame load fails shows swyr://error?code=&name=&url= in place.
 import type { WebContents } from 'electron'
 import { startLoad } from '../dialogs/PageDialogs'
-import { httpsFirstAgain, httpsFirstLoadUrl } from '../network/HttpsFirst'
+import { httpWaits, httpsFirstAgain, httpsFirstLoadUrl, httpsUpgradeOf } from '../network/HttpsFirst'
 
 export const ERROR_PAGE = 'swyr://error'
 
@@ -158,17 +158,23 @@ const NEWTAB = 'swyr://newtab'
 
 /**
  * a navigation away from the error page that a page asked for (will-navigate); answers whether the engine may go on with
- * it. Web addresses may. File addresses are not stopped here, but security/Hardening.ts stops them, as the page on screen is
- * no file: Retry for a file that failed to load does nothing. Nothing else may, whatever it names and however it is
+ * it. Web addresses may, with one exception: Retry on the error page of a try over https that the network cut off names
+ * the http address, and main tries https again instead (cutOffTry; an address HTTPS-first upgrades by itself goes on, and
+ * is upgraded). File addresses are not stopped here, but security/Hardening.ts stops them, as the page on screen is no
+ * file: Retry for a file that failed to load does nothing. Nothing else may, whatever it names and however it is
  * spelled: main itself loads one of two addresses of its own instead, and only when the error page's own frame asked:
  * - RELOAD_REQUEST: the address main recorded when it showed this error page here. A page made by hand has no such record,
  *   unless it is about that very address while the record stands.
  * - the new tab page, for Go back on the HTTPS-first notice.
  */
 export function errorPageNavigation(wc: WebContents, target: string, byItself: boolean): boolean {
+  const page = wc.getURL()
+  if (byItself && !httpsUpgradeOf(target) && sameAddress(target, cutOffTry(wc, page))) {
+    setImmediate(() => !wc.isDestroyed() && wc.getURL() === page && retryCutOff(wc, true))
+    return false
+  }
   if (WEB_OR_FILE.test(target)) return true
   if (!byItself) return false
-  const page = wc.getURL()
   if (sameAddress(target, RELOAD_REQUEST)) {
     const url = failedUrlOf(page)
     if (url && reloadable.get(wc) === url) loadInstead(wc, page, url)
@@ -206,6 +212,21 @@ export function retryFailed(wc: WebContents, hard: boolean, byPerson: boolean | 
   // hard: past the cache, with the headers the engine's own hard reload sends
   startLoad(wc, load, byPerson, hard ? { extraHeaders: 'pragma: no-cache\ncache-control: no-cache\n' } : undefined)
   return true
+}
+
+/**
+ * the http address an ordinary error page names after a try over https the network cut off (HttpsFirst.ts). null for any
+ * other page, and where http no longer waits for the person (HTTPS-first is off now, or they continued to the site)
+ */
+function cutOffTry(wc: WebContents, page: string): string | null {
+  if (!triedAddressOf(page) || new URL(page).searchParams.get('https') === '1') return null
+  const url = failedUrlOf(page)
+  return url && httpWaits(wc, url) ? url : null
+}
+
+/** on such an error page: https is tried again, as Reload does there. false: nothing was loaded */
+export function retryCutOff(wc: WebContents, byPerson: boolean): boolean {
+  return cutOffTry(wc, wc.getURL()) !== null && retryFailed(wc, false, byPerson)
 }
 
 /** the host and path of an address: the same for its http and its https form */
