@@ -679,6 +679,39 @@ function pageIdle(wc: WebContents, ms: number): Promise<boolean> {
   })
 }
 
+/** input that can make a page navigate (moves and wheels do not) */
+const NAVIGATING_INPUT = /^(mouse(Down|Up)|touch(Start|End)|gestureTap|rawKeyDown|key(Down|Up)|char)$/
+/** how many times the page is asked again at most because input came meanwhile */
+const QUIET_TRIES = 10
+
+/**
+ * asks the page whether it is idle (pageIdle) until it answered twice in a row with no click or key press sent to it in
+ * between, so that a link such input opened has mostly been seen to start by then. No promise: it resolves false at the
+ * first answer that takes longer than IDLE_PING_MS, true after QUIET_TRIES answers whatever input came, and it asks the
+ * main frame alone (a click in a frame of another site, whose link opens in the whole tab, is not waited for)
+ */
+async function pageQuiet(wc: WebContents): Promise<boolean> {
+  let inputs = 0
+  const onInput = (_e: Electron.Event, input: { type: string }): void => {
+    if (NAVIGATING_INPUT.test(input.type)) inputs++
+  }
+  wc.on('input-event', onInput)
+  wc.on('before-mouse-event', onInput)
+  try {
+    for (let quiet = 0, n = 0; quiet < 2 && n < QUIET_TRIES; n++) {
+      const before = inputs
+      if (!(await pageIdle(wc, IDLE_PING_MS))) return false
+      quiet = inputs === before ? quiet + 1 : 0
+    }
+    return true
+  } finally {
+    if (!wc.isDestroyed()) {
+      wc.off('input-event', onInput)
+      wc.off('before-mouse-event', onInput)
+    }
+  }
+}
+
 /**
  * A navigation swyr starts in the moment a page's own navigation (a form sent, a link followed by script) is about to
  * commit is lost by the engine: the page's navigation commits, swyr's never begins (no request is made, no load
@@ -722,7 +755,7 @@ function watchStart(wc: WebContents, byPerson: boolean | 'button', load: Address
     check = setTimeout(() => {
       try {
         if (!lost()) return off()
-        void pageIdle(wc, IDLE_PING_MS).then((idle) => {
+        void pageQuiet(wc).then((idle) => {
           // the watch is still on only while nothing started in the main frame
           const on = watches.get(wc) === off
           off()
@@ -763,7 +796,10 @@ const leaveRaised = new WeakMap<WebContents, number>()
 
 /**
  * stops the lost navigation and, once the page stopped loading, loads its address again, if nothing began in the main
- * frame meanwhile and swyr started nothing newer there. A navigation sends no request before it begins (its
+ * frame meanwhile and swyr started nothing newer there. The page is asked first (pageQuiet), so that a link clicked just
+ * before is mostly seen to start: one that starts after this load was asked for and before this load begins is refused
+ * as older than it, and the engine drops this load for it all the same. The load is made whatever pageQuiet answers.
+ * A navigation sends no request before it begins (its
  * did-start-navigation comes first), so the load made again is final as soon as any navigation begins in the main
  * frame, whatever becomes of it (a 204 answer, a download, a page). Only when nothing at all began within
  * RESTART_CHECK_MS and the tab is idle (the engine dropped this load too, which can happen just after a stop) is it
@@ -787,8 +823,12 @@ function restartLost(wc: WebContents, token: number, load: AddressLoad, byPerson
     done = true
     clearTimeout(settle)
     if (wc.isDestroyed()) return
-    wc.off('did-start-navigation', onStartWhileStopping)
     wc.off('did-stop-loading', onStopped)
+    void pageQuiet(wc).then(loadAgain, loadAgain)
+  }
+  function loadAgain(): void {
+    if (wc.isDestroyed()) return
+    wc.off('did-start-navigation', onStartWhileStopping)
     if (other || !current() || wc.isLoading()) return
     // any navigation beginning in the main frame from here on makes this load final
     let begun = false

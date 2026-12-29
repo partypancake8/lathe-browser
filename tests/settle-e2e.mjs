@@ -13,6 +13,9 @@
 //       whose server answers only after 1 s, is not stopped: the tab ends on the link and its request completes.
 //   S5  an address whose server answers 204 (no page: nothing commits, fails or downloads) is requested exactly once
 //       for each lost load, over 20 lost loads: a load made again is never made a third time once it began.
+//   S6  a link the person clicks just as a lost load is stopped, to be made again, opens: the tab ends on the link, whose
+//       server gets one request, and the lost address gets none. The click is real input, sent as the stop returns.
+//   S7  the same for a click sent just before that stop, while swyr asks the page whether it is idle: nothing is stopped.
 // The attempts of a part take turns in a few tabs: one is made at a time, in the tab in front, and while its tab is
 // watched for what may still follow, the next one is made in another tab.
 import assert from 'node:assert/strict'
@@ -406,6 +409,90 @@ await part('S5 a lost load whose server answers 204 reaches the server once', as
     await t.close()
   }
 })
+
+/**
+ * S6 and S7: a real click on the link of the page that committed in place of a lost load, sent at the moment `when`
+ * names ('stop': as swyr's stop of the lost load returns; 'ask': right behind swyr's first question to the page, which
+ * comes before that stop). The link opens with one request, and the lost load is not made again
+ */
+async function clickAtRestart(name, when) {
+  const t = await launch({ userData: tmpDir(`swyr-settle-${name.toLowerCase()}-`) })
+  try {
+    await t.waitFor((x) => x.windows?.length === 1, 'started')
+    let hit = 0
+    const wrong = []
+    // (the parts before this one asked for the same addresses)
+    const from = log.length
+    const asked = (path) => log.slice(from).filter((e) => e.path === path).length
+    await sweep(t, 4, (i) => i < 400 && hit < 5, async (at) => {
+      const { tab, i } = at
+      const { id } = tab
+      await t.dispatch('tab.navigate', { itemId: id, url: A('/form?i=' + i) })
+      await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
+      await t.app.evaluate(() => globalThis.__swyr.waitIdle())
+      await sleep(30)
+      await t.app.evaluate(({ webContents }, a) => {
+        const wc = webContents.fromId(a.wc)
+        const did = ((globalThis.__click ??= {})[a.i] = { clicked: 0, stopped: 0 })
+        const { stop, isWaitingForResponse } = wc
+        const here = () => !did.clicked && wc.getURL().includes('/done?i=' + a.i)
+        const click = () => {
+          did.clicked = Date.now()
+          for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 25, y: 16, button: 'left', clickCount: 1 })
+        }
+        wc.stop = () => {
+          stop.call(wc)
+          did.stopped ||= Date.now()
+          if (a.when === 'stop' && here()) click()
+        }
+        // (swyr looks whether the load is lost right before its first question, a script run in the main frame)
+        wc.isWaitingForResponse = () => {
+          const waiting = isWaitingForResponse.call(wc)
+          if (a.when === 'ask' && waiting && here()) {
+            const frame = wc.mainFrame
+            const run = frame.executeJavaScript
+            frame.executeJavaScript = (...args) => {
+              delete frame.executeJavaScript
+              const answer = run.apply(frame, args)
+              click()
+              return answer
+            }
+          }
+          return waiting
+        }
+      }, { wc: tab.wc, i, when })
+      await attempt(t, at, { command: 'tab.navigate', payload: { url: A('/frames?i=' + i) } })
+      await sleep(1200)
+      const end = await settled(t, tab)
+      const did = await t.app.evaluate(({ webContents }, a) => {
+        const wc = webContents.fromId(a.wc)
+        delete wc.stop
+        delete wc.isWaitingForResponse
+        return globalThis.__click[a.i]
+      }, { wc: tab.wc, i })
+      if (did.clicked) {
+        hit++
+        const links = asked('/slowlink?i=' + i)
+        const loads = asked('/frames?i=' + i)
+        if (!end?.url.endsWith('/slowlink?i=' + i) || end.loading || links !== 1 || loads) wrong.push(`attempt ${i}: the link got ${links} requests, the lost address ${loads}, the tab is on ${JSON.stringify(end)}`)
+        if (when === 'ask' && did.stopped) wrong.push(`attempt ${i}: the page was stopped ${did.stopped - did.clicked} ms after the click`)
+      }
+      if (!end || end.loading) {
+        await t.dispatch('tab.stop', { itemId: id })
+        await sleep(300)
+      }
+    })
+    console.log(`settle: ${name} ${hit} attempt(s) had the click at its moment`)
+    assert.deepEqual(wrong, [], 'the link the person clicked opens')
+    assert.ok(hit >= 5, 'the click came at its moment 5 times')
+  } finally {
+    await t.close()
+  }
+}
+
+await part('S6 a link clicked as a lost load is stopped, to be started again, opens', () => clickAtRestart('S6', 'stop'))
+
+await part('S7 a link clicked just before a lost load would be stopped opens, and nothing is stopped', () => clickAtRestart('S7', 'ask'))
 
 server.close()
 if (failures.length) {
