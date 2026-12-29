@@ -1529,6 +1529,63 @@ if (failedAsync) {
     assert.equal(fitName('short.name.tar.gz'), 'short.name.tar.gz')
   })
 
+  await hunt('savepage185 the file name suggested for a page is not hidden, fits with the folder named after it, and splits no character', async () => {
+    const { pageFileName } = await import('../src/main/downloads/fileNames.ts')
+    for (const [title, name] of [
+      ['.NET documentation', 'NET documentation'],
+      [' .. .config', 'config'],
+      ['Report 1.2', 'Report 1.2'],
+      ['a/b|c?', 'a b c'],
+      ['Tom & Co. ', 'Tom & Co'],
+      ['x'.repeat(119) + '\u{1F600}y', 'x'.repeat(119) + '\u{1F600}'],
+      ['x'.repeat(200), 'x'.repeat(120)],
+      ['', 'page'],
+      ['...', 'page'],
+      ['???', 'page']
+    ])
+      assert.equal(pageFileName(title), name + '.html')
+    const whole = {
+      'a wide letter': '\u65e5',
+      'an emoji': '\u{1F600}',
+      'an accented letter': '\u00e9',
+      'a flag': '\u{1F1F3}\u{1F1F1}',
+      'a skin tone': '\u{1F44D}\u{1F3FD}',
+      'a family': '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}\u200d\u{1F466}',
+      'a letter and a combining accent': 'e\u0301',
+      'a flag of a region, which ends in invisible characters': '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}'
+    }
+    const failed = []
+    for (const [what, c] of Object.entries(whole)) {
+      // the cut by the count of characters: the 120th stays whole, the 121st goes whole
+      if (pageFileName('x'.repeat(119) + c + 'y') !== 'x'.repeat(119) + c + '.html') failed.push(what + ' as the 120th')
+      if (pageFileName('x'.repeat(120) + c) !== 'x'.repeat(120) + '.html') failed.push(what + ' as the 121st')
+      // the cut by the count of bytes, at each place in the character
+      for (let n = 0; n < Buffer.byteLength(c); n++) {
+        const base = pageFileName('x'.repeat(n) + c.repeat(150)).slice(0, -'.html'.length)
+        const size = Buffer.byteLength(base)
+        const times = Math.min(120 - n, Math.floor((225 - n) / Buffer.byteLength(c)))
+        if (base !== 'x'.repeat(n) + c.repeat(times) || size > 225) failed.push(`${what} after ${n} letters, ${size} bytes`)
+      }
+    }
+    assert.deepEqual(failed, [])
+    // what is not seen at the end goes, also where it counts as a part of the last character, and a whole emoji stays
+    const region = whole['a flag of a region, which ends in invisible characters']
+    const ends = [
+      ['Report\u200d', 'Report'],
+      ['Report\u200c', 'Report'],
+      ['Report\u{E0067}\u{E007F}', 'Report'],
+      ['Report. \u200d\u200b.\u200d', 'Report'],
+      ['e\u0301\u200d', 'e\u0301'],
+      ['Report ' + region, 'Report ' + region],
+      ['Report ' + region + '\u200d', 'Report ' + region],
+      ['Report ' + whole['a family'], 'Report ' + whole['a family']],
+      ['Report ' + whole['a family'] + '\u200d', 'Report ' + whole['a family']],
+      ['Report \u2764\ufe0f', 'Report \u2764\ufe0f']
+    ]
+    assert.deepEqual(ends.map(([title]) => pageFileName(title)), ends.map(([, name]) => name + '.html'))
+    assert.equal(pageFileName('Press *\ufe0f\u20e3 now'), 'Press   now.html', 'the marks of a key go with it')
+  })
+
   await hunt('cmd10 a page script carries its deadline and address', async () => {
     const { guardedScript } = await import('../src/main/commands/pageRun.ts')
     const run = (code, deadline, href, at) => vm.runInNewContext(guardedScript(code, deadline, href), { Date: { now: () => at }, location: { href: 'https://a.test/' } })

@@ -68,6 +68,37 @@ export function fitName(name: string): string {
   return (trimHiddenTail(firstBytes(name.slice(0, name.length - ext.length), room)) || 'download') + ext
 }
 
+/** a text as the characters a person sees: a flag, an emoji with a skin tone or a letter with its accent is one */
+const characters = (text: string): string[] => Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (x) => x.segment)
+/** how many of them a saved page's name takes from its title at most */
+const TITLE_CHARS = 120
+/** the flag of a region (England, for example) is a black flag and format characters, all of them needed; more may follow it */
+const REGION_FLAG = /^\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}(?=\p{Cf}*$)/u
+
+/**
+ * the file name suggested for a saved page: its title without the characters a name cannot have (and the marks on them),
+ * without a dot at the start, which would hide the file, and without the dots, spaces, control and format characters (a
+ * joiner, for example) at the end that trimHiddenTail takes, but for those a region's flag ends in. It is cut between
+ * characters, and is so short that the name of the folder the engine makes for the page's files fits too
+ */
+export function pageFileName(title: string): string {
+  const name: string[] = []
+  let room = MAX_NAME_BYTES - '.html'.length
+  for (const c of characters(title.replace(/(?:[/:\\?*"<>|][\p{M}\u200d]*)+/gu, ' ').replace(/^[\s.]+/, ''))) {
+    room -= Buffer.byteLength(c)
+    if (room < 0 || name.length === TITLE_CHARS) break
+    name.push(c)
+  }
+  // the end goes inside the last character too: a joiner after a letter counts as a part of that letter
+  for (let last = name.pop(); last !== undefined; last = name.pop()) {
+    const kept = REGION_FLAG.exec(last)?.[0] ?? trimHiddenTail(last)
+    if (!kept) continue
+    name.push(kept)
+    break
+  }
+  return (name.join('') || 'page') + '.html'
+}
+
 /**
  * a free file name in dir: "name.ext", then "name (1).ext", ... (a path held by a download under way is not free),
  * and a random ending once those are all taken. Invisible characters, spaces and dots at the end are dropped, so the

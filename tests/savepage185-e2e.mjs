@@ -1,4 +1,4 @@
-// Save Page As with its panel and the files beside the chosen one (BUGS.md rows 2893 and 2894). Hidden launch with a
+// Save Page As with its panel and the files beside the chosen one (BUGS.md rows 2893 to 2895). Hidden launch with a
 // temporary profile and folders, pages from a local server; no panel is shown: the test hook's stand-in is answered.
 //   A1  the page goes to another one by itself while the panel is open: nothing is saved and a message says why, while
 //       a frame in the page that does so does not matter
@@ -9,6 +9,7 @@
 //   B3  a file is at the path and nobody was asked about it, or it came or was written to while the page was saved: it
 //       stays and nothing is saved
 //   B4  the folder's name is taken while the page is saved, or the last move fails: nothing of the save is left
+//   C1  the name the panel suggests is not hidden, splits no character, and it and the folder's name fit in 255 bytes
 // SAVEPAGE_ONLY=A1[,B2] runs only those parts; every part runs even when an earlier one failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -244,6 +245,27 @@ try {
       await ev(() => void (process.getBuiltinModule('node:fs').renameSync = globalThis.__realRename))
     }
     assert.deepEqual(files(dir), { 'Report.html': 'older', Report_files: 'folder' })
+  })
+
+  await part('C1 the name the panel suggests for titles with a dot in front or with many bytes', async (dir) => {
+    await open('one')
+    const suggested = async (text) => {
+      await js(`document.title = ${JSON.stringify(text)}; 1`)
+      await until(async () => (await t.state()).items.some((i) => i.title === text), Boolean, 'the title in the tab')
+      const name = await panel()
+      await answer(null)
+      return name
+    }
+    assert.equal(await suggested('.NET documentation'), 'NET documentation.html')
+    assert.equal(await suggested('x'.repeat(119) + '\u{1F600}y'), 'x'.repeat(119) + '\u{1F600}.html')
+    const long = await suggested('\u65e5'.repeat(100))
+    assert.ok(Buffer.byteLength(long) <= 255, 'length ' + Buffer.byteLength(long))
+    const file = path.join(dir, long)
+    const folder = long.replace(/\.html$/, '_files')
+    await panel()
+    assert.deepEqual(await answer(file), saved(file))
+    assert.ok(Buffer.byteLength(folder) <= 255, 'length ' + Buffer.byteLength(folder))
+    assert.deepEqual(Object.keys(files(dir)).sort(), [long, folder, folder + '/pic.png'].sort())
   })
 } finally {
   release()

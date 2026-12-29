@@ -30,6 +30,7 @@ import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
 import { fileAt, savePageTest, savePageWithin, type SavePageEnd } from './savePage'
 import { saveAsTest } from '../downloads/Downloads'
+import { pageFileName } from '../downloads/fileNames'
 import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -616,8 +617,7 @@ export function registerPageCommands(c: Commands): void {
     if (!file) {
       // test runs show no panel: the stand-in of the download panels takes its place when one is asked for
       if (core.test && !saveAsTest.hold) return 'skipped in test mode'
-      const name = (itemTitle(item) || 'page').replace(/[/:\\?*"<>|]+/g, ' ').trim().slice(0, 120) || 'page'
-      const suggested = path.join(app.getPath('downloads'), `${name}.html`)
+      const suggested = path.join(app.getPath('downloads'), pageFileName(itemTitle(item)))
       if (core.test) file = (await saveAsTest.show(w.win.id, suggested).answer) ?? undefined
       else {
         const res = await dialog.showSaveDialog({ title: 'Save Page As', defaultPath: suggested, filters: [{ name: 'Web Page', extensions: ['html'] }] })
