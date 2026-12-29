@@ -17,7 +17,7 @@
 // frames that answer 401 just fail, as they would for a page nobody is looking at. The dialog belongs to its tab:
 // it waits for a background tab to be selected and never switches tabs. A Cancel is remembered for that tab and
 // site (whatever realm the server names) until the person navigates the tab again, so nothing can ask over and over.
-import { app, dialog, type BaseWindow, type WebContents, type WebFrameMain } from 'electron'
+import { app, BaseWindow, dialog, type BrowserWindow, type View, type WebContents, type WebContentsView, type WebFrameMain } from 'electron'
 import type { DialogOverlay } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -1756,6 +1756,20 @@ export function dialogAttribution(wc: WebContents, frame: WebFrameMain | null | 
   return { host: originHost(frameOrigin) || (frameOrigin === 'null' ? '' : hostOf(frameUrl)), embedded: true }
 }
 
+const holds = (view: View, wc: WebContents): boolean => (view as Partial<WebContentsView>).webContents === wc || view.children.some((v) => holds(v, wc))
+
+/**
+ * whether a page has no tab and is in no window, so that nobody can see it: for example an extension's sign-in page
+ * without interaction, or a side panel set for one tab while another tab is in front. A tab in the background is not one
+ * of them, nor is a page with a window of its own (an extension's popup).
+ */
+function outOfSight(wc: WebContents): boolean {
+  // the developer tools have a window that is not in the list
+  if (tabWindowOf(wc) || wc.getURL().startsWith('devtools:')) return false
+  // (BrowserWindow.fromWebContents still names the window a view was taken out of)
+  return !BaseWindow.getAllWindows().some((w) => !w.isDestroyed() && ((w as Partial<BrowserWindow>).webContents === wc || holds(w.contentView, wc)))
+}
+
 interface RunDialogInfo {
   frame?: WebFrameMain | null
   dialogType?: string
@@ -1771,7 +1785,8 @@ const nativeCancelled = new WeakMap<WebContents, number>()
  * Electron's own alert/confirm path, which every frame without swyr's page preload takes (frames inside a page:
  * preloads run in the main frame only). Electron answers it with a native message box (and prompt() with null);
  * for a tab's web page swyr asks on its sheet instead, with the frame's host found from the frame Electron names.
- * Anything else (swyr's own pages, extension pages) keeps Electron's handling. Electron emits these as internal
+ * A page with no tab that is in no window is answered Cancel at once: Electron's box would come up out of nowhere, with
+ * words the page chose. Anything else (swyr's own pages, extension pages) keeps Electron's handling. Electron emits these as internal
  * events on the webContents ('-run-dialog' and '-cancel-dialogs'); if a later Electron stops emitting them, frames
  * fall back to Electron's own handling, as before.
  */
@@ -1798,13 +1813,16 @@ function takeFrameDialogs(wc: WebContents): void {
     if (typeof callback !== 'function') return
     const kind = info.dialogType
     const s = wc.isDestroyed() ? null : classify(wc)
-    if (!s || s.role !== 'webPage' || (kind !== 'alert' && kind !== 'confirm' && kind !== 'prompt')) return fallback(info, callback)
     const answer = (ok: boolean, text: string): void => {
       try {
         if (!wc.isDestroyed()) callback(ok, text)
       } catch {
         /* the frame is gone */
       }
+    }
+    if (!s || s.role !== 'webPage' || (kind !== 'alert' && kind !== 'confirm' && kind !== 'prompt')) {
+      if (!wc.isDestroyed() && outOfSight(wc)) return answer(false, '')
+      return fallback(info, callback)
     }
     const from = dialogAttribution(wc, info.frame)
     if (!from) return answer(false, '')
