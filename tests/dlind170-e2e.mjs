@@ -173,6 +173,8 @@ const away = (id) => ev((_e, i) => globalThis.__swyr.sendInputIn(i, 'shell', [{ 
 async function clean() {
   release()
   for (const d of await list()) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
+  // a finished file is still progressing until it is marked: without a save panel a cancel does nothing then, and a clear leaves its row
+  await until(list, (l) => l.every((d) => d.state !== 'progressing'), 'nothing under way')
   for (const w of (await t.state()).windows) {
     await inWin(w.id, 'downloads.open', { show: false })
     await inWin(w.id, 'downloads.clear')
