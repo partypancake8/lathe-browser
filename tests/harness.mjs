@@ -122,6 +122,9 @@ export function crashOf(end, { sent = [], expected = false } = {}) {
  * again as the file ends with a non-zero exit code. A quit that hangs is a hung app at shutdown for a real person.
  */
 export const QUIT_LIMIT_MS = 15000
+/** the error of such a quit ends with the last of what came on the app's stderr: at most so many lines and characters */
+const STDERR_LINES = 200
+const STDERR_CHARS = 65536
 const slowQuitLines = []
 
 process.on('exit', () => {
@@ -313,6 +316,9 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     app.process().stderr?.on('data', (d) => process.stdout.write('[main:err] ' + d))
   }
   const proc = app.process()
+  let stderrTail = ''
+  let stuckStderr = ''
+  proc.stderr?.on('data', (d) => (stderrTail = (stderrTail + d).slice(-STDERR_CHARS)))
   const pid = proc.pid
   appPids.add(pid)
   dumps.appPid = pid
@@ -393,6 +399,8 @@ export async function launch({ userData, log, onboarding = false, require: prelo
             watch.stuck = `app (pid ${pid}) did not quit within ${QUIT_LIMIT_MS / 1000} s`
             console.log(`[harness] ${watch.stuck}; stopping it`)
             slowQuitLines.push(watch.stuck)
+            const lines = stderrTail.trimEnd().split('\n').slice(-STDERR_LINES)
+            stuckStderr = stderrTail.trim() ? `the last of its stderr:\n${lines.join('\n')}` : 'nothing came on its stderr'
           }
           proc.kill('SIGKILL')
         }
@@ -403,7 +411,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
       checkDumps(dumps)
       if (!keepProfile && userData === undefined) removeOwned(dir)
       if (watch.crash) throw crashError(watch.crash)
-      if (watch.stuck) throw new Error(watch.stuck)
+      if (watch.stuck) throw new Error(`${watch.stuck}; ${stuckStderr}`)
     }
   }
   return api
