@@ -1,7 +1,7 @@
 // swyr://onboarding: the first-run guide. Five steps: Welcome, Import, Make it yours, Defaults, Done.
 // Nothing is applied until "Start browsing" (onboarding.complete), except imports and the default browser.
 import { createRoot } from 'react-dom/client'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Bookmark, Check, Columns2, Command, Download, Layers, Minus, PanelLeft, Plus, Shield, Sparkles } from 'lucide-react'
 import '../../common/base.css'
 import './onboarding.css'
@@ -38,6 +38,24 @@ const ARCHIVE: { value: ArchiveAfter; label: string }[] = [
 const STEPS = ['Welcome', 'Import', 'Make it yours', 'Defaults', 'Done'] as const
 
 type ImportResult = { error?: string; spaces?: number; bookmarks?: number; leftOut?: number; pinned?: number } | null
+
+/** the imports of this first run: the outcome of each by its command, the bookmarks import tried last, and the one that runs */
+interface Imports {
+  results: Record<string, ImportResult>
+  bookmarks: string | null
+  busy: string | null
+}
+const IMPORTS_KEY = 'imports'
+
+/** kept with the tab, so that loading the page again does not offer a finished import a second time */
+function savedImports(): Imports {
+  const none: Imports = { results: {}, bookmarks: null, busy: null }
+  try {
+    return { ...none, ...(JSON.parse(sessionStorage.getItem(IMPORTS_KEY) ?? '{}') as Partial<Imports>), busy: null }
+  } catch {
+    return none
+  }
+}
 
 function Card({ children, className = '' }: { children: ReactNode; className?: string }): ReactNode {
   return (
@@ -107,18 +125,11 @@ function Welcome({ spaces }: { spaces: boolean }): ReactNode {
 
 // ----- step 2
 
-function ImportStep({ spaces }: { spaces: boolean }): ReactNode {
-  const [busy, setBusy] = useState<string | null>(null)
-  const [sidebar, setSidebar] = useState<ImportResult>(null)
-  const [chrome, setChrome] = useState<ImportResult>(null)
-  const run = async (command: string, set: (r: ImportResult) => void): Promise<void> => {
-    setBusy(command)
-    try {
-      set((await invoke(command)) as ImportResult)
-    } finally {
-      setBusy(null)
-    }
-  }
+function ImportStep({ spaces, imports, run }: { spaces: boolean; imports: Imports; run: (command: string) => Promise<void> }): ReactNode {
+  const { results, bookmarks, busy } = imports
+  // a source that was imported is not imported again here: bookmarks would come as a second folder (the File menu still
+  // does it). One that failed or was cancelled can be tried again
+  const done = (command: string): boolean => Boolean(results[command] && !results[command].error)
   const status = (r: ImportResult, ok: (r: NonNullable<ImportResult>) => string): ReactNode =>
     r && <div className="mt-2 text-[13px] font-semibold">{r.error ? r.error : <span className="flex items-center gap-1.5"><Check size={14} /> {ok(r)}</span>}</div>
   return (
@@ -133,11 +144,11 @@ function ImportStep({ spaces }: { spaces: boolean }): ReactNode {
               <div className="text-[15px] font-bold">{spaces ? 'Sidebar, spaces and pinned tabs' : 'Sidebar and pinned tabs'}</div>
               <div className="text-[13px]">Your {spaces ? 'spaces, ' : ''}folders, pinned tabs and favorites.</div>
             </div>
-            <Primary disabled={busy !== null} onClick={() => void run('import.arc', setSidebar)}>
-              <Download size={16} /> {busy === 'import.arc' ? 'Importing…' : IMPORT_FROM_LABEL}
+            <Primary disabled={busy !== null || done('import.arc')} onClick={() => void run('import.arc')}>
+              {done('import.arc') ? <Check size={16} /> : <Download size={16} />} {busy === 'import.arc' ? 'Importing…' : done('import.arc') ? 'Imported' : IMPORT_FROM_LABEL}
             </Primary>
           </div>
-          {status(sidebar, (r) => `Imported ${spaces ? `${r.spaces ?? 0} spaces and ` : ''}${r.pinned ?? 0} pinned tabs.`)}
+          {status(results['import.arc'] ?? null, (r) => `Imported ${spaces ? `${r.spaces ?? 0} spaces and ` : ''}${r.pinned ?? 0} pinned tabs.`)}
         </div>
         <div className="rounded-xl bg-[var(--select)] p-4">
           <div className="flex items-center justify-between gap-4">
@@ -153,13 +164,13 @@ function ImportStep({ spaces }: { spaces: boolean }): ReactNode {
                   ['import.firefox', 'Firefox']
                 ] as const
               ).map(([command, name]) => (
-                <Primary key={command} disabled={busy !== null} onClick={() => void run(command, setChrome)}>
-                  <Bookmark size={16} /> {busy === command ? 'Importing…' : `From ${name}`}
+                <Primary key={command} disabled={busy !== null || done(command)} onClick={() => void run(command)}>
+                  {done(command) ? <Check size={16} /> : <Bookmark size={16} />} {busy === command ? 'Importing…' : done(command) ? `Imported from ${name}` : `From ${name}`}
                 </Primary>
               ))}
             </div>
           </div>
-          {status(chrome, (r) => `${bookmarksImported(r.bookmarks ?? 0, r.leftOut)}.`)}
+          {status((bookmarks && results[bookmarks]) || null, (r) => `${bookmarksImported(r.bookmarks ?? 0, r.leftOut)}.`)}
         </div>
       </div>
     </>
@@ -392,6 +403,18 @@ function Onboarding(): ReactNode {
   const [archiveAfter, setArchiveAfter] = useState<ArchiveAfter | null>(null)
   const [apps, setApps] = useState<string[]>([])
   const [finishing, setFinishing] = useState(false)
+  // (kept here, not in the step, which goes when another one is shown; an import still running then ends here too)
+  const [imports, setImports] = useState(savedImports)
+  useEffect(() => sessionStorage.setItem(IMPORTS_KEY, JSON.stringify(imports)), [imports])
+  const runImport = async (command: string): Promise<void> => {
+    setImports((x) => ({ ...x, busy: command }))
+    let result: ImportResult = null
+    try {
+      result = (await invoke(command)) as ImportResult
+    } finally {
+      setImports((x) => ({ results: { ...x.results, [command]: result }, bookmarks: command === 'import.arc' ? x.bookmarks : command, busy: null }))
+    }
+  }
   const chosen = colors ?? space?.theme.colors ?? ONBOARDING_PRESETS[0].colors
   const theme: SpaceTheme = { colors: chosen, angle: space?.theme.angle ?? 150, noise: space?.theme.noise ?? 0.18, appearance: space?.theme.appearance ?? 'auto' }
   const preview: Space | undefined = space ? { ...space, theme } : undefined
@@ -432,7 +455,7 @@ function Onboarding(): ReactNode {
         <Card className="onboarding-card">
           <div className="min-h-[380px]">
             {step === 0 && <Welcome spaces={spaces} />}
-            {step === 1 && <ImportStep spaces={spaces} />}
+            {step === 1 && <ImportStep spaces={spaces} imports={imports} run={runImport} />}
             {step === 2 && <ThemeStep colors={chosen} setColors={setColors} theme={theme} dark={dark} spaces={spaces} />}
             {step === 3 && <DefaultsStep adblock={ad} setAdblock={setAdblock} archiveAfter={arch} setArchiveAfter={setArchiveAfter} apps={apps} setApps={setApps} spaces={spaces} />}
             {step === 4 && <DoneStep overrides={settings?.shortcuts ?? {}} spaces={spaces} />}

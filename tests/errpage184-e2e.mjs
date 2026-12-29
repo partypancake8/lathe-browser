@@ -1,5 +1,5 @@
-// The error page of a load that failed (A, B) and the message of Check for Updates (C). Hidden launches with a
-// temporary profile; servers on this machine only, with made-up names mapped to it.
+// The error page of a load that failed (A, B), the message of Check for Updates (C) and the import step of the welcome
+// guide (D). Hidden launches with a temporary profile; servers on this machine only, with made-up names mapped to it.
 //   A1  a clicked link, a script and a redirect that end in a failure: the address bar, Copy URL, the bar of Cmd+L and
 //       the saved tab have the address that failed
 //   A2  the same for a certificate error; on the notice of a site without https it is the https address that was tried
@@ -18,6 +18,7 @@
 //   B5  Reload on the notice of a site on a port of its own tries https again and does not go to http
 //   C1  Check for Updates during a check that runs already answers with the outcome of that check; one check is made
 //   C2  the same when that check gets no answer
+//   D1  the import step says what was imported after Continue and Back, and after a reload; it is not imported twice
 // ERRPAGE_ONLY=A1[,B2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -29,7 +30,7 @@ import net from 'node:net'
 import path from 'node:path'
 import tls from 'node:tls'
 import { pathToFileURL } from 'node:url'
-import { launch, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('errpage184', 8)
@@ -585,6 +586,54 @@ await part('C2', 'the same when that check gets no answer', async (h) => {
   const s = await h.t.waitFor((x) => x.update.status !== 'checking', 'its end', 8000)
   assert.deepEqual([s.update.status, s.update.error], ['idle', undefined])
 }, updating(3000))
+
+// ----- D: a home folder of the test's own, with bookmarks where another browser keeps them
+await part('D1', 'what was imported stays marked in the welcome guide and is not imported twice', async (h) => {
+  const G = 'swyr://onboarding'
+  const button = (label) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`
+  const press = (label) => until(() => h.page(G, `(() => { const b = ${button(label)}; if (!b || b.disabled) return false; b.click(); return true })()`), `the button "${label}"`)
+  const text = async () => (await h.page(G, 'document.body.innerText')) ?? ''
+  const folders = async () => (await h.t.state()).items.filter((i) => i.kind === 'folder' && i.title === 'Chrome Bookmarks').length
+  /** what the step shows: the line with the outcome, and whether each button can be pressed */
+  const shows = async () => ({
+    line: /Imported \d+ bookmarks?/.exec(await text())?.[0] ?? null,
+    chrome: await h.page(G, `(() => { const b = [...document.querySelectorAll('button')].find((x) => /Chrome/.test(x.textContent)); return b ? { text: b.textContent.trim(), disabled: b.disabled } : null })()`),
+    safari: await h.page(G, `${button('From Safari')}?.disabled ?? null`)
+  })
+  // nothing below may look at the person's own browsers
+  assert.equal(await h.ev(() => process.getBuiltinModule('node:os').homedir()), path.join(dir, 'home'), 'the home folder of the app')
+  await h.settled((f) => f.url.startsWith(G), 'the welcome guide')
+  await press('Get started')
+  await press('From Chrome')
+  await until(async () => (await shows()).line, 'the outcome')
+  const first = await shows()
+  assert.equal(await folders(), 1)
+  await press('Continue')
+  await until(async () => /Pick your colours/.test(await text()), 'the next step')
+  await press('Back')
+  await until(async () => /Bring your tabs/.test(await text()), 'the import step again')
+  const again = await shows()
+  console.log('   after Back:', JSON.stringify(again))
+  await h.page(G, `[...document.querySelectorAll('button')].find((x) => /Chrome/.test(x.textContent)).click()`)
+  await sleep(800)
+  const count = await folders()
+  console.log('   folders after a second press:', count)
+  assert.deepEqual([again, count], [first, 1])
+  assert.deepEqual(first.chrome, { text: 'Imported from Chrome', disabled: true })
+  assert.equal(first.safari, false, 'the other sources can still be imported')
+  // the page loaded again is the same first run
+  await h.inWin(h.W, 'tab.reload')
+  await until(async () => /This is lathe/.test(await text().catch(() => '')), 'the guide from its start')
+  await press('Get started')
+  assert.deepEqual(await shows(), first, 'after a reload')
+}, () => {
+  const mine = path.join(dir, 'home')
+  const at = path.join(mine, 'Library', 'Application Support', 'Google', 'Chrome', 'Default')
+  fs.mkdirSync(at, { recursive: true })
+  fs.copyFileSync(path.join(repo, 'tests/fixtures/chrome/Bookmarks'), path.join(at, 'Bookmarks'))
+  process.env.HOME = mine
+  return { onboarding: true }
+})
 
 for (const s of [home, plain]) await s.stop()
 for (const s of [server, updates]) {
