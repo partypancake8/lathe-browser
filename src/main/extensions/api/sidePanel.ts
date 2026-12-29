@@ -455,8 +455,9 @@ export class SidePanels {
       e.preventDefault()
       toTab(e.url)
     })
+    // (fires for a frame too, which will-navigate does not: a frame in the panel may load web pages, also through a redirect)
     wc.on('will-redirect', (e) => {
-      if (!e.url.startsWith(own)) e.preventDefault()
+      if (e.isMainFrame && !e.url.startsWith(own)) e.preventDefault()
     })
     // window.close() in the panel page, or a crash: the panel closes
     wc.once('destroyed', () => this.viewGone(w.id, r.key, pv))
