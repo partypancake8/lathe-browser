@@ -54,6 +54,8 @@ export interface Item {
   url: string
   title: string
   favicon: string | null
+  /** the address (url), when it is an https one that HTTPS-first tried and that failed: it is tried the same way again */
+  triedHttps?: string
   /** the host of the page the icon came from; missing on an item saved before this was kept, and on a split */
   faviconHost?: string
   panes?: SplitPanes

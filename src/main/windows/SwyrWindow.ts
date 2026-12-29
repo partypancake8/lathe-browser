@@ -26,7 +26,7 @@ import { flushDocumentPages } from '../commands/documents'
 import { SWIPE_LINGER_MS, threeFingerSwipe } from '../gestures/SwipeNav'
 import { extensionApis } from '../extensions/api'
 import { personIn } from '../extensions/api/personIn'
-import { failedUrlOf } from '../errorpage/ErrorPage'
+import { errorAddressOf } from '../errorpage/ErrorPage'
 import { arrivedUrl, shownTitle, shownUrl } from '../views/spareMark'
 import { PageFind } from './PageFind'
 
@@ -889,7 +889,7 @@ export class SwyrWindow {
     if (!wc || wc.isDestroyed()) return ''
     const url = shownUrl(wc)
     // the error page stands for the address that failed
-    return failedUrlOf(url) ?? url
+    return errorAddressOf(url) ?? url
   }
 
   /** an item with the address, title and icon of this window's own page of it; as it is with none loaded here */
@@ -945,7 +945,7 @@ export class SwyrWindow {
     if (item.kind !== 'tab' || !wc || wc.isDestroyed() || wc.isCrashed() || wc.getURL().startsWith('view-source:')) return shown
     const at = arrivedUrl(wc)
     // (the error page stands for the address that failed)
-    const url = failedUrlOf(at) ?? at
+    const url = errorAddressOf(at) ?? at
     return !url || url === shown.url ? shown : this.ownPage(item, url)
   }
 

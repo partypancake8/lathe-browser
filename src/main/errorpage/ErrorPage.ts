@@ -10,8 +10,9 @@ const IGNORED = new Set([-3])
 /** not a net error: the person closed a page that stopped responding (TabViews, the "not responding" sheet) */
 export const PAGE_UNRESPONSIVE = 1
 
-export function errorPageUrl(code: number, name: string, url: string): string {
-  const q = new URLSearchParams({ code: String(code), name, url })
+/** tried: the https address that was loaded first, when it is not `url` itself (HTTPS-first, network/HttpsFirst.ts) */
+export function errorPageUrl(code: number, name: string, url: string, tried?: string): string {
+  const q = new URLSearchParams({ code: String(code), name, url, ...(tried ? { tried } : {}) })
   return `${ERROR_PAGE}?${q.toString()}`
 }
 
@@ -36,6 +37,19 @@ export function failedUrlOf(url: string): string | null {
   }
 }
 
+/** the https address HTTPS-first tried before it came to this error page, when it did */
+export function triedAddressOf(url: string): string | null {
+  if (!isErrorPageUrl(url)) return null
+  const tried = new URL(url).searchParams.get('tried')
+  return tried && /^https:\/\//i.test(tried) ? tried : null
+}
+
+/**
+ * the address a tab has while an error page is in it: the one that was loaded. After an HTTPS-first try that is the https
+ * address, not the http one the notice offers, which is loaded by its Continue
+ */
+export const errorAddressOf = (url: string): string | null => triedAddressOf(url) ?? failedUrlOf(url)
+
 /** the failed addresses that get an error page whoever started the load. From that page a file address goes nowhere (see errorPageNavigation) */
 const WEB_OR_FILE = /^(https?|ftp|file):/i
 /** swyr's pages and extension pages: from an error page only main loads one (errorPageNavigation) */
@@ -57,6 +71,18 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
 /** the one swyr or extension address main last showed an error page for in a page, while that error page is there */
 const reloadable = new WeakMap<WebContents, string>()
 
+/** the swyr and extension addresses main showed an error page for in a page: that error page can come again, with Back */
+const ownFailed = new WeakMap<WebContents, Set<string>>()
+
+/**
+ * the address a tab has while the error page at `url` is in it: the one that failed. null for a swyr or extension
+ * address main never showed an error page for here (an error page address made by hand)
+ */
+export function failedAddress(wc: WebContents, url: string): string | null {
+  const failed = errorAddressOf(url)
+  return failed && (WEB_OR_FILE.test(failed) || ownFailed.get(wc)?.has(failed)) ? failed : null
+}
+
 /**
  * called when a tab's page failed to load or its renderer ended: replaces the page with the error page.
  * The failed entry is dropped from history so Back from the error page leaves the site instead of failing again.
@@ -68,8 +94,10 @@ export function showErrorPage(wc: WebContents, code: number, name: string, url: 
   if (!isMainFrame || IGNORED.has(code) || wc.isDestroyed()) return false
   const ownPage = own && isOwnPageUrl(url) && !isErrorPageUrl(url)
   if (!ownPage && !WEB_OR_FILE.test(url)) return false
-  if (ownPage) reloadable.set(wc, url)
-  else reloadable.delete(wc)
+  if (ownPage) {
+    reloadable.set(wc, url)
+    ownFailed.set(wc, (ownFailed.get(wc) ?? new Set()).add(url))
+  } else reloadable.delete(wc)
   dropFailedEntries(wc, url, (at) => failedUrlOf(at) === url)
   startLoad(wc, errorPageUrl(code, name || `ERR_${Math.abs(code)}`, url), false)
   return true

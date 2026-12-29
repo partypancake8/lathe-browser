@@ -113,9 +113,9 @@ const hostPort = (url: string): string => (URL.canParse(url) ? new URL(url).host
 /** an address as a request names it: without its #part */
 const sansHash = (url: string): string => url.split('#')[0]
 
-/** swyr's "no secure connection" page for an http address (the error page with https=1) */
-export function interstitialUrl(httpUrl: string, code: number, name: string): string {
-  const q = new URLSearchParams({ code: String(code), name, url: httpUrl, https: '1' })
+/** swyr's "no secure connection" page for an http address (the error page with https=1); tried: the https address that failed */
+export function interstitialUrl(httpUrl: string, code: number, name: string, tried: string): string {
+  const q = new URLSearchParams({ code: String(code), name, url: httpUrl, https: '1', tried })
   return `${ERROR_PAGE}?${q.toString()}`
 }
 
@@ -317,7 +317,7 @@ function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, na
   clear(wc)
   const direct = isAllowed(a.ses, hostOf(httpUrl)) || captiveFallBack(wc, hostOf(httpUrl))
   const noNetwork = NO_NETWORK.has(code)
-  const target = direct ? httpUrl : noNetwork ? errorPageUrl(code, name, httpUrl) : interstitialUrl(httpUrl, code, name)
+  const target = direct ? httpUrl : noNetwork ? errorPageUrl(code, name, httpUrl, a.httpsUrl) : interstitialUrl(httpUrl, code, name, a.httpsUrl)
   log(direct ? 'http' : noNetwork ? 'network-error' : 'interstitial', httpUrl, name)
   setImmediate(() => {
     if (wc.isDestroyed()) return
@@ -485,6 +485,16 @@ export function httpsFirstFailed(wc: WebContents, code: number, name: string, ur
   log('failed', url, name)
   fallBack(wc, a, a.httpUrl, code, name || `ERR_${Math.abs(code)}`)
   return true
+}
+
+/** an https address whose try had failed is loaded again (the tab comes back, or Reload): a failure brings the notice again */
+export function httpsFirstAgain(wc: WebContents, httpsUrl: string): void {
+  const httpUrl = httpFallbackOf(httpsUrl)
+  const host = hostOf(httpsUrl)
+  if (!httpUrl || !enabled() || wc.isDestroyed() || !mayUpgradeHost(host) || captiveExempt(wc, host)) return
+  watchTab(wc)
+  log('again', httpsUrl)
+  begin(wc, wc.session, httpUrl, httpsUrl)
 }
 
 /** text typed with no scheme that became an https:// address: its navigation falls back to http when HTTPS fails */

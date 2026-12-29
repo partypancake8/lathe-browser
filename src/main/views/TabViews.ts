@@ -14,7 +14,7 @@ import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { panesInFront } from '../commands/split'
 import { flushBeforeGoing, isDocumentPage, unsavedDocumentPages } from '../commands/documents'
-import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
+import { PAGE_UNRESPONSIVE, committedInTab, errorAddressOf, errorPageNavigation, failedAddress, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage, triedAddressOf } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
 import { isNoteMailLink, webContentMayOpen } from '../security/urlPolicy'
@@ -23,7 +23,7 @@ import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGest
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
 import { blockedOnNavigate, clearBlocked, forgetBlocked, popupBlocked, popupContents, popupTab, popupsAllowed } from '../commands/popups'
 import { addressWaits, closeUnlessVetoed, firstLoadStopped, noteFirstLoad, noteHung, pageBeingAsked, startLoad, startNavigation, takeClosedHung, takeMainLoad, watchFirstCommit } from '../dialogs/PageDialogs'
-import { httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
+import { httpsFirstAgain, httpsFirstFailed, httpsFirstLoadUrl, httpsFirstRestore } from '../network/HttpsFirst'
 import { certificateExceptionFor } from '../security/CertErrors'
 
 export const WARM_CACHE = 8
@@ -298,6 +298,8 @@ export class TabViews {
   private load(item: Item, wc: WebContents): void {
     const url = item.url || 'swyr://newtab'
     this.sentTo(item.id, url)
+    // its https try had failed: tried again the same way, so that a failure brings the notice again
+    if (item.triedHttps === url) httpsFirstAgain(wc, url)
     const seed = this.seeded && this.seeded.url === url && Date.now() - this.seeded.at < 5000 ? this.seeded.history : undefined
     this.seeded = null
     const saved = this.saved.get(item.id) ?? seed ?? this.keptHistory(item)
@@ -370,7 +372,7 @@ export class TabViews {
     const history = wc.isCrashed() ? undefined : this.historyOf(id)
     if (!history) return
     const entries = history.entries.map((e) => {
-      const failed = failedUrlOf(e.url)
+      const failed = errorAddressOf(e.url)
       return { url: failed ?? e.url, title: failed === null ? e.title : '', at: e.at }
     })
     core.store.noteHistory(id, key, { entries, index: history.index })
@@ -382,7 +384,7 @@ export class TabViews {
     if (!wc || wc.isDestroyed()) return undefined
     try {
       const url = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex())?.url
-      return url && (failedUrlOf(url) ?? url)
+      return url && (errorAddressOf(url) ?? url)
     } catch {
       return undefined
     }
@@ -390,7 +392,7 @@ export class TabViews {
 
   /** history was cleared: the pages `goes` picks leave the Back and Forward pages of these tabs; what a live page shows stays */
   clearHistory(ids: ReadonlySet<string>, goes: (page: TabPage) => boolean): void {
-    const gone = (e: TabPage): boolean => goes({ ...e, url: failedUrlOf(e.url) ?? e.url })
+    const gone = (e: TabPage): boolean => [...new Set([errorAddressOf(e.url) ?? e.url, failedUrlOf(e.url) ?? e.url])].some((url) => goes({ ...e, url }))
     for (const [id, h] of [...this.saved]) {
       if (!ids.has(id)) continue
       // (a page still closing for its unload counts as live)
@@ -816,15 +818,20 @@ export class TabViews {
     wc.on('did-frame-navigate', (_e, _url, _code, _status, isMainFrame) => {
       if (!isMainFrame) noteHistory()
     })
-    const setUrl = (url: string): void => {
+    const setUrl = (at: string): void => {
       noteHistory(true)
-      // round 3c: the error page keeps the URL that failed as the tab's URL
-      if (isErrorPageUrl(url)) return syncNav()
+      const it = written()
+      // round 3c: the tab's address on the error page is the one that failed (a link, a redirect or Back can have led
+      // there). An error page address someone typed stays the tab's own
+      const url = isErrorPageUrl(at) ? (it && !isErrorPageUrl(it.url) ? failedAddress(wc, at) : null) : at
+      if (url === null) return syncNav()
       // the blank document of a page made ahead is never the tab's address
       if (!hasShownPage(wc)) return syncNav()
-      const it = written()
-      if (it && it.url !== url) {
+      const tried = (it && triedAddressOf(at)) ?? undefined
+      if (it && (it.url !== url || it.triedHttps !== tried)) {
         it.url = url
+        if (tried) it.triedHttps = tried
+        else delete it.triedHttps
         core.store.changed()
       }
       syncNav()
