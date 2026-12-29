@@ -19,7 +19,7 @@ import type { NoteDocument } from '@shared/types'
 import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
+import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, markUnsaved, onDocUpdated, readAsDataUrl } from './doc'
 import { noteLinkAddress } from '../../common/links'
 
 const DOC_ID = docIdFromLocation()
@@ -195,6 +195,8 @@ function NotePage(): ReactNode {
   /** edits made in the page, and how many of them the last accepted save held */
   const edits = useRef(0)
   const savedEdits = useRef(0)
+  /** how many edits the last save of the page as it goes held, until it is answered: asked again, it makes no second copy */
+  const goingEdits = useRef(-1)
   /** the other version while a conflict is shown */
   const other = useRef<string | null>(null)
   /** showOther, for a save that ends after the page was made anew */
@@ -222,6 +224,7 @@ function NotePage(): ReactNode {
   const showConflict = useCallback((markdown: string, newRev: number | undefined): void => {
     other.current = markdown
     rev.current = newRev ?? rev.current
+    markUnsaved(true)
     setCopyFailed(false)
     setConflict(true)
   }, [])
@@ -230,11 +233,12 @@ function NotePage(): ReactNode {
    * page goes and can show no question, so a text that is not taken is kept as a new note
    */
   const save = useCallback(
-    (markdown: string, going = false): void => {
-      if (other.current !== null) return
+    async (markdown: string, going = false): Promise<void> => {
+      if (other.current !== null || (going && goingEdits.current === edits.current)) return
       setStatus('saving')
       const sent = edits.current
-      void invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current, page: PAGE, ...(going ? { going, title: titleRef.current } : {}) }).then((res) => {
+      if (going) goingEdits.current = sent
+      await invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current, page: PAGE, ...(going ? { going, title: titleRef.current } : {}) }).then((res) => {
         const r = res as { ok?: boolean; rev?: number; markdown?: string; copied?: string } | null
         if (r?.ok === false) {
           setStatus('idle')
@@ -250,11 +254,13 @@ function NotePage(): ReactNode {
           rev.current = Math.max(rev.current, r.rev ?? 0)
         }
         setStatus(r?.ok ? 'saved' : 'idle')
+      }).finally(() => {
+        if (going) goingEdits.current = -1
       })
     },
     [showConflict]
   )
-  const saver = useMemo(() => debounce((markdown: string) => save(markdown), SAVE_MS, MAX_SAVE_MS), [save])
+  const saver = useMemo(() => debounce((markdown: string) => void save(markdown), SAVE_MS, MAX_SAVE_MS), [save])
   const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true, page: PAGE }), 300, MAX_SAVE_MS), [])
 
   /** the note's own version is loaded into the editor: the page is a plain editor of the note again */
@@ -265,6 +271,7 @@ function NotePage(): ReactNode {
     putText(editor, other.current)
     other.current = null
     savedEdits.current = edits.current
+    markUnsaved(false)
     setConflict(false)
     setCopyFailed(false)
     setStatus('saved')
@@ -295,6 +302,7 @@ function NotePage(): ReactNode {
   const keepMine = (): void => {
     if (!editor) return
     other.current = null
+    markUnsaved(false)
     setConflict(false)
     setCopyFailed(false)
     saver.run(editor.getMarkdown())
@@ -305,18 +313,24 @@ function NotePage(): ReactNode {
   // load the note, then follow changes made outside the page (in another window, or note.setContent from a command)
   useEffect(() => {
     if (!editor) return
-    /** the page is about to go: what is not saved yet is sent now, also what an unanswered save holds (it may be refused) */
-    const flush = (): void => {
+    /**
+     * the page is about to go: what is not saved yet is sent now, also what an unanswered save holds (it may be refused).
+     * stay: it goes only when nothing is left unsaved, so the question stays, or comes up
+     */
+    const flush = async (stay = false): Promise<void> => {
       saver.cancel()
       titleSaver.flush()
-      if (other.current !== null) keepCopy()
-      else if (edits.current > savedEdits.current) save(editor.getMarkdown(), true)
+      if (other.current !== null) {
+        if (!stay) keepCopy()
+      } else if (edits.current > savedEdits.current) await save(editor.getMarkdown(), !stay)
     }
     const off = onDocUpdated(DOC_ID, (u) => {
-      // its window closes, or swyr quits: the last edit is sent, then main is told
+      // its tab or window closes, or swyr quits: the last edit is sent, then main is told
       if (u.flush) {
-        flush()
-        void invoke('document.flushed', { docId: DOC_ID })
+        const sent = flush(u.stay)
+        const tell = (): void => void invoke('document.flushed', { docId: DOC_ID })
+        if (u.stay) void sent.then(tell, tell)
+        else tell()
         return
       }
       if (typeof u.markdown === 'string') {
@@ -349,12 +363,13 @@ function NotePage(): ReactNode {
       saver.run(editor.getMarkdown())
     }
     editor.on('update', onUpdate)
-    window.addEventListener('beforeunload', flush)
+    const leave = (): void => void flush()
+    window.addEventListener('beforeunload', leave)
     return () => {
       off()
       editor.off('update', onUpdate)
-      window.removeEventListener('beforeunload', flush)
-      flush()
+      window.removeEventListener('beforeunload', leave)
+      leave()
     }
   }, [editor, save, saver, titleSaver, keepCopy, showConflict])
 

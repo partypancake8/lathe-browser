@@ -15,7 +15,7 @@ import { isCommitEnter } from '@shared/keys'
 import { linkCardAddress } from '@shared/url'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
+import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, markUnsaved, onDocUpdated, readAsDataUrl } from '../note/doc'
 
 const DOC_ID = docIdFromLocation()
 const UNTITLED = 'Untitled canvas'
@@ -189,6 +189,8 @@ function CanvasPage(): ReactNode {
   /** changes of the board made in this page, and how many of them the last accepted save held */
   const edits = useRef(0)
   const savedEdits = useRef(0)
+  /** how many edits the last save of the page as it goes held, until it is answered: asked again, it makes no second copy */
+  const goingEdits = useRef(-1)
   const api = useRef<ExcalidrawImperativeAPI | null>(null)
   const lastContent = useRef('')
   const lastView = useRef('')
@@ -208,6 +210,7 @@ function CanvasPage(): ReactNode {
   const showConflict = useCallback((newRev: number | undefined): void => {
     rev.current = Math.max(rev.current, newRev ?? 0)
     conflicted.current = true
+    markUnsaved(true)
     setCopyFailed(false)
     setConflict(true)
   }, [])
@@ -280,6 +283,7 @@ function CanvasPage(): ReactNode {
       savedEdits.current = edits.current
       setStatus(conflicted.current ? 'saved' : 'idle')
       conflicted.current = false
+      markUnsaved(false)
       setConflict(false)
       setCopyFailed(false)
     }
@@ -313,6 +317,7 @@ function CanvasPage(): ReactNode {
     const a = api.current
     if (!a) return
     conflicted.current = false
+    markUnsaved(false)
     setConflict(false)
     setCopyFailed(false)
     edits.current++
@@ -322,20 +327,30 @@ function CanvasPage(): ReactNode {
 
   /**
    * the page goes: the change not saved yet is sent at once, also one an unanswered save holds, without a new thumbnail
-   * (making one takes a moment the page may not have); the save with the thumbnail follows if the page is still there
+   * (making one takes a moment the page may not have); the save with the thumbnail follows if the page is still there.
+   * stay: the page goes only when nothing is left unsaved, so the question stays, or comes up
    */
-  const saveNow = useCallback(() => {
+  const saveNow = useCallback(async (stay = false): Promise<void> => {
     titleSaver.flush()
     viewSaver.flush()
-    if (conflicted.current) return keepCopy()
+    if (conflicted.current) {
+      if (!stay) keepCopy()
+      return
+    }
+    const own = edits.current > savedEdits.current
+    const going = own && !stay
+    if (going && goingEdits.current === edits.current) return
     const waiting = saver.take()
     const a = api.current
-    const own = edits.current > savedEdits.current
     const board: typeof waiting = own && a ? [a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles(), edits.current] : waiting
     if (!board) return
     sentNo.current = ++saveNo.current
-    void send(...board, own ? { going: true, title: titleRef.current } : {})
+    if (going) goingEdits.current = edits.current
+    const sent = send(...board, going ? { going: true, title: titleRef.current } : {})
     saver.run(...board)
+    await sent.finally(() => {
+      if (going) goingEdits.current = -1
+    })
   }, [saver, send, titleSaver, viewSaver, keepCopy])
 
   /**
@@ -378,10 +393,12 @@ function CanvasPage(): ReactNode {
 
   useEffect(() => {
     const off = onDocUpdated(DOC_ID, (u) => {
-      // the page is about to go (its window closes, swyr quits): the last change is sent now, then main is told
+      // the page is about to go (its tab or window closes, swyr quits): the last change is sent now, then main is told
       if (u.flush) {
-        saveNow()
-        void invoke('document.flushed', { docId: DOC_ID })
+        const sent = saveNow(u.stay)
+        const tell = (): void => void invoke('document.flushed', { docId: DOC_ID })
+        if (u.stay) void sent.then(tell, tell)
+        else tell()
         return
       }
       if (u.kind !== 'canvas') return
@@ -402,12 +419,12 @@ function CanvasPage(): ReactNode {
       setDoc(cd)
       if (cd) setTitle(cd.title)
     })
-    const flush = (): void => saveNow()
+    const flush = (): void => void saveNow()
     window.addEventListener('beforeunload', flush)
     return () => {
       off()
       window.removeEventListener('beforeunload', flush)
-      saveNow()
+      flush()
     }
   }, [addSkeletons, saveNow, saver, showConflict, titleSaver])
 

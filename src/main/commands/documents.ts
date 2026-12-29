@@ -13,6 +13,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { cleanToken, secrets } from '../secrets/Secrets'
 import { recentMedia } from '../media/Media'
+import { inputAt } from '../security/UserGesture'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -393,55 +394,96 @@ export function documentFlushed(wc: WebContents, docId: unknown): boolean {
   return Boolean(waits?.length)
 }
 
+/** how long a note or canvas page gets to save its last edit before it goes */
+const FLUSH_WAIT_MS = 1000
+
+/** whether this is the page of a note or canvas that exists: its last edit may not be saved yet (none for a page that ended) */
+export function isDocumentPage(wc: WebContents | undefined | null): wc is WebContents {
+  if (!wc || wc.isDestroyed() || wc.isCrashed()) return false
+  const doc = docIdFromUrl(wc.getURL())
+  return Boolean(doc && documents().get(doc.id))
+}
+
 /**
- * every note and canvas page in these windows (all windows when none are named) saves its last edit now, before the
- * pages go away (a window closing, swyr quitting): the pages save only a moment after each edit, and a page that is
- * closed takes an edit it has not sent yet with it. Resolves once every page answered, or after waitMs.
+ * these pages save their last edit now; resolves the ones that answered, once every one did or after waitMs. stay: the
+ * page may stay open, so it asks the person about an edit it cannot save, and answers when its save was; without it the
+ * page goes and keeps such an edit as a copy
  */
-export function flushDocumentPages(core: Core, windows: SwyrWindow[] = core.windows, waitMs = 1000): Promise<void> {
+function flushPages(wcs: WebContents[], waitMs: number, stay = false): Promise<WebContents[]> {
   const pages: Array<{ wc: WebContents; id: number; docId: string; kind: 'note' | 'canvas' }> = []
-  for (const w of windows) {
-    if (w.closed) continue
-    for (const [, v] of w.tabs.views) {
-      const wc = v.webContents
-      const doc = wc.isDestroyed() || wc.isCrashed() ? null : docIdFromUrl(wc.getURL())
-      if (doc && !wc.isLoading()) pages.push({ wc, id: wc.id, docId: doc.id, kind: doc.kind })
-    }
+  for (const wc of new Set(wcs)) {
+    const doc = wc.isDestroyed() || wc.isCrashed() ? null : docIdFromUrl(wc.getURL())
+    // (a page still loading holds an edit when the person clicked or typed in it: an image of the note can be slow)
+    if (doc && (!wc.isLoading() || inputAt(wc) > 0)) pages.push({ wc, id: wc.id, docId: doc.id, kind: doc.kind })
   }
-  if (!pages.length) return Promise.resolve()
+  if (!pages.length) return Promise.resolve([])
   return new Promise((resolve) => {
     let left = pages.length
-    const mine: Array<{ id: number; fn: () => void }> = []
+    const answers: WebContents[] = []
+    const mine: Array<{ id: number; fn: () => void; gone: () => void }> = []
     const done = (): void => {
       clearTimeout(timer)
-      for (const { id, fn } of mine) {
+      for (const { id, fn, gone } of mine) {
         const list = (flushWaits.get(id) ?? []).filter((x) => x !== fn)
         if (list.length) flushWaits.set(id, list)
         else flushWaits.delete(id)
         // by id: the page may be gone by now
         const wc = webContents.fromId(id)
-        wc?.off('destroyed', fn)
-        wc?.off('render-process-gone', fn)
+        wc?.off('destroyed', gone)
+        wc?.off('render-process-gone', gone)
       }
       mine.length = 0
-      resolve()
+      resolve(answers)
     }
     const timer = setTimeout(done, waitMs)
     for (const p of pages) {
-      let answered = false
-      const fn = (): void => {
-        if (answered) return
-        answered = true
+      let ended = false
+      const end = (answered: boolean): void => {
+        if (ended) return
+        ended = true
+        if (answered) answers.push(p.wc)
         if (--left === 0) done()
       }
-      mine.push({ id: p.id, fn })
-      flushWaits.set(p.id, [...(flushWaits.get(p.id) ?? []), fn])
+      const fn = (): void => end(true)
       // a page that goes away has nothing left to send
-      p.wc.once('destroyed', fn)
-      p.wc.once('render-process-gone', fn)
-      if (!tell(p.wc, { docId: p.docId, kind: p.kind, flush: true })) fn()
+      const gone = (): void => end(false)
+      mine.push({ id: p.id, fn, gone })
+      flushWaits.set(p.id, [...(flushWaits.get(p.id) ?? []), fn])
+      p.wc.once('destroyed', gone)
+      p.wc.once('render-process-gone', gone)
+      if (!tell(p.wc, { docId: p.docId, kind: p.kind, flush: true, ...(stay ? { stay } : {}) })) gone()
     }
   })
+}
+
+/**
+ * every note and canvas page in these windows (all windows when none are named) saves its last edit now, before the
+ * pages go away (a window closing, swyr quitting): the pages save only a moment after each edit, and a page that is
+ * closed takes an edit it has not sent yet with it. Resolves once every page answered, or after waitMs.
+ */
+export async function flushDocumentPages(core: Core, windows: SwyrWindow[] = core.windows, waitMs = FLUSH_WAIT_MS): Promise<void> {
+  await flushPages(windows.filter((w) => !w.closed).flatMap((w) => [...[...w.tabs.views.values()].map((v) => v.webContents), ...w.tabs.leaving.keys()]), waitMs)
+}
+
+/** a note or canvas page whose tab is gone already saves its last edit; it may be closed once this resolves */
+export const flushBeforeGoing = (wc: WebContents): Promise<unknown> => flushPages([wc], FLUSH_WAIT_MS)
+
+/**
+ * before tabs close: their note and canvas pages save their last edit. Resolves the pages that hold one they could not save
+ * and ask the person about it: those tabs stay open. A page that does not answer in time is none of them.
+ */
+export async function unsavedDocumentPages(wcs: Array<WebContents | undefined>): Promise<WebContents[]> {
+  const answered = await flushPages(wcs.filter(isDocumentPage), FLUSH_WAIT_MS, true)
+  const asks = await Promise.all(
+    answered.map((wc) => {
+      if (wc.isDestroyed()) return false
+      return Promise.race([
+        wc.mainFrame.executeJavaScript(`document.documentElement.hasAttribute('data-unsaved')`).then((v) => v === true, () => false),
+        new Promise<boolean>((r) => setTimeout(() => r(false), FLUSH_WAIT_MS))
+      ])
+    })
+  )
+  return answered.filter((_wc, i) => asks[i])
 }
 
 // ----- live folders
@@ -611,6 +653,8 @@ export function registerDocumentCommands(c: Commands): void {
     const doc = docOf(core, p, w)
     if (!doc) return false
     const items = itemsFor(core.store.state, doc.id)
+    // the document goes first: its pages then have nothing to save it to, and make no copy of it either
+    const removed = documents().remove(doc.id)
     if (items.length) archiveItems(core, items, 'manual')
     core.store.update((st) => {
       st.archive = st.archive.filter((a) => docIdFromUrl(a.item.url)?.id !== doc.id)
@@ -618,7 +662,7 @@ export function registerDocumentCommands(c: Commands): void {
     revs.delete(doc.id)
     runs.delete(doc.id)
     pendingCanvas.delete(doc.id)
-    return documents().remove(doc.id)
+    return removed
   })
 
   c.register('library.media', ({ core, w }) => mediaEntries(core, w))

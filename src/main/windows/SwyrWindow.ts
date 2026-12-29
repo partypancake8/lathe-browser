@@ -247,7 +247,8 @@ export class SwyrWindow {
       if (this.closeCleared || appQuitting()) return
       const updating = urgentQuitReason() === 'update'
       const asking = updating ? [] : pagesToAskBeforeWindowCloses(this)
-      const docPages = [...this.tabs.views.values()].some((v) => !v.webContents.isDestroyed() && /^swyr:\/\/(note|canvas)\//.test(v.webContents.getURL()))
+      // (also those whose tab is closed already and that still have to save)
+      const docPages = this.tabs.leaving.size > 0 || [...this.tabs.views.values()].some((v) => !v.webContents.isDestroyed() && /^swyr:\/\/(note|canvas)\//.test(v.webContents.getURL()))
       if (!asking.length && !docPages) return
       e.preventDefault()
       // closed again while asking: once the Leave question has been up a few seconds, the window goes without it

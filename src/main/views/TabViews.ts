@@ -13,6 +13,7 @@ import { hostOf } from '@shared/url'
 import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { panesInFront } from '../commands/split'
+import { flushBeforeGoing, isDocumentPage, unsavedDocumentPages } from '../commands/documents'
 import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
@@ -155,6 +156,8 @@ function markCert(r: TabRuntime, wc: WebContents): void {
 export class TabViews {
   readonly views = new Map<string, WebContentsView>()
   readonly runtime = new Map<string, TabRuntime>()
+  /** note and canvas pages whose tab is gone and that save their last edit before they close, with the tab's id (see destroy) */
+  readonly leaving = new Map<WebContents, { id: string; view: WebContentsView }>()
   /** loaded ids, most recent first */
   mru: string[] = []
   private attached: string[] = []
@@ -188,7 +191,7 @@ export class TabViews {
 
   idOf(wc: WebContents): string | undefined {
     for (const [id, v] of this.views) if (v.webContents === wc) return id
-    return undefined
+    return this.leaving.get(wc)?.id
   }
 
   /** visible tab ids in z-order */
@@ -523,6 +526,9 @@ export class TabViews {
    * a millisecond short of its time by the clock.
    */
   private async closeForMemory(wc: WebContents): Promise<boolean> {
+    // a note or canvas that asks which version to keep stays, as a page that objects does
+    if (isDocumentPage(wc) && (await unsavedDocumentPages([wc])).length) return false
+    if (wc.isDestroyed()) return true
     let objected = false
     const onObjects = (): void => {
       objected = true
@@ -663,7 +669,9 @@ export class TabViews {
    */
   private mayObject(id: string): boolean {
     const wc = this.views.get(id)?.webContents
-    if (!wc || wc.isDestroyed() || wc.isCrashed() || isInternalUrl(wc.getURL())) return false
+    if (!wc || wc.isDestroyed() || wc.isCrashed()) return false
+    // (a note or canvas the person used can hold an edit that needs an answer)
+    if (isInternalUrl(wc.getURL())) return isDocumentPage(wc) && inputAt(wc) > 0
     try {
       return inputAt(wc) > 0 || wc.mainFrame.frames.length > 0
     } catch {
@@ -1206,8 +1214,20 @@ export class TabViews {
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
     extensionsService()?.tabRemoved(v.webContents) // round 2c
-    if (!v.webContents.isDestroyed()) v.webContents.close()
+    this.closePage(id, v)
     this.w.core.scheduleBroadcast()
+  }
+
+  /** closes a page whose tab is gone; a note or canvas page saves its last edit first (within a second) */
+  private closePage(id: string, view: WebContentsView): void {
+    const wc = view.webContents
+    if (wc.isDestroyed()) return
+    if (this.w.closed || appQuitting() || !isDocumentPage(wc)) return wc.close()
+    this.leaving.set(wc, { id, view })
+    void flushBeforeGoing(wc).finally(() => {
+      this.leaving.delete(wc)
+      if (!wc.isDestroyed()) wc.close()
+    })
   }
 
   /**

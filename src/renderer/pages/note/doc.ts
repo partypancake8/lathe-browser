@@ -26,7 +26,12 @@ export interface DocUpdate {
   appState?: Record<string, unknown>
   /** the page is about to go (its window closes, swyr quits): save the last edit now, then send document.flushed */
   flush?: boolean
+  /** with flush: the page may stay open (its tab is to close), so it answers once its save was, and asks about an edit it cannot save */
+  stay?: boolean
 }
+
+/** the page holds an edit it cannot save and asks the person about it: main keeps its tab open then */
+export const markUnsaved = (on: boolean): void => void document.documentElement.toggleAttribute('data-unsaved', on)
 
 /** the main process dispatches 'doc-updated' on window when a document changes outside its page */
 export function onDocUpdated(docId: string, cb: (u: DocUpdate) => void): () => void {

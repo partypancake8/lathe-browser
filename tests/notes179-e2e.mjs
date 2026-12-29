@@ -13,11 +13,22 @@
 // A8: as A6, where the save that waits holds a text a command added, and no edit of the page.
 // A9: as A7, for a text on a canvas that one window made and the other made longer.
 // A10: Undo in the title of a note does not take away what the other window typed there.
+// B1: a note and a canvas closed right after an edit keep it, the title too, and a page that does not answer holds up its
+//     close for a moment only.
+// B2: Archive All Today Tabs, and a close that asks nothing, right after typing keep the text.
+// B3: a tab whose page asks which version to keep stays with the question: on Close Tab, on Archive All Today Tabs, and on
+//     Close Tab in another window that shows it; after an answer it closes.
+// B4: such a tab that is closed without asking leaves its text as a new note; one that is only out of sight stays loaded.
+// B5: a window closed while the page of a tab closed just before still has to save waits for that page.
+// B6: swyr quit right after typing in two notes, one of them closed just before: both have the text after the next start.
+// B7: automatic archiving of a tab that shows a note keeps what was typed right before, and leaves a tab that asks which
+//     version to keep.
+// B8: a note and a canvas made on an old state, closed without asking right before their window closes, leave one copy each.
 // N179_ONLY=A[,B1] runs only the steps whose name starts so. A step that fails does not end the run.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { launch, sleep } from './harness.mjs'
+import { launch, sleep, tmpDir } from './harness.mjs'
 
 const only = (process.env.N179_ONLY || '').split(',').filter(Boolean)
 const failed = []
@@ -102,6 +113,29 @@ const closeWindow = async (id) => {
   await ev(({ BaseWindow }, i) => void BaseWindow.fromId(i).close(), id)
   await t.waitFor((s) => !s.windows.some((w) => w.id === id), 'the window closed')
 }
+/** a note or canvas in a tab of the first window, in front */
+async function inTab(kind) {
+  const itemId = await t.dispatch(kind + '.new', {})
+  const url = await urlOf(itemId)
+  return { itemId, url, docId: docOf(url), wc: await pageOf(url) }
+}
+const gone = (itemId) => t.waitFor((s) => !s.items.some((i) => i.id === itemId), 'the tab gone', 6000)
+const there = async (itemId) => (await t.state()).items.some((i) => i.id === itemId)
+/** typed, and in the editor, but not saved yet */
+const typeNow = async (wc, words) => {
+  await type(wc, words)
+  await until(() => text(wc), (v) => v.endsWith(words), 'the typed text')
+}
+const copiesOf = async (kind) => (await t.dispatch('documents.list', { kind })).filter((d) => /\(your copy\)$/.test(d.title))
+/** the page of a note asks which version to keep: `mine` was typed while the note became `theirs` */
+async function inQuestion(n, mine, theirs) {
+  await deaf(n.wc)
+  await t.dispatch('note.setContent', { docId: n.docId, markdown: theirs })
+  await type(n.wc, mine)
+  await until(() => asked(n.wc), Boolean, 'the question')
+  await deaf(n.wc, false)
+}
+
 /** a pinned note or canvas shown in the first window and in a second one */
 async function inTwoWindows(kind) {
   const itemId = await t.dispatch(kind + '.new', { section: 'pinned' })
@@ -246,7 +280,6 @@ try {
   })
 
   await part('A5 a window that closes keeps what was made on an old state as a copy', async () => {
-    const copiesOf = async (kind) => (await t.dispatch('documents.list', { kind })).filter((d) => /\(your copy\)$/.test(d.title))
     const n = await inTwoWindows('note')
     await deaf(n.two)
     await type(n.one, 'the note')
@@ -416,6 +449,260 @@ try {
     await undo()
     assert.deepEqual(await all(), [last, last, last])
     await closeWindow(n.win)
+  })
+
+  await part('B1 a note and a canvas closed right after an edit keep it', async () => {
+    const n = await inTab('note')
+    await js(n.wc, `(() => { const i = document.querySelector('.note-title'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Last title'); i.dispatchEvent(new Event('input', { bubbles: true })) })(), true`)
+    await typeNow(n.wc, 'the last words')
+    // Cmd+W
+    await t.dispatch('tab.close', {})
+    await gone(n.itemId)
+    await until(() => stored(n.docId), (m) => m === 'the last words', 'the last words', 2000)
+    assert.equal((await t.dispatch('note.get', { docId: n.docId })).title, 'Last title')
+    await until(() => pagesAt(n.url), (l) => l.length === 0, 'the page closed', 3000)
+    const c = await inTab('canvas')
+    await draw(c.wc, 400)
+    await sleep(150)
+    await t.dispatch('tab.close', { id: c.itemId })
+    await gone(c.itemId)
+    await until(() => shapes(c.docId), (v) => v === 1, 'the last shape', 2000)
+    // a page that does not answer
+    const h = await inTab('note')
+    await js(h.wc, `setTimeout(() => { const end = Date.now() + 8000; while (Date.now() < end); }, 0), true`)
+    await sleep(100)
+    const t0 = Date.now()
+    await t.dispatch('tab.close', { id: h.itemId })
+    await gone(h.itemId)
+    const ms = Date.now() - t0
+    console.log(`   a page that does not answer: its tab was gone after ${ms} ms`)
+    assert.ok(ms < 4000, `the close took ${ms} ms`)
+  })
+
+  await part('B2 tabs archived or closed without a question right after typing keep the text', async () => {
+    const [a, b] = [await inTab('note'), await inTab('note')]
+    await typeNow(a.wc, 'one')
+    await typeNow(b.wc, 'two')
+    await t.dispatch('tab.archiveAllToday', {})
+    await gone(a.itemId)
+    await gone(b.itemId)
+    await sleep(300)
+    assert.deepEqual([await stored(a.docId), await stored(b.docId)], ['one', 'two'])
+    const f = await inTab('note')
+    await typeNow(f.wc, 'three')
+    await t.dispatch('tab.close', { id: f.itemId, force: true })
+    await until(() => stored(f.docId), (m) => m === 'three', 'the text of a tab closed without asking', 2000)
+    await until(() => pagesAt(f.url), (l) => l.length === 0, 'its page closed', 3000)
+    // a note that is deleted right after typing stays deleted, and leaves no copy
+    const d = await inTab('note')
+    await inQuestion(d, 'mine', 'theirs')
+    const before = (await copiesOf('note')).length
+    await t.dispatch('documents.delete', { docId: d.docId })
+    await gone(d.itemId)
+    await sleep(1200)
+    assert.equal(await stored(d.docId), undefined)
+    assert.ok(!fs.existsSync(path.join(t.userData, 'documents', d.docId + '.json')), 'the deleted note is on disk again')
+    assert.equal((await copiesOf('note')).length, before)
+  })
+
+  await part('B3 a tab that asks which version to keep stays with its question', async () => {
+    const n = await inTab('note')
+    await inQuestion(n, 'mine', 'theirs')
+    const other = await inTab('note')
+    // not in front: closed from the sidebar, it comes to the front with its question
+    assert.equal(await t.dispatch('tab.close', { id: n.itemId }), false)
+    assert.equal(await there(n.itemId), true, 'the tab closed with the text in it')
+    assert.equal(await asked(n.wc), true)
+    assert.equal(await text(n.wc), 'mine')
+    assert.equal((await t.state()).windows[0].activeItemId, n.itemId)
+    await t.dispatch('tab.archiveAllToday', {})
+    await gone(other.itemId)
+    assert.equal(await there(n.itemId), true, 'Archive All Today Tabs took it')
+    assert.equal(await stored(n.docId), 'theirs')
+    assert.equal(await clickText(n.wc, 'Keep Mine'), true)
+    await t.dispatch('tab.close', { id: n.itemId })
+    await gone(n.itemId)
+    assert.equal(await stored(n.docId), 'mine')
+    // the question comes up as the tab closes: the page had not heard of the change
+    const late = await inTab('note')
+    await deaf(late.wc)
+    await t.dispatch('note.setContent', { docId: late.docId, markdown: 'theirs' })
+    await typeNow(late.wc, 'late')
+    await t.dispatch('tab.close', { id: late.itemId })
+    assert.equal(await there(late.itemId), true, 'the tab closed with the text in it')
+    assert.deepEqual([await asked(late.wc), await text(late.wc), await stored(late.docId)], [true, 'late', 'theirs'])
+    assert.equal(await clickText(late.wc, 'Use Other Version'), true)
+    await t.dispatch('tab.close', { id: late.itemId })
+    await gone(late.itemId)
+    // the question is in another window
+    const p = await inTwoWindows('note')
+    await inQuestion({ ...p, wc: p.two }, 'mine', 'theirs')
+    const shown = (await t.state()).windows.find((w) => w.id === p.win).activeItemId
+    assert.equal(await t.dispatch('tab.close', { id: p.itemId }), false)
+    assert.equal(await there(p.itemId), true, 'the tab closed with the text in the other window')
+    assert.equal(await asked(p.two), true)
+    assert.equal((await t.state()).windows.find((w) => w.id === p.win).activeItemId, shown)
+    assert.equal(await clickText(p.two, 'Use Other Version'), true)
+    await t.dispatch('tab.close', { id: p.itemId })
+    await gone(p.itemId)
+    await closeWindow(p.win)
+  })
+
+  await part('B4 a tab that asks and is closed without asking leaves a copy, and one out of sight stays loaded', async () => {
+    const n = await inTab('note')
+    await inQuestion(n, 'kept beside', 'theirs')
+    const before = new Set((await copiesOf('note')).map((d) => d.id))
+    await t.dispatch('tab.close', { id: n.itemId, force: true })
+    const copies = await until(async () => (await copiesOf('note')).filter((d) => !before.has(d.id)), (l) => l.length > 0, 'the copy', 3000)
+    assert.equal(await stored(copies[0].id), 'kept beside')
+    assert.equal(await stored(n.docId), 'theirs')
+    const c = await inTab('canvas')
+    await deaf(c.wc)
+    await t.dispatch('canvas.save', { docId: c.docId, elements: [] })
+    await draw(c.wc, 400)
+    await until(() => asked(c.wc), Boolean, 'the question')
+    const tabs = []
+    for (let k = 0; k < 11; k++) {
+      tabs.push(await t.dispatch('tab.new', { url: 'swyr://history/?' + k }))
+      await sleep(250)
+    }
+    await sleep(1500)
+    assert.deepEqual(await pagesAt(c.url), [c.wc], 'the page was unloaded with its question')
+    assert.equal(await asked(c.wc), true)
+    for (const id of tabs) await t.dispatch('tab.close', { id })
+    await clickText(c.wc, 'Keep Mine')
+    await until(() => shapes(c.docId), (v) => v === 1, 'Keep Mine')
+    await t.dispatch('tab.close', { id: c.itemId })
+    await gone(c.itemId)
+  })
+
+  /** the page answers nothing for so long, from now on */
+  const busy = async (wc, ms) => {
+    await js(wc, `setTimeout(() => { const end = Date.now() + ${ms}; while (Date.now() < end); }, 0), true`)
+    await sleep(100)
+  }
+
+  await part('B5 a window closed while the note of a closed tab still has to save waits for it', async () => {
+    const win = await newWindow()
+    const itemId = await dispatchIn(win, 'note.new', {})
+    const url = await urlOf(itemId)
+    const wc = await pageOf(url)
+    await typeNow(wc, 'the last words')
+    // its tab goes after a second without an answer, and the page can save half a second after that
+    await busy(wc, 1500)
+    await dispatchIn(win, 'tab.close', {})
+    await gone(itemId)
+    assert.deepEqual(await pagesAt(url), [wc], 'the page went before the window was closed')
+    await closeWindow(win)
+    await until(() => stored(docOf(url)), (m) => m === 'the last words', 'the last words', 2000)
+  })
+
+  await part('B6 what was typed right before Quit is kept, also in a note closed just before', async () => {
+    const userData = tmpDir('n179-quit')
+    const q = await launch({ userData })
+    let docs
+    try {
+      await q.waitFor((s) => s.windows?.length === 1, 'started')
+      const qjs = (wc, code) => q.app.evaluate(({ webContents }, [i, c]) => webContents.fromId(i)?.executeJavaScript(c, true) ?? null, [wc, code])
+      docs = []
+      for (const words of ['open', 'closed']) {
+        const id = await q.dispatch('note.new', {})
+        const url = (await q.waitFor((s) => s.items.some((i) => i.id === id), 'the note')).items.find((i) => i.id === id).url
+        const wc = await until(() => q.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.id ?? null, url), Boolean, 'the page')
+        await until(() => qjs(wc, `Boolean(document.querySelector('.ProseMirror'))`), Boolean, 'the editor')
+        await sleep(500)
+        docs.push({ id, wc, words, docId: docOf(url) })
+      }
+      // typed, the second tab closed, and quit, in one go: nothing had the time to save by itself
+      const end = q.app.waitForEvent('close', { timeout: 20000 })
+      const late = await q.app.evaluate(async ({ app, webContents }, list) => {
+        for (const d of list) await webContents.fromId(d.wc).executeJavaScript(`document.querySelector('.ProseMirror').focus()`, true)
+        const t0 = Date.now()
+        for (const d of list) for (const c of d.words) webContents.fromId(d.wc).sendInputEvent({ type: 'char', keyCode: c })
+        await new Promise((r) => setTimeout(r, 100))
+        const texts = await Promise.all(list.map((d) => webContents.fromId(d.wc).executeJavaScript(`document.querySelector('.ProseMirror').textContent`)))
+        await globalThis.__swyr.dispatch('tab.close', { id: list[1].id, force: true })
+        setTimeout(() => app.quit(), 0)
+        return { ms: Date.now() - t0, texts }
+      }, docs)
+      assert.deepEqual(late.texts, ['open', 'closed'], 'the typed text')
+      assert.ok(late.ms < 450, `the quit came ${late.ms} ms after the typing`)
+      await end
+    } finally {
+      await q.close({ keepProfile: true }).catch(() => undefined)
+    }
+    const again = await launch({ userData })
+    try {
+      await again.waitFor((s) => s.windows?.length >= 1, 'started again')
+      const texts = []
+      for (const d of docs) texts.push((await again.dispatch('note.get', { docId: d.docId }))?.markdown)
+      assert.deepEqual(texts, ['open', 'closed'])
+    } finally {
+      await again.close()
+    }
+  })
+
+  await part('B7 a tab with a note archived automatically right after typing keeps the text', async () => {
+    // the item New Note makes is not archived by itself; a tab that shows a note is, for example one opened at its address
+    const asTab = async () => {
+      const n = await inTab('note')
+      await t.dispatch('tab.close', { id: n.itemId })
+      await gone(n.itemId)
+      const itemId = await t.dispatch('tab.new', { url: n.url })
+      return { ...n, itemId, wc: await pageOf(n.url, [n.wc]) }
+    }
+    const n = await asTab()
+    const q = await asTab()
+    await inQuestion(q, 'mine', 'theirs')
+    const front = await t.dispatch('tab.new', { url: 'swyr://history/' })
+    await t.waitFor((s) => s.windows[0].activeItemId === front, 'another tab in front')
+    await typeNow(n.wc, 'typed at the end')
+    // a run as it is 40 days later
+    await t.dispatch('archive.runAuto', { now: Date.now() + 40 * 86400_000 })
+    await gone(n.itemId)
+    await until(() => stored(n.docId), (m) => m === 'typed at the end', 'the text of the archived note', 2000)
+    assert.equal(await there(q.itemId), true, 'the tab with the question was archived')
+    assert.deepEqual([await asked(q.wc), await text(q.wc), await stored(q.docId)], [true, 'mine', 'theirs'])
+    assert.equal(await clickText(q.wc, 'Use Other Version'), true)
+    for (const id of [q.itemId, front]) await t.dispatch('tab.close', { id })
+  })
+
+  /** pastes into the editor, at the end of the text: what `fill` puts into the clipboard of the event */
+  const paste = (wc, fill) =>
+    js(wc, `(() => { const e = document.querySelector('.ProseMirror'); e.focus(); const s = getSelection(); s.selectAllChildren(e.lastElementChild ?? e); s.collapseToEnd()
+      const d = new DataTransfer(); (${fill})(d); e.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })(), true`)
+
+  await part('B8 a tab closed without asking just before its window leaves one copy', async () => {
+    const made = {}
+    for (const kind of ['note', 'canvas']) {
+      const win = await newWindow()
+      const itemId = await dispatchIn(win, kind + '.new', {})
+      const url = await urlOf(itemId)
+      const docId = docOf(url)
+      const wc = await pageOf(url)
+      const before = new Set((await copiesOf(kind)).map((d) => d.id))
+      await deaf(wc)
+      await t.dispatch(kind === 'note' ? 'note.setContent' : 'canvas.save', { docId, markdown: 'theirs', elements: [] })
+      // (a long note: main takes a moment to answer its save)
+      if (kind === 'note') await paste(wc, `(d) => d.setData('text/html', '<p>mine</p><img src="data:image/png;base64,' + 'A'.repeat(12000000) + '">')`)
+      else {
+        await draw(wc, 500)
+        await sleep(100)
+      }
+      // both in one go: the page is asked by the tab and by the window before the answer to its first save
+      await ev(async ({ BaseWindow }, [w, id]) => {
+        await globalThis.__swyr.dispatchIn(w, 'tab.close', { id, force: true })
+        BaseWindow.fromId(w).close()
+      }, [win, itemId])
+      await t.waitFor((s) => !s.windows.some((w) => w.id === win), 'the window closed')
+      await sleep(1000)
+      const copies = (await copiesOf(kind)).filter((d) => !before.has(d.id))
+      made[kind] = copies.length
+      if (!copies.length) continue
+      if (kind === 'note') assert.deepEqual([/^mine\s/.test(await stored(copies[0].id)), await stored(docId)], [true, 'theirs'])
+      else assert.deepEqual([await shapes(copies[0].id), await shapes(docId)], [1, 0])
+    }
+    assert.deepEqual(made, { note: 1, canvas: 1 }, 'copies made')
   })
 } finally {
   await t.close()

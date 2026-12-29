@@ -31,6 +31,7 @@ import { hasShownPage, noteSpareLoad } from '../views/spareMark'
 // a cycle (HttpsFirst.ts -> this file): safe, both sides are only called once swyr runs
 import { httpsFirstLoadUrl } from '../network/HttpsFirst'
 // a cycle too (PermissionPrompts.ts -> this file), called once swyr runs
+import { isDocumentPage, unsavedDocumentPages } from '../commands/documents'
 import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, type Handover } from '../sitesettings/PermissionPrompts'
 
 interface AuthPrompt extends Handover {
@@ -876,15 +877,31 @@ export function closeUnlessVetoed(wc: WebContents, waitMs = 3000): Promise<boole
 const ASKS_INTERNAL = /^swyr:\/\/styles\/[^/?#]/
 
 /** whether closing this page runs its beforeunload handlers first (every page but swyr's own, except the style editor) */
-export function closesAsking(wc: WebContents | undefined | null): wc is WebContents {
+function runsUnload(wc: WebContents | undefined | null): wc is WebContents {
   if (!wc || wc.isDestroyed() || wc.isCrashed()) return false
   const url = wc.getURL()
   return Boolean((!isInternalUrl(url) || ASKS_INTERNAL.test(url)) && ownerOf(wc))
 }
 
+/** whether closing this page waits for it: its beforeunload handlers run, or it is a note or canvas and saves its last edit */
+export function closesAsking(wc: WebContents | undefined | null): wc is WebContents {
+  return runsUnload(wc) || (isDocumentPage(wc) && Boolean(ownerOf(wc)))
+}
+
+/**
+ * a note or canvas asks which version to keep, so its tab stays: the window the person used last says so, as the question
+ * can be on a page that is not in front there
+ */
+function sayUnsaved(wc: WebContents): void {
+  const holder = tabWindowOf(wc)
+  const asked = holder && coreRef?.lastUsed(() => true)
+  const what = /^swyr:\/\/canvas\//.test(wc.getURL()) ? 'canvas' : 'note'
+  asked?.notice(`A ${what}${holder !== asked ? ' in another window' : ''} is not saved. Choose Keep Mine or Use Other Version there first`)
+}
+
 /**
  * close pages the way a browser does: each page's beforeunload handlers run first, and a page that asks to stay
- * gets the Leave question. Pages are closed one after the other; proceed runs once every one of them is gone, and
+ * gets the Leave question; a note or canvas saves its last edit first, and proceed closes it. Pages are closed one after the other; proceed runs once every one of them is gone, and
  * a Stay ends it there: that page and the ones after it stay open, proceed does not run. before runs ahead of each
  * page's close. Resolves 'closed' once proceed has run, or 'stayed'.
  */
@@ -892,6 +909,13 @@ export async function closeAsking(pages: WebContents | WebContents[] | undefined
   for (const wc of Array.isArray(pages) ? pages : pages ? [pages] : []) {
     if (!closesAsking(wc)) continue
     before?.()
+    if (isDocumentPage(wc)) {
+      // it saves its last edit; one that asks which version to keep stays, in front of the person
+      if (!(await unsavedDocumentPages([wc])).length) continue
+      ownerOf(wc)?.show?.()
+      sayUnsaved(wc)
+      return 'stayed'
+    }
     if ((await closeOne(wc)) === 'stayed') return 'stayed'
   }
   await Promise.resolve(proceed()).catch(() => undefined)
@@ -1016,11 +1040,12 @@ async function wouldObject(wc: WebContents, waitMs = CLOSE_WAIT_MS, deadline = I
  * main frame's handlers run as for a close by the person, and a page that does not answer in time counts as one that objects
  */
 export async function mayObjectQuietly(wc: WebContents | undefined): Promise<boolean> {
-  return closesAsking(wc) && (await wouldObject(wc, CLOSE_WAIT_MS, Infinity, true).catch(() => true))
+  if (isDocumentPage(wc)) return (await unsavedDocumentPages([wc])).length > 0
+  return runsUnload(wc) && (await wouldObject(wc, CLOSE_WAIT_MS, Infinity, true).catch(() => true))
 }
 
 /** whether a page may ask before it goes: the person clicked or typed in it since it loaded */
-export const actedIn = (wc: WebContents): boolean => closesAsking(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)
+export const actedIn = (wc: WebContents): boolean => runsUnload(wc) && inputAt(wc) > (committedAt.get(wc) ?? 0)
 
 /** the pages of a window that may ask before they go (actedIn) */
 function askablePages(w: SwyrWindow, ids: Iterable<string>, into: WebContents[] = []): WebContents[] {
@@ -1177,7 +1202,8 @@ let quitDecision: Promise<boolean> | null = null
  * for a close of all or none, the first Stay ends it and every tab stays). A page that does not answer the check within
  * CLOSE_WAIT_MS (hung or busy) counts as one that does not ask, and its tab may go. A question taken down unanswered
  * (a quit, the window closed) ends it: nothing more is asked, and that tab and every tab after it stay. `only`: the
- * pages of this one window are asked.
+ * pages of this one window are asked. Note and canvas pages save their last edit first, all together, and a tab with one
+ * that asks which version to keep stays, as after a Stay.
  * Resolves the ids that stay (every other tab may go), or null when another archive is still asking its pages (the
  * person is answering that one: this one does nothing).
  */
@@ -1208,8 +1234,17 @@ export async function askPagesBeforeArchive(core: Core, items: Array<{ id: strin
   const deadline = Date.now() + ASK_ALL_MS
   for (const wc of all) if (closesAsking(wc)) void check(wc, deadline)
   try {
+    const pagesIn = (it: { pages: string[] }): WebContents[] => asking().flatMap((w) => it.pages.flatMap((id) => w.tabs.get(id)?.webContents ?? []))
+    const notes = items.flatMap(pagesIn).filter(isDocumentPage)
+    const unsaved = notes.length ? await unsavedDocumentPages(notes) : []
+    if (unsaved.length) sayUnsaved(unsaved[0])
     for (let n = 0; n < items.length; n++) {
       const it = items[n]
+      if (unsaved.length && pagesIn(it).some((wc) => unsaved.includes(wc))) {
+        for (const rest of stopAtStay ? items.slice(n) : [it]) stays.add(rest.id)
+        if (stopAtStay) return stays
+        continue
+      }
       const pages: WebContents[] = []
       for (const w of asking()) askablePages(w, it.pages, pages)
       for (const wc of pages) {
