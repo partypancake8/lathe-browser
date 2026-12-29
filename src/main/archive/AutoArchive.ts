@@ -1,8 +1,9 @@
 // Moves Today tabs that have not been in front for settings.archiveAfter into the Archive.
 import { powerMonitor } from 'electron'
 import type { ArchiveAfter, Item } from '@shared/types'
-import { archiveItems, pagesOf } from '../commands/builtins'
+import { archiveItems, pagesIn, pagesOf } from '../commands/builtins'
 import { mayObjectQuietly } from '../dialogs/PageDialogs'
+import { extensionsService } from '../extensions/Extensions'
 import type { Core } from '../windows/WindowManager'
 
 const HOUR = 3600_000
@@ -39,12 +40,16 @@ function busy(core: Core, item: Item): boolean {
 }
 
 /**
- * whether a tab is in use though nobody had it in front lately: busy, or a page of it holds unsaved work (an edited
- * form, a beforeunload handler that asks to stay). The pages are probed only after busy said no, and a tab found
- * holding unsaved work is not probed again for PROBE_AGAIN_MS (`now`: the time of this run)
+ * whether a tab is in use though nobody had it in front lately: busy, a page of it has a side panel of its own open
+ * (the panel, and what was typed in it, closes with the page), or a page of it holds unsaved work (an edited form, a
+ * beforeunload handler that asks to stay). The pages are probed only after the first two said no, and a tab found
+ * holding unsaved work is not probed again for PROBE_AGAIN_MS (`now`: the time of this run). A panel is looked for on
+ * every run: once it is closed it holds the tab no more, and the time the tab was last used stays what it was
  */
 async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
   if (busy(core, item)) return true
+  const panels = extensionsService()?.apis.sidePanels
+  if (panels && pagesIn(core.windows, item).some((wc) => !wc.isDestroyed() && panels.openForTab(wc.id))) return true
   const at = unsavedAt.get(item.id)
   if (at !== undefined && now >= at && now - at < PROBE_AGAIN_MS) return true
   for (const w of core.windows) {

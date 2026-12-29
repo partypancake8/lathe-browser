@@ -6,6 +6,9 @@
 //   A2  the same for the unload under memory pressure
 //   E1  nor by the unload that keeps at most eight pages loaded in a window: the next least recent tabs go instead
 //   E2  with a panel open on each tab that could go, more pages than that stay loaded
+//   F1  the automatic archive leaves a tab whose own side panel is open and can take it once the panel is closed: at the
+//       next pass when the extension closed it and the time of the tab is over, and the time set after the tab was last in
+//       front when the person closed it
 //   B1  in a narrow window the page keeps at least 320 px beside the panel, and the panel lies over the page when there is
 //       no room for both; its close button is on screen, and what was typed in the panel stays through all sizes
 //   B2  the toolbar button does not close a panel that is not on screen (a page in full screen)
@@ -197,6 +200,37 @@ await part('E2', 'with a panel open on each tab that could go, more pages stay l
     assert.deepEqual(own.map((id) => loaded.includes(id)), [true, true, true], `of three tabs with a panel ${own.filter((id) => loaded.includes(id)).length} are loaded`)
     for (const id of own) await stillThere(h, id)
   }, { env: { SWYR_WARM_TABS: '2' } }))
+
+// ===================================================================================== F: the automatic archive
+await part('F1', 'the automatic archive leaves a tab whose side panel is open until the panel is closed', () =>
+  withApp(async (h) => {
+    const HOUR = 3600_000
+    /** a pass of the archive that many hours from now, and whether each of the tabs is still one */
+    const pass = async (hours, ...ids) => {
+      await h.t.dispatch('archive.runAuto', { now: Date.now() + hours * HOUR })
+      const { items } = await h.t.state()
+      return ids.map((id) => items.some((i) => i.id === id))
+    }
+    const own = await h.open('own')
+    await h.write('half a letter')
+    const own2 = await h.open('own2')
+    await h.write('half a letter')
+    const other = await h.open('other')
+    const front = await h.open('front')
+    const kept = await pass(13, own, own2, other, front)
+    assert.deepEqual(kept, [true, true, false, true], `still tabs: two with a panel ${kept[0]} ${kept[1]}, one without ${kept[2]}, the one in front ${kept[3]}`)
+    // the extension closes the panel of a tab that stays behind
+    assert.equal(await h.click(), true)
+    await until(() => h.panel('true'), 'the panel for the whole window')
+    await h.panel("chrome.tabs.query({}).then((all) => chrome.sidePanel.setOptions({ tabId: all.find((t) => t.title === 'own2').id, enabled: false })).then(() => true)")
+    assert.deepEqual(await pass(13, own, own2), [true, false], 'still tabs after the extension closed the panel of the second')
+    // the person closes the other one, which takes having the tab in front
+    await stillThere(h, own)
+    assert.equal(await h.t.dispatch('sidePanel.close'), true)
+    await h.open('front2')
+    assert.deepEqual(await pass(11, own), [true], 'still a tab 11 hours after it was in front')
+    assert.deepEqual(await pass(13, own), [false], 'still a tab 13 hours after it was in front')
+  }))
 
 // ===================================================================================== B: a narrow window
 const PAGE_MIN = 320
