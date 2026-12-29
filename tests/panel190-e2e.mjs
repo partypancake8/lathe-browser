@@ -7,6 +7,8 @@
 //   B1  in a narrow window the page keeps at least 320 px beside the panel, and the panel lies over the page when there is
 //       no room for both; its close button is on screen, and what was typed in the panel stays through all sizes
 //   B2  the toolbar button does not close a panel that is not on screen (a page in full screen)
+//   C1  each pane of a split of four keeps a tenth of it, however its dividers are dragged, also in what is saved
+//   C2  a split saved with a narrower pane comes back with a tenth for it
 // PANEL_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -256,6 +258,73 @@ await part('B2', 'the toolbar button does not close a panel that is not on scree
     await onScreen(h, 'after full screen')
     assert.equal(await h.note(), 'half a letter')
   }))
+
+// ===================================================================================== C: the panes of a split
+/** the share of the window's panes along the split, as they are on screen */
+const shares = async (h) => {
+  const w = await h.win()
+  const key = w.dividers[0].layout === 'horizontal' ? 'width' : 'height'
+  const total = w.paneRects.reduce((a, r) => a + r[key], 0)
+  return w.paneRects.map((r) => r[key] / total)
+}
+/** a pane may be a pixel short of its share */
+const atLeast = (all, min, label) => assert.ok(all.every((v) => v >= min - 0.002), `${label}: ${all.map((v) => (v * 100).toFixed(1) + '%').join(' ')}`)
+/** drags a divider as far as it goes */
+const drag = async (h, divider, pos) => h.t.dispatch('split.setRatios', { divider, pos, layout: (await h.t.state()).items.find((i) => i.kind === 'split').panes.layout })
+const savedRatios = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).items.find((i) => i.kind === 'split').panes
+
+await part('C1', 'each pane of a split keeps a tenth of it, however its dividers are dragged, also in what is saved', async () => {
+  const dir = tmpDir('swyr-panel190-profile-')
+  await withApp(async (h) => {
+    await h.size(1200)
+    await h.open('one')
+    for (let i = 0; i < 3; i++) assert.ok(await h.t.dispatch('split.add'))
+    await until(async () => (await h.win()).paneRects.length === 4, 'four panes')
+    const wrong = []
+    for (const [layout, back, on] of [['horizontal', 0, 5000], ['vertical', 0, 5000]]) {
+      await h.t.dispatch('split.setLayout', { layout })
+      await h.t.dispatch('split.setRatios', { ratios: [1, 1, 1, 1] })
+      // one drag from four equal panes goes to a tenth of the whole, as before
+      await drag(h, 0, back)
+      const first = await shares(h)
+      if (Math.abs(first[0] - 0.1) > 0.004) wrong.push(`${layout}: one drag: ${first}`)
+      for (const [order, to] of [[[1, 0], back], [[1, 2], on]]) {
+        for (let i = 0; i < 6; i++) for (const d of order) await drag(h, d, to)
+        try {
+          atLeast(await shares(h), 0.1, `${layout}, dragged to ${to}`)
+        } catch (err) {
+          wrong.push(err.message)
+        }
+      }
+    }
+    // left at the smallest first pane, for what is saved
+    for (let i = 0; i < 6; i++) for (const d of [1, 0]) await drag(h, d, 0)
+    // the other panes stay where they are while a divider moves
+    const before = await shares(h)
+    await drag(h, 2, 5000)
+    const after = await shares(h)
+    if (Math.abs(before[0] - after[0]) > 0.004 || Math.abs(before[1] - after[1]) > 0.004) wrong.push(`the last divider moved others: ${before} to ${after}`)
+    assert.deepEqual(wrong, [], wrong.join('; '))
+  }, { userData: dir })
+  atLeast(savedRatios(dir).ratios, 0.1, 'saved')
+})
+
+await part('C2', 'a split saved with a narrower pane comes back with a tenth for it', async () => {
+  const dir = tmpDir('swyr-panel190-profile-')
+  await withApp(async (h) => {
+    await h.open('one')
+    for (let i = 0; i < 3; i++) assert.ok(await h.t.dispatch('split.add'))
+    await until(async () => (await h.win()).paneRects.length === 4, 'four panes')
+  }, { userData: dir })
+  const file = path.join(dir, 'state.json')
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'))
+  state.items.find((i) => i.kind === 'split').panes.ratios = [0.012, 0.048, 0.19, 0.75]
+  fs.writeFileSync(file, JSON.stringify(state))
+  await withApp(async (h) => {
+    await until(async () => (await h.win()).paneRects.length === 4, 'the split again')
+    atLeast(await shares(h), 0.1, 'after the restart')
+  }, { userData: dir })
+})
 
 server.close()
 server.closeAllConnections?.()

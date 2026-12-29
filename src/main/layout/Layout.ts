@@ -11,8 +11,9 @@ export const SIDEBAR_DEFAULT = 260
 
 export const PANE_RADIUS = 10
 export const RATIO_MIN = 0.2
-export const RATIO_MAX = 0.8
 export const MAX_PANES = 4
+/** the least a pane gets of the whole split: 20 % with two panes, 10 % with three or four */
+export const minShare = (n: number): number => (n <= 2 ? RATIO_MIN : 0.1)
 
 /** 'content' covers just the content area (split drop zones) */
 export type OverlayLayout = 'none' | 'full' | 'find' | 'findReplace' | 'sidebar' | 'toast' | 'toastWide' | 'content' | 'swipe'
@@ -88,24 +89,23 @@ export interface LayoutOutput {
 export const clampSidebar = (w: number): number => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
 
 /**
- * normalize ratios to n entries summing to 1, with every divider clamped so that
- * each of its two neighbouring panes gets 20 to 80 % of their combined size
+ * normalize ratios to n entries summing to 1, each at least minShare(n): a pane with less gets that much, and the others
+ * give it up in proportion to what they have
  */
 export function normalizeRatios(n: number, ratios?: number[]): number[] {
   if (n <= 1) return [1]
-  let r = ratios && ratios.length === n ? ratios.slice() : Array(n).fill(1 / n)
+  let r = ratios && ratios.length === n ? ratios.slice() : Array<number>(n).fill(1 / n)
   r = r.map((v) => (Number.isFinite(v) && v > 0 ? v : 1 / n))
-  const sum = r.reduce((a, b) => a + b, 0)
-  r = r.map((v) => v / sum)
-  for (let pass = 0; pass < 4; pass++) {
-    for (let i = 0; i < n - 1; i++) {
-      const pair = r[i] + r[i + 1]
-      const frac = Math.min(RATIO_MAX, Math.max(RATIO_MIN, r[i] / pair))
-      r[i] = pair * frac
-      r[i + 1] = pair - r[i]
-    }
+  const min = minShare(n)
+  // the panes held at the least share; what the others give up can bring another one under it
+  const held = new Set<number>()
+  for (;;) {
+    const free = r.reduce((a, v, i) => (held.has(i) ? a : a + v), 0)
+    const scale = (1 - min * held.size) / free
+    const under = r.findIndex((v, i) => !held.has(i) && v * scale < min)
+    if (under < 0) return r.map((v, i) => (held.has(i) ? min : v * scale))
+    held.add(under)
   }
-  return r
 }
 
 export function splitRect(area: Rect, n: number, split?: SplitLayout): Rect[] {
@@ -155,7 +155,9 @@ export function ratiosForDrag(content: Rect, n: number, split: SplitLayout, inde
   const start = (horizontal ? content.x : content.y) + ratios.slice(0, index).reduce((a, b) => a + b, 0) * total + PANE_GAP * index
   const pair = ratios[index] + ratios[index + 1]
   const want = (pos - PANE_GAP / 2 - start) / total
-  const first = Math.min(pair * RATIO_MAX, Math.max(pair * RATIO_MIN, want))
+  // neither of the two gets less than 20 % of their combined size, nor less than its least share of the whole
+  const least = Math.max(pair * RATIO_MIN, minShare(n))
+  const first = Math.min(pair - least, Math.max(least, want))
   const next = ratios.slice()
   next[index] = first
   next[index + 1] = pair - first
