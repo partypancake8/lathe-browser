@@ -889,14 +889,14 @@ export function closesAsking(wc: WebContents | undefined | null): wc is WebConte
 }
 
 /**
- * a note or canvas asks which version to keep, so its tab stays: the window the person used last says so, as the question
- * can be on a page that is not in front there
+ * a note or canvas holds an edit it could not save, so its tab stays: the window the person used last says so, as the page
+ * can be one that is not in front there
  */
 function sayUnsaved(wc: WebContents): void {
   const holder = tabWindowOf(wc)
   const asked = holder && coreRef?.lastUsed(() => true)
   const what = /^swyr:\/\/canvas\//.test(wc.getURL()) ? 'canvas' : 'note'
-  asked?.notice(`A ${what}${holder !== asked ? ' in another window' : ''} is not saved. Choose Keep Mine or Use Other Version there first`)
+  asked?.notice(`A ${what}${holder !== asked ? ' in another window' : ''} is not saved. The message at its top says what to do`)
 }
 
 /**

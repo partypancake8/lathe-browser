@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { webContents, type WebContents } from 'electron'
 import type { CanvasDocument, DocumentSummary, Item, MediaEntry, NoteDocument, PersistedState, Section, SwyrDocument } from '@shared/types'
+import { NOTE_MAX_CHARS } from '@shared/types'
 import { blankItems, childrenOf, itemTitle, nextOrder, siblingsOf, sortedSpaces, spaceById } from '@shared/ops'
 import { newId } from '../util/id'
 import { documents, docIdFromUrl, docUrl, isDocId } from '../documents/DocumentStore'
@@ -528,7 +529,12 @@ export function registerDocumentCommands(c: Commands): void {
       const copied = p.going === true ? keepAsCopy(core, w, doc, p) : undefined
       return { ok: false, rev: rev(doc.id), markdown: doc.markdown, ...(copied ? { copied } : {}) }
     }
-    doc.markdown = p.markdown.slice(0, 20_000_000)
+    if (p.markdown.length > NOTE_MAX_CHARS) {
+      // never cut: what is stored stays. A page that goes keeps its text as a new note, which may be longer
+      const copied = p.going === true ? keepAsCopy(core, w, doc, p) : undefined
+      return { ok: false, tooLarge: true, rev: rev(doc.id), ...(copied ? { copied, markdown: doc.markdown } : {}) }
+    }
+    doc.markdown = p.markdown
     documents().put(doc)
     nextRev(doc.id, fromPage ? (str(p.page) ?? '') : undefined)
     // every other page that shows the note takes the change (a command's change goes to all of them, with the title)

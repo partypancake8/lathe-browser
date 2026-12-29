@@ -24,6 +24,11 @@
 // B7: automatic archiving of a tab that shows a note keeps what was typed right before, and leaves a tab that asks which
 //     version to keep.
 // B8: a note and a canvas made on an old state, closed without asking right before their window closes, leave one copy each.
+// C1: a note over the limit is not written and not cut: the page says so, keeps everything, saves again once the last image
+//     is out, keeps its tab open, and leaves a whole copy when it is closed without asking.
+// C2: of two images pasted at once, the one that would take the note over the limit is not added, and the page says so.
+// C3: of three images pasted at once, the file of one cannot be read: the page says so, and the other two are
+//     added, one after the other.
 // N179_ONLY=A[,B1] runs only the steps whose name starts so. A step that fails does not end the run.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -667,6 +672,12 @@ try {
     for (const id of [q.itemId, front]) await t.dispatch('tab.close', { id })
   })
 
+  /** how long the stored text is, how it ends, and whether it still has all of an image of `size` characters */
+  const sizeOf = (docId, size) =>
+    ev(async (_e, [id, n]) => {
+      const m = (await globalThis.__swyr.dispatch('note.get', { docId: id }))?.markdown ?? ''
+      return { length: m.length, end: m.slice(-12), images: m.match(/data:image\/png;base64,A+(?=\))/g)?.filter((x) => x.length === n).length ?? 0 }
+    }, [docId, size])
   /** pastes into the editor, at the end of the text: what `fill` puts into the clipboard of the event */
   const paste = (wc, fill) =>
     js(wc, `(() => { const e = document.querySelector('.ProseMirror'); e.focus(); const s = getSelection(); s.selectAllChildren(e.lastElementChild ?? e); s.collapseToEnd()
@@ -703,6 +714,77 @@ try {
       else assert.deepEqual([await shapes(copies[0].id), await shapes(docId)], [1, 0])
     }
     assert.deepEqual(made, { note: 1, canvas: 1 }, 'copies made')
+  })
+
+  const HEAD = 'data:image/png;base64,'.length
+
+  await part('C1 a note over the limit is refused whole, and says so', async () => {
+    const n = await inTab('note')
+    const big = 12_000_000
+    const image = `(d) => d.setData('text/html', '<p>next</p><img src="data:image/png;base64,' + 'A'.repeat(${big}) + '"><p>the end</p>')`
+    await paste(n.wc, image)
+    const one = await until(() => sizeOf(n.docId, big + HEAD), (v) => v.length > big, 'the first image saved', 15000)
+    assert.equal(one.images, 1)
+    assert.match(one.end, /the end\s*$/)
+    await paste(n.wc, image)
+    await until(() => js(n.wc, `document.querySelectorAll('.ProseMirror img').length`), (v) => v === 2, 'the second image in the editor')
+    await sleep(4000)
+    assert.deepEqual(await sizeOf(n.docId, big + HEAD), one, 'what is stored changed')
+    assert.equal(await js(n.wc, `document.querySelector('[data-note-status]').textContent`), 'Not saved')
+    assert.match(await js(n.wc, `document.querySelector('[data-note-too-large]')?.textContent ?? ''`), /too large to save/)
+    assert.equal(await js(n.wc, `document.querySelectorAll('.ProseMirror img').length`), 2)
+    // its tab stays
+    assert.equal(await t.dispatch('tab.close', { id: n.itemId }), false)
+    assert.equal(await there(n.itemId), true)
+    // the last image taken out (Undo), it saves again
+    await js(n.wc, `document.querySelector('.ProseMirror').dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', keyCode: 90, metaKey: true, bubbles: true, cancelable: true }))`)
+    await until(() => js(n.wc, `document.querySelectorAll('.ProseMirror img').length`), (v) => v === 1, 'the last paste undone')
+    await type(n.wc, ' typed after')
+    await until(() => sizeOf(n.docId, big + HEAD), (v) => v.end.endsWith('typed after'), 'the note saved again', 15000)
+    await until(() => js(n.wc, `document.querySelector('[data-note-status]').textContent + Boolean(document.querySelector('[data-note-too-large]'))`), (v) => v === 'Savedfalse', 'the message gone')
+    const now = await sizeOf(n.docId, big + HEAD)
+    assert.equal(now.images, 1)
+    // over the limit again, and closed without asking: all of it is in a new note
+    await paste(n.wc, image)
+    await until(() => js(n.wc, `Boolean(document.querySelector('[data-note-too-large]'))`), Boolean, 'the message again', 15000)
+    const before = new Set((await copiesOf('note')).map((d) => d.id))
+    await t.dispatch('tab.close', { id: n.itemId, force: true })
+    const [copy] = await until(async () => (await copiesOf('note')).filter((d) => !before.has(d.id)), (l) => l.length > 0, 'the copy', 5000)
+    assert.equal((await sizeOf(copy.id, big + HEAD)).images, 2)
+    assert.deepEqual(await sizeOf(n.docId, big + HEAD), now)
+    // a command is refused the same way
+    const r = await ev((_e, id) => globalThis.__swyr.dispatch('note.setContent', { docId: id, markdown: 'b'.repeat(20_000_001) }), n.docId)
+    assert.equal(r.ok, false)
+    assert.deepEqual(await sizeOf(n.docId, big + HEAD), now)
+  })
+
+  await part('C2 an image that would take the note over the limit is not added', async () => {
+    const n = await inTab('note')
+    const bytes = 9_000_000
+    await paste(n.wc, `(d) => { for (const name of ['first.png', 'second.png']) d.items.add(new File([new Uint8Array(${bytes})], name, { type: 'image/png' })) }`)
+    await until(() => sizeOf(n.docId, (bytes / 3) * 4 + HEAD), (v) => v.length > bytes, 'a saved image', 15000)
+    await sleep(2500)
+    assert.equal((await sizeOf(n.docId, (bytes / 3) * 4 + HEAD)).images, 1)
+    assert.equal(await js(n.wc, `document.querySelectorAll('.ProseMirror img').length`), 1, 'both images are in the editor')
+    assert.match(await js(n.wc, `document.querySelector('[data-note-image-refused]')?.textContent ?? ''`), /second\.png was not added/)
+    assert.equal(await js(n.wc, `document.querySelector('[data-note-status]').textContent`), 'Saved')
+    await type(n.wc, 'typed after')
+    await until(() => sizeOf(n.docId, (bytes / 3) * 4 + HEAD), (v) => v.end.includes('typed after') && v.images === 1, 'the text after it', 8000)
+    assert.equal(await clickText(n.wc, 'OK'), true)
+    assert.equal(await js(n.wc, `Boolean(document.querySelector('[data-note-image-refused]'))`), false)
+    await t.dispatch('tab.close', { id: n.itemId })
+    await gone(n.itemId)
+  })
+
+  await part('C3 an image whose file cannot be read does not keep the ones after it out', async () => {
+    const n = await inTab('note')
+    await js(n.wc, `(() => { const own = FileReader.prototype.readAsDataURL; FileReader.prototype.readAsDataURL = function (f) { if (f.name !== 'broken.png') return own.call(this, f); setTimeout(() => this.onerror?.(new ProgressEvent('error')), 20) } })(), true`)
+    await paste(n.wc, `(d) => { for (const name of ['one.png', 'broken.png', 'three.png']) d.items.add(new File([new Uint8Array(300)], name, { type: 'image/png' })) }`)
+    await until(() => js(n.wc, `[...document.querySelectorAll('.ProseMirror img')].map((i) => i.alt).join()`), (v) => v === 'one.png,three.png', 'the two images, in their order', 3000)
+    assert.match(await js(n.wc, `document.querySelector('[data-note-image-refused]')?.textContent ?? ''`), /^broken\.png was not added: the file could not be read/)
+    await until(() => stored(n.docId), (m) => /one\.png/.test(m) && /three\.png/.test(m), 'both saved')
+    await t.dispatch('tab.close', { id: n.itemId })
+    await gone(n.itemId)
   })
 } finally {
   await t.close()

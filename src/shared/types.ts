@@ -690,6 +690,9 @@ export interface NoteDocument {
   updatedAt: number
 }
 
+/** the longest text a note is saved with, in characters: its images are in the text, about 15 MB of them */
+export const NOTE_MAX_CHARS = 20_000_000
+
 /** a canvas board: Excalidraw elements, a small subset of its appState, and its binary files (images) */
 export interface CanvasDocument {
   id: string

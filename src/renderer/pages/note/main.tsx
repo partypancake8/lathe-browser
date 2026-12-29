@@ -9,13 +9,14 @@ import Image from '@tiptap/extension-image'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { Placeholder } from '@tiptap/extensions'
 import { Markdown } from '@tiptap/markdown'
-import { EditorState } from '@tiptap/pm/state'
+import type { Node } from '@tiptap/pm/model'
+import { EditorState, NodeSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { Bold, Code, Heading1, Heading2, ImagePlus, Italic, Link2, List, ListChecks, ListOrdered, StickyNote } from 'lucide-react'
 import '../../common/base.css'
 import '../page.css'
 import './note.css'
-import type { NoteDocument } from '@shared/types'
+import { NOTE_MAX_CHARS, type NoteDocument } from '@shared/types'
 import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
@@ -38,16 +39,44 @@ function putText(editor: Editor, markdown: string): void {
   editor.view.updateState(EditorState.create({ doc, selection, plugins }))
 }
 
-/** paste or drop image files: they go into the note as data URLs */
-function insertImages(view: EditorView, files: File[]): boolean {
+/** an image that was not added: the note could not be saved with it, or its file could not be read */
+interface LeftOut {
+  name: string
+  why: 'large' | 'unread'
+}
+
+/**
+ * paste or drop image files: they go into the note as data URLs, one after the other. room: how many more characters the
+ * note can be saved with. An image that would need more, or whose file cannot be read, is not added, and leftOut gets its
+ * name; the ones after it are added
+ */
+function insertImages(view: EditorView, files: File[], room: () => number, leftOut: (image: LeftOut) => void): boolean {
   const images = files.filter((f) => f.type.startsWith('image/'))
   if (!images.length) return false
-  for (const f of images) {
-    void readAsDataUrl(f).then((src) => {
-      const node = view.state.schema.nodes.image?.create({ src, alt: f.name || 'image' })
-      if (node) view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView())
-    })
-  }
+  void (async () => {
+    let last: Node | undefined
+    for (const f of images) {
+      const alt = f.name || 'image'
+      // three bytes of the file are four characters of the note, and the rest is its address, its name and a new line
+      if (Math.ceil(f.size / 3) * 4 + alt.length + 100 > room()) {
+        leftOut({ name: alt, why: 'large' })
+        continue
+      }
+      const src = await readAsDataUrl(f).catch(() => null)
+      if (src === null) {
+        leftOut({ name: alt, why: 'unread' })
+        continue
+      }
+      const node = view.state.schema.nodes.image?.create({ src, alt })
+      if (!node) continue
+      const { selection, tr } = view.state
+      // an image with nothing after it is left selected: the next one goes behind it, not in its place
+      if (last && selection instanceof NodeSelection && selection.node.eq(last)) tr.insert(selection.to, node).setSelection(NodeSelection.create(tr.doc, selection.to))
+      else tr.replaceSelectionWith(node)
+      last = node
+      view.dispatch(tr.scrollIntoView())
+    }
+  })().catch(() => undefined)
   return true
 }
 
@@ -190,6 +219,10 @@ function NotePage(): ReactNode {
   /** the text could not be kept as a new note (the page was to go with the question open) */
   const [copyFailed, setCopyFailed] = useState(false)
   const copying = useRef(false)
+  /** the text is longer than a note is saved with: it stays here, and the note keeps what was saved last */
+  const [tooLarge, setTooLarge] = useState(false)
+  /** the images of the last paste, drop or pick that were not added, each with the reason */
+  const [leftOut, setLeftOut] = useState<LeftOut[]>([])
   const [linking, setLinking] = useState(false)
   const rev = useRef(0)
   /** edits made in the page, and how many of them the last accepted save held */
@@ -204,6 +237,7 @@ function NotePage(): ReactNode {
   const titleRef = useRef('')
   const fileRef = useRef<HTMLInputElement>(null)
 
+  const addImages = useRef<(view: EditorView, files: FileList | null | undefined) => boolean>(() => false)
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false, heading: { levels: [1, 2, 3] } }),
@@ -216,15 +250,24 @@ function NotePage(): ReactNode {
     ],
     editorProps: {
       attributes: { class: 'note-prose', 'aria-label': 'Note' },
-      handlePaste: (view, event) => insertImages(view, [...(event.clipboardData?.files ?? [])]),
-      handleDrop: (view, event) => insertImages(view, [...((event as DragEvent).dataTransfer?.files ?? [])])
+      handlePaste: (view, event) => addImages.current(view, event.clipboardData?.files),
+      handleDrop: (view, event) => addImages.current(view, (event as DragEvent).dataTransfer?.files)
     }
   })
+
+  useEffect(() => {
+    addImages.current = (view, files) => {
+      if (!editor) return false
+      setLeftOut([])
+      return insertImages(view, [...(files ?? [])], () => NOTE_MAX_CHARS - editor.getMarkdown().length, (image) => setLeftOut((l) => [...l, image]))
+    }
+  }, [editor])
 
   const showConflict = useCallback((markdown: string, newRev: number | undefined): void => {
     other.current = markdown
     rev.current = newRev ?? rev.current
     markUnsaved(true)
+    setTooLarge(false)
     setCopyFailed(false)
     setConflict(true)
   }, [])
@@ -239,9 +282,14 @@ function NotePage(): ReactNode {
       const sent = edits.current
       if (going) goingEdits.current = sent
       await invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current, page: PAGE, ...(going ? { going, title: titleRef.current } : {}) }).then((res) => {
-        const r = res as { ok?: boolean; rev?: number; markdown?: string; copied?: string } | null
+        const r = res as { ok?: boolean; rev?: number; markdown?: string; copied?: string; tooLarge?: boolean } | null
         if (r?.ok === false) {
           setStatus('idle')
+          if (r.tooLarge && !r.copied) {
+            if (other.current !== null) return
+            markUnsaved(true)
+            return setTooLarge(true)
+          }
           // the note changed elsewhere first: the text here is kept, and the other version is offered beside it
           if (typeof r.markdown !== 'string' || (other.current !== null && (r.rev ?? 0) < rev.current)) return
           showConflict(r.markdown, r.rev)
@@ -252,6 +300,10 @@ function NotePage(): ReactNode {
         if (r?.ok) {
           savedEdits.current = Math.max(savedEdits.current, sent)
           rev.current = Math.max(rev.current, r.rev ?? 0)
+          if (other.current === null) {
+            markUnsaved(false)
+            setTooLarge(false)
+          }
         }
         setStatus(r?.ok ? 'saved' : 'idle')
       }).finally(() => {
@@ -396,9 +448,30 @@ function NotePage(): ReactNode {
             <StickyNote size={14} strokeWidth={2} />
             <span>Note</span>
             <span className="ml-auto tabular-nums" aria-live="polite" data-note-status="">
-              {conflict ? 'Not saved' : status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
+              {conflict || tooLarge ? 'Not saved' : status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
             </span>
           </div>
+          {tooLarge && (
+            <div className="mb-3 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px] font-semibold" role="alert" data-note-too-large="">
+              This note is too large to save. Everything is still here, and the note keeps what was saved last. Take out what you added last, for example an image, and it
+              saves again.
+            </div>
+          )}
+          {leftOut.length > 0 && (
+            <div className="mb-3 flex items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]" role="alert" data-note-image-refused="">
+              <span className="min-w-0 flex-1 font-semibold break-words">
+                {leftOut.map((image, i) => (
+                  <span key={i} className="block">
+                    {image.name} was not added:{' '}
+                    {image.why === 'large' ? 'the note would be too large to save. A note holds about 15 MB of images.' : 'the file could not be read.'}
+                  </span>
+                ))}
+              </span>
+              <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={() => setLeftOut([])}>
+                OK
+              </button>
+            </div>
+          )}
           {conflict && (
             <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]" role="alert" data-note-conflict="">
               <span className="min-w-0 flex-1 font-semibold">This note changed somewhere else. Your text is still here and not saved.</span>
@@ -450,9 +523,9 @@ function NotePage(): ReactNode {
         multiple
         hidden
         onChange={(e) => {
-          const files = [...(e.target.files ?? [])]
+          // (the list is live: it empties with the field, so it is read first)
+          if (editor) addImages.current(editor.view, e.target.files)
           e.target.value = ''
-          if (editor && files.length) insertImages(editor.view, files)
         }}
       />
     </div>
