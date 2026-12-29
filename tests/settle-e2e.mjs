@@ -156,7 +156,9 @@ async function attempt(t, { tab, i, asked }, { command, payload, onCommitOf, cli
         rec.clicked = true
         setTimeout(() => {
           rec.events.push({ kind: 'click', at: Date.now() })
-          wc.mainFrame.executeJavaScript(a.click, true).catch(() => undefined)
+          // (the commit comes before the page is read: the link may not be there yet)
+          const js = `new Promise((made) => { const go = () => { const e = document.querySelector(${JSON.stringify(a.click)}); if (!e) return setTimeout(go, 5); e.click(); made(Date.now()) }; go() })`
+          wc.mainFrame.executeJavaScript(js, true).then((at) => (rec.clickedAt = at), () => undefined)
         }, 30)
       }
     }
@@ -333,13 +335,16 @@ await part('S4 a slow link clicked while a lost load is watched is not stopped',
       await t.waitFor((x) => x.items.find((it) => it.id === id)?.title === 'Form', 'the form page', 10000)
       await t.app.evaluate(() => globalThis.__swyr.waitIdle())
       await sleep(30)
-      await attempt(t, at, { command: 'tab.navigate', payload: { url: A('/frames?i=' + i) }, onCommitOf: '/done', click: "document.getElementById('slow').click()" })
+      await attempt(t, at, { command: 'tab.navigate', payload: { url: A('/frames?i=' + i) }, onCommitOf: '/done', click: '#slow' })
       await sleep(1200)
       const end = await settled(t, tab)
       const v = await verdict(t, i, '/done', 0)
       if (!end || end.loading) wrong.push(`attempt ${i}: the tab is still loading ${JSON.stringify(end)}`)
-      // swyr starts a lost load again LOST_START_MS (0.4 s) after the page's commit: none may begin that late
-      const late = v.commit ? v.begun.filter((e) => e.at >= v.commit.at + 350) : []
+      // (without an answer from the click, the link's request tells that it was made)
+      const clicked = v.rec.clickedAt ?? log.find((e) => e.path === '/slowlink?i=' + i)?.at
+      // swyr starts a lost load again LOST_START_MS (0.4 s) after the page's commit: none may begin that late once the
+      // link was clicked (a page that is read later than that has no link to click until then)
+      const late = v.commit ? v.begun.filter((e) => e.at >= v.commit.at + 350 && e.at >= clicked) : []
       if (late.length) wrong.push(`attempt ${i}: a load swyr started began ${late[0].at - v.commit.at} ms after the page's commit, over the link`)
       // the address load never began at all: the link alone decides where the tab goes
       if (v.raced && !v.begun.length) {
