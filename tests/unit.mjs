@@ -871,6 +871,11 @@ test('downloads: macOS files that run code or open an address when opened ask fi
   for (const f of ['report.pdf', 'photo.png', 'notes.txt', 'archive.zip', 'song.mp3', 'page.html', 'urlnotes.txt', 'apple.pkgx']) assert.equal(isDangerousDownload(f), false, f)
 })
 
+test('downloads: a saved page of the kind .webarchive, which can run scripts when opened, asks first', () => {
+  for (const f of ['page.webarchive', 'PAGE.WebArchive', 'a.pdf.webarchive', 'page.webarchive.', 'page.webarchive . ', 'page.webarchive\u200b']) assert.equal(isDangerousDownload(f), true, JSON.stringify(f))
+  for (const f of ['page.webarchive.txt', 'page.webarchives', 'webarchive', 'webarchive.pdf']) assert.equal(isDangerousDownload(f), false, f)
+})
+
 test('custom suggestions address: https only, plain http only on this machine', () => {
   assert.equal(cleanSuggestTemplate('https://s.example/ac?q=%s'), 'https://s.example/ac?q={query}')
   for (const u of ['http://localhost:8080/ac?q=%s', 'http://127.0.0.1:4000/ac?q=%s', 'http://[::1]:4000/ac?q=%s']) assert.ok(cleanSuggestTemplate(u), u)
