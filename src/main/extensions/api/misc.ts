@@ -293,6 +293,8 @@ export function badgeColorOf(c: unknown): number[] | undefined {
  * Chrome's own limit (kNonInteractiveMaxTimeout, one minute)
  */
 const SILENT_SIGN_IN_MAX_MS = 60_000
+/** the engine's code for a load that was stopped, or given up for another one */
+const ERR_ABORTED = -3
 /** how long clearing a deleted profile waits for the pages of its ended sign-ins to be gone */
 const SIGN_IN_GONE_MS = 1000
 
@@ -1070,7 +1072,21 @@ export class MiscApis {
         if (abortOnLoad) timer = setTimeout(() => finish('User interaction required.'), Math.min(ms, 1000))
       })
       timer = setTimeout(() => finish('User interaction required.'), Math.min(Math.max(ms, 1000) + 10000, SILENT_SIGN_IN_MAX_MS))
-      void wc.loadURL(start).catch(() => finish('Authorization page could not be loaded.'))
+      const notLoaded = (): void => finish('Authorization page could not be loaded.')
+      let loads = 0
+      wc.on('did-start-navigation', (d) => {
+        if (d.isMainFrame && !d.isSameDocument) loads++
+      })
+      // a page that cannot be loaded ends the sign-in, also one the sign-in page goes on to; a frame's failure does not
+      wc.on('did-fail-load', (_ev, code, _desc, _url, isMainFrame) => {
+        if (isMainFrame && code !== ERR_ABORTED) notLoaded()
+      })
+      // this fails as aborted too when the page goes on to another address (the callback, say) before its load is over:
+      // the sign-in goes on there. Aborted with no other load begun, no other page is on the way (after a download or an
+      // empty answer, say).
+      void wc.loadURL(start).catch((err?: { errno?: number }) => {
+        if (err?.errno !== ERR_ABORTED || loads < 2) notLoaded()
+      })
     })
   }
 }
