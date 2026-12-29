@@ -1,4 +1,5 @@
-// Automatic archiving, and automatic picture-in-picture (BUGS rows 2867 and 2870). Headless against a local server;
+// Automatic archiving, the media bar with several tabs playing, and automatic picture-in-picture (BUGS rows 2867, 2869
+// and 2870). Headless against a local server; test runs keep every page muted, and
 // picture-in-picture is a stand-in in the page, so no floating window opens. Time is moved by the app's own clock.
 // A1: a tab in front for 13 hours and then left is kept, still 11 hours later, and archived 13 hours after it was left.
 // A2: with two windows, a tab left in one is kept, what the other shows and has in front stays, and a tab nobody opened is archived.
@@ -8,6 +9,15 @@
 // A6: a private window's tab counts from when it was left, and nothing on disk names it.
 // A7: a tab left by another window, or shown in one that closed, keeps its place among the recent tabs.
 // A8: a tab left while the clock was ahead counts from the next look, once the clock is right again.
+// C1: closing the media bar stops the tab it shows and brings the other tab that plays, and nothing in another window changes.
+// C2: when the tab in the bar pauses, the bar goes to the one that started last of those heard; the last one stays in it.
+// C3: closing the tab in the bar goes to the one that started last too.
+// C4: the bar passes over a tab whose sound is muted, by its page or in the sidebar, until it is unmuted.
+// C5: a tab heard through an audio object that is not in the page, through Web Audio or from a shadow tree is brought
+//     when the tab in the bar is stopped, and when it closes.
+// C6: a tab that has just started, and that the engine has said nothing of, is brought; one silent since a while is not,
+//     until it is heard.
+// C7: a tab that Stop could not silence comes back when the next one is stopped.
 // D1: a tab left and shown again at once does not go to picture-in-picture; one that stays away does, until it is back.
 // D2: a tab shown again while its video enters picture-in-picture leaves it.
 // D3: a video muted by its page, or with a volume of 0, does not go by itself; a muted one does when asked for (D1 has a
@@ -40,6 +50,28 @@ async function until(fn, label, ms = 10000) {
   throw new Error(`timeout waiting for ${label}`)
 }
 
+/** a second of sound (8 kHz, 8-bit mono), a tone or, with a height of 0, nothing to hear */
+const wav = (height) => {
+  const n = 8000
+  const b = Buffer.alloc(44 + n)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(8000, 24)
+  b.writeUInt32LE(8000, 28)
+  b.writeUInt16LE(1, 32)
+  b.writeUInt16LE(8, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n, 40)
+  for (let i = 0; i < n; i++) b[44 + i] = 128 + Math.round(height * Math.sin((i / 8000) * 2 * Math.PI * 440))
+  return b
+}
+const TONE = wav(60)
+const STILL = wav(0)
+
 /** drawn from a canvas; what it asks for is noted: __asked holds the ids of the videos that asked, __in the one in it */
 const video = (loud, slow, volume = 1) => `<!doctype html><title>Video</title><canvas id="c" width="64" height="64"></canvas>
   <video id="quiet" muted playsinline width="64" height="64"></video>${loud ? '<video id="loud" playsinline width="64" height="64"></video>' : ''}<script>
@@ -51,8 +83,22 @@ const video = (loud, slow, volume = 1) => `<!doctype html><title>Video</title><c
   HTMLVideoElement.prototype.requestPictureInPicture = async function () { __asked.push(this.id); await new Promise((r) => setTimeout(r, ${slow})); window.__in = this; return {} }
   for (const v of document.querySelectorAll('video')) { v.srcObject = document.getElementById('c').captureStream(20); v.volume = ${volume}; v.play() }
 </script>`
+/** ways a page makes a sound that no search of the page for players finds */
+const SOUNDS = {
+  loose: `window.player = new Audio('/tone.wav'); player.loop = true; await player.play()`,
+  synth: `const c = new AudioContext(); window.tone = c.createOscillator(); const g = c.createGain(); g.gain.value = 0.3; tone.connect(g).connect(c.destination); tone.start(); await c.resume()`,
+  shade: `const box = document.body.appendChild(document.createElement('div')); const a = box.attachShadow({ mode: 'closed' }).appendChild(new Audio('/tone.wav')); a.loop = true; await a.play()`
+}
 const server = http.createServer((req, res) => {
   const url = req.url || '/'
+  if (url === '/tone.wav') {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': TONE.length })
+    return res.end(TONE)
+  }
+  if (url === '/still.wav') {
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': STILL.length })
+    return res.end(STILL)
+  }
   const send = (body) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(body)
@@ -62,6 +108,9 @@ const server = http.createServer((req, res) => {
   if (url.startsWith('/quiet')) return send(video(false, 0))
   if (url.startsWith('/zero')) return send(video(true, 0, 0))
   const name = url.slice(1)
+  if (url.startsWith('/song')) return send(`<!doctype html><title>${name}</title><audio src="/tone.wav" loop></audio>`)
+  if (url.startsWith('/still')) return send(`<!doctype html><title>${name}</title><audio src="/still.wav" loop></audio>`)
+  if (SOUNDS[name]) return send(`<!doctype html><title>${name}</title><script>window.start = async () => { ${SOUNDS[name]} }</script>`)
   send(`<!doctype html><title>${name}</title><p>page ${name}</p>`)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -291,6 +340,187 @@ await part('A8 a tab left while the clock was ahead counts from the next look at
     await h.clock(13)
     await h.archiveRun(W)
     assert.deepEqual(await h.kept(read, mid), [false, false])
+  })
+)
+
+const media = async (h, w) => (await h.win(w)).media
+const bar = (h, w, itemId, playing, why) =>
+  until(async () => {
+    const m = await media(h, w)
+    return itemId === null ? !m : m?.itemId === itemId && m.playing === playing
+  }, why, 5000).catch(async () => {
+    throw new Error(`${why}: the bar has ${JSON.stringify(await media(h, w))}, not ${itemId}`)
+  })
+/** the engine says that sound comes from the page */
+const heard = (h, p) => until(async () => h.ev(({ webContents }, i) => webContents.fromId(i).isCurrentlyAudible(), await h.wc(p)), `the sound of ${p}`)
+/** songs in tabs of a window, started one after the other; the tab in front plays nothing */
+async function songs(h, w, ...names) {
+  const ids = []
+  for (const n of names) {
+    const id = await h.open(w, '/song' + n, { background: true })
+    assert.equal(await h.js('/song' + n, `document.querySelector('audio').play().then(() => 1, (e) => String(e))`), 1)
+    await bar(h, w, id, true, `${n} plays`)
+    await heard(h, '/song' + n)
+    ids.push(id)
+  }
+  return ids
+}
+const paused = (h, ...names) => Promise.all(names.map((n) => h.js('/song' + n, `document.querySelector('audio').paused`)))
+
+await part('C1 closing the media bar brings the other tab that plays, and leaves another window alone', () =>
+  run(async (t, h, W) => {
+    await h.open(W, '/front')
+    const [a, b] = await songs(h, W, 'a', 'b')
+    await h.in(W, 'window.new')
+    const X = (await t.waitFor((s) => s.windows.length === 2, 'a second window')).windows.find((w) => w.id !== W).id
+    const [c] = await songs(h, X, 'c')
+    const other = async () => {
+      const w = await h.win(X)
+      return [w.activeItemId, w.media]
+    }
+    const before = [await other(), (await h.win(W)).activeItemId]
+    await h.in(W, 'media.close')
+    await bar(h, W, a, true, 'after closing the bar on b')
+    assert.equal(await h.ev((_e, i) => globalThis.__swyr.shellEvalIn(i, `document.querySelector('[data-media]')?.dataset.media`), W), a, 'the bar on screen')
+    await until(async () => (await paused(h, 'a', 'b', 'c')).join() === 'false,true,false', 'only b stopped')
+    await h.in(W, 'media.close')
+    await bar(h, W, null, false, 'after closing the bar on a')
+    await until(async () => (await paused(h, 'a', 'b', 'c')).join() === 'true,true,false', 'a stopped too')
+    assert.deepEqual([await other(), (await h.win(W)).activeItemId], before, 'what the windows show')
+    assert.equal((await media(h, X)).itemId, c)
+    // b again, by itself
+    await h.js('/songb', `document.querySelector('audio').play().then(() => 1)`)
+    await bar(h, W, b, true, 'b plays again')
+  })
+)
+
+await part('C2 when the tab in the bar pauses, the bar goes to the one that started last of those that play', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/front')
+    const [a, b, c] = await songs(h, W, 'a', 'b', 'c')
+    const pause = (n) => h.js('/song' + n, `document.querySelector('audio').pause(); 1`)
+    // a begins anew: it is the last that started now, then c
+    await pause('a')
+    await until(async () => !(await h.win(W)).tabs[a]?.audible, 'a paused')
+    await bar(h, W, c, true, 'a paused, which the bar did not show')
+    await h.js('/songa', `document.querySelector('audio').play().then(() => 1)`)
+    await bar(h, W, a, true, 'a plays again')
+    assert.equal(await h.in(W, 'media.toggle'), 'paused')
+    await bar(h, W, c, true, 'a paused from the bar')
+    await pause('c')
+    await bar(h, W, b, true, 'c paused')
+    await pause('b')
+    await bar(h, W, b, false, 'b paused, with nothing else playing')
+    // the engine says late that b was heard
+    await h.ev(({ webContents }, i) => void webContents.fromId(i).emit('audio-state-changed', { audible: true }), await h.wc('/songb'))
+    await sleep(1500)
+    await bar(h, W, b, false, 'and it stays paused')
+    assert.equal(await h.in(W, 'media.toggle'), 'playing')
+    await bar(h, W, b, true, 'b plays on')
+  })
+)
+
+await part('C3 closing the tab in the bar goes to the one that started last', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/front')
+    const [, b, c] = await songs(h, W, 'a', 'b', 'c')
+    await h.in(W, 'tab.close', { id: c })
+    await bar(h, W, b, true, 'c closed')
+  })
+)
+
+await part('C4 the bar passes over a tab whose sound is muted', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/front')
+    const [a] = await songs(h, W, 'a')
+    const m = await h.open(W, '/quiet', { background: true })
+    await bar(h, W, m, true, 'the muted video plays')
+    const [b] = await songs(h, W, 'b')
+    const tabs = async () => (await h.win(W)).tabs
+    await h.in(W, 'media.toggle')
+    await bar(h, W, a, true, 'b paused')
+    // the muted video plays for more than a while, and a is muted in the sidebar: nothing is left to hear
+    await sleep(3000)
+    assert.equal(await h.in(W, 'tab.toggleMute', { id: a }), true)
+    await h.js('/songb', `document.querySelector('audio').play().then(() => 1)`)
+    await bar(h, W, b, true, 'b plays again')
+    await h.in(W, 'media.toggle')
+    await bar(h, W, b, false, 'b paused, with only muted tabs playing')
+    await sleep(800)
+    await bar(h, W, b, false, 'and it stays')
+    assert.deepEqual([(await tabs())[a].audible, (await tabs())[m].audible], [true, true], 'the others play on')
+    assert.equal(await h.in(W, 'tab.toggleMute', { id: a }), false)
+    await bar(h, W, a, true, 'a unmuted')
+  })
+)
+
+for (const kind of Object.keys(SOUNDS)) {
+  await part(`C5 a tab heard without a player in the page is brought (${kind})`, () =>
+    run(async (_t, h, W) => {
+      await h.open(W, '/front')
+      const a = await h.open(W, '/' + kind, { background: true })
+      await h.js('/' + kind, 'start().then(() => 1)')
+      await heard(h, '/' + kind)
+      await bar(h, W, a, true, 'its sound')
+      const [b] = await songs(h, W, 'b')
+      await h.in(W, 'media.close')
+      await bar(h, W, a, true, 'after Stop on b')
+      const again = `document.querySelector('audio').play().then(() => 1)`
+      await h.js('/songb', again)
+      await bar(h, W, b, true, 'b plays again')
+      await heard(h, '/songb')
+      await h.in(W, 'tab.close', { id: b })
+      await bar(h, W, a, true, 'after b closed')
+      await sleep(1500)
+      await bar(h, W, a, true, 'and later')
+    })
+  )
+}
+
+await part('C6 a tab the engine has said nothing of yet is brought, and a silent one is not', () =>
+  run(async (_t, h, W) => {
+    const play = (p) => h.js(p, `document.querySelector('audio').play().then(() => 1)`)
+    await h.open(W, '/front')
+    const a = await h.open(W, '/still', { background: true })
+    const [b] = await songs(h, W, 'b')
+    // the clock stands still: what starts now has just started
+    await h.ev(() => {
+      const at = Date.now()
+      globalThis.__moved = 0
+      Date.now = () => at + globalThis.__moved
+    })
+    await play('/still')
+    await bar(h, W, a, true, 'a starts')
+    await h.js('/songb', `document.querySelector('audio').pause(); 1`)
+    await until(async () => !(await h.win(W)).tabs[b]?.audible, 'b paused')
+    await play('/songb')
+    await bar(h, W, b, true, 'b plays again')
+    await h.in(W, 'media.close')
+    await bar(h, W, a, true, 'a has just started')
+    await play('/songb')
+    await bar(h, W, b, true, 'b once more')
+    await h.ev(() => (globalThis.__moved = 60_000))
+    await h.in(W, 'media.close')
+    await bar(h, W, null, false, 'a has been silent for a minute')
+    // it is heard
+    await h.js('/still', `(async () => { const e = document.querySelector('audio'); const a = new Audio('/tone.wav'); a.loop = true; e.after(a); await a.play(); return 1 })()`)
+    await bar(h, W, a, true, 'a is heard')
+  })
+)
+
+await part('C7 a tab that Stop could not silence comes back when the next one is stopped', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/front')
+    const a = await h.open(W, '/loose', { background: true })
+    const [b] = await songs(h, W, 'b')
+    await h.js('/loose', 'start().then(() => 1)')
+    await heard(h, '/loose')
+    await bar(h, W, a, true, 'its sound')
+    await h.in(W, 'media.close')
+    await bar(h, W, b, true, 'after Stop on a')
+    await h.in(W, 'media.close')
+    await bar(h, W, a, true, 'after Stop on b')
+    assert.equal(await h.js('/loose', 'player.paused'), false)
   })
 )
 

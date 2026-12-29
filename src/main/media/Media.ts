@@ -154,11 +154,20 @@ async function enterPip(wc: WebContents, away?: () => boolean): Promise<boolean>
   return (await runAsGesture(wc, pipEnter(auto), { frame: f }).catch(() => false)) === true
 }
 
+/** how long after a tab starts to play the engine may still have to say that it is heard */
+const UNHEARD_MS = 3000
+/** how long after a tab was paused or stopped the engine may still say so */
+const FADE_MS = 1000
+
 export class MediaTracker {
   /** tabs of this window that currently play media */
   readonly playing = new Set<string>()
   /** the tab shown in the sidebar media bar */
   current: string | null = null
+  /** when each tab with a page last started to play, the last one at the end */
+  private readonly startedAt = new Map<string, number>()
+  /** when a tab was last paused or stopped */
+  private readonly endedAt = new Map<string, number>()
   /** tabs we put into picture-in-picture */
   readonly pip = new Set<string>()
   /** tabs the person muted in a private or a blank window, which has no key: kept in memory only */
@@ -194,6 +203,8 @@ export class MediaTracker {
     const started = (): void => {
       const fresh = !this.playing.has(id) || this.current !== id
       this.playing.add(id)
+      this.startedAt.delete(id)
+      this.startedAt.set(id, Date.now())
       this.current = id
       if (fresh) this.record(id, wc)
       this.w.core.scheduleBroadcast()
@@ -201,17 +212,55 @@ export class MediaTracker {
     // fires for media in any frame of the page, iframes included
     wc.on('media-started-playing', started)
     // an iframe player that makes sound counts as playing even if the media event was missed
+    const heard = (): void => {
+      if (wc.isDestroyed() || !wc.isCurrentlyAudible()) return
+      if (this.playing.has(id)) this.passBar()
+      else started()
+    }
     wc.on('audio-state-changed', (e) => {
-      if (e.audible && !this.playing.has(id)) started()
+      if (!e.audible) return
+      // (of a tab just paused or stopped the engine may say so late: asked again once that is over)
+      const rest = (this.endedAt.get(id) ?? 0) + FADE_MS - Date.now()
+      if (this.playing.has(id) || rest <= 0) heard()
+      else setTimeout(heard, rest + 100).unref()
     })
     wc.on('media-paused', () => {
       // another frame of the page may still be playing
       void inEveryFrame(wc, MEDIA_PLAYING).then((r) => {
         if (r.some((x) => x === true)) return
         this.playing.delete(id)
+        this.ended(id)
         this.w.core.scheduleBroadcast()
       })
     })
+  }
+
+  /** a tab paused or was stopped: the bar goes on, now or once the engine no longer says that this one is heard */
+  private ended(id: string): void {
+    this.endedAt.set(id, Date.now())
+    this.passBar(id)
+    setTimeout(() => this.passBar(id), FADE_MS + 100).unref()
+  }
+
+  /**
+   * the tab in the bar no longer plays, or none is in it: the bar goes to the tab of this window that started last of
+   * those the engine says are heard and that are not muted in the sidebar. The engine hears what no search of the page
+   * for players finds (Web Audio, an audio object that is not in the page). With none it goes to one that started so
+   * lately that the engine may not have said so yet, else it stays as it is. not: the tab that just ended
+   */
+  private passBar(not?: string): void {
+    if (this.current !== null && this.playing.has(this.current)) return
+    const now = Date.now()
+    const ids = [...this.startedAt.keys()].reverse().filter((id) => id !== not && id !== this.current && !this.muted.has(id))
+    const heard = (id: string): boolean => {
+      const wc = this.w.tabs.get(id)?.webContents
+      return wc !== undefined && !wc.isDestroyed() && wc.isCurrentlyAudible() && (this.playing.has(id) || now - (this.endedAt.get(id) ?? 0) > FADE_MS)
+    }
+    const next = ids.find(heard) ?? ids.find((id) => this.playing.has(id) && now - (this.startedAt.get(id) ?? 0) < UNHEARD_MS)
+    if (next === undefined) return
+    this.playing.add(next)
+    this.current = next
+    this.w.core.scheduleBroadcast()
   }
 
   /**
@@ -243,7 +292,12 @@ export class MediaTracker {
     this.capture.delete(id)
     this.playing.delete(id)
     this.pip.delete(id)
-    if (this.current === id) this.current = [...this.playing][0] ?? null
+    this.startedAt.delete(id)
+    this.endedAt.delete(id)
+    if (this.current === id) {
+      this.current = null
+      this.passBar()
+    }
   }
 
   /** mute or unmute a tab (undefined: toggle); returns whether it is muted now */
@@ -256,6 +310,7 @@ export class MediaTracker {
     const now = this.muted.has(id)
     const wc = this.w.tabs.get(id)?.webContents
     if (wc && !wc.isDestroyed()) wc.setAudioMuted(now || SILENT_TEST)
+    if (!now) this.passBar()
     this.w.core.scheduleBroadcast()
     return now
   }
@@ -382,9 +437,11 @@ export class MediaTracker {
   }
 
   async stop(id: string): Promise<boolean> {
-    // the bar closes at once; the pause reaches the page when it answers (a hung page may never)
+    // the tab leaves the bar at once; the pause reaches the page when it answers (a hung page may never). Another tab
+    // that is heard goes on, and takes its place
     this.playing.delete(id)
     if (this.current === id) this.current = null
+    this.ended(id)
     this.w.core.scheduleBroadcast()
     const wc = this.w.tabs.get(id)?.webContents
     if (wc && !wc.isDestroyed()) void inEveryFrame(wc, MEDIA_PAUSE)
