@@ -215,7 +215,7 @@ function watchNavigation(wc: WebContents): void {
     const n = underWay.get(wc)
     if (d.isMainFrame && n) n.url = d.url
   })
-  // a commit, a failure, a stop, a download and mostly an answer without a page end it here; groundsFor covers the rest
+  // a commit, a failure, a stop, its own download and mostly an answer without a page end it here; groundsFor covers the rest
   wc.on('did-navigate', over)
   const failed = (_e: unknown, _code: number, _desc: string, url: string, isMainFrame: boolean): void => {
     // (one that another navigation took the place of fails after that one began)
@@ -228,11 +228,19 @@ function watchNavigation(wc: WebContents): void {
   if (!downloadSessions.has(wc.session)) watchDownloads(wc.session)
 }
 
-/** a navigation that turns into a download is over (one listener per session, made where no page is in scope) */
+/** an address as a request names it: without its #part */
+const sansHash = (url: string): string => url.split('#')[0]
+
+/**
+ * a navigation that turns into a download is over (one listener per session, made where no page is in scope). The
+ * addresses of such a download, redirects included, have the one the navigation is at; a download without it is taken to
+ * be another one (from a frame, a link or a menu, say), and the load under way goes on
+ */
 function watchDownloads(ses: Session): void {
   downloadSessions.add(ses)
-  ses.on('will-download', (_e, _item, source) => {
-    if (source) underWay.delete(source)
+  ses.on('will-download', (_e, item, source) => {
+    const n = source && underWay.get(source)
+    if (n && item.getURLChain().some((u) => sansHash(u) === sansHash(n.url))) underWay.delete(source)
   })
 }
 
