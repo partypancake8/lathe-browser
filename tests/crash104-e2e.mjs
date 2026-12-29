@@ -43,7 +43,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
-import { launch, repo, sleep, tmpDir } from './harness.mjs'
+import { launch, repo, sleep, tmpDir, within } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
 watchdog('crash104-e2e', 20)
@@ -74,8 +74,27 @@ const dropped = `http://127.0.0.1:${dropping.address().port}/dropped`
 const refused = `http://127.0.0.1:${closedPort}/refused`
 
 const manifestOf = (id) => `chrome-extension://${id}/manifest.json`
+/** an answer of the app, which fails after 20 s with the name of the step: a call without an answer would hold up the whole file */
+const timed = (label, p) =>
+  within(p, 20000, () => {
+    throw new Error(`no answer within 20 s: ${label}`)
+  })
 /** how many live pages show this address */
-const pagesAt = (t, url) => t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).length, url)
+const pagesAt = (t, url) =>
+  timed(`the number of pages at ${url}`, t.app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u).length, url))
+/** runs every step of a cleanup, prints what fails in it, and then throws the first failure: that of the test itself if it had one */
+const cleanUp = async (failure, steps) => {
+  let first = failure
+  for (const [label, fn] of steps) {
+    try {
+      await fn()
+    } catch (err) {
+      console.log(`cleanup, ${label}: ${err.message.split('\n')[0]}`)
+      first ??= err
+    }
+  }
+  if (first) throw first
+}
 const until = async (fn, label, ms = 10000) => {
   const t0 = Date.now()
   while (Date.now() - t0 < ms) {
@@ -294,22 +313,26 @@ try {
   const signInPage = `http://127.0.0.1:${held.address().port}/held`
   /** starts a sign-in from a page of the extension that does not close with it, so the answer can still be read */
   const startSignIn = (partition, id, details) =>
-    t.app.evaluate(
-      async ({ BrowserWindow }, { partition, id, details }) => {
-        const win = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true } })
-        win.on('close', (e) => e.preventDefault())
-        await win.loadURL(`chrome-extension://${id}/driver.html`)
-        const flow = { win, answer: null }
-        globalThis.__flow = flow
-        void win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify(details)}).then((u) => 'url: ' + u, (e) => 'error: ' + e.message)`, true).then(
-          (a) => (flow.answer = a),
-          (e) => (flow.answer = 'lost: ' + e.message)
-        )
-      },
-      { partition, id, details }
+    timed(
+      "the start of a sign-in (the extension's page loads)",
+      t.app.evaluate(
+        async ({ BrowserWindow }, { partition, id, details }) => {
+          const win = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true } })
+          win.on('close', (e) => e.preventDefault())
+          // known before the page loads: endDriver takes the window away also when the load hangs
+          const flow = { win, answer: null }
+          globalThis.__flow = flow
+          await win.loadURL(`chrome-extension://${id}/driver.html`)
+          void win.webContents.executeJavaScript(`chrome.identity.launchWebAuthFlow(${JSON.stringify(details)}).then((u) => 'url: ' + u, (e) => 'error: ' + e.message)`, true).then(
+            (a) => (flow.answer = a),
+            (e) => (flow.answer = 'lost: ' + e.message)
+          )
+        },
+        { partition, id, details }
+      )
     )
-  const answer = () => t.app.evaluate(() => globalThis.__flow.answer)
-  const endDriver = () => t.app.evaluate(() => globalThis.__flow?.win.destroy())
+  const answer = () => timed('the answer of the sign-in', t.app.evaluate(() => globalThis.__flow.answer))
+  const endDriver = () => timed("the end of the extension's page", t.app.evaluate(() => globalThis.__flow?.win.destroy()))
   const partitionOf = (p) => p.partition || `persist:profile-${p.id}`
   const LONG = { url: signInPage, interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 45000 }
 
@@ -329,33 +352,40 @@ try {
     await check(`W3 a sign-in ${interactive ? 'in a tab' : 'out of sight'} ends when its extension is ${WAYS[how]}: the page closes, the call fails`, async () => {
       const ext = await t.dispatch('extensions.loadUnpacked', { path: IDENTITY })
       const partition = partitionOf((await t.state()).profiles.find((p) => !p.incognito))
+      let failure
       try {
         await startSignIn(partition, ext.id, { ...LONG, interactive })
         await until(async () => (await pagesAt(t, signInPage)) === 1, 'the sign-in page')
         assert.equal(await answer(), null, 'the sign-in is under way')
         if (how === 'reload') {
           // by the extension itself; the engine tells the session of an unload and a load
-          await t.app.evaluate(({ session }, partition) => {
+          await timed('the reload asked for', t.app.evaluate(({ session }, partition) => {
             const seen = (globalThis.__reload = [])
             const exts = session.fromPartition(partition).extensions
             for (const ev of ['extension-unloaded', 'extension-loaded']) exts.once(ev, (_e, x) => seen.push(`${ev} ${x.id}`))
             void globalThis.__flow.win.webContents.executeJavaScript('setTimeout(() => chrome.runtime.reload(), 0), 0').catch(() => undefined)
-          }, partition)
-          await until(() => t.app.evaluate(() => globalThis.__reload.length === 2), 'the reload')
-          assert.deepEqual(await t.app.evaluate(() => globalThis.__reload), [`extension-unloaded ${ext.id}`, `extension-loaded ${ext.id}`])
+          }, partition))
+          await until(() => timed('the events of the reload', t.app.evaluate(() => globalThis.__reload.length === 2)), 'the reload')
+          assert.deepEqual(await timed('the names of the events of the reload', t.app.evaluate(() => globalThis.__reload)), [`extension-unloaded ${ext.id}`, `extension-loaded ${ext.id}`])
         } else assert.equal(await t.dispatch(`extensions.${how}`, how === 'toggle' ? { id: ext.id, enabled: false } : { id: ext.id }), true)
         await until(async () => (await pagesAt(t, signInPage)) === 0, 'the sign-in page to close', 3000)
         await until(async () => (await answer()) !== null, 'the answer', 3000)
         assert.match(await answer(), /^error: The extension was turned off, removed or reloaded/)
-      } finally {
-        await endDriver()
-        // what a failed step left open
-        await t.app.evaluate(async ({ webContents }, u) => {
-          await new Promise((done) => setTimeout(done, 0))
-          for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL() === u) wc.close()
-        }, signInPage)
-        if (how === 'toggle') await t.dispatch('extensions.toggle', { id: ext.id, enabled: true })
+      } catch (err) {
+        failure = err
       }
+      await cleanUp(failure, [
+        ["the extension's page", endDriver],
+        [
+          'the pages a failed step left open',
+          () =>
+            timed('the close of the sign-in pages', t.app.evaluate(async ({ webContents }, u) => {
+              await new Promise((done) => setTimeout(done, 0))
+              for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL() === u) wc.close()
+            }, signInPage))
+        ],
+        ['the extension on again', () => how === 'toggle' && t.dispatch('extensions.toggle', { id: ext.id, enabled: true })]
+      ])
     })
   }
 
