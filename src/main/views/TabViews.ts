@@ -448,7 +448,8 @@ export class TabViews {
 
   /**
    * whether a loaded background tab may be unloaded: never the tab on screen, a pane of any split, a tab playing
-   * media or in picture-in-picture, a pinned tab or favorite, swyr's own pages, or a page that is still loading
+   * media or in picture-in-picture, a pinned tab or favorite, swyr's own pages, a page that is still loading, or a
+   * tab whose own side panel is open (it closes with the page, and what was typed in it goes)
    */
   private mayUnload(id: string): boolean {
     const v = this.views.get(id)
@@ -462,7 +463,7 @@ export class TabViews {
     if (s.items.some((i) => i.panes?.itemIds.includes(id))) return false
     const wc = v.webContents
     if (wc.isLoading() || isInternalUrl(wc.getURL()) || isInternalUrl(item.url || '')) return false
-    return true
+    return !extensionsService()?.apis.sidePanels.openForTab(wc.id)
   }
 
   /** unload tabs out of sight for UNLOAD_AFTER_MS, and the oldest one while the app is over UNLOAD_RSS_MB */

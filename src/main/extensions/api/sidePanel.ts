@@ -265,6 +265,11 @@ export class SidePanels {
     return this.open(w, tab.session, extensionId, tab.id)
   }
 
+  /** whether a tab-specific panel is open for a tab, on screen or behind another tab */
+  openForTab(tabId: number): boolean {
+    return [...this.wins.values()].some((wp) => wp.tabs.has(tabId))
+  }
+
   /** the header's close button: closes the panel in front */
   closeShown(w: ApiWindow): boolean {
     const r = this.resolve(w)
