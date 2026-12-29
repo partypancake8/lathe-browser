@@ -221,7 +221,7 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
     }
     let pane = target
     if (!pane) {
-      const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url : 'swyr://newtab'
+      const url = opts.url && !isCodeUrl(opts.url) ? resolveWithSettings(opts.url, st.settings).url || 'swyr://newtab' : 'swyr://newtab'
       pane = fresh(isCodeUrl(url) ? 'swyr://newtab' : url)
     }
     else if (joinsAsCopy(w, pane, owner)) pane = fresh(shown.target!.url, shown.target)

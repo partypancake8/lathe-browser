@@ -35,6 +35,87 @@ export function typedAddress(t: string): string | null {
   return (h.local ? 'http://' : 'https://') + h.host + (m[2] ?? '') + (m[3] ?? '')
 }
 
+/** quotes and brackets that may stand around the whole text, each with what closes it */
+const AROUND = new Map([
+  ['"', '"'], ["'", "'"], ['`', '`'], ['(', ')'], ['[', ']'], ['{', '}'], ['<', '>'],
+  ['\u201c', '\u201d'], ['\u201d', '\u201d'], ['\u201e', '\u201c\u201d'], ['\u2018', '\u2019'], ['\u201a', '\u2018\u2019'], ['\u00ab', '\u00bb'], ['\u2039', '\u203a'],
+  ['\u300c', '\u300d'], ['\u300e', '\u300f'], ['\u3008', '\u3009'], ['\u300a', '\u300b'], ['\u3010', '\u3011']
+])
+
+/** the text without quotes or brackets around it and without the punctuation of a sentence at its end */
+function bared(text: string): string {
+  let from = 0
+  let to = text.length
+  for (;;) {
+    while (to > from && '.,;!?'.includes(text[to - 1])) to--
+    if (to - from < 2 || !AROUND.get(text[from])?.includes(text[to - 1])) return text.slice(from, to)
+    from++
+    to--
+  }
+}
+
+/** a host typedAddress takes, with a port and a path or not, that a URL can hold; null for other text and for a query */
+function hostAndPath(rest: string): { typed: string; url: string } | null {
+  const url = /[?#]/.test(rest) ? null : typedAddress(rest)
+  try {
+    return url && new URL(url).hostname ? { typed: rest, url } : null
+  } catch {
+    return null
+  }
+}
+
+/** zero width space, non-joiner and joiner, word joiner and byte order mark: a password can be pasted with one in it, and the last counts as white space */
+const NO_WIDTH_RE = /[\u200b-\u200d\u2060\ufeff]/g
+
+/**
+ * one word (no white space) with a colon and an @ somewhere after it can hold a password. This comes before the text is
+ * read as an address or a search:
+ *  - user:password@host, with something on each side of the colon, one @, no / ? or # before it and a host after it that
+ *    swyr opens when it is typed alone: that host with its port and path, without what stood before it
+ *  - http:// or https:// in front: that address as it is (kept), without quotes or brackets around it
+ *  - null for text to be read as an address or a search: a mailto or file address typed as such, one with :// and another
+ *    scheme that swyr opens, and other text with a slash between the colon and the @ (site:host.example/@name,
+ *    host.example:8080/a@b)
+ *  - 'unsure' for others, which are neither opened nor searched for: user:password@name, host.example:8080?x=a@b, and an
+ *    address with :// and a scheme that swyr does not open (ftp://user:password@host)
+ * Judged with wide signs read as plain ones (NFKC), without the characters of NO_WIDTH_RE, quotes or brackets around it
+ * and punctuation at its end.
+ */
+export function typedSignIn(input: string): { typed: string; url: string; kept?: true } | 'unsure' | null {
+  const t = input.replace(NO_WIDTH_RE, '').trim()
+  if (/\s/.test(t)) return null
+  const plain = t.normalize('NFKC')
+  const word = bared(plain)
+  const colon = word.indexOf(':')
+  const at = colon < 0 ? -1 : word.indexOf('@', colon + 1)
+  if (at < 0) return null
+  if (/^(mailto|file):/i.test(input.trim()) && looksLikeUrl(input)) return null
+  const before = word.slice(0, colon)
+  if (word.startsWith('//', colon + 1) && !/[/?#]/.test(before)) {
+    if (/^https?$/i.test(before)) {
+      const url = [t, bared(t)].find((x) => /^https?:/i.test(x)) ?? word
+      return { typed: url, url, kept: true }
+    }
+    return looksLikeUrl(input) ? null : 'unsure'
+  }
+  if (word.slice(colon + 1, at).includes('/')) return null
+  if (!before || at === colon + 1 || word.indexOf('@') !== at || word.includes('@', at + 1) || /[/?#]/.test(word.slice(0, at))) return 'unsure'
+  // what is opened is the text as it was typed, where that is a host and a path by itself
+  const asTyped = plain.startsWith(word) ? hostAndPath(t.slice(t.search(/[@\ufe6b\uff20]/) + 1)) : null
+  return asTyped ?? hostAndPath(word.slice(at + 1)) ?? 'unsure'
+}
+
+/** whether an address typed with its scheme holds a user name or a password (http://user:password@host) */
+function holdsSignIn(url: string): boolean {
+  try {
+    const u = new URL(url.replace(/^(view-source:)+/i, ''))
+    return Boolean(u.username || u.password)
+  } catch {
+    // (http or https text the engine cannot read as an address: what stands before an @ in it may still be one)
+    return /^https?:/i.test(url) && url.includes('@')
+  }
+}
+
 export function looksLikeUrl(input: string): boolean {
   const t = input.trim()
   if (!t || /\s/.test(t)) return false
@@ -67,7 +148,7 @@ const IPV4_RE = /(^|[^\d.])\d{1,3}(\.\d{1,3}){3}(?!\.?\d)/
 /** one word of a search phrase: not part of an address, a local path, a sign-in or a key */
 function plainWord(typed: string): boolean {
   const word = typed.replace(OPENING_RE, '').replace(CLOSING_RE, '').replace(SEARCH_OPERATOR_RE, '')
-  if (/[@\uff20\\]/.test(word) || word.startsWith('~')) return false
+  if (/[@\\]/.test(word) || word.startsWith('~')) return false
   if (word.includes(':') && !TIME_OR_RATIO_RE.test(word) && !WORD_COLON_RE.test(word)) return false
   if (word.includes('/') && !PLAIN_SLASH_RE.test(word)) return false
   // a name joined to its value (password=..., ?id=...)
@@ -80,7 +161,8 @@ function plainWord(typed: string): boolean {
 /**
  * whether typed text is plainly words to search for, the only text that may go to a suggestion service while it is
  * being typed. Text shaped like an address, a local path, a user name with a password, a name=value, a long key or a
- * card number is not, which costs only the suggestions; searching for it with Enter still works. It judges the shape
+ * card number is not, nor is one word with a colon inside it (user:password as it is being typed, but define:word too).
+ * That costs only the suggestions; what Enter does is for resolveWithSettings to say. It judges the shape
  * of the text as it stands. Some private text looks like words and passes, such as a bare password, one after a word
  * with no sign between them (password hunter2) or after a label in another language, a single host name, word/word, and
  * the first characters of a key typed by hand.
@@ -89,9 +171,13 @@ export function isPlainSearchPhrase(input: string): boolean {
   const t = input.trim()
   // eslint-disable-next-line no-control-regex
   if (!t || t.length > 200 || /[\x00-\x1f\x7f\u2028\u2029]/.test(t)) return false
-  if (looksLikeUrl(t) || SCHEME_WORD_RE.test(t) || CARD_RE.test(t)) return false
-  if (NAME_VALUE_RE.test(t) || SECRET_LABEL_RE.test(t) || IPV4_RE.test(t)) return false
-  return t.split(/\s+/).every(plainWord)
+  // (a wide colon or @ counts as a plain one, and the characters of NO_WIDTH_RE do not count)
+  const plain = t.replace(NO_WIDTH_RE, '').normalize('NFKC')
+  // user:password while it is typed, before the @ is there
+  if (!/\s/.test(t.replace(NO_WIDTH_RE, '')) && /:[^/]/.test(plain)) return false
+  if (looksLikeUrl(plain) || SCHEME_WORD_RE.test(plain) || CARD_RE.test(plain)) return false
+  if (NAME_VALUE_RE.test(plain) || SECRET_LABEL_RE.test(plain) || IPV4_RE.test(plain)) return false
+  return plain.split(/\s+/).every(plainWord)
 }
 
 /**
@@ -133,9 +219,12 @@ export function searchUrl(query: string, template = DEFAULT_SEARCH): string {
   return template.split('%s').join(encodeURIComponent(query.replace(/\s+/g, ' ').trim()))
 }
 
+/** the address the text opens or the search for it; empty for text that is neither opened nor searched for (typedSignIn) */
 export function resolveInput(input: string, template = DEFAULT_SEARCH): string {
   const t = input.trim()
   if (!t) return 'swyr://newtab'
+  const signIn = typedSignIn(t)
+  if (signIn) return signIn === 'unsure' ? '' : signIn.url
   // text with a space or a line break in it is words to search for, even when it starts like an address
   if (/\s/.test(t)) return searchUrl(t, template)
   if (SCHEME_RE.test(t)) return t
@@ -173,10 +262,21 @@ export function hostOf(url: string): string {
 }
 
 export interface ResolvedInput {
+  /** empty for held */
   url: string
-  kind: 'url' | 'search' | 'siteSearch'
+  /** held: neither opened nor searched for, the label says why */
+  kind: 'url' | 'search' | 'siteSearch' | 'held'
   label: string
+  /** a user name and password in front of the host: left out of url and typed, or kept in an address typed with its scheme */
+  signIn?: 'leftOut' | 'kept'
+  /** the address as typed, without them, or without the quotes around it */
+  typed?: string
 }
+
+/** what a window says when the user name and password were left out of the address it opens */
+export const SIGN_IN_LEFT_OUT = 'The user name and password were left out'
+/** what it says of text that may hold a password and is neither opened nor searched for */
+export const SIGN_IN_UNSURE = 'This may hold a password, so it is not opened or searched.'
 
 /** resolve with site search keywords ("yt cats") and the default engine */
 export function resolveWithSettings(
@@ -184,12 +284,18 @@ export function resolveWithSettings(
   settings: { searchEngine: string; siteSearch: { keyword: string; name: string; urlTemplate: string }[] }
 ): ResolvedInput {
   const t = input.trim()
+  const signIn = typedSignIn(t)
+  if (signIn === 'unsure') return { url: '', kind: 'held', label: SIGN_IN_UNSURE }
+  if (signIn) {
+    const how = signIn.kept ? (holdsSignIn(signIn.url) ? ({ signIn: 'kept' } as const) : {}) : ({ signIn: 'leftOut' } as const)
+    return { url: signIn.url, kind: 'url', label: signIn.typed, typed: signIn.typed, ...how }
+  }
   // the words may run over more than one line (pasted text)
   const m = /^(\S+)\s+([\s\S]+)$/.exec(t)
   if (m) {
     const site = settings.siteSearch.find((s) => s.keyword.toLowerCase() === m[1].toLowerCase())
     if (site) return { url: searchUrl(m[2], site.urlTemplate), kind: 'siteSearch', label: `Search ${site.name} for "${m[2]}"` }
   }
-  if (looksLikeUrl(t)) return { url: resolveInput(t), kind: 'url', label: t }
+  if (looksLikeUrl(t)) return { url: resolveInput(t), kind: 'url', label: t, ...(holdsSignIn(t) ? { signIn: 'kept' } : {}) }
   return { url: searchUrl(t, settings.searchEngine || DEFAULT_SEARCH), kind: 'search', label: `Search for "${t}"` }
 }

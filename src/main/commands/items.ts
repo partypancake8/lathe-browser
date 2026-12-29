@@ -2,7 +2,7 @@
 import { Menu, clipboard, type MenuItemConstructorOptions } from 'electron'
 import type { ArchiveEntry, DialogKind, Item, MenuEntry, PersistedState, Section, Space } from '@shared/types'
 import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer, isPrivateItem, isWithin, itemTitle, itemVisibleInSpace, nextOrder, siblingsOf, sortedSpaces, spaceById, spacesOn } from '@shared/ops'
-import { resolveWithSettings } from '@shared/url'
+import { resolveWithSettings, SIGN_IN_LEFT_OUT } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
 import { allMayClose, openElsewhere, openElsewhereNotice, pagesIn, pagesOf } from './builtins'
@@ -438,12 +438,19 @@ export function registerItemCommands(c: Commands): void {
     const input = str(p.url) ?? str(p.input)
     // round 8: javascript: and vbscript: never load into a tab (they would run in the page that is showing)
     if (!input || isCodeUrl(input)) return false
-    const url = resolveWithSettings(input, core.store.state.settings).url
+    const found = resolveWithSettings(input, core.store.state.settings)
+    if (found.kind === 'held') {
+      w.notice(found.label)
+      return false
+    }
+    const { url } = found
     if (isCodeUrl(url)) return false
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
-    noteTyped(typeof p.typed === 'string' ? p.typed : input, url)
+    noteTyped(typeof p.typed === 'string' ? p.typed : (found.typed ?? input), url)
+    // (the command bar sends the address without them, and says so)
+    const signInLeftOut = found.signIn === 'leftOut' || p.signInLeftOut === true
     const item = splitTarget(core, w, findItem(core, p, w))
-    if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url }, w)
+    if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url, signInLeftOut }, w)
     // a tab in another window's own list goes there in that window, as Switch shows it there
     const home = core.homeOf(item, w)
     const at = home ?? w
@@ -453,6 +460,7 @@ export function registerItemCommands(c: Commands): void {
     core.store.update(() => (item.url = url))
     const view = at.tabs.get(item.id)
     if (view) loadAfterFirstCommit(view.webContents, url)
+    if (signInLeftOut) w.notice(SIGN_IN_LEFT_OUT)
     if (home) return core.commands.run('tab.activate', { id: item.id }, w)
     if (w.activeItemId !== item.id) w.activate(item.id)
     else w.focusContent()

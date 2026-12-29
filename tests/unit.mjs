@@ -1093,6 +1093,105 @@ if (failedAsync) {
     assert.equal(urlM.searchUrl('a b', 'https://s.example/?q=%s&also=%s'), 'https://s.example/?q=a%20b&also=a%20b')
   })
 
+  await hunt('hist180 one word with a colon and an @: a certain sign-in opens its host alone, an unsure one is held, others are searched for', () => {
+    needs(urlM, 'typedSignIn')
+    // the host with its port and path, and nothing of what stood before it
+    const opened = [
+      ['user:pass@192.168.1.1', 'http://192.168.1.1'],
+      ['user:pass@192.168.1.1:8080/x', 'http://192.168.1.1:8080/x'],
+      ['user:pass@example.com', 'https://example.com'],
+      ['user:pass@example.com:8443/a', 'https://example.com:8443/a'],
+      ['user:pa:ss@example.com', 'https://example.com'],
+      ['user:pass@localhost:3000', 'http://localhost:3000'],
+      ['user:pass@[::1]:8080/x', 'http://[::1]:8080/x'],
+      ['user:pass@[fe80::1]', 'http://[fe80::1]'],
+      ['user:pass@bücher.example/a', 'https://' + idn('bücher.example') + '/a'],
+      ['user:pass@xn--bcher-kva.example', 'https://xn--bcher-kva.example'],
+      [' user:pass@192.168.1.1\n', 'http://192.168.1.1'],
+      // punctuation after it, quotes and brackets around it
+      ['user:pass@192.168.1.1.', 'http://192.168.1.1'],
+      ['user:pass@example.com!', 'https://example.com'],
+      ['"user:pass@example.com".', 'https://example.com'],
+      ['user:pass@example.com:8080.', 'https://example.com:8080'],
+      ['user:pass@example.com...', 'https://example.com'],
+      ['user:pass@example.com\u2026', 'https://example.com'],
+      ['"user:pass@192.168.1.1/a"', 'http://192.168.1.1/a'],
+      ['<user:pass@[::1]>,', 'http://[::1]'],
+      ['\u201cuser:pass@example.com\u201d', 'https://example.com'],
+      ['\u300cuser:pass@example.com\u300d', 'https://example.com'],
+      // the path as it was typed, once the host is certain
+      ['user:pass@example.com/a.', 'https://example.com/a.'],
+      ['user:pass@example.com/\ufb01le', 'https://example.com/\ufb01le'],
+      // wide and small signs
+      ['user\uff1apass\uff20192.168.1.1', 'http://192.168.1.1'],
+      ['user\ufe55pass\ufe6b192.168.1.1', 'http://192.168.1.1'],
+      ['user:pass@\uff11\uff12\uff17.0.0.1', 'http://127.0.0.1'],
+      // characters that take no room, the byte order mark too
+      ['user:pass\ufeff@host.example', 'https://host.example'],
+      ['us\u200ber\u200c:\u200dpass\u2060@host.example\ufeff', 'https://host.example'],
+      // a scheme's name that is a user name here
+      ['data:pass@host.example', 'https://host.example'],
+      ['http:pass@host.example/a', 'https://host.example/a'],
+      ['word:name@host.example', 'https://host.example']
+    ]
+    for (const [typed, url] of opened) {
+      const r = urlM.resolveWithSettings(typed, S)
+      assert.deepEqual([r.url, r.kind, r.signIn], [url, 'url', 'leftOut'], typed)
+      assert.equal(urlM.resolveInput(typed), url, typed)
+      assert.ok(!/pa:?ss|user/.test(JSON.stringify(r)), typed)
+      assert.equal(urlM.isPlainSearchPhrase(typed), false, typed)
+    }
+    // neither opened nor searched for
+    const held = [
+      // more than one @, and / ? or # before it
+      'user:p@ss.word?@nas', 'user:p@ss@example.com', 'user:p@ss/word@nas', 'me@mail.example:pass@nas.example', 'user:pass@example.com/@someone', 'user:1234#x@nas', 'user:pa?ss@example.com',
+      // no host after it that swyr opens when it is typed alone: a single name, three numbers, a port or an address that is none, a query
+      'user:pass@nas', 'user:pass@my_nas:5000/x', 'pkg:name@1.2.3', 'pkg:name@latest', 'user:pass@192.168.1.999', 'user:pass@192.168.1.1:', 'user:pass@example.com:99999', 'user:pass@fe80::1', 'user:pass@nas\\share', 'user:pass@example.com/x?y=1',
+      'user:pass@', 'user:pass@!!', ':pass@example.com', 'user:@example.com', 'via:@someone', '12:30@cafe', 'img:tag@sha256:abc', '"user:pass@nas".', 'user\uff1apass\uff20nas',
+      // a scheme that is not http or https in front
+      'ftp://user:pass@host.example', '"ftp://user:pass@host.example".', 'ftp\uff1a//user:pass@host.example', 'x://@name', 'ssh://git@host', 'x-app://abc/options.html?e=a@b', 'fi\u200ble://user:pass@host.example',
+      // text that would open as an address, were it not for the @ after a colon with no slash between them
+      'jane.doe:2024?Secret@nas', 'host.example:8080?x=a@b', 'host.example/a:b@c', 'data:,a@b', 'about:blank#a@b', 'ssh://name@host.example', 'from:@name'
+    ]
+    for (const typed of held) {
+      const r = urlM.resolveWithSettings(typed, S)
+      assert.deepEqual(r, { url: '', kind: 'held', label: urlM.SIGN_IN_UNSURE }, typed)
+      assert.equal(urlM.resolveInput(typed), '', typed)
+      assert.equal(urlM.isPlainSearchPhrase(typed), false, typed)
+    }
+    // searched for as typed: white space in it, no colon before an @, a slash between the two
+    for (const typed of ['someone@example.com', 'someone@example.com:8080', 'root@192.168.1.1', '@someone', '@someone:server.example', 'a@b', 'a @ b', 'what is a:b@c', 'a:b@c in a sentence', 'site:host.example/@name', 'site:host.example/@a/@b', 'nas:8080/@someone', 'inurl:/@a/b', 'ftp://files.example/x', '"http://host.example/a"', 'define:word', '16:9', 'user:pass\u00a0@host.example', 'name\u200c@host.example'])
+      assert.deepEqual(urlM.resolveWithSettings(typed, S), { url: urlM.searchUrl(typed, S.searchEngine), kind: 'search', label: `Search for "${typed}"` }, typed)
+    // addresses open as before: a slash between the colon and the @, and the schemes swyr opens
+    for (const [typed, url] of [['localhost:3000/@fs/x', 'http://localhost:3000/@fs/x'], ['host.example:8080/a@b', 'https://host.example:8080/a@b'], ['jane.doe:12/ab@nas', 'https://jane.doe:12/ab@nas'], ['host.example/http://web.example/@name', 'https://host.example/http://web.example/@name'],
+      ...['mailto:name@host.example', 'file:///tmp/a@b.txt', 'data:text/html,a@b', 'swyr://settings?a@b', 'view-source:https://host.example/a@b'].map((x) => [x, x])]) {
+      assert.deepEqual(urlM.resolveWithSettings(typed, S), { url, kind: 'url', label: typed }, typed)
+      assert.equal(urlM.resolveInput(typed), url, typed)
+    }
+    assert.deepEqual(urlM.resolveWithSettings('http://user:pass@host/', S), { url: 'http://user:pass@host/', kind: 'url', label: 'http://user:pass@host/', typed: 'http://user:pass@host/', signIn: 'kept' })
+    // and an http or https address with an @ in it that stands in quotes or brackets is the one without them
+    for (const [typed, url] of [['"http://user:pass@host.example"', 'http://user:pass@host.example'], ['<https://user:pass@host.example/a>.', 'https://user:pass@host.example/a'], ['"https://host.example/@name"', 'https://host.example/@name']]) {
+      assert.deepEqual(urlM.resolveWithSettings(typed, S), urlM.resolveWithSettings(url, S), typed)
+      assert.equal(urlM.resolveWithSettings(typed, S).url, url)
+      assert.equal(urlM.resolveInput(typed), url)
+      assert.equal(urlM.isPlainSearchPhrase(typed), false, typed)
+    }
+    // long text is judged quickly
+    const from = performance.now()
+    for (const typed of ['x:y' + '@'.repeat(200000), 'a:b@'.repeat(50000), '('.repeat(200000) + 'a:b@c' + ')'.repeat(200000), 'x:y@' + ':'.repeat(200000)]) assert.equal(urlM.resolveWithSettings(typed, S).kind, 'held')
+    assert.ok(performance.now() - from < 2000, 'time taken')
+  })
+
+  await hunt('hist180 one word with a colon inside it asks for no suggestions, at any length', () => {
+    for (const whole of ['admin:hunter2@192.168.1.1', 'admin\uff1ahunter2@192.168.1.1', 'admin\ufe55hunter2', 'admin:!hunter2', 'user:p@ss.word?@nas', '"admin:hunter2"', ':hunter2', 'ftp://user:pass@host.example', '"ftp://user:pa', 'admin:\ufeffhunter2', 'admin:\u200bhunter2']) {
+      // (from the first character after the colon that is one to see)
+      const from = whole.normalize('NFKC').search(/:[\u200b\ufeff]?[^\u200b\ufeff]/) + (/[\u200b\ufeff]/.test(whole) ? 3 : 2)
+      for (let n = from; n <= whole.length; n++) assert.equal(urlM.isPlainSearchPhrase(whole.slice(0, n)), false, whole.slice(0, n))
+    }
+    for (const typed of ['ftp://user:pa', 'define:word', 'site:example.com', '12:30', '\u6620\u753b\uff1a\u4e88\u544a\u7de8', 'my login admin\uff1ahunter2 now']) assert.equal(urlM.isPlainSearchPhrase(typed), false, typed)
+    for (const typed of ['admin', 'recipe:', 'Star Wars: Andor', 'site:example.com cats', 'time 12:30', 'define: word']) assert.equal(urlM.isPlainSearchPhrase(typed), true, typed)
+  })
+
   await hunt('ui-08 a site on a two-part suffix (example.co.uk) keeps title words that only start like it', () => {
     const it = (title, url) => ({ id: 'x', kind: 'tab', section: 'today', title, url, customTitle: null, parentId: null })
     assert.deepEqual(opsM.rowLabel(it('Coffee guide - Cooking', 'https://www.example.co.uk/coffee')), { name: 'Coffee guide - Cooking', sub: null })

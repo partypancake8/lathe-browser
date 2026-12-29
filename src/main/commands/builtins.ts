@@ -3,7 +3,7 @@ import { app, clipboard } from 'electron'
 import type { ArchiveEntry, ArchiveReason, Item, PersistedState, Section, Space } from '@shared/types'
 import type { TabHistory } from '../state/tabHistories'
 import { blankItems, descendantsOf, isContainer, isSection, nextOrder, sectionItems, spaceById, spacesOn, favoritesFor, itemTitle, windowSpaces } from '@shared/ops'
-import { resolveWithSettings } from '@shared/url'
+import { resolveWithSettings, SIGN_IN_LEFT_OUT } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { newId } from '../util/id'
 import { WrongProfile, type CommandContext, type Commands } from './Commands'
@@ -530,11 +530,19 @@ export function registerBuiltins(c: Commands): void {
     const input = str(p.url) ?? str(p.input)
     // round 8: javascript: and vbscript: never open, from anywhere; data: and file: from renderers stop at the IPC guard
     if (input && isCodeUrl(input)) return undefined
-    const url = input ? resolveWithSettings(input, s.settings).url : 'swyr://newtab'
+    const found = input ? resolveWithSettings(input, s.settings) : undefined
+    if (found?.kind === 'held') {
+      w.notice(found.label)
+      return undefined
+    }
+    const url = found?.url ?? 'swyr://newtab'
     if (isCodeUrl(url)) return undefined
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
-    noteTyped(str(p.typed) ?? input, url)
-    return openTabAt(core, w, url, p, space)
+    noteTyped(str(p.typed) ?? found?.typed ?? input, url)
+    const id = openTabAt(core, w, url, p, space)
+    // (the command bar sends the address without them, and says so)
+    if (found?.signIn === 'leftOut' || p.signInLeftOut === true) w.notice(SIGN_IN_LEFT_OUT)
+    return id
   })
 
   c.register('tab.activate', ({ core, w }, p) => {

@@ -98,10 +98,12 @@ export class ContextMenus {
   private selectionTools(w: SwyrWindow, wc: Electron.WebContents, text: string, short: string): MenuItemConstructorOptions[] {
     const settings = this.core.store.state.settings
     // the page chose this text: only a web address in it is opened, any other scheme (file:, data:, swyr:) is searched for
-    const found = resolveWithSettings(text, settings).url
-    const url = /^https?:/i.test(found) ? found : searchUrl(text, settings.searchEngine || DEFAULT_SEARCH)
+    const found = resolveWithSettings(text, settings)
+    const url = /^https?:/i.test(found.url) ? found.url : searchUrl(text, settings.searchEngine || DEFAULT_SEARCH)
+    // (text that is neither opened nor searched for goes as it is: tab.new says why)
+    const open = found.kind === 'held' ? { input: text } : { url, signInLeftOut: found.signIn === 'leftOut' }
     return [
-      { label: `Search for "${short}"`, click: this.run(w, 'tab.new', { url }) },
+      { label: `Search for "${short}"`, click: this.run(w, 'tab.new', open) },
       { label: `Look Up "${short}"`, click: this.system('lookUp', () => !wc.isDestroyed() && wc.showDefinitionForSelection()) },
       { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] },
       { label: 'Share', role: 'shareMenu', sharingItem: { texts: [text] } }

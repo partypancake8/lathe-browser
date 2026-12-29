@@ -66,10 +66,12 @@ const sent = () => hits.map((h) => h.q)
 const FAKE_KEY = 'fake' + '0a1b'.repeat(6)
 const PHRASES = [
   'alpaca', 'what is pumpking', 'node.js tutorial', 'and/or', 'TCP/IP basics', '24/7 gym', 'Star Wars: Andor', 'note: buy milk', 'recipe:', 'Blade Runner 2049: review', '"Alien": the ending', 'Vitamin C: benefits', 'café: menu', '10/12/2026 moon', 'time 12:30', '16:9 monitor',
-  'site:example.com cats', 'C++ vs C#', 'is example.com down', 'café près de moi', '映画：予告編', "what's 5 + 5 = ?", '12*7=', 'phone 555-010-9999', 'version 10.15.7', '\u201cAlien\u201d: the ending',
+  'site:example.com cats', 'C++ vs C#', 'is example.com down', 'café près de moi', "what's 5 + 5 = ?", '12*7=', 'phone 555-010-9999', 'version 10.15.7', '\u201cAlien\u201d: the ending',
   'Donaudampfschifffahrtsgesellschaft', '100% wool'
 ]
 const SECRETS = [
+  // (one word with a colon inside it, a wide one too)
+  '映画：予告編', 'define:word', 'admin：hunter2',
   'admin:hunter2@192.168.1.1', 'admin:hunter2', 'admin:hunter2@192.168.1.1 notes', 'user: pass@host', 'user: pass @host', 'note:buy milk', 'https:', 'smb:', 'open ftp:', 'https: //example.com/a', '192.168.1.1: admin', 'nas.local:', '1234 5678 9012 3456', 'admin:hunter2@nas', 'my login admin:hunter2@nas now', 'someone@mail.example',
   'ftp://user:pass@host', 'ftp:', 'ftp:/', 'smb://nas/share', 'https://example.com/reset?token=abc', 'see https://example.com/a?b=c', 'javascript:alert(1)',
   'ssh://root@box', 'example.com', 'example.com/private/page', 'localhost:3000', 'nas:8080/admin', 'nas/admin/users', 'nas/page?id=4', '192.168.1.1',

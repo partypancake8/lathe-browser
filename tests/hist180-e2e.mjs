@@ -1,5 +1,6 @@
-// What a window offers of history and closed tabs when there is more than one profile. Hidden launches with a temporary
-// profile folder; local pages only.
+// What a window offers of history and closed tabs when there is more than one profile (A), and what is done with a user
+// name and password typed in front of a host (B). Hidden launches with a temporary profile folder; local pages only, with
+// a stand-in on this machine for the search engine and for its suggestions.
 //   A1  the command bar lists the history and the closed tabs of the profile its window shows, and of no other one, also
 //       once the window goes to a space of another profile; a private window lists the regular history as before, and
 //       the tabs closed in it alone
@@ -10,6 +11,17 @@
 //   A5  Reopen Closed Tab brings back the last tab closed in the window's profile, and nothing when it has none
 //   A6  a closed tab whose space went to another profile comes back in a space of its own profile
 //   A7  the history and the closed tabs of a profile that is gone are offered, so that they can be cleared
+//   B1  user:password@host typed into the command bar, also in quotes or with punctuation after it: Enter opens the host
+//       without them and says so, nothing goes to the search engine or the suggestions, and they are in no page, file of
+//       the profile or log
+//   B2  the same in the bar over the current tab, with Cmd+Enter and in the field of the New Tab page; as an address from
+//       another app such text is refused
+//   B3  one word that may hold a password but is no certain sign-in, also one with ftp:// in front, is not opened and not searched for: a row in the bar,
+//       and a message elsewhere (the New Tab page, the menu of a selection), say so, also where the text would open as an
+//       address by itself. Email addresses, @name, sentences and
+//       searches within a site are searched for as typed; an address typed with http opens, in quotes too, and has no
+//       Search row
+//   B4  such text typed key by key: no request while it is typed has anything of what follows the colon
 // HIST_ONLY=A1[,A4] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -23,8 +35,14 @@ watchdog('hist180', 8)
 const only = (process.env.HIST_ONLY || '').split(',').filter(Boolean)
 const failed = []
 
+const requests = []
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x')
+  requests.push({ path: u.pathname, url: req.url, q: u.searchParams.get('q'), auth: req.headers.authorization ?? null })
+  if (u.pathname === '/suggest') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify([u.searchParams.get('q'), []]))
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   res.end(`<!doctype html><title>Page ${u.pathname.slice(1)}</title><p>page</p>`)
 })
@@ -47,11 +65,13 @@ async function part(id, label, fn) {
   if (only.length && !only.includes(id)) return
   console.log('--', id, label)
   let t
+  let log = ''
   try {
     t = await launch()
+    for (const out of [t.app.process().stdout, t.app.process().stderr]) out?.on('data', (d) => (log += d))
     await t.waitIdle()
     await t.waitFor((s) => s.windows?.length === 1, 'started')
-    await fn(helpers(t))
+    await fn({ ...helpers(t), log: () => log })
     console.log('ok', id, label)
   } catch (err) {
     failed.push(id)
@@ -327,6 +347,238 @@ await part('A7', 'what a profile that is gone left is offered and can be cleared
   } finally {
     await t.close()
   }
+})
+
+// ----- a user name and password in front of a host
+const SECRET = 'hunter2'
+/** the files of the profile folder that hold the password, in any case and form it can be written in */
+const filesWith = (dir) =>
+  fs.readdirSync(dir, { withFileTypes: true, recursive: true }).flatMap((e) => {
+    const f = path.join(e.parentPath, e.name)
+    try {
+      return e.isFile() && fs.readFileSync(f).includes(SECRET) ? [path.relative(dir, f)] : []
+    } catch {
+      return []
+    }
+  })
+const searches = () => requests.filter((r) => r.path === '/find' || r.path === '/suggest').map((r) => r.q)
+
+async function signIns(h) {
+  await h.t.dispatch('settings.set', { searchEngine: at('find?q=%s'), searchSuggest: at('suggest?q=%s') })
+  const w = (await h.state()).windows[0].id
+  requests.length = 0
+  return {
+    w,
+    /** Enter in the open bar */
+    enter: (modifiers = []) =>
+      h.ev(async ({ webContents }, mods) => {
+        for (const wc of webContents.getAllWebContents()) {
+          if (wc.isDestroyed() || !wc.getURL().startsWith('swyr://overlay')) continue
+          if (!(await wc.executeJavaScript(`Boolean(document.querySelector('[cmdk-input]'))`, true))) continue
+          for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Enter', modifiers: mods })
+        }
+      }, modifiers),
+    /** the page at a path of this test's server is the selected tab, with the notice, which is closed again: a later one is new */
+    async opened(name, host = `127.0.0.1:${PORT}`) {
+      const s = await h.t.waitFor((x) => x.items.find((i) => i.id === x.windows[0].activeItemId)?.title === 'Page ' + name, name, 8000)
+      const it = s.items.find((i) => i.id === s.windows[0].activeItemId)
+      assert.equal(it.url, `http://${host}/${name}`)
+      await until(async () => (await h.state()).windows[0].overlay?.message === 'The user name and password were left out', 'the notice', 4000)
+      await h.t.dispatch('overlay.close', {})
+      await until(async () => !(await h.state()).windows[0].overlay, 'the notice closed', 4000)
+      assert.deepEqual(requests.filter((r) => r.path === '/' + name).map((r) => r.auth), [null], 'one request, without them')
+      assert.deepEqual(searches(), [], 'searched for')
+      return it.id
+    },
+    /** nothing the app keeps or says has the password */
+    async clean() {
+      const s = JSON.stringify(await h.state())
+      assert.ok(!s.includes(SECRET), 'in the state')
+      const shown = await h.ev(async ({ webContents }) => (await Promise.all(webContents.getAllWebContents().map(async (x) => [x.getURL(), x.getTitle(), await x.executeJavaScript('document.documentElement.outerHTML', true).catch(() => '')]))).flat().join(' '))
+      assert.ok(!shown.includes(SECRET), 'in a page, its address or its title')
+      assert.ok(!requests.some((r) => r.url.includes(SECRET)), 'in a request')
+      await sleep(1500)
+      assert.deepEqual(filesWith(h.t.userData), [], 'files')
+      assert.ok(!h.log().includes(SECRET), 'in the log')
+    }
+  }
+}
+
+await part('B1', 'user:password@host in the command bar opens the host without them', async (h) => {
+  const b = await signIns(h)
+  let n = 0
+  const host = `127.0.0.1:${PORT}`
+  for (const typed of [`admin:${SECRET}@${host}/sign1`, `"admin:${SECRET}@${host}/sign2".`, `admin\uff1a${SECRET}\uff20${host}/sign3`]) {
+    await h.openBar(b.w)
+    await h.type(typed)
+    await sleep(400)
+    const rows = await h.rows()
+    assert.ok(rows[0][0] === 'url' && rows[0][1].startsWith(`127.0.0.1:${PORT}/sign${++n}`), JSON.stringify(rows[0]))
+    assert.deepEqual(rows.filter(([k, text]) => k === 'search' || text.includes(SECRET)), [], 'a row that searches for it')
+    await b.enter()
+    await b.opened('sign' + n)
+  }
+  await b.clean()
+})
+
+await part('B2', 'the same over the current tab, with Cmd+Enter and on the New Tab page', async (h) => {
+  const b = await signIns(h)
+  await h.openBar(b.w, 'current')
+  await h.type(`admin:${SECRET}@localhost:${PORT}/here`)
+  await b.enter()
+  const id = await b.opened('here', `localhost:${PORT}`)
+  await h.openBar(b.w, 'current')
+  await h.type(`admin:${SECRET}@127.0.0.1:${PORT}/there`)
+  await b.enter(['meta'])
+  assert.notEqual(await b.opened('there'), id, 'Cmd+Enter opens a tab')
+  await h.inWin(b.w, 'tab.new', {})
+  const field = `document.querySelector('input[aria-label="Search or enter an address"]')`
+  await until(() => h.page('swyr://newtab', `Boolean(${field})`), 'the New Tab page')
+  await h.ev(
+    async ({ webContents }, [f, text]) => {
+      const wc = webContents.getAllWebContents().find((x) => x.getURL().startsWith('swyr://newtab'))
+      await wc.executeJavaScript(`${f}.focus()`, true)
+      await wc.insertText(text)
+      for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Enter' })
+    },
+    [field, `admin:${SECRET}@127.0.0.1:${PORT}/newtab`]
+  )
+  await b.opened('newtab')
+  const tabs = (await h.state()).items.length
+  assert.equal(await h.t.dispatch('link.openExternal', { url: `admin:${SECRET}@127.0.0.1:${PORT}/app` }), false)
+  assert.equal((await h.state()).items.length, tabs)
+  assert.deepEqual(searches(), [])
+  await b.clean()
+})
+
+const HELD = 'This may hold a password, so it is not opened or searched.'
+
+await part('B3', 'text that may hold a password is held, ordinary searches are not', async (h) => {
+  const b = await signIns(h)
+  const tabs = async () => (await h.state()).items.map((i) => [i.id, i.url])
+  const before = await tabs()
+  // the message, once, after nothing was showing: it is closed again, so that a later one is a new one
+  const told = async (act) => {
+    await until(async () => !(await h.state()).windows[0].overlay, 'no message before', 8000)
+    const answer = await act()
+    await until(async () => (await h.state()).windows[0].overlay?.message === HELD, 'the message', 4000)
+    await h.t.dispatch('overlay.close', {})
+    return answer
+  }
+  for (const mode of ['new', 'current']) {
+    await h.openBar(b.w, mode)
+    for (const typed of [`admin:${SECRET}@nas`, `admin:p@${SECRET}.example?@nas`, `admin:1234#${SECRET}@127.0.0.1:${PORT}`, `admin:${SECRET}@1.2.3`, `ftp://admin:${SECRET}@files.example`, `jane.doe:2024?${SECRET}@nas`]) {
+      await h.type(typed)
+      await sleep(300)
+      assert.deepEqual((await h.rows()).filter(([k]) => k === 'url' || k === 'search' || k === 'suggestion').map(([k, text]) => [k, text.trim()]), [['url', HELD]], typed)
+      for (const mods of [[], ['meta']]) {
+        await b.enter(mods)
+        await sleep(200)
+      }
+      assert.ok(await h.bar(`(() => { const x = document.querySelector('[data-kind="url"] span'); return x.scrollWidth <= x.clientWidth && x.innerText.length > 50 })()`), 'the whole message shows')
+      // the bar stays, with the text in it
+      assert.equal(await h.bar(`document.querySelector('[cmdk-input]').value`), typed)
+    }
+    await h.t.dispatch('overlay.close', {})
+  }
+  // a single name after the @ is no certain host, with a full stop at its end or without
+  assert.equal(await told(() => h.inWin(b.w, 'tab.navigate', { input: `admin:${SECRET}@nas.` })), false)
+  // the menu of a selection
+  assert.deepEqual(await tabs(), before)
+  assert.deepEqual(requests, [])
+  const id = await h.inWin(b.w, 'tab.new', { url: at('words') })
+  await h.t.waitFor((x) => x.items.find((i) => i.id === id)?.title === 'Page words', 'words', 8000)
+  const pick = async (text) => {
+    await h.ev(({ webContents }, [u, x]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+      wc.emit('context-menu', { preventDefault() {} }, { x: 10, y: 10, isEditable: false, selectionText: x, linkURL: '', srcURL: '', pageURL: u, frameURL: '', mediaType: 'none', misspelledWord: '', dictionarySuggestions: [], editFlags: {}, titleText: '', linkText: '', frame: null })
+    }, [at('words'), text])
+    assert.equal(await h.t.dispatch('contextMenu.click', { label: `Search for "${text.length > 24 ? text.slice(0, 24) + '…' : text}"` }), true, 'the menu has it')
+  }
+  const listed = await tabs()
+  await told(() => pick(`admin:${SECRET}@nas`))
+  assert.deepEqual(await tabs(), listed)
+  await pick(`admin:${SECRET}@127.0.0.1:${PORT}/picked`)
+  await b.opened('picked')
+  // the New Tab page
+  await h.inWin(b.w, 'tab.new', {})
+  const field = `document.querySelector('input[aria-label="Search or enter an address"]')`
+  await until(() => h.page('swyr://newtab', `Boolean(${field})`), 'the New Tab page')
+  await h.t.dispatch('overlay.close', {})
+  await told(() =>
+    h.ev(
+      async ({ webContents }, [f, text]) => {
+        const wc = webContents.getAllWebContents().find((x) => x.getURL().startsWith('swyr://newtab'))
+        await wc.executeJavaScript(`${f}.focus()`, true)
+        await wc.insertText(text)
+        for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Enter' })
+      },
+      [field, `admin:${SECRET}@nas`]
+    )
+  )
+  assert.ok(await h.page('swyr://newtab', `Boolean(${field})`), 'the New Tab page stays')
+  assert.deepEqual(searches(), [])
+  await h.inWin(b.w, 'tab.navigate', { url: at('words') })
+  await b.clean()
+  for (const text of ['someone@example.com', '@someone', 'a @ b', 'what is a:b@c', 'site:host.example/@name', 'inurl:/@a/b']) {
+    await h.openBar(b.w)
+    await h.type(text)
+    await sleep(300)
+    const rows = (await h.rows()).filter(([k]) => k === 'url' || k === 'search')
+    assert.deepEqual(rows.map(([, words]) => words.replace(/ ?Open $| ?Open$/, '').trim()), [`Search for "${text}"`])
+    const from = requests.length
+    await b.enter()
+    const hit = await until(() => requests.slice(from).find((x) => x.path === '/find'), text)
+    assert.equal(hit.q, text)
+  }
+  for (const [typed, page] of [[`http://admin:${SECRET}@127.0.0.1:${PORT}/typed`, 'typed'], [`"http://admin:${SECRET}@127.0.0.1:${PORT}/quoted".`, 'quoted']]) {
+    await h.openBar(b.w)
+    await h.type(typed)
+    await sleep(300)
+    assert.deepEqual((await h.rows()).map(([k]) => k).filter((k) => k === 'url' || k === 'search'), ['url'])
+    const from = requests.length
+    await b.enter()
+    await until(() => requests.slice(from).some((x) => x.path === '/' + page), typed)
+    assert.deepEqual(requests.slice(from).filter((x) => x.path === '/find' || x.path === '/suggest'), [])
+  }
+})
+
+await part('B4', 'typed key by key, nothing after the colon is sent', async (h) => {
+  const b = await signIns(h)
+  const keyed = async (text) => {
+    await h.openBar(b.w)
+    await h.type('')
+    let so = ''
+    for (const key of text) {
+      so += key
+      await h.ev(async ({ webContents }, c) => {
+        for (const wc of webContents.getAllWebContents()) {
+          if (wc.isDestroyed() || !wc.getURL().startsWith('swyr://overlay')) continue
+          if (!(await wc.executeJavaScript(`Boolean(document.querySelector('[cmdk-input]'))`, true))) continue
+          if (c > '~') await wc.insertText(c)
+          else wc.sendInputEvent({ type: 'char', keyCode: c })
+        }
+      }, key)
+      await until(async () => (await h.bar(`document.querySelector('[cmdk-input]').value`)) === so, 'typed ' + so, 4000)
+      // (longer than the bar waits before it asks for suggestions)
+      await sleep(170)
+    }
+  }
+  const asked = () => requests.filter((x) => x.path !== '/favicon.ico').map((x) => x.q ?? x.path)
+  // (another user name each time: an answer for the same words is not asked for again)
+  for (const [user, rest, page] of [['admin', `:${SECRET}@127.0.0.1:${PORT}/keys1`, 'keys1'], ['boss', `\uff1a${SECRET}\uff20127.0.0.1:${PORT}/keys2`, 'keys2'], ['carl', `:p@${SECRET}.example?@nas`, null]]) {
+    requests.length = 0
+    await keyed(user + rest)
+    assert.ok(asked().includes(user), 'the stand-in hears what is typed before the colon: ' + JSON.stringify(asked()))
+    assert.deepEqual(asked().filter((q) => !(user + rest[0]).startsWith(q)), [], user + rest)
+    requests.length = 0
+    await b.enter()
+    if (page) await b.opened(page)
+    else await sleep(500)
+    assert.deepEqual(asked(), page ? ['/' + page] : [], 'after Enter')
+  }
+  await h.t.dispatch('overlay.close', {})
+  await b.clean()
 })
 
 server.close()

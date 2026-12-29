@@ -2,7 +2,7 @@
 // and commands, in the order src/shared/commandbarRank.ts decides.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Command } from 'cmdk'
-import { ArrowRight, Bookmark, Clock, Globe, History, Search, TerminalSquare } from 'lucide-react'
+import { ArrowRight, Bookmark, Clock, Globe, History, Info, Search, TerminalSquare } from 'lucide-react'
 import type { HistoryEntry, Item, ViewState } from '@shared/types'
 import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, isOffered, shortcutLabels } from '@shared/commands'
 import { IMPORTS } from '@shared/importer'
@@ -205,9 +205,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const go = async (url: string, newTab = mode !== 'current'): Promise<void> => {
     await close()
     // the typed text goes along with the address it became: one typed with no scheme falls back to http in main
-    // when HTTPS fails (HTTPS-first)
-    const typed = resolved?.kind === 'url' && url === resolved.url ? q : undefined
-    await invoke(newTab ? 'tab.new' : 'tab.navigate', typed ? { url, typed } : { url })
+    // when HTTPS fails (HTTPS-first). For user:password@host that is the host as typed, without what stood before it
+    const own = resolved && url === resolved.url ? resolved : undefined
+    const typed = own?.kind === 'url' ? (own.typed ?? q) : undefined
+    await invoke(newTab ? 'tab.new' : 'tab.navigate', { url, ...(typed ? { typed } : {}), ...(own?.signIn === 'leftOut' ? { signInLeftOut: true } : {}) })
   }
 
   const where = (i: Item): string => {
@@ -240,6 +241,21 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
+    // text that may hold a password: the row on top says why it is not opened or searched for. Enter on it leaves the
+    // bar and the text as they are
+    if (resolved?.kind === 'held') {
+      rows.url.push({
+        value: 'held',
+        kind: 'url',
+        run: async () => undefined,
+        body: (
+          <>
+            <Info size={16} strokeWidth={1.9} className="shrink-0" />
+            <span className="min-w-0 flex-1 font-medium">{resolved.label}</span>
+          </>
+        )
+      })
+    }
     if (resolved?.kind === 'siteSearch') {
       rows.sitesearch.push({
         value: 'sitesearch',
@@ -255,7 +271,8 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
-    if (q) {
+    // (no such row for a typed address with a user name or a password, nor for text that is held)
+    if (q && !resolved?.signIn && resolved?.kind !== 'held') {
       const url = searchUrl(q, state.settings.searchEngine)
       rows.search.push({
         value: 'search',
@@ -373,7 +390,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       })
     }
     if (mode === 'tabs') return rows.tab.length ? [{ kind: 'tab' as RowKind, rows: rows.tab }] : []
-    const order = sectionOrder(q, resolved?.kind ?? 'search', rows.tab.length > 0)
+    const order = sectionOrder(q, resolved?.kind === 'held' ? 'url' : (resolved?.kind ?? 'search'), rows.tab.length > 0)
     return order.map((kind) => ({ kind, rows: rows[kind] })).filter((s) => s.rows.length > 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, resolved, suggestions, tabs, bookmarks, history, archived, commands, labels, mode, state.settings.searchEngine, spacesById, win.activeSpaceId])
