@@ -17,7 +17,7 @@ import { flushBeforeGoing, isDocumentPage, unsavedDocumentPages } from '../comma
 import { PAGE_UNRESPONSIVE, committedInTab, errorPageNavigation, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
-import { webContentMayOpen } from '../security/urlPolicy'
+import { isNoteMailLink, webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
@@ -136,6 +136,11 @@ export function editsText(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 
   const is = (letters: string): boolean => new RegExp(`^[${letters}]$`, 'i').test(input.key) || new RegExp(`^Key[${letters}]$`, 'i').test(input.code)
   return input.meta ? is('vxzbiu') : is('dhkoty')
 }
+
+/** how soon after a click or key press in a note its mail link may go to the mail app, as on a canvas (ipc.ts) */
+const LINK_INPUT_MS = 2000
+/** the input (its time) each note page last spent on a mail link: one click or key press opens one */
+const mailInputUsed = new WeakMap<WebContents, number>()
 
 /** pages the person typed in since their top document last loaded, as the main process saw the input (wireTyping) */
 const typedIn = new WeakSet<WebContents>()
@@ -1011,6 +1016,15 @@ export class TabViews {
       return true
     })
     wc.setWindowOpenHandler(({ url, referrer }) => {
+      // a mail link clicked in a note goes to the mail app; no window is made for it
+      if (isNoteMailLink(url, wc.getURL())) {
+        const at = inputAt(wc)
+        if (Date.now() - at <= LINK_INPUT_MS && at > (mailInputUsed.get(wc) ?? 0)) {
+          mailInputUsed.set(wc, at)
+          void core.commands.run('link.openExternal', { url }, this.w).catch(() => undefined)
+        }
+        return { action: 'deny' }
+      }
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // nor from a beforeunload handler swyr runs to ask the page whether it may go (as inside a real unload)

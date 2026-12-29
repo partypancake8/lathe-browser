@@ -128,6 +128,12 @@ export function externalOpenKind(url: unknown, fromPage = false): 'web' | 'app' 
   return (fromPage ? PAGE_APP_SCHEMES : EXTERNAL_APP_SCHEMES).includes(scheme) ? 'app' : null
 }
 
+/**
+ * whether a link a swyr page opens is a mail link of a note, which goes to the mail app as a mailto: link in a web page
+ * does. Notes and mail addresses only (a canvas asks for its own: canvasMailLink in ipc.ts, with the same checks)
+ */
+export const isNoteMailLink = (url: string, page: string): boolean => /^swyr:\/\/note\/[^/?#]/.test(page) && schemeOf(url) === 'mailto' && externalOpenKind(url, true) === 'app'
+
 /** schemes a page never hands to another app, whatever app claims them */
 const NEVER_APP_SCHEMES = new Set([
   ...TRUSTED_ONLY_APP_SCHEMES,

@@ -29,6 +29,8 @@
 // C2: of two images pasted at once, the one that would take the note over the limit is not added, and the page says so.
 // C3: of three images pasted at once, the file of one cannot be read: the page says so, and the other two are
 //     added, one after the other.
+// D1: a mail link added with the Link button goes to the mail app when it is clicked, once a click, and other app links do not,
+//     each tried right after a click of its own. Test runs write the hand-off down and open no app.
 // N179_ONLY=A[,B1] runs only the steps whose name starts so. A step that fails does not end the run.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -783,6 +785,50 @@ try {
     await until(() => js(n.wc, `[...document.querySelectorAll('.ProseMirror img')].map((i) => i.alt).join()`), (v) => v === 'one.png,three.png', 'the two images, in their order', 3000)
     assert.match(await js(n.wc, `document.querySelector('[data-note-image-refused]')?.textContent ?? ''`), /^broken\.png was not added: the file could not be read/)
     await until(() => stored(n.docId), (m) => /one\.png/.test(m) && /three\.png/.test(m), 'both saved')
+  })
+
+  await part('D1 a mail link clicked in a note goes to the mail app', async () => {
+    const links = () => ev(() => globalThis.__swyr.appLinks())
+    const n = await inTab('note')
+    await js(n.wc, `document.querySelector('button[title="Link"]').click(), true`)
+    await until(() => js(n.wc, `Boolean(document.querySelector('input[aria-label="Link address"]'))`), Boolean, 'the link field')
+    await js(n.wc, `(() => { const i = document.querySelector('input[aria-label="Link address"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'mailto:someone@example.com'); i.dispatchEvent(new Event('input', { bubbles: true })) })(), true`)
+    await sleep(100)
+    assert.equal(await clickText(n.wc, 'Apply'), true)
+    const spot = await until(() => js(n.wc, `(() => { const r = document.querySelector('.ProseMirror a[href="mailto:someone@example.com"]')?.getBoundingClientRect(); return r ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : null })()`), Boolean, 'the link')
+    const before = (await links()).length
+    const windows = (await t.state()).windows.length
+    const tabs = (await t.state()).items.length
+    // nothing goes out without a click
+    await js(n.wc, `window.open('mailto:early@example.com'), true`)
+    const click = () => send(n.wc, [{ type: 'mouseDown', ...spot, button: 'left', clickCount: 1 }, { type: 'mouseUp', ...spot, button: 'left', clickCount: 1 }])
+    await click()
+    await until(async () => (await links()).slice(before), (l) => l.length > 0, 'the hand-off', 3000)
+    // the same click opens no second one
+    await js(n.wc, `window.open('mailto:second@example.com'), true`)
+    await sleep(400)
+    assert.deepEqual((await links()).slice(before), ['mailto:someone@example.com'])
+    await click()
+    await until(async () => (await links()).slice(before), (l) => l.length === 2, 'a second click', 3000)
+    // another kind of app link opens nothing, each with an unused click on the title of the note
+    const title = await js(n.wc, `(() => { const r = document.querySelector('.note-title').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`)
+    const fresh = async (u) => {
+      await send(n.wc, [{ type: 'mouseDown', ...title, button: 'left', clickCount: 1 }, { type: 'mouseUp', ...title, button: 'left', clickCount: 1 }])
+      await sleep(100)
+      await js(n.wc, `window.open(${JSON.stringify(u)}), true`)
+      await sleep(300)
+      return (await links()).slice(before + 2)
+    }
+    for (const u of ['tel:123', 'facetime:someone@example.com', 'sms:123', 'vscode://file/x', 'javascript:alert(1)', 'file:///etc/hosts']) assert.deepEqual(await fresh(u), [], u + ' went out')
+    // (such a click does open a mail link)
+    assert.deepEqual(await fresh('mailto:third@example.com'), ['mailto:third@example.com'])
+    // an old click opens nothing
+    await sleep(2200)
+    await js(n.wc, `window.open('mailto:late@example.com'), true`)
+    await sleep(300)
+    assert.deepEqual((await links()).slice(before), ['mailto:someone@example.com', 'mailto:someone@example.com', 'mailto:third@example.com'])
+    const s = await t.state()
+    assert.deepEqual([s.windows.length, s.items.length], [windows, tabs])
     await t.dispatch('tab.close', { id: n.itemId })
     await gone(n.itemId)
   })
