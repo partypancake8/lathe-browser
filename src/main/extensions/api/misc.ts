@@ -1055,10 +1055,13 @@ export class MiscApis {
         finish('User interaction required.')
         return { action: 'deny' }
       })
-      wc.on('login', (ev, _details, _info, callback) => {
+      wc.on('login', (ev, details, _info, callback) => {
         ev.preventDefault()
         callback()
-        finish('User interaction required.')
+        // a frame or another part of the page gets the refusal of the server or proxy, and the page goes on. isMainFrame is
+        // not in Electron's types; without it the question counts as the page's own. (isRequestForNavigation may be
+        // changed by authProvider.ts.)
+        if ((details as { isMainFrame?: boolean }).isMainFrame !== false) finish('User interaction required.')
       })
       const abortOnLoad = details.abortOnLoadForNonInteractive !== false
       const asked = details.timeoutMsForNonInteractive
