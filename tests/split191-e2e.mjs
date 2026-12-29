@@ -170,6 +170,14 @@ await part('A1', 'the layout toggled in window 1', async () => {
     for (const w of [h.B, C]) await listen(h, w)
     assert.equal(await h.run(h.A, 'split.setLayout'), 'vertical')
     const seen = await h.panes(h.B)
+    // the sidebar's page hears of a new place after main has it: a press before that can miss the divider
+    const drawn = (label) =>
+      until(async () => {
+        const { rect } = (await h.win(h.B)).dividers[0]
+        const r = await h.shell(h.B, `(() => { const r = document.querySelector('[data-divider="0"]')?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null })()`)
+        return r && Object.keys(r).every((k) => Math.abs(r[k] - rect[k]) < 1)
+      }, label)
+    await drawn("window 2's divider drawn in the new layout")
     const d = await h.middle(h.B, '[data-divider="0"]')
     // (one move of 8 points, let go before the window is drawn again)
     await h.mouse(h.B, [
@@ -181,6 +189,7 @@ await part('A1', 'the layout toggled in window 1', async () => {
     await sleep(400)
     const [moved] = (await h.item(h.split)).panes.ratios
     await h.run(h.B, 'split.setRatios', { ratios: [1, 1] })
+    await drawn("window 2's divider drawn even")
     await h.drag(h.B, d.x, d.y, d.x, d.y + 60)
     const { panes } = await h.item(h.split)
     const after = await h.panes(h.B)
