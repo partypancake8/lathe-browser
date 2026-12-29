@@ -22,6 +22,9 @@ export const REQUESTS_PAGE = 'swyr-requests.html'
 export interface ExtRequest {
   requestId: string
   url: string
+  method?: string
+  /** a tab's own request (main_frame) with something in its body */
+  hasBody?: boolean
   type: string
   tabId: number
   frameId: number
@@ -62,13 +65,18 @@ const PAGE_SCRIPT = `'use strict'
   const call = globalThis.__swyrRequests
   if (typeof call !== 'function') return
   const ask = (kind, a, b) => { try { return call(kind, a, b) } catch { return null } }
-  const brief = (d) => ({ requestId: String(d.requestId), url: d.url, type: d.type, tabId: d.tabId, frameId: d.frameId, initiator: d.initiator, documentUrl: d.documentUrl })
-  chrome.webRequest.onBeforeRequest.addListener((d) => {
+  // the body itself stays here (an empty one comes as an error)
+  const hasBody = (b) => Boolean(b && (Object.keys(b.formData || {}).length || (b.raw || []).some((r) => r.file || (r.bytes && r.bytes.byteLength))))
+  const brief = (d) => ({ requestId: String(d.requestId), url: d.url, method: d.method, hasBody: hasBody(d.requestBody), type: d.type, tabId: d.tabId, frameId: d.frameId, initiator: d.initiator, documentUrl: d.documentUrl })
+  const before = (d) => {
     const r = ask('beforeRequest', brief(d))
     if (r && r.cancel) return { cancel: true }
     if (r && typeof r.redirectUrl === 'string') return { redirectUrl: r.redirectUrl }
     return undefined
-  }, { urls: ['<all_urls>'] }, ['blocking'])
+  }
+  chrome.webRequest.onBeforeRequest.addListener((d) => (d.type === 'main_frame' ? undefined : before(d)), { urls: ['<all_urls>'] }, ['blocking'])
+  // a tab's own requests come with their body, so that only one that sends something keeps its http address
+  chrome.webRequest.onBeforeRequest.addListener(before, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking', 'requestBody'])
   // the low-entropy client hint headers Chrome sends on every secure request (and to this machine) are fixed values:
   // declarativeNetRequest sets them inside the network path, with no stop in this page. Documents (where sites read
   // the opt-in high-entropy hints, Sec-CH-UA-Full-Version-List) also pass through main's full rewrite below.
@@ -159,7 +167,7 @@ function readRequest(v: unknown): ExtRequest | null {
   const url = str(o.url, 1 << 20)
   const type = str(o.type, 32)
   if (!url || !type) return null
-  return { requestId: str(o.requestId, 64) ?? '', url, type, tabId: int(o.tabId), frameId: int(o.frameId), initiator: str(o.initiator), documentUrl: str(o.documentUrl, 1 << 20) }
+  return { requestId: str(o.requestId, 64) ?? '', url, method: str(o.method, 32), hasBody: o.hasBody === true, type, tabId: int(o.tabId), frameId: int(o.frameId), initiator: str(o.initiator), documentUrl: str(o.documentUrl, 1 << 20) }
 }
 
 function readHeaders(v: unknown): Header[] | null {

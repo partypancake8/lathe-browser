@@ -28,7 +28,10 @@
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
 // (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in check's own
 // host; a portal's sign-in page is tried too, and in the tab opened from the Sign in row only, a failed attempt loads
-// the http page without the notice (Network.ts). Settings > Network turns it off (settings.httpsFirst, on when unset).
+// the http page without the notice (Network.ts). Data a page itself sends to an http address (a form by POST) is left
+// alone on the request path, as Continue after a failed attempt would load the address without it; a redirect after
+// that first request is handled like any other request, and the backup above, which is not told the method, still
+// upgrades such a form. Settings > Network turns it all off (settings.httpsFirst, on when unset).
 import { app, session, webContents, type Session, type WebContents } from 'electron'
 import { isInternalHost } from '../extensions/api/patterns'
 import { startLoad } from '../dialogs/PageDialogs'
@@ -151,6 +154,8 @@ interface Attempt {
 const attempts = new Map<WebContents, Attempt>()
 /** the cancelled request of a tab that an https site sent back to http: its failure is not an error page */
 const swallow = new Map<WebContents, string>()
+/** the http address a page itself sends its tab to, until the first request of that navigation is made */
+const pageSent = new WeakMap<WebContents, string>()
 /** hosts the person chose to open over http, per session (a private window's session goes with it) */
 const allowed = new WeakMap<Session, Set<string>>()
 /** https addresses made from text typed with no scheme, and when */
@@ -340,6 +345,8 @@ function watchTab(wc: WebContents): void {
     if (!d.isMainFrame || d.isSameDocument) return
     // a navigation to an app link never replaces the page: an attempt under way is not affected by it
     if (!/^(https?|file|about|data|blob|swyr|chrome-extension|view-source|chrome|devtools):/i.test(d.url)) return
+    if (d.initiator && /^http:/i.test(d.url)) pageSent.set(wc, sansHash(d.url))
+    else pageSent.delete(wc)
     // a new navigation in the tab: an attempt still waiting is over (an upgraded request comes after this event)
     if (attempts.get(wc)?.httpsUrl !== d.url) clear(wc)
     // the last resort, for navigations swyr starts that httpsFirstLoadUrl does not see (Back, Forward, Reload to an
@@ -388,6 +395,7 @@ function watchTab(wc: WebContents): void {
     })
   })
   wc.on('did-redirect-navigation', (d) => {
+    if (d.isMainFrame) pageSent.delete(wc)
     const a = attempts.get(wc)
     // a redirect is an answer from the https site: no timeout from here (a failure later still falls back)
     if (a && d.isMainFrame && d.url !== a.httpsUrl) answered(a)
@@ -420,10 +428,16 @@ function watchTab(wc: WebContents): void {
  * the request path's question for a top-level request: the https address to send it to, a cancel (the https site
  * sent the tab back to http; the tab falls back instead of looping), or null (leave it alone)
  */
-export function httpsFirstRequest(ses: Session, webContentsId: number | undefined, url: string): { redirectUrl: string } | { cancel: true } | null {
-  if (!/^http:/i.test(url) || !enabled() || webContentsId === undefined || webContentsId < 0) return null
-  const wc = webContents.fromId(webContentsId)
-  if (!wc || wc.isDestroyed() || !isTab(wc)) return null
+export function httpsFirstRequest(ses: Session, webContentsId: number | undefined, url: string, sendsData: boolean): { redirectUrl: string } | { cancel: true } | null {
+  const wc = webContentsId === undefined || webContentsId < 0 ? undefined : webContents.fromId(webContentsId)
+  if (!wc) return null
+  // data a page sends to an http address itself (a form by POST) is left as it is: it would be lost when the attempt
+  // fails, as Continue on the notice loads the address without it. The first request of the navigation alone counts: a
+  // redirect after it (an https site that hands the data on to http, say) is handled like any other request
+  const own = pageSent.get(wc) === sansHash(url)
+  pageSent.delete(wc)
+  if (own && sendsData) return null
+  if (!/^http:/i.test(url) || !enabled() || wc.isDestroyed() || !isTab(wc)) return null
   const httpsUrl = httpsUpgradeOf(url)
   if (!httpsUrl) return null
   const host = hostOf(url)

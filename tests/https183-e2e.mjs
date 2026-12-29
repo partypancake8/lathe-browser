@@ -12,6 +12,15 @@
 //   A9  the https site's headers come in time, with no content type, and its text later: the page opens
 //   A10 the same in a private window, and a download there whose data comes slowly leaves the page
 //   A11 with the request blocker failed to start: the sign-in stays, and a download leaves the page
+//   B1  a form sent by POST to a site with no working https arrives over http with its data, and no notice comes,
+//       also with Block ads and trackers turned off
+//   B2  the same in a private window
+//   B3  a form sent by POST to a site that has https goes over http, as the page asks (the cost of B1)
+//   B4  a form sent to an https address that hands it on (307, 308) to http: its data goes over https there, or, with no
+//       working https, nowhere (a regular and a private window)
+//   B5  the same when an http address the form was sent to hands it on to http on another site
+//   B6  a form with nothing in it is still tried over https first (a regular and a private window)
+//   B7  a form with a file, and a form that opens a new tab, arrive over http with their data
 // HTTPS183_ONLY=<step>[,...] runs only those steps.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -37,7 +46,7 @@ async function part(name, fn) {
     await fn()
     console.log('https183: PASS', name)
   } catch (err) {
-    console.log('https183: FAIL', name, '\n  ', String(err?.stack || err).split('\n').slice(0, 6).join('\n   '))
+    console.log('https183: FAIL', name, '\n  ', String(err?.stack || err).split('\n').slice(0, 12).join('\n   '))
     failed.push(name)
   }
 }
@@ -77,6 +86,7 @@ const held = []
 const plain = http.createServer(async (req, res) => {
   const host = hostOnly(req.headers.host)
   seen.push({ scheme: 'http', host, path: req.url, method: req.method, body: await bodyOf(req) })
+  if (req.url.startsWith('/hand')) return res.writeHead(307, { location: `http://${new URL(req.url, 'http://x').searchParams.get('to')}:${HP}/send` }).end()
   res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
   res.end(page(`plain ${req.method} ${host}`))
 })
@@ -94,6 +104,11 @@ const secure = https.createServer(
     if (/^authback/.test(host)) {
       res.writeHead(302, { location: `http://${host}:${HP}/back` })
       return res.end()
+    }
+    // hands a form on to an http address: ?to=<host>
+    if (req.url.startsWith('/hand')) {
+      const u = new URL(req.url, 'https://x')
+      return res.writeHead(Number(u.searchParams.get('with')), { location: `http://${u.searchParams.get('to')}:${HP}/send` }).end()
     }
     if (/^file/.test(host)) {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${host}.bin"` })
@@ -256,6 +271,113 @@ try {
       for (const d of (await t.state()).downloads) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
     })
     assert.deepEqual(wrong, [])
+  })
+  /** sends a form from a page on this machine and gives the page it was sent from */
+  const sendForm = async (P, host, method, { action = `http://${host}:${HP}/send`, fields = '<input name="who" value="ann">', more = '' } = {}) => {
+    const from = `http://127.0.0.1:${HP}/form-${host}`
+    await dispatchIn(P, 'tab.new', { url: from })
+    const p = await waitPage((x) => x.url === from && x.title === 'plain GET 127.0.0.1', 'the page with the form')
+    await inPage(p.id, `(() => {
+      const f = document.createElement('form')
+      f.method = '${method}'
+      f.action = '${action}'
+      f.innerHTML = '${fields}'
+      document.body.append(f)
+      ${more}
+      f.submit()
+    })()`)
+    return p.id
+  }
+  const requests = (scheme, host) => seenFor(scheme, host).filter((r) => r.path.startsWith('/send')).map((r) => [r.method, r.path, r.body])
+  /** a form sent by POST: it arrives once, over http, with its data, and the tab shows the answer */
+  const posts = async (P, host) => {
+    const id = await sendForm(P, host, 'post')
+    const end = await until(async () => (await errorAbout(host)) ?? (await urls()).find((p) => p.id === id && /^(plain|secure) \S+ (only|both)/.test(p.title)), Boolean, 'the answer')
+    assert.equal(end.kind, undefined, 'the notice came: ' + JSON.stringify(end))
+    assert.equal(end.title, `plain POST ${host}`)
+    assert.deepEqual(requests('http', host), [['POST', '/send', 'who=ann']])
+    assert.deepEqual(requests('https', host), [])
+  }
+  await part('B1 a form sent by POST to a site with no working https arrives with its data', async () => {
+    await posts(first, 'only1.example.com')
+    // (what decides this runs with the ad blocker turned off too)
+    await t.dispatch('settings.set', { adblock: false })
+    await posts(first, 'only3.example.com').finally(() => t.dispatch('settings.set', { adblock: true }))
+  })
+  await part('B2 the same in a private window', async () => {
+    await inPrivate(first, (P) => posts(P, 'only2.example.com'))
+  })
+  await part('B3 a form sent by POST to a site that has https goes over http, as the page asks', async () => {
+    await posts(first, 'both1.example.com')
+  })
+  const bothWindows = async (fn) => {
+    const wrong = []
+    await fn(first, 'a').catch((e) => wrong.push('regular: ' + e.message))
+    await inPrivate(first, (P) => fn(P, 'b')).catch((e) => wrong.push('private: ' + e.message))
+    assert.deepEqual(wrong, [])
+  }
+  /** a form was handed on to http on this host, which has https: its data came there over https, and not over http */
+  const overHttps = async (host) => {
+    await waitPage((p) => p.title === `secure POST ${host}`, 'the answer over https').catch(() => undefined)
+    assert.deepEqual(requests('http', host), [], 'the data went over http')
+    assert.deepEqual(requests('https', host), [['POST', '/send', 'who=ann']])
+  }
+  /** the same for a host with no working https: the notice, and nothing sent over http */
+  const nowhere = async (host) => {
+    await until(async () => (await errorAbout(host)) ?? (requests('http', host).length ? 'sent' : null), Boolean, 'the notice').catch(() => undefined)
+    assert.deepEqual(requests('http', host), [], 'the data went over http')
+    assert.equal((await errorAbout(host))?.kind, 'notice')
+  }
+  await part('B4 a form sent to https and handed on to http does not send its data over http', async () => {
+    await bothWindows(async (P, n) => {
+      const same = `handsame${n}.example.com`
+      await sendForm(P, same, 'post', { action: `https://${same}:${SP}/hand?with=308&to=${same}` })
+      await overHttps(same)
+      const none = `onlyhand${n}.example.com`
+      await sendForm(P, none, 'post', { action: `https://${same}:${SP}/hand?with=307&to=${none}` })
+      await nowhere(none)
+    })
+  })
+  await part('B5 a form sent to http and handed on to http elsewhere is tried over https there', async () => {
+    await bothWindows(async (P, n) => {
+      const to = `next${n}.example.com`
+      // (the engine takes the test's certificate for a host once a page of it has loaded)
+      await dispatchIn(P, 'tab.new', { url: `https://${to}:${SP}/` })
+      await waitPage((p) => p.title === `secure GET ${to}`, 'the site over https')
+      await sendForm(P, to, 'post', { action: `http://start${n}.example.com:${HP}/hand?to=${to}` })
+      await overHttps(to)
+      assert.deepEqual(seenFor('http', `start${n}.example.com`).filter((r) => r.path.startsWith('/hand')).map((r) => [r.method, r.body]), [['POST', 'who=ann']], 'the first address')
+    })
+  })
+  await part('B6 a form sent by POST with nothing in it is still tried over https first', async () => {
+    await bothWindows(async (P, n) => {
+      const host = `bothempty${n}.example.com`
+      await sendForm(P, host, 'post', { fields: '' })
+      await until(() => requests('http', host).length + requests('https', host).length, (x) => x > 0, 'the form')
+      assert.deepEqual([requests('http', host), requests('https', host)], [[], [['POST', '/send', '']]])
+    })
+  })
+  await part('B7 a form with a file, and one that opens a new tab, arrive over http with their data', async () => {
+    await bothWindows(async (P, n) => {
+      const file = `onlyfile${n}.example.com`
+      await sendForm(P, file, 'post', { fields: '<input type="file" name="doc">', more: `f.enctype = 'multipart/form-data'; const d = new DataTransfer(); d.items.add(new File(['the text of the file'], 'a.txt')); f.elements.doc.files = d.files` })
+      await until(() => requests('http', file).length, (x) => x > 0, 'the file')
+      assert.equal(requests('http', file).length, 1)
+      assert.match(requests('http', file)[0][2], /the text of the file/)
+      const tab = `onlytab${n}.example.com`
+      const from = `http://127.0.0.1:${HP}/tab-${tab}`
+      await dispatchIn(P, 'tab.new', { url: from })
+      const p = await waitPage((x) => x.url === from && x.title === 'plain GET 127.0.0.1', 'the page with the form')
+      await inPage(p.id, `document.body.innerHTML = '<form method="post" target="_blank" action="http://${tab}:${HP}/send"><input type="hidden" name="who" value="ann"><button style="position:fixed;inset:0;width:100vw;height:100vh">send</button></form>'; 1`)
+      // (a new tab needs a click, and a page takes none in its first moment)
+      await sleep(1200)
+      await ev(({ webContents }, id) => {
+        const wc = webContents.fromId(id)
+        for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 100, y: 100, button: 'left', clickCount: 1 })
+      }, p.id)
+      await until(() => requests('http', tab).length, (x) => x > 0, 'the form in the new tab')
+      assert.deepEqual(requests('http', tab), [['POST', '/send', 'who=ann']])
+    })
   })
   await part('A11 with the request blocker failed to start the sign-in stays and a download leaves the page', async () => {
     await t.close()

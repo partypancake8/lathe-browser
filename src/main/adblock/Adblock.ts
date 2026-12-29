@@ -167,6 +167,10 @@ function notAFile(body: string, resources: boolean): string | undefined {
 interface BlockDetails {
   id: number
   url: string
+  method?: string
+  /** the request has a body (a profile session's requests); a session hook's have uploadData instead */
+  hasBody?: boolean
+  uploadData?: Electron.UploadData[]
   resourceType: string
   referrer: string
   webContentsId?: number
@@ -179,11 +183,18 @@ export function electronDetails(d: ExtRequest): BlockDetails {
   return {
     id: Number(d.requestId) || 0,
     url: d.url,
+    method: d.method,
+    hasBody: d.hasBody,
     resourceType: ELECTRON_TYPES[d.type] ?? d.type,
     // the document the request comes from: what Electron's referrer usually is, without the referrer policy's trimming
     referrer: d.documentUrl ?? d.initiator ?? '',
     webContentsId: d.tabId >= 0 ? d.tabId : undefined
   }
+}
+
+/** a request with a method and a body that send something (a form by POST; one with no fields has no body to lose) */
+function sendsData(d: BlockDetails): boolean {
+  return !/^(GET|HEAD)$/i.test(d.method ?? 'GET') && (d.hasBody ?? Boolean(d.uploadData?.some((u) => u.file || u.blobUUID || u.bytes?.length)))
 }
 
 /** a webRequest tabId is the webContents id in Electron */
@@ -620,7 +631,7 @@ export class Adblock {
    */
   private beforeRequest(details: BlockDetails, wc: WebContents | undefined, ses: Session): Electron.CallbackResponse {
     if (details.resourceType === 'mainFrame') {
-      const up = httpsFirstRequest(ses, details.webContentsId, details.url)
+      const up = httpsFirstRequest(ses, details.webContentsId, details.url, sendsData(details))
       if (up && 'cancel' in up) return { cancel: true }
       return up ? { redirectURL: up.redirectUrl } : {}
     }
