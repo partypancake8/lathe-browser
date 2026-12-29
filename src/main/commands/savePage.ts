@@ -10,12 +10,21 @@
 // path is recorded in the profile folder before the folder is made, and the next launch removes what is recorded
 // (only a real folder whose name is exactly a stage name: the record is read as untrusted). A private window's save
 // is never recorded (the record would tell where it saved after the window is gone): only the quit removes its folder.
-import { app, type WebContents } from 'electron'
+// A document that is no web page (an open PDF, a picture) is not written by the engine's page save, which would write the
+// page around it: swyr asks its address for it again and writes what comes (from shownDocument on), into a folder of the
+// same kind and into place by the same rules. That is no download: it has no row in the list of downloads.
+import { app, net, type ClientRequest, type Session, type WebContents } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { PassThrough, Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
 import { withinLimit } from './pageRun'
 import { onQuitCleanup } from '../util/QuitCleanup'
+import { fitName, pageFileName } from '../downloads/fileNames'
+import { quarantineFile } from '../downloads/quarantine'
+import { isDangerousDownload } from '../security/urlPolicy'
 
 /**
  * changed: the tab went on to another page before the save began, so there was none. taken: something the person did not
@@ -260,6 +269,288 @@ export async function savePageWithin(wc: WebContents, target: string, format: 'H
     const folder = path.parse(name).name + '_files'
     return folder !== own && fs.existsSync(path.join(dir, folder)) ? { result: 'saved', name: folder } : { result: 'saved' }
   } finally {
+    dropStage(stage, recorded)
+  }
+}
+
+/** types the engine's page save is left with: web pages, and XML, which may be styled into one */
+const PAGE_TYPE = /^(text\/html|(text|application)\/([^/]+\+)?xml)$/i
+/** how long a page is waited for to say what type it is */
+const TYPE_LIMIT_MS = 1000
+/**
+ * the type is read in a world of its own, through the engine's own getter: a page can neither change that nor put an
+ * element of that name in its place. (The headers of the answer are not seen for each load, for example not for a file)
+ */
+const TYPE_WORLD = 1076
+const TYPE_OF = `Object.getOwnPropertyDescriptor(Document.prototype, 'contentType').get.call(document)`
+
+/** the kinds of body a form is sent with, as the engine keeps them with a page: a text of its own, or the start of one */
+const FORM_TYPES = ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].map((x) => Buffer.from(x, 'utf16le'))
+/** the kept state of a page says that a form was sent for it: one of its texts (each comes after its length) starts so */
+function sentForm(pageState: string | undefined): boolean {
+  const state = Buffer.from(pageState ?? '', 'base64')
+  return FORM_TYPES.some((type) => {
+    for (let i = state.indexOf(type, 4); i >= 0; i = state.indexOf(type, i + 1)) {
+      const length = state.readUInt32LE(i - 4) * 2
+      if (length === type.length || (length > type.length && length < 1000 && state.readUInt16LE(i + type.length) === 0x3b)) return true
+    }
+    return false
+  })
+}
+
+/** what a tab loaded last: the address, and whether a form was sent for it */
+const loaded = new WeakMap<WebContents, { url: string; form: boolean }>()
+/**
+ * a tab's main frame loaded a document (did-navigate). Noted then, because a script can later give the tab's entry another
+ * address without a load, and the engine then forgets the form too
+ */
+export function noteLoaded(wc: WebContents, url: string): void {
+  const h = wc.navigationHistory
+  const entry = h.getEntryAtIndex(h.getActiveIndex())
+  // (the event names the source of a page by the address of that page)
+  loaded.set(wc, { url: /^view-source:/i.test(entry?.url ?? '') ? entry.url : url, form: sentForm(entry?.pageState) })
+}
+
+const NO_TYPE = 'This tab is still loading or does not answer, so nothing was saved; try again once it has loaded'
+/** endings of local files that the engine shows as pages */
+const PAGE_FILE = /\.(html?|xht(ml)?)$/i
+
+/**
+ * what a tab shows when that is no web page: where it can be fetched again, or what the person is told when it cannot;
+ * null for a page. While the tab loads (or its script is busy), the engine holds a script for the world of its own back,
+ * and what the page says in its own world is good for nothing. Then the type is '', and the answer to the request for the
+ * document tells it (fetchDocument); where there is no such answer, the address does. The answer to a form is not asked
+ * for again, so then nothing is saved
+ */
+export async function shownDocument(wc: WebContents): Promise<{ url: string; type: string } | { refused: string } | null> {
+  const read = (ask: () => Promise<unknown>): Promise<string> =>
+    withinLimit((async () => ask())(), TYPE_LIMIT_MS, '').then(
+      (v) => (typeof v === 'string' ? v : ''),
+      () => ''
+    )
+  const type = await read(() => wc.executeJavaScriptInIsolatedWorld(TYPE_WORLD, [{ code: TYPE_OF }]))
+  if (PAGE_TYPE.test(type) || wc.isDestroyed()) return null
+  const from = loaded.get(wc)
+  if (!from) return type ? null : { refused: NO_TYPE }
+  if (/^view-source:/i.test(from.url)) return null
+  const { protocol, pathname } = new URL(from.url)
+  if (!type) {
+    if (from.form) return { refused: NO_TYPE }
+    if (/^(about|swyr):$/.test(protocol)) return null
+    if (/^(https?|data):$/.test(protocol)) return { url: from.url, type }
+    return protocol !== 'blob:' && PAGE_FILE.test(pathname) ? null : { refused: NO_TYPE }
+  }
+  if (!/^(https?|file|data):$/.test(protocol)) return { refused: `Save Page As does not save a document with a ${protocol} address, so nothing was saved` }
+  if (from.form) return { refused: 'This document is the answer to a form, which lathe does not send again, so it was not saved' }
+  return { url: from.url, type }
+}
+
+/** a document that was asked for again and is coming: the name for it, and its bytes */
+export interface ComingDocument {
+  name: string
+  body: Readable
+  /** ends what is still under way; nothing of it is left */
+  stop: () => void
+}
+
+/** the document is taken in while the person looks at the save panel until two buffers of this size are full */
+const AHEAD_BYTES = 16 * 1024 * 1024
+const MAX_REDIRECTS = 20
+
+/** the usual endings of some types, the one to add first: a name with none of them gets it */
+const ENDINGS: Record<string, string[]> = {
+  'application/pdf': ['pdf'],
+  'image/png': ['png'],
+  'image/jpeg': ['jpg', 'jpeg', 'jfif'],
+  'image/gif': ['gif'],
+  'image/webp': ['webp'],
+  'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/svg+xml': ['svg'],
+  'audio/mpeg': ['mp3'],
+  'audio/mp4': ['m4a', 'mp4'],
+  'audio/ogg': ['ogg', 'oga', 'opus'],
+  'audio/wav': ['wav'],
+  'video/mp4': ['mp4', 'm4v'],
+  'video/webm': ['webm'],
+  'video/quicktime': ['mov']
+}
+/** the same for types whose files have many endings: only a name without one gets it */
+const ENDING_IF_NONE: Record<string, string> = { 'text/plain': 'txt', 'application/json': 'json' }
+
+const decoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}
+
+/** the file name a Content-Disposition header gives, '' for none */
+function givenName(disposition: string): string {
+  const coded = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;\s]+)/i.exec(disposition)?.[1]
+  if (coded) return decoded(coded)
+  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(disposition)
+  return decoded(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2] ?? '')
+}
+
+/** the name suggested for a document: the server's, else the last part of the address; cleaned and cut as a page's is */
+function documentName(given: string, url: string, type: string): string {
+  const { protocol, pathname } = new URL(url)
+  const name = given || (protocol === 'data:' ? 'download' : decoded(pathname.split('/').pop() ?? ''))
+  // (a file type as such: letters and digits, not all of the name)
+  const [, base, end] = /^(.+)\.([a-z0-9]{1,10})$/i.exec(name.trim()) ?? [undefined, name, '']
+  const usual = ENDINGS[type.toLowerCase()]
+  const whole = usual ? usual.includes(end.toLowerCase()) : end !== ''
+  const add = usual?.[0] ?? ENDING_IF_NONE[type.toLowerCase()] ?? ''
+  const stem = pageFileName(whole ? base : name).slice(0, -'.html'.length)
+  const ending = whole ? end : add
+  return fitName(ending ? `${stem}.${ending}` : stem)
+}
+
+const NOT_AGAIN = 'The document could not be fetched again, so nothing was saved'
+const DANGEROUS = 'Save Page As does not save a file that can run or open something when it is opened, so nothing was saved'
+/** the types of an answer that is a page, for a tab that did not tell its own */
+const PAGE_ANSWER = /^(text\/html|application\/xhtml\+xml)$/
+const mediaType = (header: string): string => header.split(/[;,]/)[0].trim().toLowerCase()
+
+/** the request was sent on from https to an address without it, which was not asked */
+class Unsafe extends Error {}
+
+/** GET of an http or https address in the tab's session, with its cookies; the address where the redirects ended */
+function ask(ses: Session, url: string, signal: AbortSignal): Promise<{ at: string; res: Electron.IncomingMessage; req: ClientRequest }> {
+  return new Promise((resolve, reject) => {
+    let at = url
+    let hops = 0
+    const req = net.request({ url, session: ses, credentials: 'include', redirect: 'manual' })
+    const stop = (why = new Error('stopped')): void => {
+      req.abort()
+      reject(why)
+    }
+    signal.addEventListener('abort', () => stop(), { once: true })
+    req.on('redirect', (_status, _method, next) => {
+      at = new URL(next, at).href
+      if (/^https:/i.test(url) && /^http:/i.test(at)) stop(new Unsafe())
+      else if (/^https?:/i.test(at) && ++hops <= MAX_REDIRECTS) req.followRedirect()
+      else stop()
+    })
+    req.on('response', (res) => resolve({ at, res, req }))
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+/**
+ * asks for a document again (shownDocument gives its address and type). What the head of the answer says is judged here,
+ * before anyone is asked where to save: a text is what the person is told when nothing is saved. An http answer has to
+ * come from the document's origin, be a success and have the document's type. Without a type to compare with, the
+ * answer's is taken: null when that is a page's. A name that a download would be warned about is refused. limitMs: the
+ * longest wait for that head. over: ends the request and what comes of it, at any time
+ */
+export async function fetchDocument(ses: Session, { url, type }: { url: string; type: string }, limitMs: number, over: AbortController): Promise<ComingDocument | string | null> {
+  // an error of it is met by whoever reads it (writeDocument)
+  const body = new PassThrough({ highWaterMark: AHEAD_BYTES })
+  body.on('error', () => undefined)
+  const stop = (): void => over.abort()
+  over.signal.addEventListener('abort', () => body.destroy(), { once: true })
+  const coming = (from: Readable, kind = type, given = '', at = url): ComingDocument | string => {
+    const name = documentName(given, at, kind)
+    if (isDangerousDownload(name)) {
+      from.on('error', () => undefined).destroy()
+      return DANGEROUS
+    }
+    void pipeline(from, body, { signal: over.signal }).catch(() => undefined)
+    return { name, body, stop }
+  }
+  if (/^file:/i.test(url)) {
+    try {
+      const file = await fs.promises.open(fileURLToPath(url), 'r')
+      return coming(file.createReadStream())
+    } catch {
+      return 'The file could not be read again, so nothing was saved'
+    }
+  }
+  if (/^data:/i.test(url)) {
+    try {
+      const res = await fetch(url)
+      const kind = type || mediaType(res.headers.get('content-type') ?? '')
+      if (!type && PAGE_ANSWER.test(kind)) return null
+      return coming(Readable.from([Buffer.from(await res.arrayBuffer())]), kind)
+    } catch {
+      return NOT_AGAIN
+    }
+  }
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    stop()
+  }, limitMs)
+  try {
+    const { at, res, req } = await ask(ses, url, over.signal)
+    const header = (name: string): string => [res.headers[name]].flat()[0] ?? ''
+    const kind = mediaType(header('content-type'))
+    let end: ComingDocument | string | null
+    if (new URL(at).origin !== new URL(url).origin) end = 'This time the document came from another site, so nothing was saved'
+    else if (res.statusCode < 200 || res.statusCode > 299) end = NOT_AGAIN
+    else if (!type && PAGE_ANSWER.test(kind)) end = null
+    else if (!kind || (type && kind !== type.toLowerCase())) end = `What the server sent this time is not marked as ${type ? 'the same' : 'any'} kind of document, so nothing was saved`
+    else end = coming(res as unknown as Readable, kind, givenName(header('content-disposition')), at)
+    if (typeof end === 'string' || !end) {
+      req.abort()
+      stop()
+    }
+    return end
+  } catch (err) {
+    stop()
+    if (err instanceof Unsafe) return 'The server sent the request on to an address without https, so nothing was saved'
+    if (late) return type ? 'The document did not come in time, so nothing was saved' : NO_TYPE
+    return NOT_AGAIN
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * writes a document that is coming to the target, through a stage folder beside it as a page's save does. replace: as for
+ * savePageWithin. limitMs: the longest wait for more of it. unmarked: the mark that a download gets could not be set (a
+ * copy of a local file gets it too: the file may have it, and what is written here is a new one)
+ */
+export async function writeDocument(doc: ComingDocument, target: string, recorded: boolean, limitMs: number, replace?: fs.BigIntStats): Promise<SavePageEnd & { unmarked?: boolean }> {
+  if (!replace && fileAt(target)) return { result: 'taken', name: path.basename(target) }
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  const stage = makeStage(path.dirname(target), recorded)
+  const staged = path.join(stage, path.basename(target))
+  let late = false
+  let timer: NodeJS.Timeout | undefined
+  const wait = (): void => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      late = true
+      doc.stop()
+    }, limitMs)
+  }
+  try {
+    wait()
+    await pipeline(
+      doc.body,
+      async function* (parts: AsyncIterable<Buffer>) {
+        for await (const part of parts) {
+          wait()
+          yield part
+        }
+      },
+      fs.createWriteStream(staged, { flags: 'wx' })
+    )
+    clearTimeout(timer)
+    const mark = await quarantineFile(staged)
+    const inTheWay = putInPlace(stage, staged, target, replace)
+    if (inTheWay !== null) return { result: 'taken', name: inTheWay }
+    return mark === 'failed' ? { result: 'saved', unmarked: true } : { result: 'saved' }
+  } catch (err) {
+    if (late) return { result: 'late' }
+    throw err
+  } finally {
+    clearTimeout(timer)
     dropStage(stage, recorded)
   }
 }

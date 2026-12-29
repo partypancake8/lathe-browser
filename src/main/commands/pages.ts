@@ -28,7 +28,7 @@ import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
-import { fileAt, savePageTest, savePageWithin, type SavePageEnd } from './savePage'
+import { fetchDocument, fileAt, noteLoaded, savePageTest, savePageWithin, shownDocument, writeDocument, type SavePageEnd } from './savePage'
 import { saveAsTest } from '../downloads/Downloads'
 import { pageFileName } from '../downloads/fileNames'
 import { shownUrl } from '../views/spareMark'
@@ -74,6 +74,15 @@ const PICKER_WORLD = 1032
 /** how long Capture waits for the page's picture, and Save Page As for the page to be written */
 const CAPTURE_LIMIT_MS = 10000
 const SAVE_LIMIT_MS = 30000
+/** how long it waits for the server of a document that is no page to answer, and then for each next part of it */
+const DOCUMENT_LIMIT_MS = 50000
+/** what the person is told of a Save Page As on a document that is no page */
+function documentTold({ result, name, unmarked }: SavePageEnd & { unmarked?: boolean }): string {
+  if (result === 'saved') return unmarked ? 'Document saved, but it could not be marked as a download, so macOS will not check it as one' : 'Document saved'
+  if (result === 'taken') return `The document was not saved: ${name} is already there, and it was not replaced`
+  if (result === 'late') return 'The document stopped coming, so nothing was saved'
+  return 'The document could not be saved'
+}
 /** what the person is told of a Save Page As */
 function saveTold({ result, name }: SavePageEnd): string {
   if (result === 'saved') return name ? `Page saved, with its files in the folder ${name}` : 'Page saved'
@@ -99,8 +108,9 @@ function start(core: Core): Services {
   app.on('web-contents-created', (_e, wc) => {
     styles.watch(wc)
     history.watch(wc)
-    wc.on('did-navigate', () => {
+    wc.on('did-navigate', (_e, url) => {
       navigations.set(wc, (navigations.get(wc) ?? 0) + 1)
+      noteLoaded(wc, url)
       if (!readers.has(wc)) return
       readers.delete(wc)
       setReader(core, wc, false)
@@ -614,18 +624,61 @@ export function registerPageCommands(c: Commands): void {
     const nav = navigations.get(wc) ?? 0
     let file = str(p.path)
     const asked = !file
-    if (!file) {
-      // test runs show no panel: the stand-in of the download panels takes its place when one is asked for
-      if (core.test && !saveAsTest.hold) return 'skipped in test mode'
-      const suggested = path.join(app.getPath('downloads'), pageFileName(itemTitle(item)))
-      if (core.test) file = (await saveAsTest.show(w.win.id, suggested).answer) ?? undefined
-      else {
-        const res = await dialog.showSaveDialog({ title: 'Save Page As', defaultPath: suggested, filters: [{ name: 'Web Page', extensions: ['html'] }] })
-        file = res.canceled ? undefined : res.filePath
-      }
-      if (!file) return false
+    // test runs show no panel: the stand-in of the download panels takes its place when one is asked for
+    if (asked && core.test && !saveAsTest.hold) return 'skipped in test mode'
+    const askWhere = async (name: string, filters?: Electron.FileFilter[]): Promise<string | undefined> => {
+      const suggested = path.join(app.getPath('downloads'), name)
+      if (core.test) return (await saveAsTest.show(w.win.id, suggested).answer) ?? undefined
+      const res = await dialog.showSaveDialog({ title: 'Save Page As', defaultPath: suggested, ...(filters ? { filters } : {}) })
+      return res.canceled ? undefined : res.filePath
     }
-    const target = path.resolve(file.replace(/^~(?=$|\/)/, os.homedir()))
+    const placeOf = (chosen: string): string => path.resolve(chosen.replace(/^~(?=$|\/)/, os.homedir()))
+    const testLimit = core.test ? Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) || 0 : 0
+    // a document that is no page (a PDF, a picture) is fetched again. It is the one the tab shows now: where the tab goes
+    // from here on does not matter to it
+    const doc = await shownDocument(wc)
+    if (wc.isDestroyed()) return false
+    document: if (doc) {
+      const refuse = (told: string): false => {
+        if (core.test) savePageTest.log.push({ target: '', result: 'failed', told })
+        w.notice(told)
+        return false
+      }
+      if ((navigations.get(wc) ?? 0) !== nav) return refuse('The page changed before it was saved, so it was not saved')
+      if ('refused' in doc) return refuse(doc.refused)
+      const limit = testLimit > 0 ? testLimit : DOCUMENT_LIMIT_MS
+      const recorded = wc.session.isPersistent()
+      const closed = 'The tab was closed before the document was saved, so nothing was saved'
+      // a closed tab ends the request and what is not saved yet, so a private window's document does not go on without it
+      const over = new AbortController()
+      const stop = (): void => over.abort()
+      wc.once('destroyed', stop)
+      try {
+        const coming = await fetchDocument(wc.session, doc, limit, over)
+        if (wc.isDestroyed()) return refuse(closed)
+        if (typeof coming === 'string') return refuse(coming)
+        // a page after all
+        if (!coming) break document
+        file ??= await askWhere(coming.name)
+        if (!file) return false
+        if (wc.isDestroyed()) return refuse(closed)
+        const target = placeOf(file)
+        // (as for a page, below)
+        const there = asked ? fileAt(target) : undefined
+        const end = await writeDocument(coming, target, recorded, limit, there?.isDirectory() ? undefined : there).catch(() => ({ result: 'failed' as const }))
+        const told = documentTold(end)
+        if (core.test) savePageTest.log.push({ target, result: end.result, told })
+        if (told === 'Document saved') w.toast(told)
+        else w.notice(told)
+        return end.result === 'saved' ? target : false
+      } finally {
+        stop()
+        if (!wc.isDestroyed()) wc.off('destroyed', stop)
+      }
+    }
+    file ??= await askWhere(pageFileName(itemTitle(item)), [{ name: 'Web Page', extensions: ['html'] }])
+    if (!file) return false
+    const target = placeOf(file)
     // the page may have gone, crashed or stopped answering while the panel was open; a save that fails, does not
     // finish in time, or reports success without writing the file (a folder that cannot be made) says so instead
     // of leaving the command unanswered or claiming a saved page. A save past its limit is stopped and leaves no
@@ -636,7 +689,7 @@ export function registerPageCommands(c: Commands): void {
       // the save panel asks about a file it finds at the path, so what is there now counts as agreed on; about a path that
       // came with the command nobody was asked
       const there = asked ? fileAt(target) : undefined
-      const limit = core.test && Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) > 0 ? Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) : SAVE_LIMIT_MS
+      const limit = testLimit > 0 ? testLimit : SAVE_LIMIT_MS
       if (wc.isDestroyed()) end = { result: 'failed' }
       else if ((navigations.get(wc) ?? 0) !== nav) end = { result: 'changed' }
       else end = await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit, there?.isDirectory() ? undefined : there)
