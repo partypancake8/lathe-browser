@@ -4,6 +4,9 @@
 //   A1  a tab whose own side panel is open is not unloaded for being out of sight, and what was typed in the panel stays;
 //       a tab without one is unloaded meanwhile, and so is that tab once its panel was closed
 //   A2  the same for the unload under memory pressure
+//   B1  in a narrow window the page keeps at least 320 px beside the panel, and the panel lies over the page when there is
+//       no room for both; its close button is on screen, and what was typed in the panel stays through all sizes
+//   B2  the toolbar button does not close a panel that is not on screen (a page in full screen)
 // PANEL_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -57,6 +60,19 @@ function bind(t) {
       const s = await t.waitFor((x) => x.items.some((i) => i.id === x.windows[0].activeItemId && i.title === name), name)
       return s.windows[0].activeItemId
     },
+    /** the window's size and its views, the topmost last */
+    look: () =>
+      ev(({ BaseWindow }, i) => {
+        const w = BaseWindow.fromId(i)
+        const [width, height] = w.getContentSize()
+        return { width, height, views: w.contentView.children.map((v) => ({ url: v.webContents?.getURL() ?? '', bounds: v.getBounds() })) }
+      }, h.id),
+    size: async (width, height = 800) => {
+      await ev(({ BaseWindow }, [i, w, ht]) => BaseWindow.fromId(i).setContentSize(w, ht), [h.id, width, height])
+      await until(async () => (await h.look()).width === width, `a window ${width} wide`)
+      await sleep(200)
+    },
+    shell: (js) => ev(({ webContents }, j) => webContents.getAllWebContents().find((w) => w.getURL().startsWith('swyr://shell')).executeJavaScript(j, true), js),
     /** a click on the extension's toolbar button */
     click: () => t.dispatch('extensions.openPopup', { id: h.ext }),
     /** a script in the panel page that shows, null when none does */
@@ -89,6 +105,7 @@ async function withApp(fn, { env = {}, ...opts } = {}) {
   const h = bind(t)
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'a window')
+    h.id = (await h.win()).id
     h.ext = (await t.dispatch('extensions.loadUnpacked', { path: extDir })).id
     // its worker has set itself up
     await sleep(1500)
@@ -145,6 +162,100 @@ await part('A2', 'nor under memory pressure', () =>
     const own = await outOfSight(h, 25000)
     await stillThere(h, own)
   }, { env: { SWYR_TAB_UNLOAD_MS: '40000', SWYR_TAB_UNLOAD_RSS_MB: '1' } }))
+
+// ===================================================================================== B: a narrow window
+const PAGE_MIN = 320
+const PANEL_MIN = 260
+/** the page and the panel of the window as they are on screen, and the panel's close button */
+async function onScreen(h, label) {
+  const s = await until(async () => {
+    const w = await h.win()
+    return w.sidePanel && w
+  }, `${label}: the panel in the window`, 3000)
+  // the shell draws the frame for the new state
+  await sleep(300)
+  const { width, height, views } = await h.look()
+  const page = views.find((v) => v.url === h.page)?.bounds
+  const panel = views.findIndex((v) => v.url.startsWith('chrome-extension://'))
+  assert.ok(page && panel >= 0, `${label}: the page and the panel are shown`)
+  assert.ok(panel > views.findIndex((v) => v.url === h.page), `${label}: the panel is above the page`)
+  const p = views[panel].bounds
+  assert.ok(p.x >= 0 && p.x + p.width <= width && p.y >= 40 && p.y + p.height <= height && p.height > 200, `${label}: the panel is inside the window: ${JSON.stringify(p)}`)
+  const close = await h.shell(`(() => {
+    const e = document.querySelector('[data-testid=side-panel-close]')
+    if (!e) return null
+    const r = e.getBoundingClientRect()
+    const x = r.x + r.width / 2, y = r.y + r.height / 2
+    return { x, y, free: Boolean(document.elementFromPoint(x, y)?.closest('[data-testid=side-panel-close]')) }
+  })()`)
+  assert.ok(close?.free, `${label}: the close button is drawn`)
+  const over = views.slice(1).filter(({ bounds: b }) => close.x >= b.x && close.x <= b.x + b.width && close.y >= b.y && close.y <= b.y + b.height)
+  assert.deepEqual(over, [], `${label}: nothing covers the close button`)
+  return { page, panel: p, frame: s.sidePanel.frame }
+}
+
+await part('B1', 'in a narrow window the page keeps at least 320 px beside the panel or is under it, and the close button is on screen', () =>
+  withApp(async (h) => {
+    await h.open('page')
+    h.page = at('page')
+    await h.size(1200)
+    await h.write('half a letter')
+    const wide = await onScreen(h, 'wide')
+    assert.equal(wide.panel.width, 380)
+    assert.ok(wide.page.x + wide.page.width < wide.panel.x, 'beside the page')
+    // window, sidebar, and what is left for both
+    const wrong = []
+    for (const [width, sidebar] of [[900, 260], [854, 260], [853, 260], [600, 260], [600, 400]]) {
+      const label = `${width} with a sidebar of ${sidebar}`
+      await h.t.dispatch('sidebar.setWidth', { width: sidebar })
+      await h.size(width)
+      const room = width - sidebar - 8
+      try {
+        const now = await onScreen(h, label)
+        assert.ok(now.page.width >= Math.min(PAGE_MIN, room), `${label}: the page has ${now.page.width}`)
+        assert.ok(now.panel.width >= Math.min(PANEL_MIN, room), `${label}: the panel has ${now.panel.width}`)
+        const beside = room >= PAGE_MIN + 6 + PANEL_MIN
+        assert.equal(now.page.x + now.page.width < now.panel.x, beside, `${label}: ${beside ? 'beside' : 'over'} the page`)
+        assert.equal(await h.note(), 'half a letter', label)
+      } catch (err) {
+        wrong.push(err.message)
+      }
+    }
+    assert.deepEqual(wrong, [], wrong.join('; '))
+    await h.t.dispatch('sidebar.setWidth', { width: 260 })
+    await h.size(1200)
+    assert.deepEqual(await onScreen(h, 'wide again'), wide)
+    assert.equal(await h.note(), 'half a letter')
+    // the close button and the toolbar button close the panel that is on screen, and the page has the whole area again
+    await h.size(600)
+    await onScreen(h, 'narrow again')
+    await h.shell("document.querySelector('[data-testid=side-panel-close]').click()")
+    await until(async () => !(await h.win()).sidePanel, 'the panel closed')
+    const { views } = await h.look()
+    assert.deepEqual(views.find((v) => v.url === h.page).bounds, { x: 260, y: 40, width: 332, height: 752 })
+    assert.equal(await h.click(), true)
+    await onScreen(h, 'opened in a narrow window')
+    assert.equal(await h.click(), true)
+    await until(async () => !(await h.win()).sidePanel, 'the panel closed by the toolbar button')
+  }))
+
+await part('B2', 'the toolbar button does not close a panel that is not on screen', () =>
+  withApp(async (h) => {
+    await h.open('page')
+    h.page = at('page')
+    await h.size(1200)
+    await h.write('half a letter')
+    // a page in full screen has the area under the toolbar, whose buttons can be clicked
+    await h.t.dispatch('settings.set', { addressBarInFullScreen: true })
+    const film = (js) => h.ev(({ webContents }, [u, j]) => webContents.getAllWebContents().find((w) => w.getURL() === u).executeJavaScript(j, true), [h.page, js])
+    await film("document.getElementById('film').requestFullscreen().then(() => true)")
+    await until(async () => !(await h.win()).sidePanel, 'the page in full screen, without the panel')
+    assert.equal(await h.click(), true)
+    await sleep(500)
+    await film('document.exitFullscreen().then(() => true)')
+    await onScreen(h, 'after full screen')
+    assert.equal(await h.note(), 'half a letter')
+  }))
 
 server.close()
 server.closeAllConnections?.()

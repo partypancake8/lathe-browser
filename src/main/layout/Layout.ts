@@ -45,7 +45,10 @@ export interface LayoutInput {
 /** height of the side panel's header (extension name and close button), drawn by the shell above the panel page */
 export const SIDE_PANEL_HEADER = 36
 
-/** the side panel's width: at least 260, leaving the page at least 320 of the content width */
+/**
+ * the side panel's width: at least 260, leaving the page at least 320 of the content width. Where the content area has
+ * no room for both, the panel lies over the right of the page (computeLayout)
+ */
 export const SIDE_PANEL_MIN = 260
 export const SIDE_PANEL_DEFAULT = 380
 export const PAGE_MIN_BESIDE_PANEL = 320
@@ -56,11 +59,11 @@ export function clampSidePanel(width: number, contentWidth: number): number {
 }
 
 export interface SidePanelRects {
-  /** the whole panel card, header included */
+  /** the whole panel card, header included; the whole content area when the panel lies over the page */
   frame: Rect
   /** where the extension's page sits (under the header) */
   view: Rect
-  /** the gap between the page and the panel, where the shell draws the drag handle */
+  /** the gap between the page and the panel, where the shell draws the drag handle (no width when the panel lies over the page) */
   divider: Rect
 }
 
@@ -184,13 +187,20 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
   // a side panel takes the right of the content area; the panes share what is left
   let sidePanel: SidePanelRects | null = null
   let paneArea = content
-  const pw = input.sidePanel && !input.pageFull ? clampSidePanel(input.sidePanel, content.width) : 0
-  if (pw > 0 && content.width > pw + PANE_GAP) {
-    const frame = { x: content.x + content.width - pw, y: content.y, width: pw, height: content.height }
-    const view = { x: frame.x, y: frame.y + SIDE_PANEL_HEADER, width: frame.width, height: Math.max(0, frame.height - SIDE_PANEL_HEADER) }
-    const divider = { x: frame.x - PANE_GAP, y: content.y, width: PANE_GAP, height: content.height }
-    sidePanel = { frame, view, divider }
-    paneArea = { ...content, width: content.width - pw - PANE_GAP }
+  if (input.sidePanel && !input.pageFull && content.width > 0) {
+    const beside = content.width >= PAGE_MIN_BESIDE_PANEL + PANE_GAP + SIDE_PANEL_MIN
+    const pw = beside ? clampSidePanel(input.sidePanel, content.width) : Math.min(SIDE_PANEL_MIN, content.width)
+    const x = content.x + content.width - pw
+    const view = { x, y: content.y + SIDE_PANEL_HEADER, width: pw, height: Math.max(0, content.height - SIDE_PANEL_HEADER) }
+    if (beside) {
+      sidePanel = { frame: { ...content, x, width: pw }, view, divider: { ...content, x: x - PANE_GAP, width: PANE_GAP } }
+      paneArea = { ...content, width: content.width - pw - PANE_GAP }
+    } else {
+      // no room for both: the panel lies over the page, which keeps the whole width. The shell draws the header, and it
+      // is below every page, so the header goes across the content area and the panes start under it
+      sidePanel = { frame: content, view, divider: { ...content, x, width: 0 } }
+      paneArea = { ...content, y: view.y, height: view.height }
+    }
   }
   const panes = input.panes > 0 ? splitRect(paneArea, input.panes, input.split) : []
   const dividers = panes.length > 1 ? dividerRects(panes, input.split?.layout ?? 'horizontal') : []

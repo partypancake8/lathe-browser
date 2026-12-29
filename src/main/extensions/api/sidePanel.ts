@@ -1,5 +1,5 @@
-// chrome.sidePanel: an extension page docked at the right of a window's content area, beside the page, as a
-// WebContentsView in the extension's own profile session. One panel shows per window: the extension panel open for
+// chrome.sidePanel: an extension page docked at the right of a window's content area, beside the page (over its right
+// part where a narrow window has no room for both), as a WebContentsView in the extension's own profile session. One panel shows per window: the extension panel open for
 // the tab in front (a tab-specific panel), else the window's global panel of the profile the window shows. Global
 // panels are kept per window and profile: an extension opens, closes or replaces only its own profile's, and a window
 // that switches to another profile's space hides the panel (its page stays) until it switches back. Panels keep their page while hidden behind
@@ -255,11 +255,16 @@ export class SidePanels {
     return true
   }
 
-  /** the toolbar button of an extension whose panel opens on action click: toggles its panel for the tab in front */
+  /**
+   * the toolbar button of an extension whose panel opens on action click: toggles its panel for the tab in front. A
+   * panel that is open but not on screen (a page in full screen has its place) stays open: a click closes what the
+   * person sees
+   */
   toggleForAction(w: ApiWindow, tab: WebContents, extensionId: string): boolean {
-    const shown = this.resolve(w)
-    if (shown && shown.extensionId === extensionId && shown.ses === tab.session) {
-      this.closeShown(w)
+    const open = this.resolve(w)
+    if (open && open.extensionId === extensionId && open.ses === tab.session) {
+      if (this.wins.get(w.id)?.shown === open.key) this.closeShown(w)
+      else w.layout()
       return true
     }
     return this.open(w, tab.session, extensionId, tab.id)
