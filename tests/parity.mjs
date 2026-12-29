@@ -947,11 +947,11 @@ try {
       a.src = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))
       a.loop = true
       document.body.appendChild(a)
-      // a video for picture-in-picture: frames from a canvas
+      // a video for picture-in-picture: frames from a canvas, with no sound, and not muted (a muted one does not go by itself)
       const c = document.createElement('canvas'); c.width = 160; c.height = 90
       const g = c.getContext('2d'); let k = 0
       setInterval(() => { g.fillStyle = 'hsl(' + (k++ % 360) + ',70%,50%)'; g.fillRect(0, 0, 160, 90) }, 50)
-      const vid = document.createElement('video'); vid.muted = true; vid.srcObject = c.captureStream(20)
+      const vid = document.createElement('video'); vid.srcObject = c.captureStream(20)
       document.body.appendChild(vid)
       // picture-in-picture opens an on-screen window, so the request is recorded instead of granted
       window.__pip = 0

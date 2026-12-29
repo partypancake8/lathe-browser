@@ -59,7 +59,10 @@ export interface Item {
   panes?: SplitPanes
   collapsed?: boolean
   createdAt: number
+  /** when it was last selected (or made): the order of the recent tabs */
   lastActiveAt: number
+  /** when it was last in front in a window that then went on to another tab or closed: automatic archiving. Missing until then */
+  lastFrontAt?: number
 }
 
 export type ArchiveReason = 'auto' | 'manual' | 'closed'

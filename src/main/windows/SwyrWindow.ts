@@ -70,6 +70,8 @@ export class SwyrWindow {
   private dividers: WindowRuntime['dividers'] = []
   private spaceId: string
   private shownItemId: string | null = null
+  /** the item in front, and of a split its panes, when last looked at (noteFront) */
+  private front: string[] = []
   overlayState: OverlayState | null = null
   renamingItemId: string | null = null
   peeking = false
@@ -269,6 +271,8 @@ export class SwyrWindow {
     })
     this.win.on('closed', () => {
       this.closed = true
+      // (the last regular window's tabs stay, and so does what a quit writes)
+      runStep(() => this.noteFront([]))
       // each step on its own: an error in one must not keep a private window's entries (onWindowClosed clears them)
       runStep(() => this.tellClose(true))
       // a regular window's Today tabs go to the archive as closed tabs, while another regular window is open: the last
@@ -410,7 +414,27 @@ export class SwyrWindow {
     if (id === this.shownItemId) return
     this.endFind()
     this.shownItemId = id
+    this.noteFront()
     this.remember()
+  }
+
+  /**
+   * automatic archiving counts from when a tab was last in front (lastFrontAt): one that was in front in this window and
+   * is not any more takes the time it is now. ids: what is in front from now on
+   */
+  private noteFront(ids = this.frontIds()): void {
+    const left = this.front.filter((id) => !ids.includes(id))
+    this.front = ids
+    if (!left.length) return
+    const now = Date.now()
+    for (const i of this.core.store.state.items) if (left.includes(i.id)) i.lastFrontAt = now
+    this.core.store.saveQuietly()
+  }
+
+  /** the item in front, and of a split all its panes, loaded or not */
+  private frontIds(): string[] {
+    const item = this.activeItem()
+    return item ? [item.id, ...(isSplit(item) ? item.panes.itemIds : [])] : []
   }
 
   space(): Space {
@@ -602,6 +626,8 @@ export class SwyrWindow {
 
   layout(): void {
     if (this.gone()) return
+    // (a pane taken out of the split in front)
+    this.noteFront()
     this.leaveFind()
     // a page in full screen whose tab closed or is no longer in front leaves it
     if (this.fullPages.length) {

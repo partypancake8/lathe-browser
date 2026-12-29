@@ -1,4 +1,4 @@
-// Moves Today tabs that have not been active for settings.archiveAfter into the Archive.
+// Moves Today tabs that have not been in front for settings.archiveAfter into the Archive.
 import { powerMonitor } from 'electron'
 import type { ArchiveAfter, Item } from '@shared/types'
 import { archiveItems, pagesOf } from '../commands/builtins'
@@ -39,7 +39,7 @@ function busy(core: Core, item: Item): boolean {
 }
 
 /**
- * whether a tab is in use though nobody selected it lately: busy, or a page of it holds unsaved work (an edited
+ * whether a tab is in use though nobody had it in front lately: busy, or a page of it holds unsaved work (an edited
  * form, a beforeunload handler that asks to stay). The pages are probed only after busy said no, and a tab found
  * holding unsaved work is not probed again for PROBE_AGAIN_MS (`now`: the time of this run)
  */
@@ -62,15 +62,32 @@ async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
 }
 
 /**
- * archive the Today tabs nobody selected for settings.archiveAfter. Nobody is asked: a tab in use (inUse) is skipped
- * and looked at again on a later run. Only tabs due on this run are looked at. Resolves how many were archived.
+ * when a tab was last used: when it was last in front in a window (SwyrWindow.noteFront), or when it was selected or
+ * made. A time still to come, from a clock that was ahead, is none (settleClock)
+ */
+const usedAt = (i: Item): number => Math.max(i.lastFrontAt ?? 0, i.lastActiveAt > Date.now() ? 0 : i.lastActiveAt)
+
+/** a tab whose time in front, or whose only time, is still to come (the clock was ahead) counts from now instead */
+function settleClock(core: Core): void {
+  const now = Date.now()
+  const ahead = core.store.state.items.filter((i) => (i.lastFrontAt ?? i.lastActiveAt) > now)
+  if (!ahead.length) return
+  for (const i of ahead) i.lastFrontAt = now
+  core.store.saveQuietly()
+}
+
+/**
+ * archive the Today tabs that were in front in no window for settings.archiveAfter. Nobody is asked: a tab in use
+ * (inUse) is skipped and looked at again on a later run. Only tabs due on this run are looked at. Resolves how many
+ * were archived.
  */
 export async function runAutoArchive(core: Core, now = Date.now()): Promise<number> {
   const limit = archiveAfterMs(core.store.state.settings.archiveAfter)
   if (limit === null) return 0
+  settleClock(core)
   const active = (): Set<string> => new Set(core.windows.map((w) => w.activeItemId).filter((x): x is string => Boolean(x)))
   const stale = (i: Item, shown: Set<string>): boolean =>
-    i.section === 'today' && (i.kind === 'tab' || i.kind === 'split') && !i.parentId && !shown.has(i.id) && now - i.lastActiveAt > limit
+    i.section === 'today' && (i.kind === 'tab' || i.kind === 'split') && !i.parentId && !shown.has(i.id) && now - usedAt(i) > limit
   const first = active()
   // tabs gone since they were probed are forgotten
   const ids = new Set(core.store.state.items.map((i) => i.id))

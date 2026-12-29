@@ -3,6 +3,7 @@ import type { WebContents, WebFrameMain } from 'electron'
 import type { CaptureState, Item, MediaEntry, MediaRuntime, TabRuntime } from '@shared/types'
 import { itemTitle } from '@shared/ops'
 import type { Commands } from '../commands/Commands'
+import { panesInFront } from '../commands/split'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { closeCapture, reopenCapture, type CaptureKinds } from './CaptureGrants'
 import { reloadPage } from '../dialogs/PageDialogs'
@@ -14,14 +15,18 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 /** headless test runs keep every page silent (see index.ts): a tab swyr unmutes stays muted underneath */
 const SILENT_TEST = process.env.SWYR_TEST === '1' && process.env.SWYR_AUDIO !== '1'
 
-/** whether this frame has a video picture-in-picture would take (asked of every frame, as no user gesture) */
-const PIP_CAN = `(() => document.pictureInPictureEnabled && !document.pictureInPictureElement && [...document.querySelectorAll('video')].some((v) => !v.paused && !v.ended && v.readyState > 2 && !v.disablePictureInPicture))()`
+/** the video of a frame that picture-in-picture would take. auto: swyr goes there by itself, and one its page has muted, or set to a volume of 0, stays */
+const pipVideo = (auto: boolean): string =>
+  `[...document.querySelectorAll('video')].find((v) => !v.paused && !v.ended && v.readyState > 2 && !v.disablePictureInPicture${auto ? ' && !v.muted && v.volume > 0' : ''})`
 
-/** request picture-in-picture for the playing video, if any; resolves true when it entered */
-export const PIP_ENTER = `(async () => {
+/** whether this frame has one (asked of every frame, as no user gesture) */
+const pipCan = (auto: boolean): string => `(() => document.pictureInPictureEnabled && !document.pictureInPictureElement && Boolean(${pipVideo(auto)}))()`
+
+/** request picture-in-picture for it, if any; resolves true when it entered */
+const pipEnter = (auto: boolean): string => `(async () => {
   try {
     if (!document.pictureInPictureEnabled || document.pictureInPictureElement) return false
-    const v = [...document.querySelectorAll('video')].find((v) => !v.paused && !v.ended && v.readyState > 2 && !v.disablePictureInPicture)
+    const v = ${pipVideo(auto)}
     if (!v) return false
     await v.requestPictureInPicture()
     return true
@@ -137,14 +142,16 @@ export function clearRecentMedia(profileId: string, from?: number): number {
 
 /**
  * picture-in-picture for the first frame (main frame, then iframes) whose video can enter it. Entering needs a user
- * gesture: only that one frame gets one (asking which frame it is takes none)
+ * gesture: only that one frame gets one (asking which frame it is takes none). away: for a tab swyr sends there by
+ * itself, whether it is still out of sight, asked once the page has said which frame it is
  */
-async function enterPip(wc: WebContents): Promise<boolean> {
+async function enterPip(wc: WebContents, away?: () => boolean): Promise<boolean> {
+  const auto = away !== undefined
   const frames = framesOf(wc)
-  const can = await inEveryFrame(wc, PIP_CAN)
+  const can = await inEveryFrame(wc, pipCan(auto))
   const f = frames[can.findIndex((x) => x === true)]
-  if (!f) return false
-  return (await runAsGesture(wc, PIP_ENTER, { frame: f }).catch(() => false)) === true
+  if (!f || (away && !away())) return false
+  return (await runAsGesture(wc, pipEnter(auto), { frame: f }).catch(() => false)) === true
 }
 
 export class MediaTracker {
@@ -347,8 +354,12 @@ export class MediaTracker {
       if (!this.playing.has(id)) continue
       const wc = this.w.tabs.get(id)?.webContents
       if (!wc || wc.isDestroyed()) continue
-      void enterPip(wc).then((ok) => {
-        if (ok) this.markPip(id, wc)
+      const away = (): boolean => !panesInFront(this.w).ids.includes(id)
+      void enterPip(wc, away).then((ok) => {
+        if (!ok) return
+        if (away()) this.markPip(id, wc)
+        // shown again while its video went there
+        else if (!wc.isDestroyed()) void inEveryFrame(wc, PIP_EXIT)
       })
     }
   }
