@@ -207,7 +207,7 @@ export function retryFailed(wc: WebContents, hard: boolean, byPerson: boolean | 
   }
   if (!WEB_OR_FILE.test(url) || (/^file:/i.test(url) && !ownFailed.get(wc)?.has(url))) return false
   const load = httpsFirstLoadUrl(wc, url)
-  if (triedAddressOf(page)) httpsFirstAgain(wc, url)
+  if (triedAddressOf(page)) httpsFirstAgain(wc, url, failedUrlOf(page))
   dropRetried(wc, page, url)
   // hard: past the cache, with the headers the engine's own hard reload sends
   startLoad(wc, load, byPerson, hard ? { extraHeaders: 'pragma: no-cache\ncache-control: no-cache\n' } : undefined)

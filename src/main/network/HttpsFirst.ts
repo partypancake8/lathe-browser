@@ -2,8 +2,8 @@
 // HTTPS first, as Chrome does by default. When the HTTPS attempt fails (a connection or certificate error, no answer
 // within FALLBACK_TIMEOUT_MS, or the site sends the tab back to http://), the tab shows swyr's "no secure
 // connection" page in place (swyr://error with https=1) before anything loads over http; Continue loads the http
-// address and remembers the site for the rest of the session (per profile session, so a private window's sites stay
-// in that window's session). An attempt that failed because the Mac is offline or the name did not resolve shows the
+// address and remembers its host and port for the rest of the session (per profile session, so a private window's sites
+// stay in that window's session). An attempt that failed because the Mac is offline or the name did not resolve shows the
 // ordinary error page instead, with no Continue.
 //
 // How: the upgrade is made on the request path every top-level request already passes (the ad blocker's built-in
@@ -26,9 +26,10 @@
 // means it has https, so a load that fails after one shows the ordinary error page; a certificate error keeps the
 // notice. Sub-resources and sub-frames are never touched. Never upgraded:
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
-// (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in check's own
-// host; a portal's sign-in page is tried too, and in the tab opened from the Sign in row only, a failed attempt loads
-// the http page without the notice (Network.ts). Data a page itself sends to an http address (a form by POST) is left
+// (printer.local, intranet, site.test), addresses with a port other than 80 or a user name in them (but for a redirect to
+// one, by a server, in a load that began over https or was tried over it: https is tried at that host and port), and the
+// network sign-in check's own host; a portal's sign-in page is tried too, and in the tab opened from the Sign in row
+// only, a failed attempt loads the http page without the notice (Network.ts). Data a page itself sends to an http address (a form by POST) is left
 // alone on the request path, as Continue after a failed attempt would load the address without it; a redirect after
 // that first request is handled like any other request, and the backup above, which is not told the method, still
 // upgrades such a form. Settings > Network turns it all off (settings.httpsFirst, on when unset).
@@ -43,6 +44,9 @@ import type { Core } from '../windows/WindowManager'
 
 /** how long the HTTPS attempt may go without an answer before the tab falls back */
 export const FALLBACK_TIMEOUT_MS = 3000
+/** as many redirects as the engine follows in one navigation, and its error past that */
+const MAX_REDIRECTS = 20
+const TOO_MANY_REDIRECTS = -310
 /** a typed address counts as typed for this long, until its navigation starts */
 const TYPED_MS = 30_000
 
@@ -67,18 +71,24 @@ export function mayUpgradeHost(hostname: string): boolean {
   return !RESERVED_TLDS.has(labels[labels.length - 1])
 }
 
-/** the https:// address an http:// top-level address is tried at first, or null when it is not tried over HTTPS */
-export function httpsUpgradeOf(url: string): string | null {
+/**
+ * the https:// address an http:// top-level address is tried at first, or null when it is not tried over HTTPS;
+ * redirected: a server sent a load there that came over https, so every address on a public host is tried: one with a
+ * port other than 80 at that port, and one with a user name in it too
+ */
+export function httpsUpgradeOf(url: string, redirected = false): string | null {
   let u: URL
   try {
     u = new URL(url)
   } catch {
     return null
   }
-  if (u.protocol !== 'http:' || u.username || u.password || !mayUpgradeHost(u.hostname)) return null
-  // as in Chrome, only the default port: a site on another port has no known HTTPS port
+  if (u.protocol !== 'http:' || !mayUpgradeHost(u.hostname)) return null
+  if ((u.username || u.password) && !redirected) return null
+  // as in Chrome, only the default port, but for a redirect: a site on another port has no known HTTPS port, so there the
+  // same port is tried
   const testPort = Boolean(TEST_PORTS && u.port === TEST_PORTS.http)
-  if (u.port && !testPort) return null
+  if (u.port && !testPort && !redirected) return null
   u.protocol = 'https:'
   if (testPort && TEST_PORTS) u.port = TEST_PORTS.https
   return u.toString()
@@ -107,8 +117,16 @@ const hostOf = (url: string): string => {
   }
 }
 
-/** the host and port of an address (no port for 443 over https) */
+/** the host and port of an address (no port for 443 over https and 80 over http) */
 const hostPort = (url: string): string => (URL.canParse(url) ? new URL(url).host.toLowerCase() : '')
+
+/** an address without the user name and password in it: a tab keeps the tried address, and saves it */
+function sansSignIn(url: string): string {
+  const u = new URL(url)
+  if (!u.username && !u.password) return url
+  u.username = u.password = ''
+  return u.toString()
+}
 
 /** an address as a request names it: without its #part */
 const sansHash = (url: string): string => url.split('#')[0]
@@ -147,6 +165,8 @@ interface Attempt {
   timer: NodeJS.Timeout | null
   /** the https site has answered, though nothing has committed yet: no timeout any more */
   answered: boolean
+  /** how many redirects to http before this try were stopped and loaded over https instead (see will-redirect) */
+  hops: number
   /** the https site asked for a sign-in or a certificate: a failure from here on is not a lack of https */
   asked: boolean
 }
@@ -156,7 +176,9 @@ const attempts = new Map<WebContents, Attempt>()
 const swallow = new Map<WebContents, string>()
 /** the http address a page itself sends its tab to, until the first request of that navigation is made */
 const pageSent = new WeakMap<WebContents, string>()
-/** hosts the person chose to open over http, per session (a private window's session goes with it) */
+/** the tabs whose top-level navigation under way began over https */
+const beganSecure = new WeakSet<WebContents>()
+/** the hosts, each with its port, the person chose to open over http, per session (a private window's session goes with it) */
 const allowed = new WeakMap<Session, Set<string>>()
 /** https addresses made from text typed with no scheme, and when */
 const typed = new Map<string, number>()
@@ -187,14 +209,15 @@ function log(event: string, url: string, detail?: string): void {
   if (httpsFirstLog.length > 200) httpsFirstLog.shift()
 }
 
-function isAllowed(ses: Session, host: string): boolean {
-  return allowed.get(ses)?.has(host) ?? false
+/** whether the person continued to the host and port of this http address */
+function isAllowed(ses: Session, httpUrl: string): boolean {
+  return allowed.get(ses)?.has(hostPort(httpUrl)) ?? false
 }
 
-export function allowHttp(ses: Session, host: string): void {
+function allowHttp(ses: Session, httpUrl: string): void {
   let set = allowed.get(ses)
   if (!set) allowed.set(ses, (set = new Set()))
-  set.add(host.toLowerCase())
+  set.add(hostPort(httpUrl))
 }
 
 /** a deleted profile: the hosts opened over http there are forgotten (an import can bring its session back) */
@@ -243,10 +266,10 @@ function watchAnswers(ses: Session): void {
   })
 }
 
-function begin(wc: WebContents, ses: Session, httpUrl: string, httpsUrl: string): void {
+function begin(wc: WebContents, ses: Session, httpUrl: string, httpsUrl: string, hops = 0): void {
   clear(wc)
   watchAnswers(ses)
-  const a: Attempt = { httpUrl, httpsUrl, host: hostOf(httpUrl), ses, timer: null, answered: false, asked: false }
+  const a: Attempt = { httpUrl, httpsUrl, host: hostOf(httpUrl), ses, timer: null, answered: false, hops, asked: false }
   const arm = (): void => {
     if (attempts.get(wc) !== a || a.answered || wc.isDestroyed()) return
     a.timer = setTimeout(() => {
@@ -263,15 +286,21 @@ function begin(wc: WebContents, ses: Session, httpUrl: string, httpsUrl: string)
   else arm()
 }
 
+/** whether the navigation under way in a tab began over https, or was tried over it */
+const cameOverHttps = (wc: WebContents): boolean => attempts.has(wc) || beganSecure.has(wc)
+
+/** whether an http address a server sends the tab to is the one that is being tried over https: the same host and port */
+const sentBack = (a: Attempt, url: string): boolean => hostPort(url) === hostPort(a.httpUrl)
+
 /**
  * the https address to load instead of a top-level http one in a tab whose session's request path is not in place
- * (still starting, or failed): null when the request path takes care of it, or the address is not upgraded
+ * (still starting, or failed): null when the request path takes care of it, or the address is not upgraded;
+ * redirected: a server sent the navigation under way there
  */
-function backupUpgrade(wc: WebContents, url: string): string | null {
+function backupUpgrade(wc: WebContents, url: string, redirected = false): string | null {
   if (!/^http:/i.test(url) || !enabled() || wc.isDestroyed() || requestPath(wc.session) === 'ready' || !isTab(wc)) return null
-  const httpsUrl = httpsUpgradeOf(url)
-  const host = hostOf(url)
-  if (!httpsUrl || isAllowed(wc.session, host) || captiveExempt(wc, host)) return null
+  const httpsUrl = httpsUpgradeOf(url, redirected && cameOverHttps(wc))
+  if (!httpsUrl || isAllowed(wc.session, url) || captiveExempt(wc, hostOf(url))) return null
   return httpsUrl
 }
 
@@ -316,9 +345,10 @@ export function httpsFirstRestore<E extends { url: string; pageState?: string }>
  */
 function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, name: string): void {
   clear(wc)
-  const direct = isAllowed(a.ses, hostOf(httpUrl)) || captiveFallBack(wc, hostOf(httpUrl))
+  const direct = isAllowed(a.ses, httpUrl) || captiveFallBack(wc, hostOf(httpUrl))
   const noNetwork = NO_NETWORK.has(code)
-  const target = direct ? httpUrl : noNetwork ? errorPageUrl(code, name, httpUrl, a.httpsUrl) : interstitialUrl(httpUrl, code, name, a.httpsUrl)
+  const tried = sansSignIn(a.httpsUrl)
+  const target = direct ? httpUrl : noNetwork ? errorPageUrl(code, name, httpUrl, tried) : interstitialUrl(httpUrl, code, name, tried)
   log(direct ? 'http' : noNetwork ? 'network-error' : 'interstitial', httpUrl, name)
   setImmediate(() => {
     if (wc.isDestroyed()) return
@@ -328,11 +358,11 @@ function fallBack(wc: WebContents, a: Attempt, httpUrl: string, code: number, na
 
 /**
  * whether an http address waits for the person in this tab: HTTPS-first is on, and the host is a public one they have not
- * continued to
+ * continued to at that port
  */
 export function httpWaits(wc: WebContents, url: string): boolean {
   const host = hostOf(url)
-  return enabled() && !wc.isDestroyed() && mayUpgradeHost(host) && !isAllowed(wc.session, host) && !captiveExempt(wc, host)
+  return enabled() && !wc.isDestroyed() && mayUpgradeHost(host) && !isAllowed(wc.session, url) && !captiveExempt(wc, host)
 }
 
 function watchTab(wc: WebContents): void {
@@ -357,6 +387,8 @@ function watchTab(wc: WebContents): void {
     if (!/^(https?|file|about|data|blob|swyr|chrome-extension|view-source|chrome|devtools):/i.test(d.url)) return
     if (d.initiator && /^http:/i.test(d.url)) pageSent.set(wc, sansHash(d.url))
     else pageSent.delete(wc)
+    if (/^https:/i.test(d.url)) beganSecure.add(wc)
+    else beganSecure.delete(wc)
     // a new navigation in the tab: an attempt still waiting is over (an upgraded request comes after this event)
     if (attempts.get(wc)?.httpsUrl !== d.url) clear(wc)
     // the last resort, for navigations swyr starts that httpsFirstLoadUrl does not see (Back, Forward, Reload to an
@@ -381,25 +413,29 @@ function watchTab(wc: WebContents): void {
     log('typed', d.url)
     begin(wc, wc.session, httpUrl, d.url)
   })
-  // https://host sending the tab back to http://host: the notice instead of a loop (the request path also catches
-  // this; here it is caught for sessions without one)
+  // the https address of a try sending the tab back to http at the same host and port: the notice instead of a loop (the
+  // request path also catches this; here it is caught for sessions without one)
   wc.on('will-redirect', (e) => {
     if (!e.isMainFrame || !/^http:/i.test(e.url)) return
     const a = attempts.get(wc)
-    if (a && hostOf(e.url) === a.host) {
-      if (isAllowed(a.ses, a.host)) return
+    // (with the setting turned off during the try, no other port of the host is tried any more: the notice there too)
+    if (a && (sentBack(a, e.url) || (!enabled() && hostOf(e.url) === a.host))) {
+      if (isAllowed(a.ses, e.url)) return
       e.preventDefault()
       log('redirected', e.url)
       fallBack(wc, a, e.url, 0, 'ERR_REDIRECTED_TO_HTTP')
       return
     }
-    // a server sending the tab to http on another host while the request path is not in place: stopped before that
-    // request is made, and the https address is tried instead (the request path upgrades redirects itself)
-    const httpsUrl = backupUpgrade(wc, e.url)
+    // a server sending the tab to http on another host or port while the request path is not in place: stopped before
+    // that request is made, and the https address is tried instead (the request path upgrades redirects itself)
+    const httpsUrl = backupUpgrade(wc, e.url, true)
     if (!httpsUrl) return
     e.preventDefault()
+    const hops = (a?.hops ?? 0) + 1
+    // each of these is a navigation of its own, so the engine's own limit does not end a circle of them
+    if (a && hops > MAX_REDIRECTS) return fallBack(wc, a, a.httpUrl, 0, 'ERR_REDIRECTED_TO_HTTP')
     log('upgrade', e.url, 'redirect')
-    begin(wc, wc.session, e.url, httpsUrl)
+    begin(wc, wc.session, e.url, httpsUrl, hops)
     setImmediate(() => {
       if (!wc.isDestroyed()) startLoad(wc, httpsUrl, false)
     })
@@ -448,14 +484,15 @@ export function httpsFirstRequest(ses: Session, webContentsId: number | undefine
   pageSent.delete(wc)
   if (own && sendsData) return null
   if (!/^http:/i.test(url) || !enabled() || wc.isDestroyed() || !isTab(wc)) return null
-  const httpsUrl = httpsUpgradeOf(url)
+  // (an http request in a navigation that came over https: a server sent it there)
+  const httpsUrl = httpsUpgradeOf(url, cameOverHttps(wc))
   if (!httpsUrl) return null
   const host = hostOf(url)
-  if (isAllowed(ses, host) || captiveExempt(wc, host)) return null
+  if (isAllowed(ses, url) || captiveExempt(wc, host)) return null
   watchTab(wc)
   const a = attempts.get(wc)
-  if (a && a.host === host) {
-    // https://host answered with a redirect to http://host: no second upgrade, no loop
+  if (a && sentBack(a, url)) {
+    // the https address of a try answered with a redirect to http at the same host and port: no second upgrade, no loop
     log('redirected', url)
     swallow.set(wc, host)
     fallBack(wc, a, url, 0, 'ERR_REDIRECTED_TO_HTTP')
@@ -485,7 +522,13 @@ export function httpsFirstFailed(wc: WebContents, code: number, name: string, ur
     if (url === a.httpsUrl) clear(wc)
     return false
   }
-  if (!/^https:/i.test(url)) return false
+  if (!/^https:/i.test(url)) {
+    // https sites that keep sending the tab to http, until the engine follows no more: that is no way to http either
+    if (code !== TOO_MANY_REDIRECTS) return false
+    log('redirected', url)
+    fallBack(wc, a, a.httpUrl, 0, 'ERR_REDIRECTED_TO_HTTP')
+    return true
+  }
   // the site has https (it asked the person something over it), so there is nothing to offer http for; a certificate
   // error (-200 to -299) has the notice in any case
   if (a.asked && !(code <= -200 && code > -300)) {
@@ -497,9 +540,12 @@ export function httpsFirstFailed(wc: WebContents, code: number, name: string, ur
   return true
 }
 
-/** an https address whose try had failed is loaded again (the tab comes back, or Reload): a failure brings the notice again */
-export function httpsFirstAgain(wc: WebContents, httpsUrl: string): void {
-  const httpUrl = httpFallbackOf(httpsUrl)
+/**
+ * an https address whose try had failed is loaded again (the tab comes back, or Reload): a failure brings the notice
+ * again. offered: the http address the error page of that try is about; the https one alone does not tell http at port 443
+ */
+export function httpsFirstAgain(wc: WebContents, httpsUrl: string, offered?: string | null): void {
+  const httpUrl = offered && httpsUpgradeOf(offered, true) === httpsUrl ? offered : httpFallbackOf(httpsUrl)
   const host = hostOf(httpsUrl)
   if (!httpUrl || !enabled() || wc.isDestroyed() || !mayUpgradeHost(host) || captiveExempt(wc, host)) return
   watchTab(wc)
@@ -533,9 +579,9 @@ export function startHttpsFirst(core: Core): void {
 }
 
 /**
- * Continue on the "no secure connection" page (the httpsFirst.continue command, ipc.ts): the site opens over http for
- * the rest of the session, and the page then loads the address itself. Only from the very page showing the notice
- * for that address (the sender, checked in main; no other page of the window counts).
+ * Continue on the "no secure connection" page (the httpsFirst.continue command, ipc.ts): the site opens over http, at the
+ * port of that address, for the rest of the session, and the page then loads the address itself. Only from the very page
+ * showing the notice for that address (the sender, checked in main; no other page of the window counts).
  */
 export function httpsFirstContinue(sender: WebContents, url: string): boolean {
   const host = /^http:\/\//i.test(url) ? hostOf(url) : ''
@@ -547,7 +593,7 @@ export function httpsFirstContinue(sender: WebContents, url: string): boolean {
     return false
   }
   if (interstitialTarget(shown) !== url) return false
-  allowHttp(sender.session, host)
+  allowHttp(sender.session, url)
   log('continue', url)
   return true
 }

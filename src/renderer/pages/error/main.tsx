@@ -69,6 +69,8 @@ function NotSecurePage(): ReactNode {
   useSpaceTheme(space, vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [busy, setBusy] = useState(false)
   const host = hostOf(failedUrl)
+  // the address as it is shown: without a user name and password in it
+  const shown = failedUrl.replace(/^(http:\/\/)[^/?#]*@/i, '$1')
   useEffect(() => {
     document.title = `${host}: connection is not secure`
   }, [host])
@@ -93,7 +95,7 @@ function NotSecurePage(): ReactNode {
           over plain HTTP: people on your network could see or change what you send and receive there.
         </p>
         <div className="mb-6 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3">
-          <div className="break-all text-[13.5px] font-semibold">{failedUrl}</div>
+          <div className="break-all text-[13.5px] font-semibold">{shown}</div>
           <div className="mt-1 font-mono text-[12.5px]">{name}</div>
         </div>
         <div className="flex gap-2">
