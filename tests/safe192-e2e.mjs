@@ -1,5 +1,6 @@
-// A site that asks for a client certificate (A). A hidden launch with a temporary profile; servers on this machine only,
-// with made-up names mapped to it. The certificate requests are stand-ins for the engine's event, with made-up
+// A site that asks for a client certificate (A), and an error page for an address with a user name and password in it (B).
+// A hidden launch with a temporary profile; servers on this machine only,
+// with made-up names mapped to it. The certificate requests of A are stand-ins for the engine's event, with made-up
 // certificates: a real one needs a certificate in the keychain. They name the server as host:port, or as an address.
 //   A1  a server of the site the tab shows asks: the sheet is there, with that host and port and the page shown, and what
 //       is chosen there is sent and kept for the host; Cancel sends none
@@ -14,6 +15,9 @@
 //   A7  a request of a tab in the background waits, and gets none when the navigation it came with is over by then
 //   A8  a second navigation takes the place of one that waits: the host of the first gets no sheet and no certificate, the
 //       host of the second gets the sheet
+//   B1  the error page of a site that is down shows no user name or password, and Retry still signs in with them
+//   B2  the same for a certificate error, with Advanced open
+//   B3  the same for an address that does not parse
 // SAFE192_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -80,6 +84,26 @@ sites.on('tlsClientError', () => undefined)
 await new Promise((r) => sites.listen(0, '127.0.0.1', r))
 const SP = sites.address().port
 const secureAt = (host, p) => `https://${host}:${SP}/${p}`
+
+/** a site that asks for a sign-in; it can be down. signIns: what came with each request for its page */
+const signIns = []
+const site = http.createServer((req, res) => {
+  // (the page, not its icon, which is asked for without them)
+  if (req.url.startsWith('/a@b')) signIns.push(req.headers.authorization ?? '')
+  if (!req.headers.authorization) return void res.writeHead(401, { 'www-authenticate': 'Basic realm="site"', 'content-type': 'text/html' }).end('<title>no sign-in</title>')
+  res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>signed in</title>')
+})
+await new Promise((r) => site.listen(0, '127.0.0.1', r))
+const SITE = site.address().port
+await new Promise((r) => site.close(r))
+
+// a certificate this Mac does not trust, made for the run
+const dir = tmpDir('swyr-safe192-')
+const [key, cert] = ['key', 'crt'].map((x) => path.join(dir, 'bad.' + x))
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=certbad.example.com', '-addext', 'subjectAltName=DNS:certbad.example.com'], { stdio: 'ignore' })
+const secure = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (_req, res) => res.end('secure'))
+secure.on('tlsClientError', () => undefined)
+await new Promise((r) => secure.listen(0, '127.0.0.1', r))
 
 const t = await launch()
 const ev = (fn, arg) => t.app.evaluate(fn, arg)
@@ -297,10 +321,54 @@ try {
     }
     assert.deepEqual(wrong, [])
   })
+  const inPage = (id, js) => ev(({ webContents }, [i, code]) => webContents.fromId(i).executeJavaScript(code, true), [id, js])
+  /** the error page about an address, once it is drawn */
+  const errorPage = async (about) => {
+    const p = await until(async () => (await pages()).find((x) => x.url.startsWith('swyr://error') && new URL(x.url).searchParams.get('url') === about && !x.loading), 'the error page about ' + about)
+    await until(() => inPage(p.id, `document.querySelectorAll('button').length > 1`), 'its buttons')
+    return p.id
+  }
+  /** what the page shows and says, in its text, title and attributes */
+  const shows = (id) => inPage(id, `document.title + ' ' + document.body.innerText + ' ' + document.body.innerHTML`)
+  const press = (id, label) => inPage(id, `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(label)}).click(); 1`)
+  const SECRET = /ann192|word192/
+
+  await part('B1', 'the error page of a site that is down shows no user name or password, and Retry signs in with them', async () => {
+    const about = `http://ann192:word192@127.0.0.1:${SITE}/a@b?to=c@d`
+    await t.dispatch('tab.new', { url: about })
+    const id = await errorPage(about)
+    const text = await shows(id)
+    assert.ok(!SECRET.test(text), 'it shows them: ' + text)
+    assert.ok(text.includes(`http://127.0.0.1:${SITE}/a@b?to=c@d`), 'the rest of the address is there: ' + text)
+    await new Promise((r, no) => site.once('error', no).listen(SITE, '127.0.0.1', r))
+    await press(id, 'Retry')
+    await until(async () => (await pages()).find((p) => p.id === id && p.title === 'signed in'), 'the page after Retry')
+    assert.equal(signIns.at(-1), 'Basic ' + Buffer.from('ann192:word192').toString('base64'))
+  })
+
+  await part('B2', 'the page of a certificate error shows no user name or password, with Advanced open too', async () => {
+    const about = `https://ann192:word192@certbad.example.com:${secure.address().port}/x`
+    await t.dispatch('tab.new', { url: about })
+    const id = await errorPage(about)
+    await press(id, 'Advanced')
+    await until(() => inPage(id, `Boolean(document.querySelector('[data-testid="cert-proceed"], [data-testid="cert-no-proceed"]'))`), 'what Advanced says')
+    const text = await shows(id)
+    assert.ok(!SECRET.test(text), 'it shows them: ' + text)
+    assert.ok(text.includes(`https://certbad.example.com:${secure.address().port}/x`), text)
+  })
+
+  await part('B3', 'the error page about an address that does not parse shows no user name or password', async () => {
+    const about = 'http://ann192:word192@[x/y'
+    assert.ok(!URL.canParse(about))
+    await t.dispatch('tab.new', { url: `swyr://error?${new URLSearchParams({ code: '-105', name: 'ERR_NAME_NOT_RESOLVED', url: about })}` })
+    const text = await shows(await errorPage(about))
+    assert.ok(!SECRET.test(text), 'it shows them: ' + text)
+    assert.ok(text.includes('http://[x/y'), text)
+  })
 } finally {
   await t.close()
   letGo()
-  for (const s of [server, sites]) {
+  for (const s of [server, sites, site, secure]) {
     s.closeAllConnections()
     s.close()
   }

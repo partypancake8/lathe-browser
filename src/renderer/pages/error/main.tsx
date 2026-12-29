@@ -13,6 +13,8 @@ import { errorCopy, httpsFirstReason } from './messages'
 
 const params = new URLSearchParams(location.search)
 const failedUrl = params.get('url') ?? ''
+/** the address as this page shows it: without a user name and password in it (also when it does not parse) */
+const shownUrl = failedUrl.replace(/^((?:https?|ftp):[/\\]*)[^/\\?#]*@/i, '$1')
 /** the error page of a swyr or extension page */
 const ownPage = /^(swyr|chrome-extension):/i.test(failedUrl)
 /**
@@ -68,9 +70,7 @@ function NotSecurePage(): ReactNode {
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [busy, setBusy] = useState(false)
-  const host = hostOf(failedUrl)
-  // the address as it is shown: without a user name and password in it
-  const shown = failedUrl.replace(/^(http:\/\/)[^/?#]*@/i, '$1')
+  const host = hostOf(shownUrl)
   useEffect(() => {
     document.title = `${host}: connection is not secure`
   }, [host])
@@ -95,7 +95,7 @@ function NotSecurePage(): ReactNode {
           over plain HTTP: people on your network could see or change what you send and receive there.
         </p>
         <div className="mb-6 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3">
-          <div className="break-all text-[13.5px] font-semibold">{shown}</div>
+          <div className="break-all text-[13.5px] font-semibold">{shownUrl}</div>
           <div className="mt-1 font-mono text-[12.5px]">{name}</div>
         </div>
         <div className="flex gap-2">
@@ -195,7 +195,7 @@ function ErrorPage(): ReactNode {
   useSpaceTheme(space, vs?.systemDark ?? window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [copied, setCopied] = useState(false)
   // a swyr or extension page has no site to name
-  const host = ownPage ? '' : hostOf(failedUrl)
+  const host = ownPage ? '' : hostOf(shownUrl)
   const copy = errorCopy(code, /^chrome-extension:/i.test(failedUrl))
   useEffect(() => {
     document.title = host ? `${host} is not available` : 'Page not available'
@@ -215,7 +215,7 @@ function ErrorPage(): ReactNode {
         <h1 className="mb-2 text-[26px] font-bold leading-tight tracking-tight">{copy.title}</h1>
         <p className="mb-5 text-[15px] leading-relaxed">{copy.detail(host)}</p>
         <div className="mb-6 rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3">
-          <div className="break-all text-[13.5px] font-semibold">{failedUrl}</div>
+          <div className="break-all text-[13.5px] font-semibold">{shownUrl}</div>
           <div className="mt-1 font-mono text-[12.5px]">{name}</div>
         </div>
         <div className="flex gap-2">
@@ -238,7 +238,7 @@ function ErrorPage(): ReactNode {
             {copied ? <Check size={15} strokeWidth={2.2} /> : <Copy size={15} strokeWidth={2.2} />} {copied ? 'Copied' : 'Copy URL'}
           </button>
         </div>
-        {isCertError && /^https:/i.test(failedUrl) && <CertAdvanced host={hostnameOf(failedUrl)} />}
+        {isCertError && /^https:/i.test(failedUrl) && <CertAdvanced host={hostnameOf(shownUrl)} />}
       </div>
     </div>
   )
