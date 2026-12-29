@@ -1,5 +1,5 @@
-// The error page of a load that failed (A, B). Hidden launches with a temporary profile; servers on this machine
-// only, with made-up names mapped to it.
+// The error page of a load that failed (A, B) and the message of Check for Updates (C). Hidden launches with a
+// temporary profile; servers on this machine only, with made-up names mapped to it.
 //   A1  a clicked link, a script and a redirect that end in a failure: the address bar, Copy URL, the bar of Cmd+L and
 //       the saved tab have the address that failed
 //   A2  the same for a certificate error; on the notice of a site without https it is the https address that was tried
@@ -16,6 +16,8 @@
 //       not accepted and nothing is asked for over http
 //   B4  Reload on the error page of a file that was not there opens the file
 //   B5  Reload on the notice of a site on a port of its own tries https again and does not go to http
+//   C1  Check for Updates during a check that runs already answers with the outcome of that check; one check is made
+//   C2  the same when that check gets no answer
 // ERRPAGE_ONLY=A1[,B2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -525,9 +527,70 @@ await part('B5', 'Reload on the notice of a site on a port of its own tries http
   assert.deepEqual(both.http, [], 'asked for over http')
 })
 
+// ----- C: a stand-in for the update server, which answers when the step says so
+const feed = { waiting: [], asked: 0 }
+const updates = http.createServer((req, res) => {
+  if (!req.url.split('?')[0].endsWith('/latest-mac.yml')) return void res.writeHead(404).end()
+  feed.asked++
+  feed.waiting.push(() => {
+    res.writeHead(200, { 'content-type': 'text/yaml' })
+    res.end(['version: 9.9.9', 'files:', '  - url: x.zip', '    sha512: AAAA', '    size: 1', 'path: x.zip', 'sha512: AAAA', `releaseDate: '2026-01-01T00:00:00.000Z'`, ''].join('\n'))
+  })
+})
+await new Promise((r) => updates.listen(0, '127.0.0.1', r))
+const updating = (timeout) => () => {
+  process.env.SWYR_UPDATE_FEED = `http://127.0.0.1:${updates.address().port}/feed`
+  process.env.SWYR_UPDATE_NO_DOWNLOAD = '1'
+  if (timeout) process.env.SWYR_UPDATE_CHECK_TIMEOUT_MS = String(timeout)
+  feed.asked = 0
+  feed.waiting.length = 0
+}
+/** a check the app starts by itself (it does so when it comes to the front, which is only said here), and one asked for during it */
+async function askedDuringOne(h) {
+  await h.ev(({ app }) => void app.emit('activate', {}, true))
+  await until(() => feed.asked === 1, 'the check the app starts by itself')
+  assert.equal((await h.t.state()).update.status, 'checking')
+  await h.ev(({ app }, w) => {
+    globalThis.__asked = { done: null }
+    void app
+    void globalThis.__swyr.dispatchIn(w, 'update.checkInteractive', {}).then((r) => (globalThis.__asked.done = r))
+  }, h.W)
+  await sleep(500)
+  return h.ev(() => globalThis.__asked.done)
+}
+
+await part('C1', 'Check for Updates during a check answers with the outcome of that check', async (h) => {
+  const early = await askedDuringOne(h)
+  console.log('   answer before the server answered:', JSON.stringify(early))
+  feed.waiting.forEach((send) => send())
+  const r = await until(() => h.ev(() => globalThis.__asked.done), 'the answer')
+  assert.deepEqual([early, r.status, r.version], [null, 'available', '9.9.9'])
+  assert.equal(feed.asked, 1, 'one check')
+  // the next one is a check of its own
+  const next = h.inWin(h.W, 'update.checkInteractive')
+  await until(() => feed.asked === 2, 'the next check')
+  feed.waiting.at(-1)()
+  assert.equal((await next).status, 'available')
+}, updating())
+
+await part('C2', 'the same when that check gets no answer', async (h) => {
+  const early = await askedDuringOne(h)
+  console.log('   answer before the time was over:', JSON.stringify(early))
+  const r = await until(() => h.ev(() => globalThis.__asked.done), 'the answer')
+  assert.deepEqual([early, r.status, r.error], [null, 'error', 'The update check did not finish. Try again later.'])
+  assert.equal(feed.asked, 1, 'one check')
+  // one that nobody asked about ends without a word, as before
+  await h.ev(({ app }) => void app.emit('activate', {}, true))
+  await until(() => feed.asked === 2, 'the next check the app starts by itself')
+  const s = await h.t.waitFor((x) => x.update.status !== 'checking', 'its end', 8000)
+  assert.deepEqual([s.update.status, s.update.error], ['idle', undefined])
+}, updating(3000))
+
 for (const s of [home, plain]) await s.stop()
-server.closeAllConnections()
-server.close()
+for (const s of [server, updates]) {
+  s.closeAllConnections()
+  s.close()
+}
 for (const s of [inside, insecure, front]) {
   s.closeAllConnections?.()
   s.close()

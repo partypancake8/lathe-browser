@@ -135,19 +135,29 @@ function setup(): AppUpdater | null {
 }
 
 let lastStart = 0
+/** the check under way, and whether a person asked for it (also one who asked while it ran) */
+let running: Promise<UpdateRuntime> | null = null
+let asked = false
 
 /**
  * check the feed. checkedAt is stamped when a check starts (and again when it finishes), so it moves on every
  * check, failed ones included. background: a check swyr started by itself; a build that cannot update only
- * records the attempt instead of showing an error.
+ * records the attempt instead of showing an error. Asked for while a check runs: the outcome of that check.
  */
 export async function checkForUpdates(opts: { background?: boolean } = {}): Promise<UpdateRuntime> {
-  if (state.status === 'ready' || state.status === 'downloading' || state.status === 'checking') return updateRuntime()
+  if (state.status === 'ready' || state.status === 'downloading') return updateRuntime()
+  if (!running) asked = false
+  if (!opts.background) asked = true
+  running ??= check().finally(() => (running = null))
+  return running
+}
+
+async function check(): Promise<UpdateRuntime> {
   lastStart = Date.now()
   const u = setup()
   if (!u) {
     if (localBuild()) set({ status: 'local', error: undefined, checkedAt: undefined })
-    else if (opts.background) set({ checkedAt: lastStart })
+    else if (!asked) set({ checkedAt: lastStart })
     else set({ status: 'error', error: 'This build does not update itself. Install a release build.', checkedAt: lastStart })
     return updateRuntime()
   }
@@ -165,7 +175,7 @@ export async function checkForUpdates(opts: { background?: boolean } = {}): Prom
     if (r === 'timeout') {
       ;(u as unknown as { checkForUpdatesPromise: unknown }).checkForUpdatesPromise = null
       if ((state.status as UpdateRuntime['status']) === 'checking') {
-        if (opts.background) set({ status: 'idle', error: undefined, checkedAt: Date.now() })
+        if (!asked) set({ status: 'idle', error: undefined, checkedAt: Date.now() })
         else set({ status: 'error', error: 'The update check did not finish. Try again later.', checkedAt: Date.now() })
       }
     }
