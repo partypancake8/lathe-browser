@@ -66,6 +66,14 @@ import { watchdog } from '../qa/watchdog.mjs'
 // GA and GL parts: frames of three other sites (alpha.test, beta.test, gamma.test), each in its own process
 process.env.SWYR_TEST_HOST_RULES = 'MAP *.test 127.0.0.1'
 
+// every launch: a small filter list of its own, so none fetches the public lists, and none writes them into its new
+// profile at a time the network decides (R7 lists the profile's files). Nothing here matches its rules, but as with the
+// public lists the ad blocker has hiding rules to put into every page and frame (GL2): the one by attribute goes in
+// with each document, one by class only once a page has that class
+const filters = path.join(tmpDir('swyr-misc5-filters-'), 'filters.txt')
+fs.writeFileSync(filters, ['/swyr-misc5-nothing.js', '##div[data-swyr-misc5-none]', '##.swyr-misc5-none'].join('\n') + '\n')
+process.env.SWYR_ADBLOCK_FILTERS = filters
+
 watchdog('misc5', 25)
 const only = (process.env.MISC5_ONLY || '').split(',').filter(Boolean)
 const failures = []
@@ -854,6 +862,7 @@ await part('GL2 a click in a frame inside another frame: the inner frame and its
     assert.equal(await g.open('/gl2p', 'gl2p'), 'opened', 'the frame holding the clicked one did not get the pop-up the engine allows it')
     // a fresh page whose frames swyr's own scripts (the ad blocker's) have run in: no frame starts out activated
     g = await gesturePage(t, '/gl2top?3', 'GL2', ['/gl2p', '/gplain?a'])
+    for (const f of ['/gl2p', '/gplain?a']) assert.equal(await g.js(f, "document.querySelectorAll('style[data-swyr-cosmetic]').length"), 1, `the ad blocker's script did not run in ${f} (the test sees nothing)`)
     assert.equal(await g.js('/gplain?a', 'navigator.userActivation.isActive'), false, 'the inner frame was activated before any click')
     await g.click(300, 60)
     await sleep(300)
