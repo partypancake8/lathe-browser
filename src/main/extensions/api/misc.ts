@@ -304,6 +304,8 @@ interface AuthFlow {
   view?: WebContentsView
   /** the sign-in page, once it is there */
   page?: WebContents
+  /** the call has its answer; its page may still be there */
+  answered?: boolean
   /** fails the call if it is still open and closes the page a turn later; resolves once the page is gone */
   end(reason: string): Promise<void>
 }
@@ -946,6 +948,11 @@ export class MiscApis {
     return [...this.authFlows].filter((f) => f.ses === ses).flatMap((f) => (f.page ? [f.page] : []))
   }
 
+  /** whether a page is that of a sign-in whose answer the extension still waits for: the call fails if the page goes */
+  signInWaitsOn(page: WebContents): boolean {
+    return [...this.authFlows].some((f) => f.page === page && !f.answered)
+  }
+
   /** a profile uses this session again: a deleted one an import put back gets the same Session object */
   allowSignIns(ses: Session): void {
     this.deletedSessions.delete(ses)
@@ -995,6 +1002,7 @@ export class MiscApis {
       const finish = (err: string | null, url?: string): void => {
         if (done) return
         done = true
+        flow.answered = true
         if (timer) clearTimeout(timer)
         // on a later turn: the redirect is caught inside an event the engine sends while it handles this page's load
         // (the same kind of close as in bug 2540)

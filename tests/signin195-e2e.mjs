@@ -1,9 +1,14 @@
-// An extension's sign-in (launchWebAuthFlow) whose page holds a frame. Hidden launches with a temporary profile, the
-// safe23 fixture and a local server; the extension's callback address leads to this machine.
+// An extension's sign-in (launchWebAuthFlow) whose page holds a frame, or waits in a tab that is out of sight. Hidden
+// launches with a temporary profile, the safe23 fixture and a local server; the extension's callback address leads to
+// this machine.
 //   A1  a frame does not end the sign-in; the page's own redirect does: a frame that is redirected to the callback
 //       address is stopped, and the page's redirect after it is the answer (page out of sight)
 //   A2  the same in a tab, which stays open until then
 //   A3  the same for a frame that goes there by a script
+//   B1  a tab whose sign-in is under way is not unloaded by the limit on loaded pages (eight): other tabs go instead, and
+//       the sign-in can be finished
+//   B2  nor for being out of sight
+//   B3  nor is it taken by the automatic archive; the person's own Close tab ends the sign-in
 // SIGNIN_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -70,6 +75,19 @@ function bind(t) {
         { partition: h.partition, id: h.ext, details: { url: signInPage, interactive, ...(interactive ? {} : { abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 45000 }) } }
       )
       await until(() => h.page('document.title').then((v) => v === 'sign-in'), 'the sign-in page')
+    },
+    /** starts one in a tab; the tab's id */
+    startInTab: async () => {
+      await h.start(true)
+      const tab = (await t.state()).items.find((i) => i.url === signInPage)
+      assert.ok(tab, 'the tab of the sign-in')
+      return tab.id
+    },
+    /** a new tab at an address of the server, in front and loaded; its id */
+    open: async (name) => {
+      await t.dispatch('tab.new', { url: at(name) })
+      const s = await t.waitFor((x) => x.items.some((i) => i.id === x.windows[0].activeItemId && i.title === name), name)
+      return s.windows[0].activeItemId
     },
     /** what the extension got back, null while the sign-in is under way */
     answer: () => ev('the answer', () => globalThis.__flow.answer),
@@ -158,6 +176,52 @@ await part('A3', 'nor does a frame that goes there by a script, and nothing is l
   withApp(async (h) => {
     await frameFirst(h, false, 'scripted')
     await frameFirst(h, true, 'scripted')
+  }))
+
+// ===================================================================================== B: a sign-in waiting in a tab
+/** the sign-in still waits in its loaded tab, and is finished once the person is back there */
+async function finishes(h, id) {
+  const loaded = (await h.win()).loaded.includes(id)
+  assert.deepEqual({ loaded, answer: await h.answer() }, { loaded: true, answer: null }, `the tab of the sign-in: ${loaded ? 'loaded' : 'unloaded'}, the answer: ${await h.answer()}`)
+  await h.t.dispatch('tab.activate', { id })
+  assert.equal(await h.finish(), `url: ${callback}?code=page`)
+}
+
+await part('B1', 'the limit on loaded pages takes other tabs than that of a sign-in under way', () =>
+  withApp(async (h) => {
+    const id = await h.startInTab()
+    const tabs = []
+    for (let i = 0; i < 9; i++) tabs.push(await h.open('t' + i))
+    // pages still on their first load go last: each of these had finished
+    await sleep(1000)
+    const { loaded } = await h.win()
+    assert.equal(tabs.filter((x) => !loaded.includes(x)).length, loaded.includes(id) ? 2 : 1, 'the other tabs that were unloaded')
+    await finishes(h, id)
+  }))
+
+await part('B2', 'nor is it unloaded for being out of sight', () =>
+  withApp(async (h) => {
+    const id = await h.startInTab()
+    const other = await h.open('other')
+    await h.open('front')
+    await until(async () => !(await h.win()).loaded.includes(other), 'the other tab to be unloaded', 12000)
+    // it was out of sight for longer than the other one, and stays so for two more periods
+    await sleep(4000)
+    await finishes(h, id)
+  }, { SWYR_TAB_UNLOAD_MS: '2000' }))
+
+await part('B3', "the automatic archive leaves it; the person's own Close tab ends the sign-in", () =>
+  withApp(async (h) => {
+    const id = await h.startInTab()
+    const other = await h.open('other')
+    await h.open('front')
+    await h.t.dispatch('archive.runAuto', { now: Date.now() + 13 * 3600_000 })
+    const isTab = async (x) => (await h.t.state()).items.some((i) => i.id === x)
+    const seen = { signIn: await isTab(id), other: await isTab(other), answer: await h.answer() }
+    assert.deepEqual(seen, { signIn: true, other: false, answer: null }, JSON.stringify(seen))
+    await h.t.dispatch('tab.close', { id })
+    await until(async () => (await h.answer()) !== null, 'the answer after the tab was closed')
+    assert.deepEqual({ answer: await h.answer(), tab: await isTab(id) }, { answer: 'error: The user did not approve access.', tab: false })
   }))
 
 server.close()

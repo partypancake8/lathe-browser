@@ -41,15 +41,16 @@ function busy(core: Core, item: Item): boolean {
 
 /**
  * whether a tab is in use though nobody had it in front lately: busy, a page of it has a side panel of its own open
- * (the panel, and what was typed in it, closes with the page), or a page of it holds unsaved work (an edited form, a
- * beforeunload handler that asks to stay). The pages are probed only after the first two said no, and a tab found
- * holding unsaved work is not probed again for PROBE_AGAIN_MS (`now`: the time of this run). A panel is looked for on
- * every run: once it is closed it holds the tab no more, and the time the tab was last used stays what it was
+ * (the panel, and what was typed in it, closes with the page), a page of it is that of an extension's sign-in under way
+ * (the sign-in fails when its page goes), or a page of it holds unsaved work (an edited form, a beforeunload handler
+ * that asks to stay). The pages are probed only after the first three said no, and a tab found holding unsaved work is
+ * not probed again for PROBE_AGAIN_MS (`now`: the time of this run). A panel and a sign-in are looked for on every run:
+ * once closed or ended they hold the tab no more, and the time the tab was last used stays what it was
  */
 async function inUse(core: Core, item: Item, now: number): Promise<boolean> {
   if (busy(core, item)) return true
-  const panels = extensionsService()?.apis.sidePanels
-  if (panels && pagesIn(core.windows, item).some((wc) => !wc.isDestroyed() && panels.openForTab(wc.id))) return true
+  const apis = extensionsService()?.apis
+  if (apis && pagesIn(core.windows, item).some((wc) => !wc.isDestroyed() && (apis.sidePanels.openForTab(wc.id) || apis.misc.signInWaitsOn(wc)))) return true
   const at = unsavedAt.get(item.id)
   if (at !== undefined && now >= at && now - at < PROBE_AGAIN_MS) return true
   for (const w of core.windows) {

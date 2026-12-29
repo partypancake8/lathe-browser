@@ -448,8 +448,9 @@ export class TabViews {
 
   /**
    * whether a loaded background tab may be unloaded: never the tab on screen, a pane of any split, a tab playing
-   * media or in picture-in-picture, a pinned tab or favorite, swyr's own pages, a page that is still loading, or a
-   * tab whose own side panel is open (it closes with the page, and what was typed in it goes)
+   * media or in picture-in-picture, a pinned tab or favorite, swyr's own pages, a page that is still loading, a tab
+   * whose own side panel is open (it closes with the page, and what was typed in it goes), or a tab with the page of an
+   * extension's sign-in under way (the sign-in fails when its page goes)
    */
   private mayUnload(id: string): boolean {
     const v = this.views.get(id)
@@ -463,7 +464,8 @@ export class TabViews {
     if (s.items.some((i) => i.panes?.itemIds.includes(id))) return false
     const wc = v.webContents
     if (wc.isLoading() || isInternalUrl(wc.getURL()) || isInternalUrl(item.url || '')) return false
-    return !extensionsService()?.apis.sidePanels.openForTab(wc.id)
+    const apis = extensionsService()?.apis
+    return !apis?.sidePanels.openForTab(wc.id) && !apis?.misc.signInWaitsOn(wc)
   }
 
   /** unload tabs out of sight for UNLOAD_AFTER_MS, and the oldest one while the app is over UNLOAD_RSS_MB */
@@ -648,8 +650,9 @@ export class TabViews {
    * cap (WARM_CACHE) leaves no other choice, so tabs opened in a quick burst get to finish loading and keep their
    * titles; one that is unloaded anyway is named after its address until it loads (see destroy). A page noted in typedIn
    * is extra: it is not unloaded here and does not count, so noted pages make no other tab go. A tab whose own side
-   * panel is open counts but stays (the panel closes with the page): the next least recent one goes instead, and with
-   * no other to take, more stay loaded than the limit.
+   * panel is open, or that has the page of an extension's sign-in under way, counts but stays (the panel closes with the
+   * page, and the sign-in fails): the next least recent one goes instead, and with no other to take, more stay loaded
+   * than the limit.
    */
   private trim(current?: string): void {
     const keep = this.protectedIds()
@@ -658,9 +661,10 @@ export class TabViews {
       const wc = this.views.get(x)?.webContents
       return !!wc && !wc.isDestroyed() && !wc.isCrashed() && typedIn.has(wc)
     }
-    const hasPanel = (x: string): boolean => {
+    const apis = extensionsService()?.apis
+    const needed = (x: string): boolean => {
       const wc = this.views.get(x)?.webContents
-      return !!wc && !wc.isDestroyed() && extensionsService()?.apis.sidePanels.openForTab(wc.id) === true
+      return !!wc && !wc.isDestroyed() && !!apis && (apis.sidePanels.openForTab(wc.id) || apis.misc.signInWaitsOn(wc))
     }
     const counted = this.mru.filter((x) => !typed(x))
     // tabs already on their way out (asked below, or by the idle unloading) no longer count
@@ -669,7 +673,7 @@ export class TabViews {
     while (loaded() > WARM_LIMIT) {
       const candidates = [...counted]
         .reverse()
-        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && this.views.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS && !hasPanel(x))
+        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && this.views.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS && !needed(x))
       const victim = candidates.find((x) => this.settled.has(x)) ?? (loaded() > WARM_CACHE ? candidates[0] : undefined)
       if (!victim) break
       if (this.mayObject(victim)) void this.evict(victim)
