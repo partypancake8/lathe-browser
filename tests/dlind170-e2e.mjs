@@ -23,6 +23,7 @@
 //   D16 a download that is cut while its save panel is up shows as failed, with a dot
 //   D17 a name with characters that turn the reading direction is shown without them, its ending at its end, in the notice,
 //       the panel and the Library; the file keeps its name
+//   D18 a download that ends right after the panel was closed, so that the window hears of both at once, still gets its notice
 // In D1 to D4, D9 and D11 nothing asks for the keyboard's focus and the page has the same bounds after as before; in D5 this is
 // looked at from the click on the link to the end of the download, in both windows.
 // DLIND_ONLY=D3 runs only that part; every part runs even when an earlier one failed.
@@ -519,6 +520,21 @@ try {
       await inWin(B, 'window.close')
       await t.waitFor((s) => s.windows.length === 1, 'one window')
     }
+  })
+
+  await part('D18', 'a download that ends right after the panel was closed still gets its notice', async () => {
+    await click(W, '/held/late.zip')
+    await until(() => look(W), (s) => s.ring === '50', 'the running file')
+    await inWin(W, 'downloads.open', { show: true })
+    await until(() => look(W), (s) => s.panel === 1 && !s.notice, 'the panel')
+    const id = (await list())[0].id
+    // both in one step of the app: the windows are told of changes in batches, and these two are in one
+    await ev((_e, [w, d]) => {
+      void globalThis.__swyr.dispatchIn(w, 'downloads.open', { show: false })
+      void globalThis.__swyr.dispatchIn(w, 'downloads.cancel', { id: d })
+    }, [W, id])
+    const s = await until(() => look(W), (x) => x.panel === 0 && x.notice, 'the notice', 3000)
+    assert.deepEqual([s.notice.name, s.notice.text], ['late.zip', 'Download cancelled'])
   })
 
   await part('D13', 'the folder button of the notice, and the Library, clear the dot', async () => {

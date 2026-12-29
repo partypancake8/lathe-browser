@@ -67,13 +67,15 @@ function follow(): void {
   const p = usePlatform.getState().p
   if (!p || !windowId) return
   const now = Date.now()
+  // `panel` is from the last time the window was drawn: the panel may have been closed in this very change
+  const listed = panel && p.downloadsPanel.includes(windowId)
   const mine = p.downloads.filter((d) => d.windowId === windowId && !waits(d))
   const { ids: before, starts: count } = useNotice.getState()
   // one that is over before the list came here is as new as one that runs
   const starts = (d: DownloadEntry): boolean => !known.has(d.id) || (known.get(d.id) !== undefined && known.get(d.id) !== d.endedAt)
   const fresh = mine.filter((d) => starts(d) && (runs(d) || now - (d.endedAt ?? 0) < STAYS_MS))
   for (const d of mine) known.set(d.id, d.endedAt)
-  let about = mine.filter((d) => runs(d) || (!panel && (before.includes(d.id) || fresh.includes(d))))
+  let about = mine.filter((d) => runs(d) || (!listed && (before.includes(d.id) || fresh.includes(d))))
   if (!about.some(runs)) {
     const until = Math.max(leftAt + LEFT_MS, ...about.map((d) => (d.endedAt ?? 0) + STAYS_MS))
     if (!held && now >= until) about = []
