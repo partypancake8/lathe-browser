@@ -6,9 +6,11 @@
 // names the host that asks and the site the tab shows, lists each certificate (who it is for, who issued it, when it
 // expires) and has Cancel, which sends none; Cancel is also what Enter, Space and Escape answer. The answer is kept
 // for that host for the rest of the session (per profile session, so a private window asks again); a Cancel is not
-// kept, so the next visit asks again. Only a web page in a tab is answered, and only for the site the tab shows or is
-// navigating to: a request for another site (a frame or a sub-resource of another site) gets no certificate. A
-// background tab's request waits until the person goes to that tab; the sheet never appears over another tab.
+// kept, so the next visit asks again. Only requests of a web page's tab are answered, and only in two cases
+// (groundsFor): the server is of the site of the page the tab shows, or it is the exact host and port that a main-frame
+// navigation of the tab is waiting on. Who in the tab makes the request (the navigation, the page shown, a frame) is not
+// told, so it does not count. Any other request that comes here gets no certificate, also where an answer is remembered.
+// A background tab's request waits until the person goes to that tab; the sheet never appears over another tab.
 import { app, dialog, type BaseWindow, type Certificate, type Session, type WebContents } from 'electron'
 import { addressParts } from '@shared/address'
 import { classify } from './IpcGuard'
@@ -28,7 +30,7 @@ export interface ClientCertSheet {
 export interface ClientCertChoice {
   host: string
   certificates: number
-  /** asked (the person chose or cancelled), remembered (this host's earlier answer), refused (not a tab, another site, no list) */
+  /** asked (the person chose or cancelled), remembered (this host's earlier answer), refused (see `why`) */
   how: 'asked' | 'remembered' | 'refused'
   picked: boolean
   labels: string[]
@@ -46,8 +48,10 @@ export const clientCertTest = {
 const TEST = process.env.SWYR_TEST === '1'
 /** per profile session: host (with port) to the fingerprint chosen for it */
 const remembered = new WeakMap<Session, Map<string, string>>()
-/** the main-frame address each tab is navigating to, until it commits */
-const navigating = new WeakMap<WebContents, string>()
+/** the main-frame navigation under way in each tab, from its start until it commits or ends in any other way */
+const underWay = new WeakMap<WebContents, { url: string }>()
+/** the sessions whose downloads end the navigation they came from */
+const downloadSessions = new WeakSet<Session>()
 /** requests from background tabs, waiting for their tab to come to the front */
 const waiting: Array<{ wc: WebContents; w: SwyrWindow; go: () => void; drop: () => void }> = []
 const watchedStores = new WeakSet<object>()
@@ -75,6 +79,15 @@ export function forgetClientCertificates(ses: Session): void {
   remembered.delete(ses)
 }
 
+/**
+ * the address of the server that asks. The engine names it host:port, without a scheme: that is https on that host and
+ * port. A text with a scheme stays as it is; anything else is no address ('') and gets no certificate
+ */
+function askingAddress(at: string): string {
+  if (at.includes('://')) return at
+  return /^(\[[\da-f:.]+\]|[a-z\d._-]+):\d{1,5}$/i.test(at) ? `https://${at}` : ''
+}
+
 /** an https or wss origin, the only ones a certificate is sent to */
 function originOf(url: string): string | null {
   const o = pageOrigin(url)
@@ -94,38 +107,69 @@ function inFront(w: SwyrWindow, wc: WebContents): boolean {
   return Boolean(id) && (w.focusedItemId() === id || w.activeItemId === id || w.tabs.visible().includes(id as string))
 }
 
+/** the address of the page a tab shows (not of one it is on its way to), or '' */
+function shownAddress(wc: WebContents): string {
+  try {
+    return wc.mainFrame.url
+  } catch {
+    return ''
+  }
+}
+
+/** the host (with its port, unless it is the usual one) of an https address, or '' */
+function secureHost(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' ? u.host : ''
+  } catch {
+    return ''
+  }
+}
+
+/** why a server may ask a tab for a certificate */
+interface Grounds {
+  /** the page the tab shows then; its host is what the sheet names as the tab's */
+  shown: string
+  /** the navigation that waits on the server's host and port, when the page shown is not of the server's site */
+  coming?: { url: string }
+}
+
 /**
- * a request that waited for its tab, at the moment its sheet would appear: the address the tab showed (or was on its
- * way to) when the request came, and the addresses the tab has now (the document it shows, the address it lists, the
- * navigation under way). A tab none of whose addresses is on that origin any more has gone to another site meanwhile:
- * the request is answered with no certificate and no sheet.
+ * whether a server may ask this tab now, or null. Either the page the tab shows is of the server's site (another host or
+ * port of that site counts, and so does a page that came over http), or a navigation of the tab is under way to exactly
+ * this host and port. The page still shown may be the one that asks then; for other hosts of that site it gets nothing
  */
-export function tabMovedSinceRequest(thenUrl: string, nowUrls: string[]): boolean {
-  const then = pageOrigin(thenUrl)
-  return !then || !nowUrls.some((u) => u && pageOrigin(u) === then)
+function groundsFor(wc: WebContents, server: string): Grounds | null {
+  const shown = shownAddress(wc)
+  const site = siteOf(server)
+  if (site && siteOf(shown) === site) return { shown }
+  // (asked of the engine too: while the page shown still loads a frame, a navigation answered without a page ends with no
+  // event at all)
+  if (!wc.isWaitingForResponse()) underWay.delete(wc)
+  const coming = underWay.get(wc)
+  const host = secureHost(server.replace(/^wss:/i, 'https:'))
+  return coming && host && secureHost(coming.url) === host ? { shown, coming } : null
 }
 
-/** the addresses a tab has now: the document it shows, the address it lists, the main-frame navigation under way */
-function tabAddresses(wc: WebContents): string[] {
-  if (wc.isDestroyed()) return []
-  const committed = ((): string => {
-    try {
-      return wc.mainFrame.url
-    } catch {
-      return ''
-    }
-  })()
-  return [committed, wc.getURL(), navigating.get(wc) ?? '']
+/** the same grounds hold still: the same navigation is under way, or a page of the same origin is shown */
+function stillHolds(wc: WebContents, server: string, then: Grounds): boolean {
+  const now = groundsFor(wc, server)
+  return Boolean(now) && now!.coming === then.coming && (Boolean(then.coming) || pageOrigin(now!.shown) === pageOrigin(then.shown))
 }
 
-/** the sheet for a host: Cancel is the default answer and the Escape answer */
-export function certificateSheet(host: string, tabSite: string, labels: string[]): ClientCertSheet {
+/**
+ * the sheet for a host: Cancel is the default answer and the Escape answer. shown: the host of the web page the tab
+ * shows ('' when it shows none); coming: a page from the host is loading in the tab. Whether the request is for that page
+ * or comes from the one still shown is not known, so the sheet does not say
+ */
+export function certificateSheet(host: string, shown: string, labels: string[], coming: boolean): ClientCertSheet {
+  const from = coming ? ` while a page from it is loading in the tab.${shown ? ` The tab still shows ${shown}.` : ''}` : `, from the tab showing ${shown}.`
   return {
     buttons: [...labels, 'Cancel'],
     defaultId: labels.length,
     cancelId: labels.length,
     message: 'Choose a certificate',
-    detail: `${host} asks for a certificate to identify you, from the tab showing ${tabSite}. Cancel sends none.`
+    detail: `${host} asks for a certificate to identify you${from} Cancel sends none.`
   }
 }
 
@@ -163,15 +207,32 @@ function waitForTab(w: SwyrWindow, wc: WebContents, go: () => void, drop: () => 
 }
 
 function watchNavigation(wc: WebContents): void {
+  const over = (): void => void underWay.delete(wc)
   wc.on('did-start-navigation', (d) => {
-    if (d.isMainFrame && !d.isSameDocument) navigating.set(wc, d.url)
+    if (d.isMainFrame && !d.isSameDocument) underWay.set(wc, { url: d.url })
   })
   wc.on('did-redirect-navigation', (d) => {
-    if (d.isMainFrame) navigating.set(wc, d.url)
+    const n = underWay.get(wc)
+    if (d.isMainFrame && n) n.url = d.url
   })
-  wc.on('did-navigate', () => navigating.delete(wc))
-  wc.on('did-fail-load', (_e, _code, _desc, _url, isMainFrame) => {
-    if (isMainFrame) navigating.delete(wc)
+  // a commit, a failure, a stop, a download and mostly an answer without a page end it here; groundsFor covers the rest
+  wc.on('did-navigate', over)
+  const failed = (_e: unknown, _code: number, _desc: string, url: string, isMainFrame: boolean): void => {
+    // (one that another navigation took the place of fails after that one began)
+    if (isMainFrame && underWay.get(wc)?.url === url) over()
+  }
+  wc.on('did-fail-load', failed)
+  wc.on('did-fail-provisional-load', failed)
+  wc.on('did-stop-loading', over)
+  wc.once('destroyed', over)
+  if (!downloadSessions.has(wc.session)) watchDownloads(wc.session)
+}
+
+/** a navigation that turns into a download is over (one listener per session, made where no page is in scope) */
+function watchDownloads(ses: Session): void {
+  downloadSessions.add(ses)
+  ses.on('will-download', (_e, _item, source) => {
+    if (source) underWay.delete(source)
   })
 }
 
@@ -180,12 +241,13 @@ export function installClientCertificates(): void {
   if (installed) return
   installed = true
   app.on('web-contents-created', (_e, wc) => watchNavigation(wc))
-  app.on('select-client-certificate', (event, contents: WebContents | null, url: string, list: Certificate[], callback: (c?: Certificate) => void) => {
+  app.on('select-client-certificate', (event, contents: WebContents | null, at: string, list: Certificate[], callback: (c?: Certificate) => void) => {
     // never Electron's default (the first certificate, silently)
     event.preventDefault()
     const certs = Array.isArray(list) ? list.filter((c) => c && typeof c.fingerprint === 'string') : []
+    const url = askingAddress(String(at ?? ''))
     const origin = originOf(url)
-    const host = origin ? new URL(origin).host : clean(url, 120)
+    const host = origin ? new URL(origin).host : clean(at, 120)
     const labels = certs.map(certificateLabel)
     const record = (c: Omit<ClientCertChoice, 'host' | 'certificates' | 'labels'>): void => {
       if (TEST) clientCertTest.log.push({ host, certificates: certs.length, labels, ...c })
@@ -199,14 +261,9 @@ export function installClientCertificates(): void {
     try {
       const s = contents && !contents.isDestroyed() ? classify(contents) : null
       const w = s && s.role === 'webPage' && s.w && !s.w.closed && !s.w.win.isDestroyed() ? s.w : null
-      // the site the tab shows, or the one its main frame is on its way to (the request of that navigation comes
-      // before it commits)
-      const shown = contents && !contents.isDestroyed() ? contents.getURL() : ''
-      const going = contents ? (navigating.get(contents) ?? '') : ''
-      const site = siteOf(url)
-      const tabSite = siteOf(going) === site && site ? site : siteOf(shown)
-      const why = !w ? 'not a tab' : !origin ? 'origin' : !certs.length ? 'no certificates' : !site || site !== tabSite ? 'another site' : ''
-      if (why) {
+      const grounds = w && origin ? groundsFor(contents!, url) : null
+      const why = !w ? 'not a tab' : !origin ? 'origin' : !certs.length ? 'no certificates' : !grounds ? 'another site' : ''
+      if (why || !grounds) {
         record({ how: 'refused', picked: false, why })
         return answer()
       }
@@ -219,24 +276,17 @@ export function installClientCertificates(): void {
         record({ how: 'remembered', picked: true })
         return answer(keptCert)
       }
-      const tabUrl = going && siteOf(going) === site ? going : shown
-      const tabHost = (() => {
-        try {
-          return new URL(tabUrl).host || tabSite
-        } catch {
-          return tabSite
-        }
-      })()
-      const sheet = certificateSheet(host, tabHost, labels)
+      const shownHost = /^https?:/i.test(grounds.shown) ? new URL(grounds.shown).host : ''
+      const sheet = certificateSheet(host, shownHost, labels, Boolean(grounds.coming))
       const go = (waited: boolean): void => {
         if (answered) return
         if (contents!.isDestroyed() || w!.closed || w!.win.isDestroyed()) {
           record({ how: 'refused', picked: false, why: 'not a tab' })
           return answer()
         }
-        // read again as the sheet appears: a tab that went to another origin while the request waited would be named
-        // on the sheet as the site that asks
-        if (waited && tabMovedSinceRequest(tabUrl, tabAddresses(contents!))) {
+        // looked at again as the sheet appears: a tab that went elsewhere while the request waited would be named on it
+        // as the site that asks
+        if (waited && !stillHolds(contents!, url, grounds)) {
           record({ how: 'refused', picked: false, why: 'tab moved to another site' })
           return answer()
         }
