@@ -387,10 +387,18 @@ try {
       globalThis.__msgs = []
       for (const channel of ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled']) {
         const fn = ipcMain._invokeHandlers.get(channel)
-        ipcMain._invokeHandlers.set(channel, (...a) => (globalThis.__msgs.push(a[2]?.classes?.length ?? 0), fn(...a)))
+        ipcMain._invokeHandlers.set(channel, (...a) => {
+          const m = { question: channel.endsWith('enabled'), classes: a[2]?.classes ?? [], taken: false }
+          globalThis.__msgs.push(m)
+          const answer = fn(...a)
+          void Promise.resolve(answer).then((v) => (m.taken = v === true), () => undefined)
+          return answer
+        })
       }
     })
     const msgs = () => t.app.evaluate(() => globalThis.__msgs.splice(0))
+    /** the number of classes in each message */
+    const counts = async () => (await msgs()).map((m) => m.classes.length)
     // 100 events at once, then 100 more in half a second
     const burst = () => page(`new Promise((done) => {
       const fire = () => { dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')) }
@@ -400,12 +408,35 @@ try {
     })`)
     // names refused for a long address, 3000 classes with the one that has a rule last
     await open(`http://127.0.0.1:${port}/again`, 'again')
+    await msgs()
     await page(`(() => { history.replaceState(1, '', '/again?' + 'x'.repeat(9000)); let h = ''; for (let i = 0; i < 3000; i++) h += '<i class="part-' + i + '"></i>'; document.getElementById('host').innerHTML = h + '<b class="ad-late">x</b>'; return true })()`)
     await sleep(2500)
-    assert.ok((await msgs()).includes(3001), 'the names were sent, and refused')
+    // The script reads new elements in idle time and sends what it has read when an idle period ends: all names in one
+    // message, or in a few when an idle period is short. A message of names that were all sent before repeats refused ones
+    const sent = await msgs()
+    const named = new Set()
+    const first = []
+    const repeats = []
+    for (const m of sent.filter((x) => !x.question)) {
+      ;(m.classes.some((c) => !named.has(c)) ? first : repeats).push(m)
+      for (const c of m.classes) named.add(c)
+    }
+    const questions = sent.filter((m) => m.question).length
+    const sizes = (list) => list.map((m) => m.classes.length).join('+') || 'none'
+    console.log(`   names sent: ${sizes(first)}, sent again: ${sizes(repeats)}, questions: ${questions}`)
+    const missing = [...Array.from({ length: 3000 }, (_, i) => `part-${i}`), 'ad-late'].filter((c) => !named.has(c))
+    assert.equal(missing.length, 0, `names that were not sent: ${missing.slice(0, 5)}`)
+    assert.equal(first.reduce((n, m) => n + m.classes.length, 0), 3001, 'the messages with new names hold each name once, and no other')
+    // with timers that cut every idle period to 1 or 2 ms there were 4 at most
+    assert.ok(first.length <= 8, `${first.length} messages with new names for one change`)
+    // a question a second at most, and after each at most one part of the refused names
+    assert.ok(questions <= 3 && repeats.length <= questions, `${questions} questions and ${repeats.length} repeats without an event`)
+    assert.ok(repeats.every((m) => m.classes.length <= 1000), `sent again: ${sizes(repeats)}`)
+    assert.ok([...first, ...repeats].every((m) => !m.taken), 'main refused the names')
+    assert.equal(await page(hidden('.ad-late')), false, 'the ad stays visible while its name is refused')
     await burst()
     await sleep(2500)
-    const long = await msgs()
+    const long = await counts()
     console.log(`   long address: ${long.length} messages, classes in each: ${long.slice(0, 8)}`)
     assert.ok(long.length >= 2 && long.length <= 6, `${long.length} messages for 200 events`)
     assert.ok(Math.max(...long) <= 1000, `${Math.max(...long)} classes in one message`)
@@ -423,7 +454,7 @@ try {
     await t.dispatch('settings.set', { adblock: true })
     await page(`(() => { dispatchEvent(new Event('focus')); return true })()`)
     await until(hidden('.ad-late'), 'the names after the burst')
-    const off = await msgs()
+    const off = await counts()
     console.log(`   blocker off, then on: ${off.length} messages`)
     assert.ok(off.length <= 6, `${off.length} messages for 201 events`)
   })
