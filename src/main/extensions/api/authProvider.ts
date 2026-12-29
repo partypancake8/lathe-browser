@@ -14,7 +14,9 @@
 // - While the extensions are being asked, swyr's own dialog (dialogs/PageDialogs.ts, a later 'login' listener) is held
 //   back by marking the request as not a navigation for that one dispatch; if no extension answers, the request is
 //   handed to the other 'login' listeners exactly as it came, so the dialog appears as before.
-import { app, type AuthenticationResponseDetails, type AuthInfo, type Session, type WebContents } from 'electron'
+// - A navigation request is reported as main_frame, frame 0, when it is for the address the contents' main frame is on its way to
+//   and no other frame there is recorded as on its way to it. Any other navigation is reported as sub_frame (frameFor).
+import { app, webContents, webFrameMain, type AuthenticationResponseDetails, type AuthInfo, type Session, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { apiHandler, hasPermission, hostPermissions, isRecord, type LibraryContext } from './common'
 import { extensionMayReachPage, matchesPattern } from './patterns'
@@ -25,6 +27,8 @@ const AUTH_WAIT_MS = 10_000
 export const CREDENTIALS_GRACE_MS = 1000
 /** how long credentials an extension gave count as "already tried" for the same request */
 const TRIED_MS = 30_000
+
+const sansHash = (url: string): string => url.split('#')[0]
 
 type LoginCallback = (username?: string, password?: string) => void
 type Answer = { kind: 'credentials'; username: string; password: string } | { kind: 'cancel' } | { kind: 'none' }
@@ -46,6 +50,12 @@ export class AuthProviders {
   private readonly waiting = new Map<string, (r: unknown) => void>()
   /** requests extensions gave credentials for: key -> when */
   private readonly tried = new Map<string, number>()
+  /**
+   * by contents, then by frameTreeNodeId: the addresses of the loads a frame started, less those that showed. More than one
+   * when a load started before another ended: the earlier one may still show. One that never does stays here until loading
+   * stops, which can only make a request count as a sub_frame
+   */
+  private readonly headed = new WeakMap<WebContents, Map<number, string[]>>()
   private installed = false
 
   install(ctx: LibraryContext): void {
@@ -65,8 +75,50 @@ export class AuthProviders {
     )
     if (this.installed) return
     this.installed = true
+    for (const wc of webContents.getAllWebContents()) this.watchFrames(wc)
+    app.on('web-contents-created', (_e, wc) => this.watchFrames(wc))
     // before swyr's own dialog listener, so the extensions are asked first
     app.prependListener('login', this.onLogin)
+  }
+
+  private watchFrames(wc: WebContents): void {
+    if (wc.isDestroyed() || this.headed.has(wc)) return
+    const headed = new Map<number, string[]>()
+    this.headed.set(wc, headed)
+    wc.on('did-start-navigation', (d) => {
+      if (d.isSameDocument || !d.frame) return
+      const id = d.frame.frameTreeNodeId
+      headed.set(id, [...(headed.get(id) ?? []), sansHash(d.url)])
+    })
+    // (the last load started: an earlier one that is still to show has had its answer)
+    wc.on('did-redirect-navigation', (d) => {
+      if (!d.frame) return
+      const id = d.frame.frameTreeNodeId
+      headed.set(id, [...(headed.get(id) ?? []).slice(0, -1), sansHash(d.url)])
+    })
+    wc.on('did-frame-navigate', (_e, url, _code, _text, _isMainFrame, processId, routingId) => {
+      const id = webFrameMain.fromId(processId, routingId)?.frameTreeNodeId
+      const loads = id === undefined ? undefined : headed.get(id)
+      // one record for one load: another load of the same address is still on its way
+      const at = loads?.indexOf(sansHash(url)) ?? -1
+      if (at >= 0) loads?.splice(at, 1)
+    })
+    wc.on('did-stop-loading', () => headed.clear())
+  }
+
+  /**
+   * the frame a navigation request is for, as webRequest names it. A 'login' event names no frame, only that it is a
+   * navigation and its address, so it is the one frame on its way there; with none or several of them, a sub_frame that is
+   * not known (-1)
+   */
+  private frameFor(wc: WebContents, url: string): { type: 'main_frame' | 'sub_frame'; frameId: number; parentFrameId: number } {
+    const headed = this.headed.get(wc)
+    const top = wc.mainFrame.frameTreeNodeId
+    const found = wc.mainFrame.framesInSubtree.filter((f) => headed?.get(f.frameTreeNodeId)?.includes(sansHash(url)))
+    const frame = found.length === 1 ? found[0] : undefined
+    if (frame?.frameTreeNodeId === top) return { type: 'main_frame', frameId: 0, parentFrameId: -1 }
+    const parent = frame?.parent?.frameTreeNodeId ?? -1
+    return { type: 'sub_frame', frameId: frame?.frameTreeNodeId ?? -1, parentFrameId: parent === top ? 0 : parent }
   }
 
   /** the extensions that may answer a request for url in this session, in load order */
@@ -100,10 +152,8 @@ export class AuthProviders {
     const info = {
       url: details.url,
       method: 'GET',
-      frameId: navigation ? 0 : -1,
-      parentFrameId: -1,
+      ...(navigation ? this.frameFor(wc, details.url) : { type: 'other', frameId: -1, parentFrameId: -1 }),
       tabId: isTab ? wc.id : -1,
-      type: navigation ? 'main_frame' : 'other',
       timeStamp: now,
       scheme: authInfo.scheme,
       realm: authInfo.realm,
