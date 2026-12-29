@@ -28,7 +28,7 @@ import { hostAllowed } from '../adblock/Adblock'
 import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
-import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
+import { fileAt, savePageTest, savePageWithin, type SavePageEnd } from './savePage'
 import { saveAsTest } from '../downloads/Downloads'
 import { shownUrl } from '../views/spareMark'
 
@@ -74,11 +74,12 @@ const PICKER_WORLD = 1032
 const CAPTURE_LIMIT_MS = 10000
 const SAVE_LIMIT_MS = 30000
 /** what the person is told of a Save Page As */
-const SAVE_TOLD: Record<SavePageResult, string> = {
-  saved: 'Page saved',
-  changed: 'The page changed while the save panel was open, so it was not saved',
-  late: 'The page did not finish saving, so nothing was saved',
-  failed: 'The page could not be saved'
+function saveTold({ result, name }: SavePageEnd): string {
+  if (result === 'saved') return name ? `Page saved, with its files in the folder ${name}` : 'Page saved'
+  if (result === 'changed') return 'The page changed while the save panel was open, so it was not saved'
+  if (result === 'taken') return `The page was not saved: ${name} is already there, and it was not replaced`
+  if (result === 'late') return 'The page did not finish saving, so nothing was saved'
+  return 'The page could not be saved'
 }
 /** the element picker must start this soon; then it waits for the click (or Escape) up to the longer limit */
 const PICKER_START_MS = 5000
@@ -611,6 +612,7 @@ export function registerPageCommands(c: Commands): void {
     if (!w || !wc || !item || !pageCanAnswer(wc)) return false
     const nav = navigations.get(wc) ?? 0
     let file = str(p.path)
+    const asked = !file
     if (!file) {
       // test runs show no panel: the stand-in of the download panels takes its place when one is asked for
       if (core.test && !saveAsTest.hold) return 'skipped in test mode'
@@ -629,19 +631,23 @@ export function registerPageCommands(c: Commands): void {
     // of leaving the command unanswered or claiming a saved page. A save past its limit is stopped and leaves no
     // file (see savePage.ts); the person is told once. Where the tab loaded a page while the panel was open, what is
     // there now is not what the person asked to save
-    let result: SavePageResult
+    let end: SavePageEnd
     try {
+      // the save panel asks about a file it finds at the path, so what is there now counts as agreed on; about a path that
+      // came with the command nobody was asked
+      const there = asked ? fileAt(target) : undefined
       const limit = core.test && Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) > 0 ? Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) : SAVE_LIMIT_MS
-      if (wc.isDestroyed()) result = 'failed'
-      else if ((navigations.get(wc) ?? 0) !== nav) result = 'changed'
-      else result = await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit)
+      if (wc.isDestroyed()) end = { result: 'failed' }
+      else if ((navigations.get(wc) ?? 0) !== nav) end = { result: 'changed' }
+      else end = await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit, there?.isDirectory() ? undefined : there)
     } catch (err) {
       if (!core.test) console.error('[swyr] save page failed', err)
-      result = 'failed'
+      end = { result: 'failed' }
     }
-    const told = SAVE_TOLD[result]
+    const { result } = end
+    const told = saveTold(end)
     if (core.test) savePageTest.log.push({ target, result, told })
-    if (result === 'changed') w.notice(told)
+    if (result === 'changed' || end.name) w.notice(told)
     else if (!w.win.isDestroyed()) w.toast(told)
     return result === 'saved' ? target : false
   })
