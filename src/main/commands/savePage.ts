@@ -13,7 +13,8 @@ import path from 'node:path'
 import { withinLimit } from './pageRun'
 import { onQuitCleanup } from '../util/QuitCleanup'
 
-export type SavePageResult = 'saved' | 'failed' | 'late'
+/** changed: the tab went on to another page before the save began, so there was none */
+export type SavePageResult = 'saved' | 'failed' | 'late' | 'changed'
 
 /** test runs: what each save did, and what happened to a late one's folder when its job ended */
 export const savePageTest = {

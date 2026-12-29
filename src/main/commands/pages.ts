@@ -29,6 +29,7 @@ import { isFile, neverAppScheme } from '../security/urlPolicy'
 import { reloadPage } from '../dialogs/PageDialogs'
 import { pageCanAnswer, runInPage, withinLimit } from './pageRun'
 import { savePageTest, savePageWithin, type SavePageResult } from './savePage'
+import { saveAsTest } from '../downloads/Downloads'
 import { shownUrl } from '../views/spareMark'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -72,6 +73,13 @@ const PICKER_WORLD = 1032
 /** how long Capture waits for the page's picture, and Save Page As for the page to be written */
 const CAPTURE_LIMIT_MS = 10000
 const SAVE_LIMIT_MS = 30000
+/** what the person is told of a Save Page As */
+const SAVE_TOLD: Record<SavePageResult, string> = {
+  saved: 'Page saved',
+  changed: 'The page changed while the save panel was open, so it was not saved',
+  late: 'The page did not finish saving, so nothing was saved',
+  failed: 'The page could not be saved'
+}
 /** the element picker must start this soon; then it waits for the click (or Escape) up to the longer limit */
 const PICKER_START_MS = 5000
 const PICKER_LIMIT_MS = 10 * 60 * 1000
@@ -601,30 +609,40 @@ export function registerPageCommands(c: Commands): void {
   c.register('page.saveAs', async ({ core, w }, p) => {
     const { item, wc } = active(w)
     if (!w || !wc || !item || !pageCanAnswer(wc)) return false
+    const nav = navigations.get(wc) ?? 0
     let file = str(p.path)
     if (!file) {
-      if (core.test) return 'skipped in test mode'
+      // test runs show no panel: the stand-in of the download panels takes its place when one is asked for
+      if (core.test && !saveAsTest.hold) return 'skipped in test mode'
       const name = (itemTitle(item) || 'page').replace(/[/:\\?*"<>|]+/g, ' ').trim().slice(0, 120) || 'page'
-      const res = await dialog.showSaveDialog({ title: 'Save Page As', defaultPath: path.join(app.getPath('downloads'), `${name}.html`), filters: [{ name: 'Web Page', extensions: ['html'] }] })
-      if (res.canceled || !res.filePath) return false
-      file = res.filePath
+      const suggested = path.join(app.getPath('downloads'), `${name}.html`)
+      if (core.test) file = (await saveAsTest.show(w.win.id, suggested).answer) ?? undefined
+      else {
+        const res = await dialog.showSaveDialog({ title: 'Save Page As', defaultPath: suggested, filters: [{ name: 'Web Page', extensions: ['html'] }] })
+        file = res.canceled ? undefined : res.filePath
+      }
+      if (!file) return false
     }
     const target = path.resolve(file.replace(/^~(?=$|\/)/, os.homedir()))
     // the page may have gone, crashed or stopped answering while the panel was open; a save that fails, does not
     // finish in time, or reports success without writing the file (a folder that cannot be made) says so instead
     // of leaving the command unanswered or claiming a saved page. A save past its limit is stopped and leaves no
-    // file (see savePage.ts); the person is told once
+    // file (see savePage.ts); the person is told once. Where the tab loaded a page while the panel was open, what is
+    // there now is not what the person asked to save
     let result: SavePageResult
     try {
       const limit = core.test && Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) > 0 ? Number(process.env.SWYR_TEST_SAVE_LIMIT_MS) : SAVE_LIMIT_MS
-      result = wc.isDestroyed() ? 'failed' : await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit)
+      if (wc.isDestroyed()) result = 'failed'
+      else if ((navigations.get(wc) ?? 0) !== nav) result = 'changed'
+      else result = await savePageWithin(wc, target, p.format === 'HTMLOnly' ? 'HTMLOnly' : 'HTMLComplete', limit)
     } catch (err) {
       if (!core.test) console.error('[swyr] save page failed', err)
       result = 'failed'
     }
-    const told = result === 'saved' ? 'Page saved' : result === 'late' ? 'The page did not finish saving, so nothing was saved' : 'The page could not be saved'
+    const told = SAVE_TOLD[result]
     if (core.test) savePageTest.log.push({ target, result, told })
-    if (!w.win.isDestroyed()) w.toast(told)
+    if (result === 'changed') w.notice(told)
+    else if (!w.win.isDestroyed()) w.toast(told)
     return result === 'saved' ? target : false
   })
 
