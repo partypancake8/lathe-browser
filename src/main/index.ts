@@ -226,6 +226,10 @@ app.on('before-quit', () => {
   core?.store.flush()
 })
 
+// the test harness asks for the phases of a quit on stderr, and prints them when a quit does not finish (tests/harness.mjs)
+const QUIT_LOG = TEST && process.env.SWYR_QUIT_LOG === '1'
+const quitLine = (what: string): void => console.error(`[swyr:quit] ${new Date().toISOString()} ${what}, windows: ${core?.windows.length ?? 'none yet'}`)
+
 // the quit path: once quitting starts, every window and view is destroyed and the process exits within seconds,
 // whatever a page or view does: a vetoed close, or a view whose renderer was killed, would otherwise cancel or
 // stall the quit and leave swyr running
@@ -286,7 +290,8 @@ installQuitGuard(app, {
   refused: () => BaseWindow.getAllWindows().some((w) => !w.isDestroyed() && !(w instanceof BrowserWindow) && !w.isFullScreen()),
   // the watchdog ends a quit that did not finish: app.exit emits no will-quit, so its last work runs here, bounded
   forcedExit: () => void runQuitCleanup({ forced: true, log: (msg) => console.warn(msg) }),
-  log: (msg) => console.warn(msg)
+  log: (msg) => console.warn(msg),
+  trace: QUIT_LOG ? quitLine : undefined
 })
 // a normal quit's last work, after the windows closed (the same steps the watchdog runs, with no time cap)
 app.on('will-quit', () => void runQuitCleanup({ forced: false, log: (msg) => console.warn(msg) }))
@@ -295,4 +300,8 @@ if (process.env.SWYR_DEBUG === '1') {
   for (const ev of ['before-quit', 'will-quit', 'quit', 'window-all-closed'] as const) {
     app.on(ev as 'quit', () => console.log('[swyr:debug]', ev, core?.windows.length))
   }
+}
+if (QUIT_LOG) {
+  // before the other listeners, so that one that hangs comes after its phase's line
+  for (const ev of ['before-quit', 'will-quit', 'quit', 'window-all-closed'] as const) app.prependListener(ev as 'quit', () => quitLine(ev))
 }

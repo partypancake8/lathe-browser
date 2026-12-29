@@ -122,9 +122,39 @@ export function crashOf(end, { sent = [], expected = false } = {}) {
  * again as the file ends with a non-zero exit code. A quit that hangs is a hung app at shutdown for a real person.
  */
 export const QUIT_LIMIT_MS = 15000
-/** the error of such a quit ends with the last of what came on the app's stderr: at most so many lines and characters */
+/** the last of the app's stderr is printed for a quit that fails the file this way: at most so many lines and characters */
 const STDERR_LINES = 200
 const STDERR_CHARS = 65536
+
+/** the child processes of pid that are alive, one line each: pid, program and what the engine started it as */
+function childrenOf(pid) {
+  const r = spawnSync('pgrep', ['-lf', '-P', String(pid)], { encoding: 'utf8', timeout: 3000 })
+  if (r.status === 1) return ['none']
+  if (r.status !== 0) return [`not known: pgrep ${r.error?.code ?? r.signal ?? `exit code ${r.status}`}`]
+  return r.stdout.trimEnd().split('\n').map((line) => {
+    const [, child, command] = line.match(/^(\d+) (.*)$/) ?? [null, '?', line]
+    const program = path.basename(command.split(/ -/)[0])
+    return [child, program, ...(command.match(/--(?:type|utility-sub-type)=\S+/g) ?? [])].join(' ')
+  })
+}
+
+/**
+ * Prints what is known of an app whose quit did not finish, while it still runs: the last of its stderr (with the
+ * phases of the quit, which SWYR_QUIT_LOG asks the app for) and its child processes. It is printed at once, as many
+ * tests drop the error of close().
+ */
+function printStuckQuit(pid, stderr, askedAt) {
+  const lines = stderr.trim() ? stderr.trimEnd().split('\n').slice(-STDERR_LINES) : ['(nothing came)']
+  console.log(
+    [
+      `[harness] ---- app (pid ${pid}): quit asked at ${new Date(askedAt).toISOString()}; the last of its stderr:`,
+      ...lines.map((l) => `  | ${l}`),
+      `[harness] ---- app (pid ${pid}): its child processes at ${new Date().toISOString()}:`,
+      ...childrenOf(pid).map((l) => `  | ${l}`),
+      `[harness] ---- app (pid ${pid}): end`
+    ].join('\n')
+  )
+}
 const slowQuitLines = []
 
 process.on('exit', () => {
@@ -298,7 +328,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     executablePath: testElectron(),
     args: [...guardArgs, ...[recorder, ...preload].flatMap((m) => ['-r', m]), path.join(repo, 'out/main/index.js')],
     // round 3c: suites written before onboarding start past it unless they ask for it
-    env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, SWYR_TEST_REFUSED: refusedFile, ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
+    env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: dir, SWYR_TEST_REFUSED: refusedFile, SWYR_QUIT_LOG: '1', ...(onboarding ? {} : { SWYR_SKIP_ONBOARDING: '1' }) },
     timeout: 60000
   }).catch((e) => {
     throw refused() ? new Error(refused()) : e
@@ -317,7 +347,6 @@ export async function launch({ userData, log, onboarding = false, require: prelo
   }
   const proc = app.process()
   let stderrTail = ''
-  let stuckStderr = ''
   proc.stderr?.on('data', (d) => (stderrTail = (stderrTail + d).slice(-STDERR_CHARS)))
   const pid = proc.pid
   appPids.add(pid)
@@ -388,6 +417,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
     /** Quits the app, then removes the profile the harness made for it, unless { keepProfile: true } (relaunch on it). */
     close: async ({ keepProfile = false } = {}) => {
       if (!watch.end) {
+        const askedAt = Date.now()
         // a close the test tool gives up on early (its connection to the app is gone) says nothing about the quit: the
         // app has the rest of the limit to end
         const how = await within(app.close().then(() => 'closed', () => ended), QUIT_LIMIT_MS, () => 'limit')
@@ -399,8 +429,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
             watch.stuck = `app (pid ${pid}) did not quit within ${QUIT_LIMIT_MS / 1000} s`
             console.log(`[harness] ${watch.stuck}; stopping it`)
             slowQuitLines.push(watch.stuck)
-            const lines = stderrTail.trimEnd().split('\n').slice(-STDERR_LINES)
-            stuckStderr = stderrTail.trim() ? `the last of its stderr:\n${lines.join('\n')}` : 'nothing came on its stderr'
+            printStuckQuit(pid, stderrTail, askedAt)
           }
           proc.kill('SIGKILL')
         }
@@ -411,7 +440,7 @@ export async function launch({ userData, log, onboarding = false, require: prelo
       checkDumps(dumps)
       if (!keepProfile && userData === undefined) removeOwned(dir)
       if (watch.crash) throw crashError(watch.crash)
-      if (watch.stuck) throw new Error(`${watch.stuck}; ${stuckStderr}`)
+      if (watch.stuck) throw new Error(`${watch.stuck}; the last of its stderr and its child processes are printed where it was stopped`)
     }
   }
   return api

@@ -84,6 +84,8 @@ export interface QuitGuardOptions {
   /** the clock (tests) */
   now?: () => number
   log?: (msg: string) => void
+  /** told when the watchdog is armed and when it fires (test runs only) */
+  trace?: (msg: string) => void
 }
 
 /**
@@ -255,6 +257,11 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
     quittingNow = true
     // the watchdog is armed first, so nothing below (or anything that hangs later) can keep the process alive
     setTimer(() => {
+      try {
+        opts.trace?.('watchdog fired')
+      } catch {
+        /* the exit goes ahead */
+      }
       opts.log?.('[swyr] quit did not finish in time; exiting')
       // the bounded last work of the quit (no will-quit comes on this path); the exit follows whatever it does
       try {
@@ -264,6 +271,7 @@ export function installQuitGuard(app: QuitApp, opts: QuitGuardOptions): QuitGuar
       }
       app.exit(0)
     }, ms)
+    opts.trace?.(`watchdog armed for ${ms} ms`)
     try {
       opts.committed?.()
     } catch (err) {
