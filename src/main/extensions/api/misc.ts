@@ -1009,16 +1009,16 @@ export class MiscApis {
         else resolve(url!)
       }
       const watch = (c: WebContents): void => {
-        const check = (ev: { url: string; preventDefault(): void }): void => {
+        const check = (ev: { url: string; isMainFrame: boolean; preventDefault(): void }): void => {
           if (!isRedirect(ev.url)) return
+          // the navigation there is stopped, in a frame of the page too
           ev.preventDefault()
-          finish(null, ev.url)
+          // the answer is where the page itself is sent: a frame in it may be of another site
+          if (ev.isMainFrame) finish(null, ev.url)
         }
         c.on('will-redirect', check)
         c.on('will-navigate', check)
-        c.on('will-frame-navigate', (ev) => {
-          if (ev.isMainFrame) check(ev)
-        })
+        c.on('will-frame-navigate', check)
         c.once('destroyed', () => finish(interactive ? 'The user did not approve access.' : 'User interaction required.'))
       }
       if (interactive) {
