@@ -12,6 +12,7 @@ import type { UpdateRuntime } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import { REPO_URL } from '../menu/Menu'
 import { clearUrgentQuit, quitUrgently } from '../util/QuitGuard'
+import { whilePanel } from '../windows/NativePanels'
 
 const TEST = process.env.SWYR_TEST === '1'
 const FIRST_CHECK_MS = 20_000
@@ -214,7 +215,7 @@ export function registerUpdateCommands(c: Commands, onChange: () => void): void 
     const opts = { type: 'info' as const, message: r.status === 'error' ? 'Could not check for updates' : 'Software update', detail, buttons }
     // the window may have closed during the check (up to CHECK_TIMEOUT_MS): the message then stands on its own
     const parent = w && !w.closed && !w.win.isDestroyed() ? w.win : null
-    const res = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)
+    const res = parent ? await whilePanel(parent, dialog.showMessageBox(parent, opts)) : await dialog.showMessageBox(opts)
     const live = w && !w.closed && !w.win.isDestroyed() ? w : core.first()
     if (r.status === 'ready' && res.response === 0) return core.commands.run('update.install', {}, live)
     if (r.version && r.status !== 'ready' && res.response === 1) return core.commands.run('update.openReleaseNotes', {}, live)

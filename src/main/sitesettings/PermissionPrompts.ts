@@ -7,13 +7,18 @@
 // A screen sharing picker takes a Share only for itself (its promptId) and only once it has been on screen for
 // PICKER_ARM_MS, so the second click of a double click, landing on the next picker as it appears, answers nothing.
 // A prompt is on screen only while the tab that asked is in front in its window: a background tab's question waits
-// for the person to go to that tab (its time limit starts then), and goes away when that tab navigates or closes.
-// An extension's question about its optional permissions is the exception: its time limit runs from when it was asked.
+// for the person to go to that tab, and goes away when that tab navigates or closes.
+// A prompt does not take the place of another overlay of its window (the command bar, an editor, a page's dialog, the
+// sign-in sheet; free() has the exceptions), nor come up while a panel counted in NativePanels.ts is up on its window:
+// it waits, and comes up when that closes, if its tab is in front then. One that another overlay was opened over comes
+// back in the same way. Panels that are not counted (a page's file chooser, for example) hold nothing back.
+// The time limit starts anew each time the prompt comes up, and when a counted panel over it is gone (startTime).
+// When its site is set to Block for what it asks meanwhile, a page's question is refused.
 // A local file's answer is never stored for "file://" (every local file): it holds for that tab's document of that
 // exact file only.
 // A frame of another site is never answered for by what its site was allowed as a page of its own (SiteSettings.ts,
 // decisionsAt): it asks, and its prompt names both its own site and the page it is embedded in.
-import { app as electronApp, webContents as allWebContents, webFrameMain, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { app as electronApp, webContents as allWebContents, webFrameMain, type BaseWindow, type Session, type WebContents, type WebFrameMain } from 'electron'
 import type { DialogOverlay, PermissionOverlay, ScreenSource, SiteInfo, SitePermission } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { PermissionDecision } from '@shared/types'
@@ -55,6 +60,7 @@ import { captureClosed, captureGrant, documentOf, mediaKinds, requestFrame } fro
 import { useSystemPicker } from './ScreenShare'
 import { committedNavigation, siteKey } from '../dialogs/PageDialogs'
 import { hasPermission } from '../extensions/api/common'
+import { onPanelsGone, panelOver } from '../windows/NativePanels'
 import { capExtensionName, plainName } from '@shared/extensionAsks'
 
 setNeverAppSchemes(neverAppScheme)
@@ -195,7 +201,11 @@ function wirePageState(core: Core): void {
     const origin = originOf(sender.url)
     return origin ? pageState(core, sender.wc.session, origin) : null
   })
-  onDecisionChange((origin) => sendPageState(origin))
+  onDecisionChange((origin) => {
+    sendPageState(origin)
+    dropBlocked(core)
+  })
+  onPanelsGone(onPanelGone)
   watchFrameStates(core)
 }
 
@@ -225,7 +235,8 @@ export function describePermissions(perms: SitePermission[]): string {
 
 /**
  * how a prompt ended: the person pressed one of its buttons, the person closed it without answering, nobody answered
- * in time, or its page went away (a navigation, a closed tab or window). 'refused': it was never put up
+ * in time, or its page went away (a navigation, a closed tab or window). 'refused': it was never put up, or its site
+ * was set to Block meanwhile
  */
 type Ending = 'answered' | 'closed' | 'timeout' | 'dropped' | 'refused'
 type Answer = (allow: boolean, choice: string | undefined, ending: Ending) => void
@@ -239,8 +250,10 @@ interface Prompt extends Handover {
   scope: string
   perms: SitePermission[]
   callbacks: Answer[]
-  /** the time limit, started when the prompt first appears on screen */
+  /** the time limit (startTime) */
   timer?: NodeJS.Timeout
+  /** the time limit also ends it while its tab is in the background */
+  deadline?: boolean
   /** a screen sharing picker: what the page may share, and whether it asked for audio */
   sources?: ScreenSource[]
   audio?: boolean
@@ -258,6 +271,8 @@ interface Prompt extends Handover {
   shownAt: number
   /** the tab's main-frame document when it asked (CaptureGrants.documentOf): a prompt does not outlive it */
   document?: number
+  /** an app link, or a frame of another site: whether it is set to Block by now for such links, or for what the frame asks there */
+  blocked?: () => boolean
   /** a local file asks: its path, shown in place of a site */
   file?: string
 }
@@ -408,17 +423,56 @@ export function closeQuestion(w: SwyrWindow): void {
   w.closeOverlay(personIn(w))
 }
 
-/** put up the first prompt whose tab is in front; prompts of background tabs wait for their tab */
+const onScreen = (w: SwyrWindow, p: Prompt): boolean => w.overlayState?.kind === 'permission' && w.overlayState.promptId === p.id
+
+/**
+ * windows whose command bar closed a moment ago: the address or tab picked in it is opened only then (CommandBar.tsx),
+ * and a prompt put up meanwhile would go again at once, with its page or its tab
+ */
+const afterBar = new WeakSet<SwyrWindow>()
+const AFTER_BAR_MS = 150
+
+/** the prompt show() puts up: the first whose tab is in front; prompts of background tabs wait for their tab */
+const next = (w: SwyrWindow): Prompt | undefined => queues.get(w)?.find((p) => inFront(w, p.wc))
+
+/**
+ * the whole time limit from now on. When it is up, it ends a prompt that is on screen with no counted panel over it, and
+ * an extension's about its optional permissions (deadline) whose tab is in the background. Another one is left as it is:
+ * its time starts anew when it comes up again, or for a deadline at once
+ */
+function startTime(w: SwyrWindow, p: Prompt): void {
+  clearTimeout(p.timer)
+  p.timer = setTimeout(() => {
+    if ((onScreen(w, p) && !panelOver(w.win)) || (p.deadline && !inFront(w, p.wc))) return timedOut(w, p)
+    p.timer = undefined
+    if (p.deadline) startTime(w, p)
+  }, promptTimeoutMs())
+  p.timer.unref?.()
+}
+
 function show(w: SwyrWindow): void {
-  const head = queues.get(w)?.find((p) => inFront(w, p.wc))
-  if (!head || w.closed) return
-  if (w.overlayState?.kind === 'permission' && w.overlayState.promptId === head.id) return
+  const head = next(w)
+  if (!head || w.closed || afterBar.has(w) || panelOver(w.win) || onScreen(w, head)) return
   head.shownAt = Date.now()
-  if (!head.timer) {
-    head.timer = setTimeout(() => timedOut(w, head), promptTimeoutMs())
-    head.timer.unref?.()
-  }
+  startTime(w, head)
   openQuestion(w, head, () => overlayFor(head))
+}
+
+/**
+ * nothing is open that this prompt would have to wait for. A toast gives way. So does the find bar (without its field
+ * for a replacement, which is kept nowhere) once the person clicked or pressed a key in the page after the last use of
+ * the bar: the keyboard is in the page then, and a click there may be what the page asks for
+ */
+function free(w: SwyrWindow, p: Prompt): boolean {
+  const o = w.overlayState
+  if (!o || o.kind === 'toast') return true
+  return o.kind === 'find' && !o.replace && inputAt(p.wc) > Math.max(w.overlayAt, inputAt(w.overlay.webContents))
+}
+
+/** a page or an extension asked: its prompt, or the one before it, comes up unless something else is open */
+function showIfFree(w: SwyrWindow): void {
+  const head = next(w)
+  if (head && free(w, head)) show(w)
 }
 
 /** a prompt taken off screen because its tab went to the background: it waits, unanswered */
@@ -470,11 +524,11 @@ function settle(w: SwyrWindow, prompt: Prompt, allow: boolean, remember: boolean
     }
   }
   if (w.closed) return
-  const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
+  const showing = onScreen(w, prompt)
   if (q.length) {
     if (showing || !w.overlayState) show(w)
     // the questions left wait for tabs in the background: this one still leaves the screen
-    if (showing && w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id) closeQuestion(w)
+    if (showing && onScreen(w, prompt)) closeQuestion(w)
   } else if (showing) {
     closeQuestion(w)
   }
@@ -485,21 +539,20 @@ export function respond(w: SwyrWindow | undefined, allow: boolean, promptId?: st
   if (!w) return false
   const q = queues.get(w)
   // with no promptId: the prompt on screen
-  const onScreen = w.overlayState?.kind === 'permission' ? w.overlayState.promptId : undefined
-  const prompt = q?.find((p) => p.id === (promptId ?? onScreen))
+  const prompt = q?.find((p) => (promptId ? p.id === promptId : onScreen(w, p)))
   if (!prompt) return false
   if (allow && tooEarlyForYes(w, prompt)) return false
   if (allow && prompt.sources) {
     if (!prompt.sources.some((src) => src.id === choice)) return false
     // Share answers only the picker it names, while that picker is the one on screen and has been for a moment
-    const showing = w.overlayState?.kind === 'permission' && w.overlayState.promptId === prompt.id
+    const showing = onScreen(w, prompt)
     if (!promptId || !showing || !prompt.shownAt || Date.now() - prompt.shownAt < PICKER_ARM_MS) return false
   }
   settle(w, prompt, allow, remember, allow || remember ? 'answered' : 'closed', choice)
   return true
 }
 
-/** the window's overlay closed: a dismissed prompt denies once; a prompt hidden behind another overlay comes back */
+/** the window's overlay closed: a dismissed prompt denies once; a prompt that waited behind another overlay comes up */
 export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?: string } | null): void {
   if (closed?.kind === 'permission') stopWaiting(w)
   const q = queues.get(w)
@@ -508,9 +561,34 @@ export function onOverlayClosed(w: SwyrWindow, closed: { kind: string; promptId?
     const prompt = q.find((p) => p.id === closed.promptId)
     if (prompt) return settle(w, prompt, false, false, 'closed')
   }
-  setImmediate(() => {
+  const comeUp = (): void => {
+    afterBar.delete(w)
     if (!w.closed && !w.overlayState) show(w)
-  })
+  }
+  if (closed?.kind === 'commandbar') {
+    afterBar.add(w)
+    setTimeout(comeUp, AFTER_BAR_MS)
+  } else setImmediate(comeUp)
+}
+
+/** the last counted panel on a window is gone: a prompt under it has its whole time again, one that waited comes up */
+function onPanelGone(win: BaseWindow): void {
+  for (const [w, q] of queues) {
+    if (w.win !== win || w.closed) continue
+    const under = q.find((p) => onScreen(w, p))
+    if (under) startTime(w, under)
+    else
+      setImmediate(() => {
+        if (!w.closed && !w.overlayState) show(w)
+      })
+  }
+}
+
+/** a site's settings changed: what a page would now be refused without a question is refused */
+function dropBlocked(core: Core): void {
+  const blocked = (p: Prompt): boolean =>
+    p.blocked ? p.blocked() : !p.extension && !p.wc.isDestroyed() && [p.origin, topOf(p.wc)].some((o) => o && remembered(decisions(core, o, p.ses), p.perms) === false)
+  for (const [w, q] of [...queues]) for (const p of [...q]) if (blocked(p)) settle(w, p, false, false, 'refused')
 }
 
 /** the window closed or a page went away: deny what it was still asking */
@@ -541,7 +619,7 @@ function ask(
   perms: SitePermission[],
   callback: Answer,
   picker?: { sources: ScreenSource[]; audio: boolean },
-  opts?: Pick<Prompt, 'app' | 'embeddedIn' | 'lasts' | 'remember' | 'file' | 'host'> & { scope?: string }
+  opts?: Pick<Prompt, 'app' | 'blocked' | 'embeddedIn' | 'lasts' | 'remember' | 'file' | 'host'> & { scope?: string }
 ): void {
   const { scope = origin, ...shows } = opts ?? {}
   const sender = classify(wc)
@@ -554,7 +632,7 @@ function ask(
   const same = picker ? undefined : q.find((p) => p.wc === wc && p.scope === scope && p.perms.join() === perms.join() && p.app === shows.app && p.file === shows.file)
   if (same) {
     same.callbacks.push(callback)
-    return
+    return showIfFree(w)
   }
   // a page that keeps taking its questions down to put them up again
   if (!picker && !shows.app && takesDownItsQuestions(wc)) return callback(false, undefined, 'refused')
@@ -576,7 +654,7 @@ function ask(
   q.push(prompt)
   queues.set(w, q)
   watch(wc)
-  if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
+  showIfFree(w)
 }
 
 /**
@@ -651,7 +729,7 @@ export function askExtension(
   const same = q.find((p) => p.wc === wc && p.origin === origin && p.perms.join() === perm)
   if (same) {
     same.callbacks.push(callback)
-    return
+    return showIfFree(w)
   }
   const prompt: Prompt = {
     id: newId('perm'),
@@ -668,14 +746,14 @@ export function askExtension(
   }
   q.push(prompt)
   queues.set(w, q)
-  // a prompt not tied to what its tab is doing (an extension's optional permissions) has its time limit from now: it
-  // is refused and removed when nobody answers, even if it never came on screen (its tab went to the background)
+  // a prompt not tied to what its tab is doing (an extension's optional permissions) has a time limit from now: it is
+  // refused and removed when nobody answers, even if it never came on screen (its tab went to the background)
   if (opts?.deadline) {
-    prompt.timer = setTimeout(() => timedOut(w, prompt), promptTimeoutMs())
-    prompt.timer.unref?.()
+    prompt.deadline = true
+    startTime(w, prompt)
   }
   watch(wc)
-  if (!w.overlayState || w.overlayState.kind === 'toast' || q.length === 1) show(w)
+  showIfFree(w)
 }
 
 /**
@@ -866,6 +944,7 @@ function openAppLink(core: Core, wc: WebContents | null, ses: Session, url: stri
     undefined,
     {
       app,
+      blocked: () => appLinkDecisionAt(core, at, scheme, ses) === 'deny',
       ...(at.framed ? framedAsk(wc, at) : {}),
       ...(nameless ? { scope: `${top} nameless`, host: 'A frame with no address', embeddedIn: pageLabel(wc, top), lasts: 'once' as const } : {}),
       remember: (allow) => {
@@ -1077,6 +1156,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
         if (first) return checkFirst(wc)
         return ask(wc, ses, origin, perms, callback, undefined, {
           ...framedAsk(wc, at),
+          blocked: () => remembered(decisionsAt(core, at, permission, ses), perms) === false,
           remember: (allow) => {
             const value = allow ? 'allow' : 'deny'
             if (kept) for (const p of perms) setFrameDecision(at, p, value, ses)

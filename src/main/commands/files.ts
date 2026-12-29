@@ -7,6 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
+import { whilePanel } from '../windows/NativePanels'
 
 /** the kinds the open panel offers first; "All Files" is there too */
 const OPEN_FILTERS = [
@@ -48,7 +49,7 @@ export function registerFileCommands(c: Commands): void {
     // test runs never show the open panel
     if (core.test) return []
     const opts = { title: 'Open File', buttonLabel: 'Open', properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>, filters: OPEN_FILTERS }
-    const res = w && !w.win.isDestroyed() ? await dialog.showOpenDialog(w.win, opts) : await dialog.showOpenDialog(opts)
+    const res = w && !w.win.isDestroyed() ? await whilePanel(w.win, dialog.showOpenDialog(w.win, opts)) : await dialog.showOpenDialog(opts)
     if (res.canceled || !res.filePaths.length) return []
     return openLocalFiles(core, res.filePaths)
   })

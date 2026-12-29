@@ -17,6 +17,7 @@ import { classify } from '../security/IpcGuard'
 import { fitName, isReserved, isTaken, pathKey, reservePath, uniquePath } from './fileNames'
 import { fileHead, isPageName, startsAsPage } from './content'
 import { quarantineFile, quarantineFileNow, type MarkResult } from './quarantine'
+import { panelOpens } from '../windows/NativePanels'
 
 /** who a session belongs to, for tagging its downloads */
 export interface DownloadOrigin {
@@ -1245,11 +1246,13 @@ export class Downloads {
     }
     win?.on('close', onClose)
     const held = process.env.SWYR_TEST === '1' ? saveAsTest.show(win?.id ?? 0, q.suggested) : null
+    const panelGone = panelOpens(win)
     try {
       const answer = await Promise.race([held ? held.answer : showSavePanel(win, q.suggested), closed])
       return closing && typeof answer === 'string' ? CLOSED : answer
     } finally {
       held?.takeDown()
+      panelGone()
       win?.removeListener('closed', onClosed)
       win?.removeListener('close', onClose)
       clearTimeout(stays)

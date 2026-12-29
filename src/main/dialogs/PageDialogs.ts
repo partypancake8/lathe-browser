@@ -34,6 +34,7 @@ import { retryFailed } from '../errorpage/ErrorPage'
 // a cycle too (PermissionPrompts.ts -> this file), called once swyr runs
 import { isDocumentPage, unsavedDocumentPages } from '../commands/documents'
 import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, type Handover } from '../sitesettings/PermissionPrompts'
+import { panelOpens } from '../windows/NativePanels'
 
 interface AuthPrompt extends Handover {
   id: string
@@ -1336,6 +1337,7 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
         limit.abort()
       }, SHEET_SHOW_MS)
   if (!shown) owner.win.once('sheet-begin', onShown)
+  const panelGone = panelOpens(owner.win)
   try {
     if (TEST || coreRef?.test) {
       // a test run never puts a dialog on screen: the queued answer, or no answer ('none', until taken down); with
@@ -1367,6 +1369,7 @@ async function askLeaveLater(wc: WebContents, signal: AbortSignal, why: 'quit' |
     return unshown ? 'unshown' : null
   } finally {
     clearTimeout(showTimer)
+    panelGone()
     if (!owner.win.isDestroyed()) owner.win.off('sheet-begin', onShown)
     if (!owner.win.isDestroyed()) owner.win.off('closed', stop)
     signal.removeEventListener('abort', stop)
@@ -1421,16 +1424,21 @@ function askLeave(wc: WebContents, win: BaseWindow): boolean {
     const a = leaveTest.answers.shift()
     return a === undefined ? quitAsking : a === 'leave'
   }
-  const choice = dialog.showMessageBoxSync(win as Electron.BrowserWindow, {
-    type: 'question',
-    buttons: ['Leave', 'Stay'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-    message: 'Leave this page?',
-    detail: `${host || 'This page'} asks you to stay. Changes you made may not be saved.`
-  })
-  return choice === 0
+  const panelGone = panelOpens(win)
+  try {
+    const choice = dialog.showMessageBoxSync(win as Electron.BrowserWindow, {
+      type: 'question',
+      buttons: ['Leave', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      message: 'Leave this page?',
+      detail: `${host || 'This page'} asks you to stay. Changes you made may not be saved.`
+    })
+    return choice === 0
+  } finally {
+    panelGone()
+  }
 }
 
 /** Leave (true) or Stay (false) for an unload the page holds back right now; anything uncertain is Stay */

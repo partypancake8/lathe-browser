@@ -9,6 +9,7 @@ import type { Bookmark, Item, PersistedState } from '@shared/types'
 import { itemTitle, sortedSpaces, spacesOn } from '@shared/ops'
 import type { Commands } from './Commands'
 import { newId } from '../util/id'
+import { whilePanel } from '../windows/NativePanels'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 /** a folder name: trimmed, one line, at most 80 characters; '' is no folder */
@@ -151,7 +152,7 @@ export function registerBookmarkCommands(c: Commands): void {
       if (core.test) return false
       const stamp = new Date().toISOString().slice(0, 10)
       const opts = { title: 'Export Bookmarks', defaultPath: path.join(app.getPath('downloads'), `lathe-bookmarks-${stamp}.html`), filters: [{ name: 'Bookmarks HTML', extensions: ['html'] }] }
-      const res = w && !w.win.isDestroyed() ? await dialog.showSaveDialog(w.win, opts) : await dialog.showSaveDialog(opts)
+      const res = w && !w.win.isDestroyed() ? await whilePanel(w.win, dialog.showSaveDialog(w.win, opts)) : await dialog.showSaveDialog(opts)
       if (res.canceled || !res.filePath) return false
       file = res.filePath
     }

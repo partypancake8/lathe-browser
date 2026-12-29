@@ -16,6 +16,7 @@ import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
 import { classify } from '../security/IpcGuard'
 import { FileCache } from './fileCache'
+import { whilePanel } from '../windows/NativePanels'
 
 export const WEB_STORE_URL = 'https://chromewebstore.google.com/'
 const WEB_STORE_ORIGIN = 'https://chromewebstore.google.com'
@@ -256,7 +257,7 @@ async function confirmStoreInstall(
       if (answer === 'add-held') await new Promise<void>((resolve) => storeInstallTest.held.push(resolve))
       return answer === 'add' || answer === 'add-held'
     }
-    const { response } = await dialog.showMessageBox(win as BrowserWindow, { type: 'question', buttons: ['Add Extension', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true, message, detail })
+    const { response } = await whilePanel(win, dialog.showMessageBox(win as BrowserWindow, { type: 'question', buttons: ['Add Extension', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true, message, detail }))
     return response === 0
   }
   /** the page may have changed while a question was open (navigated, closed, the store unavailable): why, or '' */

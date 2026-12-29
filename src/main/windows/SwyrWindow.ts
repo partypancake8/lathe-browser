@@ -94,6 +94,8 @@ export class SwyrWindow {
   /** whether the overlay was attached when it was last sent the state */
   private overlaySynced = false
   private overlaySeq = 0
+  /** when the overlay on screen, or the last one, was opened; for the find bar also the last step to another match */
+  overlayAt = 0
   /** the find bar's search and the page it is in, from the first words asked for until the bar closes */
   private finding: PageFind | null = null
   /** its sidebar has loaded, and the window was shown (a hidden test run shows none) */
@@ -713,6 +715,7 @@ export class SwyrWindow {
     // (another overlay takes the bar's place)
     if (state.kind !== 'find') this.endFind()
     this.overlayState = { ...state, seq: ++this.overlaySeq } as OverlayState
+    this.overlayAt = Date.now()
     this.layout()
     if (focus && !this.overlay.webContents.isDestroyed()) this.overlay.webContents.focus()
     this.core.scheduleBroadcast()
@@ -748,6 +751,7 @@ export class SwyrWindow {
 
   /** with the find bar open: on to the next match, or back to the one before */
   findStep(query: string, forward: boolean): void {
+    this.overlayAt = Date.now()
     const wc = this.activeContents()
     if (wc) this.findHere(wc)?.step(query, forward)
   }
@@ -780,7 +784,7 @@ export class SwyrWindow {
     this.layout()
     if (refocus) this.focusContent()
     this.core.scheduleBroadcast()
-    // a dismissed permission prompt denies once; one hidden behind another overlay comes back
+    // a dismissed permission prompt denies once; one that waited behind another overlay comes up
     onPermissionOverlayClosed(this, closed.kind === 'permission' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
     onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
     if (this.waiting !== null && !this.overlayState && !this.gone()) this.notice(this.waiting)

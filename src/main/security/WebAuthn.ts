@@ -17,6 +17,7 @@
 // passkeys for any site need Apple's web-browser public-key-credential entitlement, which Electron cannot use.
 import { dialog, webContents, type BaseWindow, type Session, type WebFrameMain } from 'electron'
 import { classify } from './IpcGuard'
+import { whilePanel } from '../windows/NativePanels'
 
 export interface WebAuthnAccountChoice {
   rpId: string
@@ -83,7 +84,7 @@ async function ask(win: BaseWindow, rpId: string, labels: string[]): Promise<num
     const a = webauthnTest.answers.shift()
     return typeof a === 'number' && a >= 0 && a < labels.length ? a : null
   }
-  const { response } = await dialog.showMessageBox(win as Electron.BrowserWindow, {
+  const { response } = await whilePanel(win, dialog.showMessageBox(win as Electron.BrowserWindow, {
     type: 'question',
     buttons: [...labels, 'Cancel'],
     defaultId: labels.length,
@@ -91,7 +92,7 @@ async function ask(win: BaseWindow, rpId: string, labels: string[]): Promise<num
     noLink: true,
     message: 'Choose a passkey',
     detail: `${rpId} asks you to sign in with a passkey from your security key.`
-  })
+  }))
   return response >= 0 && response < labels.length ? response : null
 }
 

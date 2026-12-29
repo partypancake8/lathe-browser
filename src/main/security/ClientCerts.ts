@@ -14,6 +14,7 @@ import { addressParts } from '@shared/address'
 import { classify } from './IpcGuard'
 import { originOf as pageOrigin } from '../sitesettings/SiteSettings'
 import type { SwyrWindow } from '../windows/SwyrWindow'
+import { whilePanel } from '../windows/NativePanels'
 
 /** the native sheet's options (test runs record them instead of showing the sheet) */
 export interface ClientCertSheet {
@@ -133,7 +134,7 @@ async function ask(win: BaseWindow, sheet: ClientCertSheet, count: number): Prom
     const a = clientCertTest.answers.shift()
     return typeof a === 'number' && a >= 0 && a < count ? a : null
   }
-  const { response } = await dialog.showMessageBox(win as Electron.BrowserWindow, { type: 'question', noLink: true, ...sheet })
+  const { response } = await whilePanel(win, dialog.showMessageBox(win as Electron.BrowserWindow, { type: 'question', noLink: true, ...sheet }))
   return response >= 0 && response < count ? response : null
 }
 

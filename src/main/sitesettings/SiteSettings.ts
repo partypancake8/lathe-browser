@@ -260,6 +260,7 @@ export function setFrameDecision(at: Place, perm: SitePermission, value: Permiss
   if (!at.framed || !at.origin || !keepsFrameAnswers(at.top)) return
   const map = frameAnswers(ses).sites
   map.set(scopeOf(at), { ...(map.get(scopeOf(at)) ?? {}), [perm]: value })
+  decisionListener?.(at.origin, ses)
 }
 
 /** one answer given for a site in a frame on a page: a permission, or a kind of app link it may open */
@@ -389,6 +390,7 @@ export function setAppLinkDecision(core: Core, origin: string, scheme: string, v
     if (Object.keys(site).length) map.set(origin, site)
     else map.delete(origin)
     core.store.notify()
+    decisionListener?.(origin, ses)
     return true
   }
   core.store.update((s) => {
@@ -398,6 +400,7 @@ export function setAppLinkDecision(core: Core, origin: string, scheme: string, v
     else delete all[origin]
     s.settings.appLinks = all
   })
+  decisionListener?.(origin, ses)
   return true
 }
 

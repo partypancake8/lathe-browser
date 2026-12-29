@@ -59,6 +59,7 @@ import { installExtensionPageIdentity } from '../extensions/ExtensionPageIdentit
 import { handOffAppLink } from './appLinks'
 import { startPrivacySignals } from '../privacy/PrivacySignals'
 import { runAsGesture } from '../security/UserGesture'
+import { whilePanel } from '../windows/NativePanels'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -1174,7 +1175,7 @@ export function registerPlatformCommands(c: Commands): void {
     const question = importQuestion(next, spacesOn(core.store.state))
     if (!core.test) {
       const opts = { type: 'warning' as const, buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1, ...question }
-      const r = w && !w.closed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts)
+      const r = w && !w.closed ? await whilePanel(w.win, dialog.showMessageBox(w.win, opts)) : await dialog.showMessageBox(opts)
       if (r.response !== 0) return null
     }
     // the pages the import closes or loads again are asked first; when one stays, nothing is imported
