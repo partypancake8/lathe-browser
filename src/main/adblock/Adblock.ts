@@ -174,6 +174,12 @@ interface BlockDetails {
   resourceType: string
   referrer: string
   webContentsId?: number
+  /** the origin of the document that asks, as the engine knows it ("null" for an opaque one), not one the page sends */
+  initiatorOrigin?: string
+  /** the frame that asks (a session hook's requests) */
+  frame?: WebFrameMain | null
+  /** the frame that asks is a tab's top one (a profile session's requests) */
+  inTop?: boolean
 }
 
 /** Chrome's webRequest resource types in Electron's spelling (the rest are spelled the same) */
@@ -188,13 +194,25 @@ export function electronDetails(d: ExtRequest): BlockDetails {
     resourceType: ELECTRON_TYPES[d.type] ?? d.type,
     // the document the request comes from: what Electron's referrer usually is, without the referrer policy's trimming
     referrer: d.documentUrl ?? d.initiator ?? '',
-    webContentsId: d.tabId >= 0 ? d.tabId : undefined
+    webContentsId: d.tabId >= 0 ? d.tabId : undefined,
+    initiatorOrigin: d.initiator,
+    inTop: d.frameId === 0
   }
 }
 
 /** a request with a method and a body that send something (a form by POST; one with no fields has no body to lose) */
 function sendsData(d: BlockDetails): boolean {
   return !/^(GET|HEAD)$/i.test(d.method ?? 'GET') && (d.hasBody ?? Boolean(d.uploadData?.some((u) => u.file || u.blobUUID || u.bytes?.length)))
+}
+
+/** whether a tab's top document asks; no when the engine does not say, as for a frame that is gone */
+function fromTop(d: BlockDetails): boolean {
+  if (d.inTop !== undefined) return d.inTop
+  try {
+    return Boolean(d.frame && !d.frame.detached && d.frame.parent === null)
+  } catch {
+    return false
+  }
 }
 
 /** a webRequest tabId is the webContents id in Electron */
@@ -226,6 +244,11 @@ export class Adblock {
    * document a request is from, so until the commit each one counts on the page there is and on the one that may come
    */
   private readonly coming = new Map<number, BlockedRecord>()
+  /**
+   * the web address a load under way takes a page to, by webContents id, with redirects followed; none when the page goes
+   * anywhere else (see pageOf)
+   */
+  private readonly heading = new Map<number, string>()
   /** by session and site of a worker: whether its requests may count as an allowed page's (see workerPage) */
   private workerSites = new WeakMap<Session, Map<string, { ok: boolean; at: number; allow: string[] }>>()
   lists: 'bundled' | 'full' = 'bundled'
@@ -265,19 +288,26 @@ export class Adblock {
       forget()
       wc.on('did-start-navigation', (d) => {
         forget()
-        if (d.isMainFrame && !d.isSameDocument) this.coming.set(id, { count: 0, urls: [] })
+        if (!d.isMainFrame || d.isSameDocument) return
+        this.coming.set(id, { count: 0, urls: [] })
+        this.headFor(id, d.url)
       })
       // a new document is there, or (did-fail-provisional-load) the error page of a failed load. A download, an answer
       // without a page and a stopped load send neither
       wc.on('did-frame-navigate', (_ev, _url, _code, _status, isMainFrame) => {
         forget()
-        if (isMainFrame) this.startRecord(id)
+        if (!isMainFrame) return
+        this.heading.delete(id)
+        this.startRecord(id)
       })
       wc.on('did-fail-provisional-load', (_ev, _code, _text, _url, isMainFrame) => {
         if (isMainFrame) this.startRecord(id)
       })
+      // the load is over, also one that brought no new document
+      wc.on('did-stop-loading', () => void this.heading.delete(id))
       wc.once('destroyed', () => {
         forget()
+        this.heading.delete(id)
         this.coming.delete(id)
         if (this.records.delete(id)) this.host.changed()
       })
@@ -528,6 +558,27 @@ export class Adblock {
     this.host.changed()
   }
 
+  private headFor(webContentsId: number, url: string): void {
+    if (/^https?:/i.test(url) && URL.canParse(url)) this.heading.set(webContentsId, url)
+    else this.heading.delete(webContentsId)
+  }
+
+  /**
+   * the address of the page a tab's request counts as coming from: the one the tab shows, also for a request of a frame,
+   * or of one that is gone. The first requests of a new document can come here before its commit is told, when the tab
+   * still has the address it leaves, or none. The origin that asks tells them from the last requests of the page that is
+   * left: from the site the tab is on its way to, a request is the new page's. One from an opaque origin, or from none,
+   * can be of either page: ads are then allowed when both sites are, so it gets the address of the one that is not
+   */
+  private pageOf(details: BlockDetails, wc: WebContents, ses: Session): string {
+    const shown = wc.getURL()
+    const next = this.heading.get(wc.id)
+    if (!next || !fromTop(details)) return shown
+    const from = details.initiatorOrigin
+    if (from && from !== 'null') return from === new URL(next).origin ? next : shown
+    return this.pageAllowed(shown, ses) ? next : shown
+  }
+
   /** a page's next document asks for nothing before its own answer is here: what was blocked until now is the last one's */
   private answered(details: BlockDetails): void {
     const id = details.webContentsId
@@ -631,11 +682,13 @@ export class Adblock {
    */
   private beforeRequest(details: BlockDetails, wc: WebContents | undefined, ses: Session): Electron.CallbackResponse {
     if (details.resourceType === 'mainFrame') {
+      // the first address again, or the one a redirect goes on to
+      if (details.webContentsId !== undefined && this.heading.has(details.webContentsId)) this.headFor(details.webContentsId, details.url)
       const up = httpsFirstRequest(ses, details.webContentsId, details.url, sendsData(details))
       if (up && 'cancel' in up) return { cancel: true }
       return up ? { redirectURL: up.redirectUrl } : {}
     }
-    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : details.webContentsId === undefined ? this.workerPage(details.referrer, ses) : undefined
+    const pageUrl = wc && !wc.isDestroyed() ? this.pageOf(details, wc, ses) : details.webContentsId === undefined ? this.workerPage(details.referrer, ses) : undefined
     if (!/^(https?|wss?):/i.test(details.url) || !this.active(pageUrl, ses) || neverBlock(details.url, pageUrl, details.resourceType)) return {}
     let out: Electron.CallbackResponse = {}
     try {
