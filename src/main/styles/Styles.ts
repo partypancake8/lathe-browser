@@ -17,7 +17,7 @@ interface Applied {
   ran: Set<string>
   /** the current document fired dom-ready */
   ready: boolean
-  /** Reader view is showing: styles are lifted until the next navigation */
+  /** Reader view is showing: styles are lifted until it ends */
   suspended: boolean
   chain: Promise<void>
 }
@@ -56,11 +56,11 @@ export class StyleApplier {
     for (const [wc, doc] of this.docs) this.queue(wc, doc, false)
   }
 
-  /** Reader view lifts the page's styles; the next navigation brings them back */
-  suspend(wc: WebContents): void {
+  /** Reader view lifts the page's styles; the next navigation, or Reader gone without one (on: false), brings them back */
+  suspend(wc: WebContents, on = true): void {
     const doc = this.docs.get(wc)
     if (!doc) return
-    doc.suspended = true
+    doc.suspended = on
     this.queue(wc, doc, false)
   }
 

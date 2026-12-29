@@ -1,5 +1,6 @@
 // Reader view: @mozilla/readability (Apache-2.0) runs inside the page, in an isolated world, and the
-// tab's document is replaced with a clean reader template without navigating. Leaving reloads the page.
+// tab's document is replaced with a clean reader template without navigating. Leaving reloads the page. A page that moves
+// within itself to another address gets its own document back first, without a load.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import type { WebContents } from 'electron'
@@ -71,6 +72,8 @@ export const READER_CSS = String.raw`
 /** extraction + rendering, run in the reader world; resolves with { ok, title } */
 function readerScript(): string {
   return `(() => {
+  // the reader view is there already: it is no page to make one of
+  if (globalThis.swyrReaderMoved && document.getElementById('swyr-reader')) return { ok: true }
   const module = undefined;
   ${readabilitySource()}
   const strip = (root) => {
@@ -98,17 +101,53 @@ function readerScript(): string {
   const site = (article && article.siteName) || location.hostname || ''
   const byline = article && article.byline ? article.byline : ''
   const docTitle = document.title
+  // what an element loses when it leaves the document, and gets back with it: the rules that scripts put in a style
+  // element, and that a dialog is modal (it stays open, and could not be shown as modal again). Of shadow roots the open ones
+  const keep = () => {
+    const styles = []
+    const modal = []
+    const look = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.localName === 'style' && el.sheet) styles.push([el, el.textContent, [...el.sheet.cssRules].map((x) => x.cssText), el.sheet.disabled])
+        else if (el.localName === 'dialog' && el.matches(':modal')) modal.push(el)
+        if (el.shadowRoot) look(el.shadowRoot)
+      }
+    }
+    look(document)
+    return () => {
+      for (const [el, words, rules, disabled] of styles) {
+        const s = el.sheet
+        if (!s || el.textContent !== words) continue
+        // (each by itself: one that cannot be put back keeps no other from it. From the last rule, as an @namespace
+        // cannot go while others follow it)
+        try {
+          if ([...s.cssRules].map((x) => x.cssText).join() !== rules.join()) {
+            while (s.cssRules.length) s.deleteRule(s.cssRules.length - 1)
+            for (const x of rules) try { s.insertRule(x, s.cssRules.length) } catch { /* one that only a page's own text may have */ }
+          }
+          s.disabled = disabled
+        } catch { /* it stays as its text says */ }
+      }
+      for (const d of modal) if (d.isConnected && d.open) { d.removeAttribute('open'); try { d.showModal() } catch { d.setAttribute('open', '') } }
+    }
+  }
   // the extraction took its time: past the deadline the command has already answered, and in another page it was
   // never meant for this one, so the page is left as it is
   if (swyrPageLate()) return swyrPageSkipped
-  // replace the document without navigating
-  for (const a of [...document.documentElement.attributes]) document.documentElement.removeAttribute(a.name)
-  document.head.replaceChildren()
+  // replace the document without navigating. What was in it is kept, for a page that moves on within itself (off below)
+  const from = location.href
+  const at = [scrollX, scrollY]
+  const html = document.documentElement
+  const body = document.body || html.appendChild(document.createElement('body'))
+  const kept = keep()
+  const attrs = [html, body].map((el) => [el, [...el.attributes]])
+  for (const [el, list] of attrs) for (const a of list) el.removeAttributeNode(a)
+  const head = document.createDocumentFragment()
+  head.append(...document.head.childNodes)
   const meta = document.createElement('meta'); meta.setAttribute('charset', 'utf-8')
   const t = document.createElement('title'); t.textContent = docTitle || title
   document.head.append(meta, t)
-  const body = document.body || document.documentElement.appendChild(document.createElement('body'))
-  for (const a of [...body.attributes]) body.removeAttribute(a.name)
+  const named = document.title
   const root = document.createElement('div')
   root.id = 'swyr-reader'
   root.setAttribute('data-theme', 'auto')
@@ -136,9 +175,66 @@ function readerScript(): string {
   holder.append(...content.childNodes)
   art.append(h1, info, holder)
   root.append(bar, art)
-  body.replaceChildren(root)
-  for (const el of [...document.documentElement.children]) if (el !== document.head && el !== body) el.remove()
+  const page = document.createDocumentFragment()
+  page.append(...body.childNodes)
+  body.append(root)
+  const rest = [...html.children].filter((el) => el !== document.head && el !== body)
+  for (const el of rest) el.remove()
   scrollTo(0, 0)
+  // an address as its page and its part (#...)
+  const split = (u) => { const i = u.indexOf('#'); return i < 0 ? [u, ''] : [u.slice(0, i), u.slice(i)] }
+  // the part of the article that an address names
+  const partOf = (hash) => {
+    const names = [hash.slice(1)]
+    try { names.push(decodeURIComponent(names[0])) } catch { /* as it is written */ }
+    return hash.length > 1 ? [...holder.querySelectorAll('[id], a[name]')].find((x) => names.includes(x.id) || names.includes(x.getAttribute('name'))) : undefined
+  }
+  const off = () => {
+    delete globalThis.swyrReaderMoved
+    navigation.removeEventListener('currententrychange', moved)
+    const now = document.title
+    meta.remove()
+    t.remove()
+    document.head.prepend(head)
+    // (the page gave itself another title meanwhile)
+    if (now !== named) document.title = now
+    for (const [el, list] of attrs) for (const a of list) {
+      if (!el.hasAttribute(a.name)) el.setAttributeNode(a)
+      else if (a.name === 'class') el.classList.add(...a.value.split(/\\s+/).filter(Boolean))
+    }
+    // (else the page has put something else in its place by itself)
+    const mine = root.isConnected
+    if (mine) {
+      root.replaceWith(page)
+      html.append(...rest)
+    }
+    kept()
+    if (mine) scrollTo(...at)
+  }
+  // the page went to another address within itself (Back, Forward, a link, a script): its content is back before popstate
+  // and before the line after pushState, for what its scripts draw then. An address that names a part of the article is
+  // no such move, and neither is the way back from there. True: the page is back
+  const moved = () => {
+    const to = location.href
+    if (to === from || (split(to)[0] === split(from)[0] && partOf(split(to)[1]))) return false
+    off()
+    return true
+  }
+  navigation.addEventListener('currententrychange', moved)
+  // (a sandboxed page of no origin has no such event: it finds out when readerState asks, and its scripts have drawn by then)
+  globalThis.swyrReaderMoved = moved
+  // a link to a part of an article whose own address is written as a part (#/two): followed, it would leave that page
+  root.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href]')
+    if (!a || typeof a.href !== 'string' || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    const [to, here] = [split(a.href), split(location.href)]
+    if (to[0] !== here[0] || !/^#[/!]/.test(here[1])) return
+    const el = partOf(to[1])
+    if (!el) return
+    e.preventDefault()
+    e.stopPropagation()
+    el.scrollIntoView()
+  })
   return { ok: true, title, words }
 })()`
 }
@@ -160,4 +256,13 @@ export async function showReader(wc: WebContents): Promise<boolean | 'no page' |
   if (!r.value?.ok || wc.isDestroyed()) return false
   await withinLimit(wc.insertCSS(READER_CSS, { cssOrigin: 'author' }), 2000, undefined).catch(() => undefined)
   return true
+}
+
+/**
+ * what became of the reader view: shown; gone, as the page moved to another address and its own content came back in
+ * time; late, when it came back only now, after the site drew what is at that address
+ */
+export async function readerState(wc: WebContents): Promise<'shown' | 'gone' | 'late'> {
+  const code = `globalThis.swyrReaderMoved?.() ? 'late' : document.getElementById('swyr-reader') ? 'shown' : 'gone'`
+  return (await wc.executeJavaScriptInIsolatedWorld(READER_WORLD, [{ code }])) as 'shown' | 'gone' | 'late'
 }

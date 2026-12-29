@@ -1,5 +1,5 @@
-// Automatic archiving, the media bar with several tabs playing, and automatic picture-in-picture (BUGS rows 2867, 2869
-// and 2870). Headless against a local server; test runs keep every page muted, and
+// Automatic archiving, Reader on a page that moves by itself, the media bar with several tabs playing, and automatic
+// picture-in-picture (BUGS rows 2867 to 2870). Headless against a local server; test runs keep every page muted, and
 // picture-in-picture is a stand-in in the page, so no floating window opens. Time is moved by the app's own clock.
 // A1: a tab in front for 13 hours and then left is kept, still 11 hours later, and archived 13 hours after it was left.
 // A2: with two windows, a tab left in one is kept, what the other shows and has in front stays, and a tab nobody opened is archived.
@@ -9,6 +9,28 @@
 // A6: a private window's tab counts from when it was left, and nothing on disk names it.
 // A7: a tab left by another window, or shown in one that closed, keeps its place among the recent tabs.
 // A8: a tab left while the clock was ahead counts from the next look, once the clock is right again.
+// B1: Back and Forward within a page, and a move by the page itself, turn Reader off; the page is there at the address shown without
+//     a load, with its style sheets, the person's own style and what it kept in memory, and its own Back works.
+// B2: a jump to a part of the article keeps Reader and goes there; an address whose part the article has not (#nowhere,
+//     #/two) turns it off.
+// B3: a move within the page while Reader is being made leaves the page out of Reader.
+// B4: a page that changes its address all the time leaves Reader, without a load.
+// B5: Back twice in a row ends on the page at the address shown, out of Reader.
+// B6: the same as B1 on a page that asks to stay when it is left.
+// B7: the same with a server that has stopped answering; Exit reader, whose load then fails, ends Reader too.
+// B8: a link to a footnote, in an article at #/two, scrolls in Reader and leaves the address.
+// B9: a click on a link in the article that the site answers within the page turns Reader off.
+// B10: Back within a sandboxed page, which the engine gives no event for its moves, turns Reader off, and the page is there.
+// B11: Reader pressed twice at once is made once, and a move after that shows the page.
+// B12: a page that comes back from Reader was not loaded again and has its words where they were; a frame in it was loaded
+//      again without what was typed, a style sheet in the body was fetched again, one a script filled there has its rules,
+//      and the sound it played stopped.
+// B13: a site that keeps its pages in the part of its address without a slash (#two) turns Reader off with each.
+// B14: a modal dialog of the page, and one in an open shadow root, are modal again when the page comes back.
+// B15: while Reader shows, the head holds a character set and a title, as before, and Save Page As writes the article
+//      without the style, the script and the base address of the page's head; the head is as it was when the page comes back.
+// B16: the rules a script put in style elements, one of them with an @namespace rule and one in an open shadow root, are
+//      there when the page comes back, and so are a modal dialog and the place on the page.
 // C1: closing the media bar stops the tab it shows and brings the other tab that plays, and nothing in another window changes.
 // C2: when the tab in the bar pauses, the bar goes to the one that started last of those heard; the last one stays in it.
 // C3: closing the tab in the bar goes to the one that started last too.
@@ -72,6 +94,77 @@ const wav = (height) => {
 const TONE = wav(60)
 const STILL = wav(0)
 
+const text = (word) => `<p>${`The ${word} article goes on for a while, with a sentence and another one. `.repeat(12)}</p>`
+/**
+ * a site of one page: every address under /site or /stay is made by its script, which looks its root element up each
+ * time, follows links to itself within the page, and puts the color of the headings in its style sheet by script. The
+ * one under /stay asks to stay when it is left
+ */
+const site = (stay) => `<!doctype html><title>Site</title><style id="sheet"></style><body class="site"><div id="root"></div><script>
+  const base = location.pathname.split('/')[1]
+  document.getElementById('sheet').sheet.insertRule('.site h1 { color: rgb(1, 2, 3) }')
+  const link = (n) => '<p>The article after this one is about something else, and <a href="/' + base + '/' + n + '">the next article</a> says what it is, at some length.</p>'
+  const words = { one: ${JSON.stringify(text('first'))} + link('two'), two: ${JSON.stringify(text('second'))}, three: ${JSON.stringify(text('third'))} }
+  const draw = () => { const n = location.pathname.split('/')[2]; document.getElementById('root').innerHTML = '<article><h1>Article ' + n + '</h1>' + (words[n] || '') + '</article>'; document.title = 'Article ' + n }
+  window.go = (n) => { history.pushState({ n }, '', '/' + base + '/' + n); draw() }
+  addEventListener('popstate', draw)
+  document.addEventListener('click', (e) => { const a = e.target.closest('a'); if (a) { e.preventDefault(); go(a.pathname.split('/')[2]) } })
+  ${stay ? `addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'stay' })` : ''}
+  draw()
+</script>`
+/** a site that keeps the article in the part of its address: #/two; a part it does not know has nothing */
+const notes = `<!doctype html><title>Notes</title><div id="root"></div><script>
+  const draw = () => { const n = location.hash.slice(2); document.getElementById('root').innerHTML = location.hash.startsWith('#/') ? '<article><h1>Notes ' + n + '</h1><p>As the first note says<a href="#fn1">1</a>, and so on, for a while and a little longer.</p>' + ${JSON.stringify(text('first').repeat(4))} + '<ol><li id="fn1">The note itself, which has a sentence and another one.</li></ol></article>' : '<h1>Nothing here</h1>'; document.title = 'Notes ' + n }
+  addEventListener('hashchange', draw)
+  draw()
+</script>`
+const parts = `<!doctype html><title>Parts</title><article><h1>Parts</h1><p>There is <a href="#more">more</a> further on, after a good many sentences that say little.</p>${text('first').repeat(4)}<h2 id="more">More</h2>${text('second').repeat(4)}</article>`
+/** an article with a frame in it, and in its body a style sheet a script fills and one from the server */
+const framed = `<!doctype html><title>Framed</title><body><style id="own"></style><link rel="stylesheet" href="/body.css"><article><h1>Framed</h1>${text('first')}</article>
+  <iframe src="/inner"></iframe><audio src="/tone.wav" loop></audio>loose words<script>
+  window.sound = document.querySelector('audio')
+  document.getElementById('own').sheet.insertRule('h1 { color: rgb(1, 2, 3) }')
+  window.go = (n) => { history.pushState(null, '', '/framed/' + n) }
+</script>`
+const inner = '<!doctype html><title>Inner</title><input>'
+/** a site that keeps its pages in the part of its address, without a slash */
+const plain = `<!doctype html><title>Plain</title><div id="root"></div><script>
+  const draw = () => { const n = location.hash.slice(1) || 'one'; document.getElementById('root').innerHTML = '<article><h1>Plain ' + n + '</h1><p>There is <a href="#two">another page</a> as well, which says about as much as this one does.</p>' + ${JSON.stringify(text('first'))} + '</article>'; document.title = 'Plain ' + n }
+  addEventListener('hashchange', draw)
+  draw()
+</script>`
+/** an article whose head has a style, a script, a style sheet of the server and a base address */
+const headed = `<!doctype html><title>Headed</title><base target="_blank"><style>/* head style */ article { padding-left: 33px }</style><link rel="stylesheet" href="/body.css"><script>/* head script */ window.runs = (window.runs || 0) + 1
+  window.go = (n) => { history.pushState(null, '', '/headed/' + n) }</script><body><article><h1>Headed</h1>${text('first')}</article>`
+/** a long article with rules a script put in style elements: one with an @namespace rule, one after it, and one each in an open and a closed shadow root */
+const spaced = `<!doctype html><title>Spaced</title><style id="a">@namespace svg url(http://www.w3.org/2000/svg); article { padding-left: 5px }</style><style id="b">article { padding-right: 6px }</style>
+  <article><h1>Spaced</h1>${text('first').repeat(12)}</article><div id="open"></div><div id="shut"></div><dialog><button>Yes</button></dialog><script>
+  const add = (el, rule) => el.sheet.insertRule(rule, el.sheet.cssRules.length)
+  add(document.getElementById('a'), 'h1 { color: rgb(1, 2, 3) }')
+  add(document.getElementById('b'), 'h1 { outline: 7px solid }')
+  window.shaded = ['open', 'closed'].map((mode) => {
+    const root = document.getElementById(mode === 'open' ? 'open' : 'shut').attachShadow({ mode })
+    root.innerHTML = '<style></style><p>shaded</p>'
+    add(root.querySelector('style'), 'p { outline: 9px solid }')
+    return root.querySelector('p')
+  })
+  window.dialog = document.querySelector('dialog'); dialog.showModal()
+  window.go = (n) => { history.pushState(null, '', '/spaced/' + n) }
+</script>`
+/** an article under modal dialogs: its own, and one each in an open and a closed shadow root */
+const asks = `<!doctype html><title>Asks</title><article><h1>Asks</h1>${text('first')}</article><dialog><button>Yes</button></dialog><div id="open"></div><div id="shut"></div><script>
+  window.dialogs = [document.querySelector('dialog')]
+  for (const mode of ['open', 'closed']) {
+    const root = document.getElementById(mode === 'open' ? 'open' : 'shut').attachShadow({ mode })
+    root.innerHTML = '<div><dialog><button>Yes</button></dialog></div>'
+    dialogs.push(root.querySelector('dialog'))
+  }
+  window.closes = 0
+  for (const d of dialogs) { d.showModal(); d.addEventListener('close', () => closes++) }
+  window.go = (n) => { history.pushState(null, '', '/asks/' + n) }
+</script>`
+const restless = `<!doctype html><title>Restless</title><article><h1>Restless</h1>${text('first')}</article><script>
+  window.stir = () => { let n = 0; setInterval(() => history.replaceState(null, '', '/restless?at=' + ++n), 60) }</script>`
 /** drawn from a canvas; what it asks for is noted: __asked holds the ids of the videos that asked, __in the one in it */
 const video = (loud, slow, volume = 1) => `<!doctype html><title>Video</title><canvas id="c" width="64" height="64"></canvas>
   <video id="quiet" muted playsinline width="64" height="64"></video>${loud ? '<video id="loud" playsinline width="64" height="64"></video>' : ''}<script>
@@ -89,8 +182,14 @@ const SOUNDS = {
   synth: `const c = new AudioContext(); window.tone = c.createOscillator(); const g = c.createGain(); g.gain.value = 0.3; tone.connect(g).connect(c.destination); tone.start(); await c.resume()`,
   shade: `const box = document.body.appendChild(document.createElement('div')); const a = box.attachShadow({ mode: 'closed' }).appendChild(new Audio('/tone.wav')); a.loop = true; await a.play()`
 }
+/** the addresses asked for */
+const asked = []
+const times = (p) => asked.filter((x) => x === p).length
+/** while it is set, the server answers no page */
+let down = false
 const server = http.createServer((req, res) => {
   const url = req.url || '/'
+  asked.push(url.split('?')[0])
   if (url === '/tone.wav') {
     res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': TONE.length })
     return res.end(TONE)
@@ -103,6 +202,26 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(body)
   }
+  if (down) return void req.socket.destroy()
+  if (url.startsWith('/site/')) return send(site(false))
+  if (url.startsWith('/stay/')) return send(site(true))
+  if (url.startsWith('/boxed/')) {
+    res.setHeader('content-security-policy', 'sandbox allow-scripts')
+    return send(site(false))
+  }
+  if (url.startsWith('/notes')) return send(notes)
+  if (url.startsWith('/parts')) return send(parts)
+  if (url === '/body.css') {
+    res.writeHead(200, { 'content-type': 'text/css', 'cache-control': 'no-store' })
+    return res.end('article { padding-left: 11px }')
+  }
+  if (url.startsWith('/framed/')) return send(framed)
+  if (url === '/inner') return send(inner)
+  if (url.startsWith('/plain')) return send(plain)
+  if (url.startsWith('/asks/')) return send(asks)
+  if (url.startsWith('/headed/')) return send(headed)
+  if (url.startsWith('/spaced/')) return send(spaced)
+  if (url.startsWith('/restless')) return send(restless)
   if (url.startsWith('/loud')) return send(video(true, 0))
   if (url.startsWith('/slow')) return send(video(true, 700))
   if (url.startsWith('/quiet')) return send(video(false, 0))
@@ -340,6 +459,298 @@ await part('A8 a tab left while the clock was ahead counts from the next look at
     await h.clock(13)
     await h.archiveRun(W)
     assert.deepEqual(await h.kept(read, mid), [false, false])
+  })
+)
+
+/** what a window's tab in front shows: whether it is marked as in Reader, its address, and the page itself */
+const reading = async (h, W) => {
+  const w = await h.win(W)
+  const page = await h.ev((_e) => globalThis.__swyr.evalInActiveTab(`({ at: location.pathname + location.hash, reader: Boolean(document.getElementById('swyr-reader')), h1: (document.getElementById('swyr-reader') ?? document).querySelector('h1')?.textContent, shown: [...document.querySelectorAll('h1')].filter((e) => e.getClientRects().length).length, title: document.title })`))
+  // (one heading to see at a time: the article's in Reader, else the page's own)
+  return { marked: w.tabs[w.activeItemId]?.reader === true, ...page }
+}
+const reads = (h, W, want, why) =>
+  until(async () => {
+    const r = await reading(h, W).catch(() => null)
+    return r && Object.entries(want).every(([k, v]) => r[k] === v) && r
+  }, why, 6000).catch(async () => {
+    throw new Error(`${why}: ${JSON.stringify(await reading(h, W))}`)
+  })
+const readerOn = async (h, W, h1) => {
+  await until(async () => (await h.in(W, 'page.readerMode', { enabled: true })) === true, 'Reader')
+  await reads(h, W, { marked: true, reader: true, h1, shown: 1 }, 'Reader on')
+}
+const out = { marked: false, reader: false, shown: 1 }
+/** a click on a link of the article in Reader */
+const follow = (h, p, href) => h.js(p, `(() => { const a = document.querySelector('#swyr-reader a[href$="${href}"]'); if (!a) return 'no link'; a.click(); return 'clicked' })()`)
+
+await part('B1 a move within the page turns Reader off, and the page is there at the address shown', () =>
+  run(async (t, h, W) => {
+    const id = await h.open(W, '/site/one')
+    const address = async () => (await t.state()).items.find((i) => i.id === id).url
+    // the person's own style, which Reader lifts, and something the page keeps in memory
+    await t.dispatch('style.save', { hostPattern: '127.0.0.1', css: 'h1 { outline: 7px solid rgb(1, 2, 3) !important; }' })
+    const look = (p) => h.js(p, `(() => { const c = getComputedStyle((document.getElementById('swyr-reader') ?? document).querySelector('h1')); return [window.kept, document.body.className, c.color, c.outlineWidth].join() })()`)
+    await h.js('/site/one', `window.kept = 'kept'; go('two')`)
+    await until(async () => (await look('/site/two')).endsWith('7px'), "the person's style")
+    await readerOn(h, W, 'Article two')
+    await until(async () => !(await look('/site/two')).endsWith('7px'), 'the style lifted')
+    assert.notEqual((await look('/site/two')).split(',').slice(2, 5).join(), 'rgb(1, 2, 3)', "the site's color in Reader")
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/site/one', h1: 'Article one' }, 'after Back')
+    assert.equal(await address(), A('/site/one'))
+    await until(async () => (await look('/site/one')).endsWith('7px'), "the person's style again")
+    assert.equal(await look('/site/one'), 'kept,site,rgb(1, 2, 3),7px', 'the page as it was')
+    // the site's own Forward and Back, which load nothing
+    await h.js('/site/one', `history.forward()`)
+    await reads(h, W, { ...out, at: '/site/two', h1: 'Article two' }, "the site's Forward")
+    await h.js('/site/two', `history.back()`)
+    await reads(h, W, { ...out, at: '/site/one', h1: 'Article one' }, "the site's Back")
+    await readerOn(h, W, 'Article one')
+    await h.in(W, 'tab.forward')
+    await reads(h, W, { ...out, at: '/site/two', h1: 'Article two' }, 'after Forward')
+    // the page goes on by itself
+    await readerOn(h, W, 'Article two')
+    await h.js('/site/two', `go('three')`)
+    await reads(h, W, { ...out, at: '/site/three', h1: 'Article three' }, 'after a move of the page')
+    assert.equal(await address(), A('/site/three'))
+    assert.equal((await h.win(W)).activeItemId, id)
+  })
+)
+
+await part('B2 a jump to a part of the article keeps Reader, and #/two turns it off', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/parts')
+    await readerOn(h, W, 'Parts')
+    assert.equal(await follow(h, '/parts', '#more'), 'clicked')
+    await sleep(1500)
+    await reads(h, W, { marked: true, reader: true, at: '/parts#more', h1: 'Parts' }, 'after the jump')
+    const top = await h.ev(() => globalThis.__swyr.evalInActiveTab(`document.querySelector('#swyr-reader [id=more]').getBoundingClientRect().top`))
+    assert.ok(Math.abs(top) < 5 || (await h.ev(() => globalThis.__swyr.evalInActiveTab('scrollY > 100'))), `it did not go there (${top})`)
+    // read on, a page that notes something under the same address leaves the place; the link once more goes there again
+    const place = () => h.ev(() => globalThis.__swyr.evalInActiveTab('Math.round(scrollY)'))
+    const there = await place()
+    await h.js('/parts#more', `scrollTo(0, 0); history.replaceState({ read: 1 }, '')`)
+    await sleep(500)
+    assert.equal(await place(), 0, 'the place moved by itself')
+    assert.equal(await follow(h, '/parts#more', '#more'), 'clicked')
+    await until(async () => (await place()) === there, 'there once more')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { marked: true, reader: true, at: '/parts' }, 'back at the article')
+    // the article has no such part: the page is there, and Back from it stays on the page
+    await h.js('/parts', `location.hash = 'nowhere'; 1`)
+    await reads(h, W, { ...out, at: '/parts#nowhere', h1: 'Parts' }, 'after #nowhere')
+    await readerOn(h, W, 'Parts')
+    await h.js('/parts#nowhere', `location.hash = 'more'; 1`)
+    await sleep(800)
+    await reads(h, W, { marked: true, reader: true, at: '/parts#more', h1: 'Parts' }, 'after #more once more')
+    await h.in(W, 'tab.back')
+    await sleep(1500)
+    await reads(h, W, { marked: true, reader: true, at: '/parts#nowhere' }, 'after Back from it')
+    await h.js('/parts#nowhere', `location.hash = '/two'; 1`)
+    await reads(h, W, { ...out, at: '/parts#/two' }, 'after #/two')
+  })
+)
+
+await part('B3 a move within the page while Reader is being made leaves it out of Reader', async () => {
+  process.env.SWYR_TEST_READER_WAIT_MS = '1500'
+  try {
+    await run(async (_t, h, W) => {
+      await h.open(W, '/site/one')
+      const pressed = h.in(W, 'page.readerMode')
+      await until(async () => (await reading(h, W)).reader, 'the article shown')
+      await h.js('/site/one', `go('two')`)
+      await pressed
+      await reads(h, W, { ...out, at: '/site/two', h1: 'Article two' }, 'after the move')
+    })
+  } finally {
+    delete process.env.SWYR_TEST_READER_WAIT_MS
+  }
+})
+
+await part('B4 a page that changes its address all the time leaves Reader without a load', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/restless')
+    await readerOn(h, W, 'Restless')
+    const loads = times('/restless')
+    await h.js('/restless', `stir(); 1`)
+    await reads(h, W, out, 'after the moves')
+    await sleep(1500)
+    assert.equal(times('/restless') - loads, 0, 'loads of the page')
+  })
+)
+
+await part('B5 Back twice in a row ends on the page at the address shown', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/site/one')
+    await h.js('/site/one', `go('two'); go('three')`)
+    await readerOn(h, W, 'Article three')
+    await h.in(W, 'tab.back')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/site/one', h1: 'Article one' }, 'after Back twice')
+  })
+)
+
+await part('B6 a move within a page that asks to stay turns Reader off, and the page is there', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/stay/one')
+    await h.js('/stay/one', `go('two')`)
+    await readerOn(h, W, 'Article two')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/stay/one', h1: 'Article one' }, 'after Back')
+  })
+)
+
+await part('B7 a move within the page ends Reader with the server gone, and so does Exit reader', async () => {
+  try {
+    await run(async (_t, h, W) => {
+      await h.open(W, '/site/one')
+      await h.js('/site/one', `go('two')`)
+      await readerOn(h, W, 'Article two')
+      down = true
+      await h.in(W, 'tab.back')
+      await reads(h, W, { ...out, at: '/site/one', h1: 'Article one' }, 'after Back')
+      await readerOn(h, W, 'Article one')
+      await h.in(W, 'page.readerMode', { enabled: false })
+      await reads(h, W, out, 'after Exit reader')
+    })
+  } finally {
+    down = false
+  }
+})
+
+await part('B8 a link to a footnote scrolls in Reader where the address is a part itself', () =>
+  run(async (t, h, W) => {
+    const id = await h.open(W, '/notes#/two')
+    await readerOn(h, W, 'Notes two')
+    assert.equal(await h.js('/notes#/two', 'scrollY'), 0)
+    assert.equal(await follow(h, '/notes#/two', '#fn1'), 'clicked')
+    await sleep(1500)
+    await reads(h, W, { marked: true, reader: true, at: '/notes#/two', h1: 'Notes two' }, 'after the footnote')
+    assert.ok((await h.js('/notes#/two', 'scrollY')) > 0, 'it did not scroll')
+    assert.equal((await t.state()).items.find((i) => i.id === id).url, A('/notes#/two'))
+    await h.js('/notes#/two', `location.hash = '/three'; 1`)
+    await reads(h, W, { ...out, at: '/notes#/three', h1: 'Notes three' }, 'after #/three')
+  })
+)
+
+await part('B9 a click on a link the site answers within the page turns Reader off', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/site/one')
+    await readerOn(h, W, 'Article one')
+    assert.equal(await follow(h, '/site/one', '/site/two'), 'clicked')
+    await reads(h, W, { ...out, at: '/site/two', h1: 'Article two' }, 'after the link')
+  })
+)
+
+await part('B10 Back within a sandboxed page turns Reader off, and the page is there', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/boxed/one')
+    await h.js('/boxed/one', `go('two')`)
+    await readerOn(h, W, 'Article two')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/boxed/one', h1: 'Article one' }, 'after Back')
+  })
+)
+
+await part('B11 Reader pressed twice at once is made once', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/site/one')
+    await h.js('/site/one', `go('two')`)
+    const press = () => h.ev((_e, w) => Promise.all([1, 2].map(() => globalThis.__swyr.dispatchIn(w, 'page.readerMode'))), W)
+    assert.deepEqual(await press(), [true, true])
+    await reads(h, W, { marked: true, reader: true, h1: 'Article two', shown: 1 }, 'Reader on')
+    assert.equal(await h.js('/site/two', `document.querySelectorAll('[id=swyr-reader], .swyr-reader-bar').length`), 2, 'one reader view with one bar')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/site/one', h1: 'Article one' }, 'after Back')
+  })
+)
+
+await part('B12 a page that comes back from Reader was not loaded again, and what Reader took out is as row 2868 says', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/framed/one')
+    const loads = () => [times('/framed/one'), times('/inner'), times('/body.css')]
+    assert.deepEqual(loads(), [1, 1, 1])
+    const look = (p) => h.js(p, `[frames[0]?.document.querySelector('input')?.value, getComputedStyle(document.querySelector('h1')).color === 'rgb(1, 2, 3)', getComputedStyle(document.querySelector('article')).paddingLeft]`)
+    await h.js('/framed/one', `frames[0].document.querySelector('input').value = 'typed'; window.kept = 'kept'; sound.play().then(() => 1)`)
+    assert.deepEqual(await look('/framed/one'), ['typed', true, '11px'])
+    await readerOn(h, W, 'Framed')
+    const words = `document.body.innerText.includes('loose words')`
+    assert.equal(await h.js('/framed/one', words), false, 'words of the page beside the article')
+    await until(() => h.js('/framed/one', 'sound.paused'), 'its sound stopped')
+    await h.js('/framed/one', `go('two'); 1`)
+    await reads(h, W, { ...out, at: '/framed/two', h1: 'Framed' }, 'after the move')
+    await until(async () => String(await look('/framed/two')) === String(['', true, '11px']), 'the frame and the style sheets')
+    assert.deepEqual(await h.js('/framed/two', `[window.kept, ${words}, sound.paused]`), ['kept', true, true])
+    assert.deepEqual(loads(), [1, 2, 2], 'loads of the page, its frame and its style sheet')
+  })
+)
+
+await part('B13 a site whose pages are parts of its address without a slash turns Reader off with each', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/plain')
+    await readerOn(h, W, 'Plain one')
+    assert.equal(await follow(h, '/plain', '#two'), 'clicked')
+    await reads(h, W, { ...out, at: '/plain#two', h1: 'Plain two' }, 'after the link')
+    await readerOn(h, W, 'Plain two')
+    await h.in(W, 'tab.back')
+    await reads(h, W, { ...out, at: '/plain', h1: 'Plain one' }, 'after Back')
+  })
+)
+
+await part('B14 modal dialogs of the page are modal again when the page comes back', () =>
+  run(async (_t, h, W) => {
+    const state = `dialogs.map((d) => [d.open, d.matches(':modal')].join())`
+    await h.open(W, '/asks/one')
+    assert.deepEqual(await h.js('/asks/one', state), ['true,true', 'true,true', 'true,true'])
+    await readerOn(h, W, 'Asks')
+    await h.js('/asks/one', `go('two')`)
+    await reads(h, W, { ...out, at: '/asks/two', h1: 'Asks' }, 'after the move')
+    // (the closed shadow root cannot be reached: row 2871)
+    assert.deepEqual(await h.js('/asks/two', state), ['true,true', 'true,true', 'true,false'])
+    assert.equal(await h.js('/asks/two', 'closes'), 0)
+    assert.deepEqual(await h.js('/asks/two', `for (const d of dialogs) { d.close(); d.showModal() } ${state}`), ['true,true', 'true,true', 'true,true'])
+  })
+)
+
+await part('B15 Save Page As in Reader writes the article without what the head of the page has', () =>
+  run(async (_t, h, W) => {
+    await h.open(W, '/headed/one')
+    const head = () => h.ev(() => globalThis.__swyr.evalInActiveTab('document.head.innerHTML'))
+    const before = await head()
+    for (const x of ['head style', 'head script', '<base', '/body.css']) assert.ok(before.includes(x), x)
+    await readerOn(h, W, 'Headed')
+    assert.equal(await head(), '<meta charset="utf-8"><title>Headed</title>')
+    const file = path.join(tmpDir('swyr-media178-save-'), 'headed.html')
+    assert.equal(await h.in(W, 'page.saveAs', { path: file }), file)
+    const saved = fs.readFileSync(file, 'utf8')
+    assert.ok(saved.includes('swyr-reader-article') && saved.includes('Headed'), 'the article is in it')
+    for (const x of ['head style', 'head script', '<script', '<base', 'body.css']) assert.ok(!saved.includes(x), x + ' was saved')
+    await h.js('/headed/one', `go('two')`)
+    await reads(h, W, { ...out, at: '/headed/two', h1: 'Headed' }, 'after the move')
+    assert.equal(await head(), before)
+    assert.equal(await h.js('/headed/two', 'runs'), 1, 'the script of the head did not run again')
+    await until(async () => (await h.js('/headed/two', `getComputedStyle(document.querySelector('article')).paddingLeft`)) === '11px', 'the style sheets')
+  })
+)
+
+await part('B16 rules a script put in style elements are there when the page comes back, one with an @namespace rule too', () =>
+  run(async (_t, h, W) => {
+    const look = `(() => {
+      const h1 = getComputedStyle(document.querySelector('h1')); const article = getComputedStyle(document.querySelector('article'))
+      return [h1.color, h1.outlineWidth, article.paddingLeft, article.paddingRight, ...shaded.map((p) => getComputedStyle(p).outlineWidth), document.getElementById('a').sheet.cssRules.length, dialog.matches(':modal'), Math.round(scrollY)]
+    })()`
+    await h.open(W, '/spaced/one')
+    await h.js('/spaced/one', 'scrollTo(0, 400)')
+    const before = ['rgb(1, 2, 3)', '7px', '5px', '6px', '9px', '9px', 3, true, 400]
+    assert.deepEqual(await h.js('/spaced/one', look), before)
+    await readerOn(h, W, 'Spaced')
+    await h.js('/spaced/one', `go('two')`)
+    await reads(h, W, { ...out, at: '/spaced/two', h1: 'Spaced' }, 'after the move')
+    const after = await h.js('/spaced/two', look)
+    // (the closed shadow root cannot be reached: row 2871)
+    assert.notEqual(after[5], '9px')
+    assert.deepEqual(after.toSpliced(5, 1), before.toSpliced(5, 1))
   })
 )
 

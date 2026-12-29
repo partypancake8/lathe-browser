@@ -16,7 +16,7 @@ import { sitePattern, stylesFor } from '../styles/match'
 import { History, isPrivateProfileId, type VisitRange } from '../history/History'
 import { arrivedIn } from '../state/tabHistories'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
-import { showReader } from '../reader/Reader'
+import { readerState, showReader } from '../reader/Reader'
 import { SITE_PERMISSIONS, appLinkDecisions, decisions, originOf, setAppLinkDecision, setDecision } from '../sitesettings/SiteSettings'
 import { attachPermissions, forgetFrames, frameAnswersFor, removeFrameAnswer, respond as respondPermission } from '../sitesettings/PermissionPrompts'
 import { adsAllowedOn, dropStyle, privateSessionOf, putStyle, stylesOf } from '../sitesettings/privateSites'
@@ -62,6 +62,10 @@ interface Services {
 let S: Services | null = null
 /** web contents showing the Reader view */
 const readers = new WeakSet<WebContents>()
+/** web contents whose Reader view is being made, and what will come of it: pressed again, it is that one */
+const making = new WeakMap<WebContents, Promise<boolean>>()
+/** how long a page just turned into Reader is waited for to say that it still is */
+const READER_STATE_MS = 2000
 /** main-frame navigations of each web contents so far: Reader, turned on after a wait, checks the page is the same */
 const navigations = new WeakMap<WebContents, number>()
 const PICKER_WORLD = 1032
@@ -91,12 +95,56 @@ function start(core: Core): Services {
       readers.delete(wc)
       setReader(core, wc, false)
     })
+    wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
+      if (isMainFrame) void movedOn(core, wc).catch(() => undefined)
+    })
   })
   onProfileSession((ses, profile) => {
     attachPermissions(core, ses, Boolean(profile.incognito))
     attachScreenShare(core, ses)
   })
   return S
+}
+
+/**
+ * a page in Reader moved within itself. Moved to another address, it has put its own content back (Reader.ts): it is not
+ * loaded, and Reader has ended. Where that came too late, after the site drew, it is loaded at its address
+ */
+async function movedOn(core: Core, wc: WebContents): Promise<void> {
+  if (!readers.has(wc)) return
+  const now = await readerState(wc)
+  if (now === 'shown' || wc.isDestroyed() || !readers.delete(wc)) return
+  S?.styles.suspend(wc, false)
+  setReader(core, wc, false)
+  if (now === 'late') reloadPage(wc, false, false)
+}
+
+async function makeReader(core: Core, w: SwyrWindow, wc: WebContents): Promise<boolean> {
+  const nav = navigations.get(wc) ?? 0
+  const ok = await showReader(wc)
+  // test runs may hold the answer back, to navigate meanwhile
+  if (core.test && Number(process.env.SWYR_TEST_READER_WAIT_MS) > 0) await new Promise((r) => setTimeout(r, Number(process.env.SWYR_TEST_READER_WAIT_MS)))
+  // the page navigated (or went) while Reader was being made: the new page is not in Reader and keeps its styles
+  if (wc.isDestroyed() || (navigations.get(wc) ?? 0) !== nav) return false
+  if (ok === 'no page' || ok === 'late') {
+    w.toast('This page did not answer; try Reader again once it has loaded')
+    return false
+  }
+  if (!ok) {
+    w.toast('This page has no article to show in Reader')
+    return false
+  }
+  // the page went on to another address within itself meanwhile, which ended Reader (movedOn)
+  const now = await withinLimit(readerState(wc).catch(() => 'gone' as const), READER_STATE_MS, 'shown')
+  if (now === 'gone' || wc.isDestroyed() || (navigations.get(wc) ?? 0) !== nav) return false
+  if (now === 'late') {
+    reloadPage(wc, false, false)
+    return false
+  }
+  readers.add(wc)
+  S?.styles.suspend(wc)
+  setReader(core, wc, true)
+  return true
 }
 
 function setReader(core: Core, wc: WebContents, on: boolean): void {
@@ -504,24 +552,9 @@ export function registerPageCommands(c: Commands): void {
       w.toast('Reader is available on web pages')
       return false
     }
-    const nav = navigations.get(wc) ?? 0
-    const ok = await showReader(wc)
-    // test runs may hold the answer back, to navigate meanwhile
-    if (core.test && Number(process.env.SWYR_TEST_READER_WAIT_MS) > 0) await new Promise((r) => setTimeout(r, Number(process.env.SWYR_TEST_READER_WAIT_MS)))
-    // the page navigated (or went) while Reader was being made: the new page is not in Reader and keeps its styles
-    if (wc.isDestroyed() || (navigations.get(wc) ?? 0) !== nav) return false
-    if (ok === 'no page' || ok === 'late') {
-      w.toast('This page did not answer; try Reader again once it has loaded')
-      return false
-    }
-    if (!ok) {
-      w.toast('This page has no article to show in Reader')
-      return false
-    }
-    readers.add(wc)
-    S?.styles.suspend(wc)
-    setReader(core, wc, true)
-    return true
+    const pending = making.get(wc) ?? makeReader(core, w, wc).finally(() => making.delete(wc))
+    making.set(wc, pending)
+    return pending
   })
 
   // ----- page actions
