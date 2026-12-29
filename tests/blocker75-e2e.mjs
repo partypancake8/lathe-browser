@@ -45,7 +45,8 @@ async function until(fn, ok, label, ms = 20000) {
   const t0 = Date.now()
   let last
   while (Date.now() - t0 < ms) {
-    last = await Promise.resolve(fn()).catch((err) => 'error: ' + err.message)
+    // (a throw of fn itself counts as not yet too, such as a look at a file that is not there)
+    last = await Promise.resolve().then(fn).catch((err) => 'error: ' + err.message)
     if (ok(last)) return last
     await sleep(100)
   }
