@@ -298,6 +298,37 @@ const ERR_ABORTED = -3
 /** how long clearing a deleted profile waits for the pages of its ended sign-ins to be gone */
 const SIGN_IN_GONE_MS = 1000
 
+/**
+ * whether a request for a new window came from a frame inside the page and not from the page itself. The engine tells of
+ * the asker only its referrer (HandlerDetails), so a frame is known when the referrer cannot be the page's own and is that
+ * of a frame there: another origin, or on the page's own origin another full address. False when it does not say: no
+ * referrer (usual for about:blank), the page's own origin alone, or the page's own full address (a srcdoc frame of the
+ * page sends it).
+ */
+function askedByFrame(wc: WebContents, referrer: string): boolean {
+  const parse = (url: string): { origin: string; address: string } | null => {
+    try {
+      const u = new URL(url)
+      return u.protocol === 'https:' || u.protocol === 'http:' ? { origin: u.origin, address: u.origin + u.pathname + u.search } : null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const main = wc.mainFrame
+    const asker = parse(referrer)
+    const page = parse(main.url)
+    if (!asker || !page) return false
+    const frames = main.framesInSubtree.filter((f) => f !== main).map((f) => parse(f.url))
+    if (asker.origin !== page.origin) return frames.some((f) => f?.origin === asker.origin)
+    // a referrer policy may leave the origin alone, for the page as for a frame
+    if (asker.address === `${asker.origin}/` || asker.address === page.address) return false
+    return frames.some((f) => f?.address === asker.address)
+  } catch {
+    return false
+  }
+}
+
 /** a launchWebAuthFlow from its start until its page is gone */
 interface AuthFlow {
   ses: Session
@@ -1052,9 +1083,11 @@ export class MiscApis {
       own(hidden.webContents)
       wc = hidden.webContents
       watch(wc)
-      // a page that wants a window or a sign-in dialog needs interaction: refused, never shown
-      wc.setWindowOpenHandler(() => {
-        finish('User interaction required.')
+      // a page that wants a window or a sign-in dialog needs interaction: refused, never shown. When the referrer tells
+      // that a frame asked, it is refused too and the page goes on.
+      const page = wc
+      page.setWindowOpenHandler(({ referrer }) => {
+        if (!askedByFrame(page, referrer.url)) finish('User interaction required.')
         return { action: 'deny' }
       })
       wc.on('login', (ev, details, _info, callback) => {
