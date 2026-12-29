@@ -142,6 +142,8 @@ const clip = async (want) => {
 const jsDialog = (s) => (win(s).overlay?.kind === 'dialog' && win(s).overlay.dialog === 'jsDialog' ? win(s).overlay : null)
 /** a page dialog ignores clicks and keys for a moment after it appears (bug 364); wait until it takes them */
 const sheetArmed = () => until(() => overlayJs(`Boolean(document.querySelector('[role="dialog"][data-armed]'))`), (v) => v === true, 'the sheet takes input')
+/** the overlay page draws a sheet a moment after main's state has it, and may still have the one before: until the one with these words is there */
+const sheetWith = (words) => until(() => overlayJs(`document.querySelector('[role="dialog"]')?.innerText ?? ''`), (v) => String(v).includes(words), `the sheet with "${words}"`)
 /** the CDP on one page through webContents.debugger (Electron's own API, no extra process) */
 const cdp = (url, steps) =>
   ev(async ({ webContents }, [u, st]) => {
@@ -172,6 +174,7 @@ try {
     assert.equal(d.message, 'Your name?')
     assert.equal(d.defaultText, 'Ada')
     assert.equal(d.host, `127.0.0.1:${port}`, 'names the site')
+    await sheetWith('Your name?')
     assert.match(await overlayJs(`document.querySelector('[role="dialog"]').innerText`), new RegExp(`127.0.0.1:${port} says[\\s\\S]*Your name\\?`))
     // the default is selected in the field: typing replaces it, Enter answers OK
     await until(() => overlayJs(`(() => { const i = document.querySelector('[aria-label="Answer"]'); return document.activeElement === i && i.value === 'Ada' && i.selectionEnd - i.selectionStart === 3 })()`), (v) => v === true, 'field focused with the default selected')
@@ -216,6 +219,7 @@ try {
     await sendPage(click(BTN.alert.x, BTN.alert.y))
     s = await t.waitFor((s) => jsDialog(s)?.jsKind === 'alert', 'the alert sheet', 8000)
     assert.equal(jsDialog(s).message, 'Saved.')
+    await sheetWith('Saved.')
     assert.equal(await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].map((b) => b.textContent).join('|')`), 'OK', 'an alert has OK only')
     await answer('OK')
     assert.equal(await tabEval('window.__r'), 'alert done')
@@ -269,6 +273,7 @@ try {
     await tabEval(`setTimeout(() => { window.__r = confirm('One') }, 0); 1`)
     s = await t.waitFor((s) => jsDialog(s)?.message === 'One', 'the first dialog', 8000)
     assert.ok(!jsDialog(s).offerSuppress, 'the first dialog has no such choice')
+    await sheetWith('One')
     assert.equal(await overlayJs(`Boolean(document.querySelector('[data-js-suppress]'))`), false)
     await ok()
     await tabEval(`setTimeout(() => { window.__r = confirm('Two') }, 0); 1`)
@@ -331,6 +336,7 @@ try {
     s = await t.waitFor((s) => jsDialog(s)?.message === 'From an embed', 'the cross-origin frame asks', 8000)
     assert.equal(jsDialog(s).embedded, true)
     assert.equal(jsDialog(s).host, `localhost:${port}`)
+    await sheetWith('From an embed')
     assert.match(await overlayJs(`document.querySelector('[role="dialog"]').innerText`), new RegExp(`An embedded page at localhost:${port} says`))
     await answer('Cancel')
     assert.equal(await frameJs(other, 'window.__r'), false, 'the frame got Cancel')
@@ -669,6 +675,7 @@ try {
     await hangEvent('unresponsive')
     s = await t.waitFor((s) => win(s).overlay?.kind === 'dialog' && win(s).overlay.dialog === 'pageHung', 'the not responding sheet', 10000)
     assert.equal(win(s).overlay.host, `127.0.0.1:${port}`)
+    await sheetWith('not responding')
     assert.match(await overlayJs(`document.querySelector('[role="dialog"]').innerText`), /not responding[\s\S]*Wait[\s\S]*Close Page/)
     // swyr keeps working: another tab (another site) opens and runs; the sheet waits for its own tab
     const other = await t.dispatch('tab.new', { url: `http://localhost:${port}/p/Alive` })
@@ -678,11 +685,13 @@ try {
     await t.dispatch('tab.activate', { id: hungId })
     s = await t.waitFor((s) => win(s).overlay?.dialog === 'pageHung', 'the sheet is back on its tab', 10000)
     // Wait: the sheet goes, the page is left as it is
+    await sheetWith('not responding')
     await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Wait').click()`)
     await t.waitFor((s) => win(s).overlay?.dialog !== 'pageHung', 'Wait closed the sheet', 5000)
     // the question is asked again while the page stays stuck; Close ends that page only and the tab says so
     await hangEvent('unresponsive')
     s = await t.waitFor((s) => win(s).overlay?.dialog === 'pageHung', 'asked again', 10000)
+    await sheetWith('not responding')
     await overlayJs(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Close Page').click()`)
     s = await t.waitFor((s) => win(s).overlay?.dialog !== 'pageHung', 'Close closed the sheet', 5000)
     await until(() => tabEval('location.href').catch(() => null), (v) => typeof v === 'string' && v.startsWith('swyr://error') && v.includes('code=1'), 'the tab shows that the page was closed', 15000)
