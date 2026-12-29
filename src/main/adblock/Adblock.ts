@@ -15,7 +15,7 @@ import { frameStyleScript, scopedScriptlet } from './scriptlets'
 import { newRules } from './newRules'
 import { RequestExtension, type ExtRequest, type RequestHandlers, type RequestState } from './requestExtension'
 import { chromeClientHintHeaders, releaseClientHintHook } from '../profiles/ChromeIdentity'
-import { httpsFirstRequest } from '../network/HttpsFirst'
+import { httpsFirstAnswered, httpsFirstRequest } from '../network/HttpsFirst'
 import { onNetworkBack } from '../network/Network'
 import { privacyHeaderList } from '../privacy/PrivacySignals'
 
@@ -520,6 +520,8 @@ export class Adblock {
   /** a page's next document asks for nothing before its own answer is here: what was blocked until now is the last one's */
   private answered(details: BlockDetails): void {
     const id = details.webContentsId
+    // (HTTPS-first waits for this answer too)
+    if (details.resourceType === 'mainFrame') httpsFirstAnswered(id, details.url)
     if (details.resourceType === 'mainFrame' && id !== undefined && this.coming.has(id)) this.coming.set(id, { count: 0, urls: [] })
   }
 

@@ -20,7 +20,11 @@
 // from its first navigation. Only a navigation none of these see (Back, Forward or Reload to an http entry) is
 // replaced once it has started, so its http request may already have gone out; the http page never loads before the
 // attempt. The tab's own navigation events decide success
-// (a commit), failure (did-fail-load) and the timeout. Sub-resources and sub-frames are never touched. Never upgraded:
+// (a commit), failure (did-fail-load) and the timeout. The timeout is over once the https site has answered: with
+// response headers (as the request path sees them; also of an answer with no page), a download, a redirect, or a
+// question for a sign-in or a certificate, which the person may take any time over. A question from the site also
+// means it has https, so a load that fails after one shows the ordinary error page; a certificate error keeps the
+// notice. Sub-resources and sub-frames are never touched. Never upgraded:
 // this machine, private, link-local and other internal addresses (isInternalHost), single-label and reserved names
 // (printer.local, intranet, site.test), addresses with a port other than 80, and the network sign-in check's own
 // host; a portal's sign-in page is tried too, and in the tab opened from the Sign in row only, a failed attempt loads
@@ -100,6 +104,12 @@ const hostOf = (url: string): string => {
   }
 }
 
+/** the host and port of an address (no port for 443 over https) */
+const hostPort = (url: string): string => (URL.canParse(url) ? new URL(url).host.toLowerCase() : '')
+
+/** an address as a request names it: without its #part */
+const sansHash = (url: string): string => url.split('#')[0]
+
 /** swyr's "no secure connection" page for an http address (the error page with https=1) */
 export function interstitialUrl(httpUrl: string, code: number, name: string): string {
   const q = new URLSearchParams({ code: String(code), name, url: httpUrl, https: '1' })
@@ -132,6 +142,10 @@ interface Attempt {
   host: string
   ses: Session
   timer: NodeJS.Timeout | null
+  /** the https site has answered, though nothing has committed yet: no timeout any more */
+  answered: boolean
+  /** the https site asked for a sign-in or a certificate: a failure from here on is not a lack of https */
+  asked: boolean
 }
 
 const attempts = new Map<WebContents, Attempt>()
@@ -196,11 +210,40 @@ function clear(wc: WebContents): void {
   attempts.delete(wc)
 }
 
+/** the https site has answered: no timeout from here */
+function answered(a: Attempt): void {
+  a.answered = true
+  if (a.timer) clearTimeout(a.timer)
+  a.timer = null
+}
+
+/** the request path got the headers of a top-level answer (adblock/Adblock.ts) */
+export function httpsFirstAnswered(webContentsId: number | undefined, url: string): void {
+  if (webContentsId === undefined || webContentsId < 0 || !/^https:/i.test(url)) return
+  const wc = webContents.fromId(webContentsId)
+  const a = wc ? attempts.get(wc) : undefined
+  if (a && hostOf(url) === a.host) answered(a)
+}
+
+const answersWatched = new WeakSet<Session>()
+/** a download is an answer too, also where the request path is not in place to see its headers */
+function watchAnswers(ses: Session): void {
+  if (answersWatched.has(ses)) return
+  answersWatched.add(ses)
+  // the page stays, and nothing commits (a download the page on screen started meanwhile, from another address, is
+  // not the attempt's)
+  ses.on('will-download', (_e, item, wc) => {
+    const a = wc ? attempts.get(wc) : undefined
+    if (a && item.getURLChain().some((u) => sansHash(u) === sansHash(a.httpsUrl))) clear(wc)
+  })
+}
+
 function begin(wc: WebContents, ses: Session, httpUrl: string, httpsUrl: string): void {
   clear(wc)
-  const a: Attempt = { httpUrl, httpsUrl, host: hostOf(httpUrl), ses, timer: null }
+  watchAnswers(ses)
+  const a: Attempt = { httpUrl, httpsUrl, host: hostOf(httpUrl), ses, timer: null, answered: false, asked: false }
   const arm = (): void => {
-    if (attempts.get(wc) !== a || wc.isDestroyed()) return
+    if (attempts.get(wc) !== a || a.answered || wc.isDestroyed()) return
     a.timer = setTimeout(() => {
       if (attempts.get(wc) !== a || wc.isDestroyed()) return
       log('timeout', httpsUrl)
@@ -347,10 +390,19 @@ function watchTab(wc: WebContents): void {
   wc.on('did-redirect-navigation', (d) => {
     const a = attempts.get(wc)
     // a redirect is an answer from the https site: no timeout from here (a failure later still falls back)
-    if (a && d.isMainFrame && d.url !== a.httpsUrl && a.timer) {
-      clearTimeout(a.timer)
-      a.timer = null
-    }
+    if (a && d.isMainFrame && d.url !== a.httpsUrl) answered(a)
+  })
+  // the site, or a proxy on the way to it, asks for a user name and password (PageDialogs.ts shows the question)
+  wc.on('login', (_e, details, authInfo) => {
+    const a = attempts.get(wc)
+    if (!a || !details.isRequestForNavigation || (details as { isMainFrame?: boolean }).isMainFrame === false) return
+    answered(a)
+    // (a proxy's question says nothing about the site)
+    if (!authInfo.isProxy) a.asked = true
+  })
+  // an answer that shows no page (204, a download) ends the attempt without a commit or a failure
+  wc.on('did-stop-loading', () => {
+    if (attempts.get(wc)?.answered) clear(wc)
   })
   wc.on('did-navigate', () => {
     const a = attempts.get(wc)
@@ -410,6 +462,12 @@ export function httpsFirstFailed(wc: WebContents, code: number, name: string, ur
     return false
   }
   if (!/^https:/i.test(url)) return false
+  // the site has https (it asked the person something over it), so there is nothing to offer http for; a certificate
+  // error (-200 to -299) has the notice in any case
+  if (a.asked && !(code <= -200 && code > -300)) {
+    clear(wc)
+    return false
+  }
   log('failed', url, name)
   fallBack(wc, a, a.httpUrl, code, name || `ERR_${Math.abs(code)}`)
   return true
@@ -431,6 +489,13 @@ export function startHttpsFirst(core: Core): void {
   // this point (early at launch) are watched too
   app.on('web-contents-created', (_e, wc) => watchTab(wc))
   for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed()) watchTab(wc)
+  // the https site asks for a certificate (security/ClientCerts.ts asks the person); the engine names it host:port
+  app.on('select-client-certificate', (_e, wc, at) => {
+    const a = wc ? attempts.get(wc) : undefined
+    if (!a || hostPort(at.includes('://') ? at : `https://${at}`) !== hostPort(a.httpsUrl)) return
+    answered(a)
+    a.asked = true
+  })
 }
 
 /**
