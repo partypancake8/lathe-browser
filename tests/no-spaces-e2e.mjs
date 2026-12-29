@@ -447,12 +447,25 @@ const owner = (s, id) => {
 }
 
 await part('S7a', 'a closed tab of a second profile goes back to its space and profile', async () => {
-  const { userData, ids } = await twoProfiles((s, i) => s.archive.push(closedTab(s, i, 'arch1', WORK), closedTab(s, i, 'arch2', WORK)))
+  const { userData, ids } = await twoProfiles((s, i) => s.archive.push(closedTab(s, i, 'arch1', WORK), closedTab(s, i, 'arch2', WORK), closedTab(s, i, 'arch3', WORK), closedTab(s, i, 'arch4', WORK)))
   const { t, h, A } = await start({ userData })
   try {
+    // a window offers the closed tabs of the profile it shows
+    await h.inWin(A, 'space.switch', { id: ids.home })
+    assert.equal(await h.inWin(A, 'tab.reopen', {}), false, 'from the other profile')
+    await h.inWin(A, 'space.switch', { id: ids.other })
     for (const [command, payload] of [['archive.restore', { id: 'arch1' }], ['tab.reopen', {}]]) {
       const id = await h.inWin(A, command, payload)
       assert.deepEqual(owner(await t.state(), id), [ids.other, WORK], command)
+    }
+    // from another space of the same profile the window goes back to the space the tab was in
+    const second = await h.inWin(A, 'space.new', { name: 'Second', profileId: WORK })
+    for (const [command, payload] of [['archive.restore', { id: 'arch3' }], ['tab.reopen', {}]]) {
+      await h.inWin(A, 'space.switch', { id: second })
+      assert.equal((await t.state()).windows[0].activeSpaceId, second)
+      const id = await h.inWin(A, command, payload)
+      const s = await t.waitFor((x) => x.windows[0].activeItemId === id, command)
+      assert.deepEqual([owner(s, id), s.windows[0].activeSpaceId], [[ids.other, WORK], ids.other], command)
     }
     assert.ok(enabled(await t.state()))
   } finally {

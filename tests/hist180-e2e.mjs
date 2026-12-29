@@ -1,0 +1,337 @@
+// What a window offers of history and closed tabs when there is more than one profile. Hidden launches with a temporary
+// profile folder; local pages only.
+//   A1  the command bar lists the history and the closed tabs of the profile its window shows, and of no other one, also
+//       once the window goes to a space of another profile; a private window lists the regular history as before, and
+//       the tabs closed in it alone
+//   A2  the command bar and the history page get no other profile's rows by naming it
+//   A3  the history page: its rows, Clear History and Delete are for the window's profile, and it does not open a local
+//       file that only another profile visited
+//   A4  the Archive page, the Library and Clear archive: the same
+//   A5  Reopen Closed Tab brings back the last tab closed in the window's profile, and nothing when it has none
+//   A6  a closed tab whose space went to another profile comes back in a space of its own profile
+//   A7  the history and the closed tabs of a profile that is gone are offered, so that they can be cleared
+// HIST_ONLY=A1[,A4] runs only those parts; the run fails at the end when a part failed.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { launch, sleep, tmpDir } from './harness.mjs'
+import { watchdog } from '../qa/watchdog.mjs'
+
+watchdog('hist180', 8)
+const only = (process.env.HIST_ONLY || '').split(',').filter(Boolean)
+const failed = []
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x')
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(`<!doctype html><title>Page ${u.pathname.slice(1)}</title><p>page</p>`)
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const PORT = server.address().port
+const at = (p) => `http://127.0.0.1:${PORT}/${p}`
+
+async function until(fn, label, ms = 10000) {
+  const t0 = Date.now()
+  let last
+  while (Date.now() - t0 < ms) {
+    last = await fn()
+    if (last) return last
+    await sleep(100)
+  }
+  throw new Error(`timeout waiting for ${label} (last ${JSON.stringify(last)})`)
+}
+
+async function part(id, label, fn) {
+  if (only.length && !only.includes(id)) return
+  console.log('--', id, label)
+  let t
+  try {
+    t = await launch()
+    await t.waitIdle()
+    await t.waitFor((s) => s.windows?.length === 1, 'started')
+    await fn(helpers(t))
+    console.log('ok', id, label)
+  } catch (err) {
+    failed.push(id)
+    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 14).join('\n    '))
+  } finally {
+    try {
+      await t?.close()
+    } catch (err) {
+      failed.push(id)
+      console.log('FAIL', id, 'close:', String(err))
+    }
+  }
+}
+
+function helpers(t) {
+  const ev = (fn, arg) => t.app.evaluate(fn, arg)
+  const h = {
+    t,
+    ev,
+    state: () => t.state(),
+    inWin: (w, command, payload = {}) => ev((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [w, command, payload]),
+    /** run code in the page of swyr whose address starts so and where `ready` holds: null when there is none */
+    page: (prefix, code, ready = 'true') =>
+      ev(
+        async ({ webContents }, [p, c, r]) => {
+          for (const wc of webContents.getAllWebContents()) {
+            if (wc.isDestroyed() || !wc.getURL().startsWith(p) || !(await wc.executeJavaScript(r, true).catch(() => false))) continue
+            return wc.executeJavaScript(c, true)
+          }
+          return null
+        },
+        [prefix, code, ready]
+      ),
+    bar: (code) => h.page('swyr://overlay', code, `Boolean(document.querySelector('[cmdk-input]'))`),
+    /** a tab at an address, loaded, in the space the window shows */
+    async visit(w, url) {
+      const id = await h.inWin(w, 'tab.new', { url })
+      await t.waitFor((s) => /^Page |^File /.test(s.items.find((i) => i.id === id)?.title ?? ''), url + ' loaded')
+      return id
+    },
+    async openBar(w, mode = 'new') {
+      await h.inWin(w, 'overlay.close').catch(() => undefined)
+      await until(async () => !(await h.bar('true')), 'the bar gone')
+      await h.inWin(w, 'commandbar.open', { mode })
+      await until(() => h.bar('true'), 'the bar')
+    },
+    /** put text into the open bar, as a paste does */
+    async type(text) {
+      await until(
+        () =>
+          ev(async ({ webContents }, txt) => {
+            for (const wc of webContents.getAllWebContents()) {
+              if (wc.isDestroyed() || !wc.getURL().startsWith('swyr://overlay')) continue
+              if (!(await wc.executeJavaScript(`(() => { const i = document.querySelector('[cmdk-input]'); if (!i) return false; i.focus(); i.select(); return true })()`, true))) continue
+              await wc.insertText(txt)
+              return (await wc.executeJavaScript(`document.querySelector('[cmdk-input]').value`, true)) === txt
+            }
+            return false
+          }, text),
+        'the text in the bar'
+      )
+    },
+    /** the rows of the open bar, as [kind, text] */
+    rows: () => h.bar(`[...document.querySelectorAll('[data-cmd-row]')].map((r) => [r.dataset.kind, r.innerText.replace(/\\s+/g, ' ')])`),
+    /** the names of this test's pages (xx-name) in the bar's rows of a kind, once they have settled */
+    async offered(kind) {
+      await sleep(700)
+      return [...new Set((await h.rows()).filter(([k]) => k === kind).flatMap(([, text]) => text.match(/zebra-[a-z0-9]+/g) ?? []))].sort()
+    },
+    /** what a page of swyr answers to a command it sends itself */
+    invokeIn: (prefix, command, payload = {}) => h.page(prefix, `window.swyr.invoke(${JSON.stringify(command)}, ${JSON.stringify(payload)}).then((r) => r ?? null, (e) => 'refused: ' + e.message)`),
+    /** a page of swyr in a new tab, with its text once it has some */
+    async open(w, address) {
+      await h.inWin(w, 'tab.new', { url: address })
+      return until(() => h.page(address, 'document.body.innerText.length > 40 && document.body.innerText'), address)
+    },
+    text: (address) => h.page(address, 'document.body.innerText')
+  }
+  return h
+}
+
+/** a second profile with a space of its own: the window is in the first one again afterwards */
+async function twoProfiles(h) {
+  const s = await h.state()
+  const w = s.windows[0].id
+  const home = { id: s.windows[0].activeSpaceId }
+  home.profile = s.spaces.find((x) => x.id === home.id).profileId
+  const work = { profile: await h.t.dispatch('profile.new', { name: 'Work' }) }
+  work.id = await h.inWin(w, 'profile.switch', { id: work.profile })
+  await h.t.waitFor((x) => x.windows[0].activeSpaceId === work.id && x.spaces.find((y) => y.id === work.id)?.profileId === work.profile, 'the second profile')
+  const go = async (space) => {
+    await h.inWin(w, 'space.switch', { id: space.id })
+    await h.t.waitFor((x) => x.windows[0].activeSpaceId === space.id, 'the space')
+  }
+  /** in Work: a page visited and left open, one visited and closed; in the first profile the same */
+  const browse = async () => {
+    await go(work)
+    await h.visit(w, at('zebra-workopen'))
+    await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-workshut')) })
+    await go(home)
+    await h.visit(w, at('zebra-homeopen'))
+    await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-homeshut')) })
+    await h.t.waitFor((x) => x.archive.length === 2, 'both closed tabs')
+  }
+  await go(home)
+  return { w, home, work, go, browse }
+}
+const visited = async (h, profileId) => {
+  // (what the app itself has, read from the files it writes)
+  await sleep(1100)
+  const f = path.join(h.t.userData, 'history', `${profileId}.json`)
+  return fs.existsSync(f) ? [...new Set(JSON.parse(fs.readFileSync(f, 'utf8')).map((v) => v.url.split('/').pop()))].sort() : []
+}
+const urlsOf = (r) => (Array.isArray(r) ? r.map((x) => x.url.split('/').pop()).sort() : r)
+
+await part('A1', 'the command bar offers the history and the closed tabs of its window\'s profile', async (h) => {
+  const { w, home, work, go, browse } = await twoProfiles(h)
+  await browse()
+  for (const [space, name, other] of [[home, 'home', 'work'], [work, 'work', 'home'], [home, 'home', 'work']]) {
+    await go(space)
+    await h.openBar(w)
+    await h.type('zebra')
+    // (an open tab is listed as a tab and not in history; one of another profile's space is offered as a tab, as before)
+    assert.deepEqual(await h.offered('history'), [`zebra-${name}shut`], `history in ${name}`)
+    assert.deepEqual(await h.offered('archive'), [`zebra-${name}shut`], `closed tabs in ${name}`)
+    await h.type(`zebra-${other}`)
+    assert.deepEqual([await h.offered('history'), await h.offered('archive')], [[], []], `${other} in ${name}`)
+    // Search Open Tabs has open tabs and nothing else
+    await h.openBar(w, 'tabs')
+    await h.type('zebra')
+    await sleep(500)
+    assert.deepEqual([...new Set((await h.rows()).map(([k]) => k))], ['tab'])
+    await h.inWin(w, 'overlay.close')
+  }
+  const priv = await h.t.dispatch('window.newIncognito', {})
+  await h.t.waitFor((s) => s.windows.length === 2, 'the private window')
+  await h.inWin(priv, 'tab.close', { id: await h.visit(priv, at('zebra-private')) })
+  await h.openBar(priv)
+  await h.type('zebra')
+  assert.deepEqual(await h.offered('archive'), ['zebra-private'], 'closed tabs in a private window')
+  const rows = await h.offered('history')
+  assert.ok(rows.includes('zebra-homeshut') && !rows.includes('zebra-private'), 'history in a private window: ' + rows.join())
+})
+
+await part('A2', 'a page of swyr gets no other profile\'s history by naming it', async (h) => {
+  const { w, work, browse } = await twoProfiles(h)
+  await browse()
+  await h.openBar(w)
+  const mine = ['zebra-homeopen', 'zebra-homeshut']
+  for (const payload of [{ query: 'zebra' }, { query: 'zebra', profileId: work.profile }, { query: 'zebra', profileId: 'nobody' }])
+    assert.deepEqual(urlsOf(await h.invokeIn('swyr://overlay', 'history.query', payload)), mine, 'the bar: ' + JSON.stringify(payload))
+  await h.inWin(w, 'overlay.close')
+  await h.open(w, 'swyr://history/')
+  assert.deepEqual(urlsOf(await h.invokeIn('swyr://history', 'history.query', { query: 'zebra', profileId: work.profile })), mine, 'the history page')
+  // nor does it take anything from it
+  assert.equal(await h.invokeIn('swyr://history', 'history.remove', { url: at('zebra-workshut'), profileId: work.profile }), 0)
+  await h.invokeIn('swyr://history', 'history.clear', { profileId: work.profile })
+  assert.deepEqual(await visited(h, work.profile), ['zebra-workopen', 'zebra-workshut'])
+})
+
+await part('A3', 'the history page is for the profile of its window', async (h) => {
+  const { w, home, work, go, browse } = await twoProfiles(h)
+  const file = path.join(tmpDir('swyr-hist180-'), 'zebra-file.html')
+  fs.writeFileSync(file, '<!doctype html><title>File zebra-file</title><p>file</p>')
+  const local = pathToFileURL(file).href
+  await go(work)
+  await h.visit(w, local)
+  await browse()
+  const text = await h.open(w, 'swyr://history/')
+  const shown = await until(async () => ((await h.text('swyr://history')) ?? text).includes('zebra-homeshut') && h.text('swyr://history'), 'the rows')
+  assert.ok(shown.includes('zebra-homeopen'), shown)
+  assert.doesNotMatch(shown, /zebra-(work|file)/, 'rows of the other profile')
+  const tabs = (await h.state()).items.length
+  assert.match(String(await h.invokeIn('swyr://history', 'history.visit', { url: local })), /^(refused|false)/, 'a file the other profile visited')
+  assert.equal((await h.state()).items.length, tabs, 'a tab opened')
+  // Delete on a row and Clear History, as a click does
+  await h.page('swyr://history', `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Clear History')).click()`)
+  await sleep(200)
+  await h.page('swyr://history', `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Clear History').click()`)
+  await until(async () => !(await h.text('swyr://history')).includes('zebra-homeshut'), 'the rows gone')
+  assert.deepEqual(await visited(h, home.profile), [])
+  assert.deepEqual(await visited(h, work.profile), ['zebra-file.html', 'zebra-workopen', 'zebra-workshut'], 'Clear History took from the other profile')
+  // the tabs of the other profile keep the pages they can go back to, and the file opens there
+  await go(work)
+  await h.open(w, 'swyr://history/')
+  const id = await until(async () => {
+    const r = await h.page('swyr://history', `window.swyr.invoke('history.visit', { url: ${JSON.stringify(local)} }).catch(() => null)`, `document.body.innerText.includes('zebra-work')`)
+    return typeof r === 'string' && r
+  }, 'the file from its own history')
+  await h.t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'File zebra-file', 'the file')
+})
+
+await part('A4', 'the Archive, the Library and Clear archive are for the profile of the window', async (h) => {
+  const { w, work, go, browse } = await twoProfiles(h)
+  await browse()
+  const entries = Object.fromEntries((await h.state()).archive.map((a) => [a.item.url.split('/').pop(), a.id]))
+  for (const address of ['swyr://archive/', 'swyr://library/#archive']) {
+    await h.open(w, address)
+    const shown = await until(async () => ((await h.text(address)) ?? '').includes('zebra-homeshut') && h.text(address), address)
+    assert.doesNotMatch(shown, /zebra-work/, address)
+  }
+  const theirs = entries['zebra-workshut']
+  for (const command of ['archive.restore', 'archive.delete']) assert.equal(await h.invokeIn('swyr://archive', command, { id: theirs }), false, command)
+  assert.equal(await h.invokeIn('swyr://archive', 'archive.clear'), 1, 'cleared')
+  assert.deepEqual((await h.state()).archive.map((a) => a.id), [theirs], 'Clear archive')
+  await go(work)
+  await h.open(w, 'swyr://archive/')
+  await until(async () => h.page('swyr://archive', 'true', `document.body.innerText.includes('zebra-workshut')`), 'the entry in its own profile')
+})
+
+await part('A5', 'Reopen Closed Tab stays in the profile of the window', async (h) => {
+  const { w, home, work, go } = await twoProfiles(h)
+  await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-homeshut')) })
+  await go(work)
+  await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-workone')) })
+  await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-worktwo')) })
+  await go(home)
+  await h.inWin(w, 'tab.new', { url: at('zebra-here') })
+  const back = await h.inWin(w, 'tab.reopen')
+  let s = await h.state()
+  const item = s.items.find((i) => i.id === back)
+  assert.deepEqual([item?.url, item?.profileId, s.windows[0].activeSpaceId], [at('zebra-homeshut'), home.profile, home.id])
+  assert.equal(await h.inWin(w, 'tab.reopen'), false, 'there is none left in this profile')
+  s = await h.state()
+  assert.deepEqual([s.windows[0].activeSpaceId, s.archive.length], [home.id, 2])
+  await go(work)
+  const theirs = await h.inWin(w, 'tab.reopen')
+  s = await h.state()
+  assert.deepEqual([s.items.find((i) => i.id === theirs)?.url, s.items.find((i) => i.id === theirs)?.profileId], [at('zebra-worktwo'), work.profile])
+})
+
+await part('A6', 'a closed tab whose space went to another profile comes back in its own', async (h) => {
+  const { w, home, work, go } = await twoProfiles(h)
+  const second = await h.inWin(w, 'space.new', { name: 'Second', profileId: home.profile })
+  await go({ id: second })
+  await h.inWin(w, 'tab.close', { id: await h.visit(w, at('zebra-moved')) })
+  await go(home)
+  await h.t.dispatch('space.edit', { id: second, profileId: work.profile })
+  await h.t.waitFor((s) => s.spaces.find((x) => x.id === second).profileId === work.profile, 'the space moved')
+  await go({ id: second })
+  assert.equal(await h.inWin(w, 'tab.reopen'), false, 'offered in the other profile')
+  await go(home)
+  const id = await h.inWin(w, 'tab.reopen')
+  const it = (await h.state()).items.find((i) => i.id === id)
+  assert.deepEqual([it?.url, it?.profileId, it?.spaceId], [at('zebra-moved'), home.profile, home.id])
+})
+
+await part('A7', 'what a profile that is gone left is offered and can be cleared', async (h) => {
+  const { browse, home } = await twoProfiles(h)
+  await browse()
+  const userData = h.t.userData
+  await h.t.close({ keepProfile: true })
+  const file = path.join(userData, 'state.json')
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const old = saved.archive.find((a) => a.item.url.endsWith('zebra-homeshut'))
+  saved.archive.push({ ...old, id: 'arch_gone', item: { ...old.item, id: 'tab_gone', url: at('zebra-goneshut'), profileId: 'profile_gone' } })
+  fs.writeFileSync(file, JSON.stringify(saved))
+  const left = path.join(userData, 'history', 'profile_gone.json')
+  fs.writeFileSync(left, JSON.stringify([{ url: at('zebra-goneopen'), title: 'Page zebra-goneopen', visitedAt: Date.now() - 1000 }]))
+  const t = await launch({ userData })
+  try {
+    const g = helpers(t)
+    await t.waitFor((s) => s.windows?.length === 1, 'started')
+    const w = (await t.state()).windows[0].id
+    await g.openBar(w)
+    await g.type('zebra')
+    assert.deepEqual([await g.offered('history'), await g.offered('archive')], [['zebra-goneopen', 'zebra-homeshut'], ['zebra-goneshut', 'zebra-homeshut']])
+    const back = await g.inWin(w, 'archive.restore', { id: 'arch_gone' })
+    assert.equal((await t.state()).items.find((i) => i.id === back)?.profileId, home.profile)
+    await g.inWin(w, 'history.clear', {})
+    await sleep(1100)
+    assert.deepEqual(JSON.parse(fs.readFileSync(left, 'utf8')), [], 'Clear History')
+  } finally {
+    await t.close()
+  }
+})
+
+server.close()
+if (failed.length) {
+  console.log(`hist180: failed: ${[...new Set(failed)].join(', ')}`)
+  process.exit(1)
+}
+console.log('hist180: all parts passed')

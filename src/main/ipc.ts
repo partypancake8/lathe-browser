@@ -31,7 +31,7 @@ function historyPagePayload(core: Core, sender: Sender, command: string, payload
   if (command !== 'history.visit' && command !== 'history.remove') return null
   if (!isRecord(payload) || typeof payload.url !== 'string' || payload.url.length > 8192) return null
   const url = payload.url
-  if (!isFile(url) || isScriptUrl(url) || !historyHas(core, url)) return null
+  if (!isFile(url) || isScriptUrl(url) || !historyHas(core, sender.w, url)) return null
   const range = command === 'history.remove' ? Object.fromEntries((['from', 'to'] as const).filter((k) => typeof payload[k] === 'number').map((k) => [k, payload[k]])) : {}
   return { url, ...(typeof payload.profileId === 'string' ? { profileId: payload.profileId } : {}), ...range }
 }

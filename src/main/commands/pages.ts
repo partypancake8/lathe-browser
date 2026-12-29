@@ -175,12 +175,26 @@ function pageUrl(w: SwyrWindow | undefined): string {
   return (wc && !wc.isDestroyed() ? shownUrl(wc) : '') || item?.url || ''
 }
 
-/** open an internal page in this space: reuse a tab already on it, else a new Today tab */
-/** whether a URL is in history (the IPC guard asks before it lets swyr://history reopen a local file) */
-export function historyHas(core: Core, url: string): boolean {
-  return start(core).history.has(url)
+/**
+ * the profile whose history a window offers and clears: the one it shows, whatever the page that asks names. A private
+ * window keeps none of its own and has that of the regular profiles; a command without a window has the one it names
+ */
+function historyProfile(w: SwyrWindow | undefined, asked: unknown): string | undefined {
+  return w && !w.incognito ? w.space().profileId : str(asked)
 }
 
+/** the history lists of that profile (History.listsFor), or of the one a command without a window names (none: all) */
+function historyLists(core: Core, w: SwyrWindow | undefined, asked: unknown): string | string[] | undefined {
+  const profileId = historyProfile(w, asked)
+  return profileId && w && !w.incognito ? start(core).history.listsFor(profileId, core.store.state.profiles.map((x) => x.id)) : profileId
+}
+
+/** whether a URL is in the history a window offers (the IPC guard asks before it lets swyr://history reopen a local file) */
+export function historyHas(core: Core, w: SwyrWindow | undefined, url: string): boolean {
+  return start(core).history.has(url, historyLists(core, w, undefined))
+}
+
+/** open an internal page in this space: reuse a tab already on it, else a new Today tab */
 function openPage(ctx: CommandContext, base: string, url = base): unknown {
   const { core, w } = ctx
   if (!w) return undefined
@@ -615,10 +629,10 @@ export function registerPageCommands(c: Commands): void {
   })
 
   // ----- History
-  c.register('history.query', ({ core }, p) => {
+  c.register('history.query', ({ core, w }, p) => {
     const h = start(core).history
     const limit = typeof p.limit === 'number' && Number.isFinite(p.limit) ? Math.max(1, Math.min(5000, Math.floor(p.limit))) : 100
-    return h.query({ query: str(p.query) ?? '', limit, profileId: str(p.profileId), dedupe: p.dedupe !== false })
+    return h.query({ query: str(p.query) ?? '', limit, profiles: historyLists(core, w, p.profileId), dedupe: p.dedupe !== false })
   })
   // a time range: from (inclusive) and to (exclusive), ms; History's Clear uses from (the last hour, day, week...),
   // a row's remove the bounds of its day
@@ -630,8 +644,9 @@ export function registerPageCommands(c: Commands): void {
     const r = range(p)
     const { history } = start(core)
     const all = r.from === undefined && r.to === undefined
-    const profiles = str(p.profileId) ? [str(p.profileId) as string] : core.store.state.profiles.filter((x) => !x.incognito).map((x) => x.id)
-    const n = history.clear(str(p.profileId), r)
+    const profileId = historyProfile(w, p.profileId)
+    const profiles = profileId ? [profileId] : core.store.state.profiles.filter((x) => !x.incognito).map((x) => x.id)
+    const n = history.clear(historyLists(core, w, p.profileId), r)
     // the pages open tabs can go Back and Forward to: all of them, or those arrived at in the range, whether or not the
     // history lists them (it keeps one visit of a page that changes its address, and none of a page that failed)
     const tabs = profiles.map((id) => core.clearTabHistories(all ? () => true : arrivedIn(r), id))
@@ -643,19 +658,20 @@ export function registerPageCommands(c: Commands): void {
   c.register('history.remove', ({ core, w }, p) => {
     const url = str(p.url)
     if (!url) return 0
-    const n = start(core).history.remove(url, str(p.profileId), range(p))
+    const profileId = historyProfile(w, p.profileId)
+    const n = start(core).history.remove(url, historyLists(core, w, p.profileId), range(p))
     // that address leaves the Back and Forward pages of every tab; a tab showing it now keeps it, and can go
     // back to it once it goes on. A damaged copy of the state stays: it can be the last one
     // of the person's tabs, and one row was removed, not the history
-    if (core.clearTabHistories((page) => page.url === url, str(p.profileId), true).failed) w?.toast(NOT_ALL_CLEARED)
+    if (core.clearTabHistories((page) => page.url === url, profileId, true).failed) w?.toast(NOT_ALL_CLEARED)
     return n
   })
   c.register('history.open', (ctx) => openPage(ctx, 'swyr://history'))
-  // the history page reopens a visit; a local file only opens when it really is in history
+  // the history page reopens a visit; a local file only opens when it really is in the history the window offers
   c.register('history.visit', ({ core, w }, p) => {
     const url = str(p.url)
     if (!url || !w) return false
-    if (isFile(url) && !start(core).history.has(url)) return false
+    if (isFile(url) && !historyHas(core, w, url)) return false
     return core.commands.run('tab.new', { url }, w)
   })
   c.register('import.history', async ({ core, w }, p) => {

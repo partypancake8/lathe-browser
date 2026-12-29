@@ -176,7 +176,10 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   }, [state.bookmarks, q, profileId, spacesById, win.activeSpaceId])
 
   // round 3a: history matches for the typed query, minus pages already open as tabs; the rows of an earlier query
-  // are never shown for a newer one while its answer is on the way
+  // are never shown for a newer one while its answer is on the way. In a regular window main answers with the
+  // history of the profile the window shows, and gives it the closed tabs of that profile (the rows of the archive); what
+  // a profile that is gone left is in both. A private window gets the history of the regular profiles together, and the
+  // tabs closed in it
   const [historyRaw, setHistoryRaw] = useState<{ q: string; rows: HistoryEntry[] }>({ q: '', rows: [] })
   useEffect(() => {
     let live = true
@@ -191,7 +194,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       live = false
       window.clearTimeout(t)
     }
-  }, [q])
+  }, [q, profileId])
   // open in this window only: a page another window has open stays in the list, and opens here
   const history = useMemo(() => {
     if (historyRaw.q !== q) return []

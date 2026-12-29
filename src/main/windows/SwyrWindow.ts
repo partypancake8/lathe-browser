@@ -453,6 +453,15 @@ export class SwyrWindow {
     return windowMayShowItem(this.core.store.state, { incognito: this.incognito, activeSpaceId: this.incognito ? this.privateSpaceId : this.activeSpaceId }, item)
   }
 
+  /**
+   * a closed tab this window offers (the Archive, the command bar, Reopen Closed Tab): in a regular window those of the
+   * profile it shows, as with the history, and those of a profile that is gone; in a private window its own
+   */
+  offersClosed(item: Item): boolean {
+    if (!this.mayShowItem(item)) return false
+    return this.incognito || item.profileId === this.space().profileId || !this.core.store.state.profiles.some((p) => p.id === item.profileId)
+  }
+
   /** an item this window may select: one mayShowItem allows that is not in another window's own list */
   lists(item: Item): boolean {
     return windowListsItem(this.core.store.state, { id: this.id, incognito: this.incognito, activeSpaceId: this.incognito ? this.privateSpaceId : this.activeSpaceId, windowKey: this.key }, item)
@@ -961,8 +970,9 @@ export class SwyrWindow {
     const stored = this.core.store.state
     // (also with one window open: a window that closed can have written the item last)
     const state = withPrivateSites(this, { ...stored, items: stored.items.map((i) => (isSplit(i) || this.tabs.views.has(i.id) ? this.asShown(i) : i)) })
-    // the archive across the private line: a private window sees only the tabs it closed, any other window none of them
-    const archive = state.archive.filter((a) => this.mayShowItem(a.item))
+    // the closed tabs of the profile this window shows and of profiles that are gone; a private window sees only those it
+    // closed (offersClosed)
+    const archive = state.archive.filter((a) => this.offersClosed(a.item))
     return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }
   }
 

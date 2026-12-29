@@ -551,8 +551,8 @@ export function registerItemCommands(c: Commands): void {
     if (!w) return false
     const s = core.store.state
     const id = str(p.entryId) ?? str(p.id) ?? str(p.itemId)
-    // a private window restores only its own closed tabs; any other window never a private one
-    const archive = s.archive.filter((a) => w.mayShowItem(a.item))
+    // a private window restores only its own closed tabs; any other window those of the profile it shows
+    const archive = s.archive.filter((a) => w.offersClosed(a.item))
     const entry = id
       ? (archive.find((a) => a.id === id) ?? archive.find((a) => a.item.id === id))
       : [...archive].sort((a, b) => b.archivedAt - a.archivedAt)[0]
@@ -563,8 +563,10 @@ export function registerItemCommands(c: Commands): void {
     // a blank window takes back a tab or split as one of its own; a folder goes to the space under it (a blank window
     // has no Pinned list), and every other window takes it into its space unmarked, so it is listed where it lands
     const blank = w.blank && !isFolder ? w.id : undefined
-    // back into its own space when this window may show it, else into this window's space (never across the private line)
-    const space = w.blank ? w.space() : w.spaceFor(snap.spaceId)
+    // back into its own space when this window may show it, else into this window's space (never across the private
+    // line, nor into a space that went to another profile meanwhile)
+    const own = w.blank ? w.space() : w.spaceFor(snap.spaceId)
+    const space = own.profileId === snap.profileId ? own : w.space()
     const section: Section = isFolder ? 'pinned' : 'today'
     const windowKey = blank === undefined && !isFolder ? core.homeKey(w) : undefined
     const siblings = blank !== undefined ? blankItems(s, blank) : siblingsOf(s, { section, spaceId: space.id, profileId: space.profileId, parentId: null, windowKey })
@@ -676,17 +678,17 @@ export function registerItemCommands(c: Commands): void {
     return item.id
   })
 
-  // delete and clear touch only the entries the window may show (the rule archive.restore applies): a private window
-  // its own closed tabs, any other window never a private one
+  // delete and clear touch only the entries the window offers (the rule archive.restore applies): a private window its
+  // own closed tabs, any other window those of the profile it shows
   c.register('archive.delete', ({ core, w }, p) => {
     const id = str(p.id)
-    if (!id || !core.store.state.archive.some((a) => a.id === id && (!w || w.mayShowItem(a.item)))) return false
+    if (!id || !core.store.state.archive.some((a) => a.id === id && (!w || w.offersClosed(a.item)))) return false
     core.store.update((st) => (st.archive = st.archive.filter((a) => a.id !== id)))
     return true
   })
 
   c.register('archive.clear', ({ core, w }) => {
-    const mine = (a: ArchiveEntry): boolean => !w || w.mayShowItem(a.item)
+    const mine = (a: ArchiveEntry): boolean => !w || w.offersClosed(a.item)
     const n = core.store.state.archive.filter(mine).length
     core.store.update((st) => (st.archive = st.archive.filter((a) => !mine(a))))
     return n

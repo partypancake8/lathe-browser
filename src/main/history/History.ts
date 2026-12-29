@@ -97,6 +97,19 @@ export class History {
     return l
   }
 
+  /**
+   * the lists a window of a profile offers: that profile's, and those left by profiles that are gone (an import replaced
+   * them), which count as this one's, as their closed tabs do. existing: the ids of the profiles there are
+   */
+  listsFor(profileId: string, existing: readonly string[]): string[] {
+    const taken = new Set([profileId, ...existing].map((id) => this.file(id)))
+    return [profileId, ...this.knownProfiles().filter((id) => !taken.has(this.file(id)))]
+  }
+
+  private ids(profiles?: string | readonly string[]): readonly string[] {
+    return profiles === undefined ? this.knownProfiles() : typeof profiles === 'string' ? [profiles] : profiles
+  }
+
   private knownProfiles(): string[] {
     const ids = new Set(this.lists.keys())
     try {
@@ -193,10 +206,9 @@ export class History {
     }
   }
 
-  query(opts: { query?: string; limit?: number; profileId?: string; dedupe?: boolean } = {}): HistoryEntry[] {
-    const ids = opts.profileId ? [opts.profileId] : this.knownProfiles()
+  query(opts: { query?: string; limit?: number; profiles?: string | readonly string[]; dedupe?: boolean } = {}): HistoryEntry[] {
     return queryVisits(
-      ids.map((id) => ({ profileId: id, visits: this.list(id) })),
+      this.ids(opts.profiles).map((id) => ({ profileId: id, visits: this.list(id) })),
       opts.query ?? '',
       opts.limit ?? 100,
       opts.dedupe !== false
@@ -208,9 +220,9 @@ export class History {
     return [...new Set(this.list(profileId).filter((v) => inRange(v, range)).map((v) => v.url))]
   }
 
-  /** whether a URL was visited (in any profile, or the one named) */
-  has(url: string, profileId?: string): boolean {
-    for (const id of profileId ? [profileId] : this.knownProfiles()) if (this.list(id).some((v) => v.url === url)) return true
+  /** whether a URL was visited (in any profile, or those named) */
+  has(url: string, profiles?: string | readonly string[]): boolean {
+    for (const id of this.ids(profiles)) if (this.list(id).some((v) => v.url === url)) return true
     return false
   }
 
@@ -236,9 +248,9 @@ export class History {
   }
 
   /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms) */
-  clear(profileId?: string, range: VisitRange = {}): number {
+  clear(profiles?: string | readonly string[], range: VisitRange = {}): number {
     let n = 0
-    for (const id of profileId ? [profileId] : this.knownProfiles()) {
+    for (const id of this.ids(profiles)) {
       const l = this.list(id)
       const kept = l.filter((v) => !inRange(v, range))
       n += l.length - kept.length
@@ -252,9 +264,9 @@ export class History {
   }
 
   /** remove every visit of one URL (or only those in a time range, such as one day of the history page) */
-  remove(url: string, profileId?: string, range: VisitRange = {}): number {
+  remove(url: string, profiles?: string | readonly string[], range: VisitRange = {}): number {
     let n = 0
-    for (const id of profileId ? [profileId] : this.knownProfiles()) {
+    for (const id of this.ids(profiles)) {
       const l = this.list(id)
       const kept = l.filter((v) => v.url !== url || !inRange(v, range))
       n += l.length - kept.length
