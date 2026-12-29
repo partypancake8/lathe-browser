@@ -534,7 +534,7 @@ try {
     assert.ok(await t.capture(frame('r22-drop-zones')))
     await t.dispatch('split.drop', { itemId: other, edge: 'left' })
     s = await t.waitFor((s) => split(s)?.panes.itemIds[0] === other, 'dropped on the left edge')
-    const r = await t.dispatch('split.setRatios', { divider: 0, pos: 700 })
+    const r = await t.dispatch('split.setRatios', { divider: 0, pos: 700, layout: 'horizontal' })
     assert.ok(Math.abs(r[0] - 0.5) > 0.02 && r[0] >= 0.2 && r[0] <= 0.8, 'divider drag moves the ratio: ' + r)
     await t.dispatch('split.swap', { from: 1, to: 2 })
     s = await t.state()

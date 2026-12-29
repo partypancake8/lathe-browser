@@ -59,7 +59,7 @@ try {
   assert.equal(s.windows[0].focusedPane, 0)
   const ratios = await t.dispatch('split.setRatios', { ratios: [0.95, 0.05] })
   assert.ok(Math.abs(ratios[0] - 0.8) < 1e-6 && Math.abs(ratios[1] - 0.2) < 1e-6, 'clamped to 80/20: ' + ratios)
-  const dragged = await t.dispatch('split.setRatios', { divider: 0, pos: 600 })
+  const dragged = await t.dispatch('split.setRatios', { divider: 0, pos: 600, layout: 'horizontal' })
   assert.ok(dragged[0] > 0.2 && dragged[0] < 0.5, 'divider drag ' + dragged)
 
   step('ctrl+shift+= adds a third pane, four is the max')

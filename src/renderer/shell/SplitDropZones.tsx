@@ -1,7 +1,7 @@
 // Split View over the content area: pane frames and draggable dividers (shell), and the
 // drag-to-split edge zones (rendered in the overlay, which covers the content area during a tab drag).
-import { useEffect, useMemo, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
-import type { SplitEdge, ViewState } from '@shared/types'
+import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
+import type { SplitDivider, SplitEdge, ViewState } from '@shared/types'
 import { invoke, useView } from '../common/store'
 import { ITEM_MIME } from './sidebar/dnd'
 import { createPointerDrag } from '../common/drag'
@@ -16,6 +16,7 @@ type Edge = SplitEdge
  * native drags (Option-drag, dataTransfer DRAG_TYPE; the overlay handles the drop) and the sidebar's
  * pointer drags (draggingItemId plus the swyr:item-drag / swyr:item-drop window events; the pointer stays
  * with the shell, so the shell forwards its position to highlight an edge and sends the drop to main).
+ * Main shows no zones for an item whose drop it would refuse, but for a tab over its own page.
  */
 export function useTabDragWatcher(): void {
   useEffect(() => {
@@ -29,7 +30,7 @@ export function useTabDragWatcher(): void {
     const start = (e: globalThis.DragEvent): void => {
       if (!e.dataTransfer?.types.includes(DRAG_TYPE)) return
       native = true
-      void invoke('split.dropZones', { show: true, baseId: pressActive })
+      void invoke('split.dropZones', { show: true, itemId: e.dataTransfer.getData(DRAG_TYPE), baseId: pressActive })
     }
     const end = (): void => {
       if (!native) return
@@ -51,7 +52,7 @@ export function useTabDragWatcher(): void {
       if (pointerDrag === itemId) return
       pointerDrag = itemId
       overContent = false
-      void invoke('split.dropZones', { show: true, baseId: pressActive })
+      void invoke('split.dropZones', { show: true, itemId, baseId: pressActive })
     }
     const finish = (): void => {
       if (!pointerDrag) return
@@ -81,7 +82,7 @@ export function useTabDragWatcher(): void {
         if (!pointerDrag) return
         const over = last.x > sidebarRight()
         // back over the sidebar: one more position (outside the content, so no edge) puts the lit edge out
-        if (over || overContent) void invoke('split.dropZones', { show: true, x: last.x, y: last.y })
+        if (over || overContent) void invoke('split.dropZones', { show: true, itemId: pointerDrag, baseId: pressActive, x: last.x, y: last.y })
         overContent = over
       })
     }
@@ -120,14 +121,17 @@ export function useTabDragWatcher(): void {
 export function SplitDividers({ vs }: { vs: ViewState }): ReactNode {
   const win = vs.window
   const rects = win.paneRects ?? []
-  const drag = useMemo(() => createPointerDrag<{ divider: number; pos: number }>((v) => void invoke('split.setRatios', v)), [])
+  const drag = useMemo(() => createPointerDrag<{ divider: number; pos: number; layout: SplitDivider['layout'] }>((v) => void invoke('split.setRatios', v)), [])
+  // the layout shown as the drag began: main takes no position of it once the split has another one
+  const began = useRef<SplitDivider['layout']>('horizontal')
   if (rects.length < 2) return null
-  const onDown = (index: number, horizontal: boolean) => (e: PointerEvent<HTMLDivElement>) => {
+  const at = (index: number, e: PointerEvent<HTMLDivElement>) => ({ divider: index, pos: began.current === 'horizontal' ? e.clientX : e.clientY, layout: began.current })
+  const onDown = (index: number, layout: SplitDivider['layout']) => (e: PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.down({ divider: index, pos: horizontal ? e.clientX : e.clientY })
+    began.current = layout
+    drag.down(at(index, e))
   }
-  const onMove = (index: number, horizontal: boolean) => (e: PointerEvent<HTMLDivElement>) =>
-    drag.move({ divider: index, pos: horizontal ? e.clientX : e.clientY }, e.buttons)
+  const onMove = (index: number) => (e: PointerEvent<HTMLDivElement>) => drag.move(at(index, e), e.buttons)
   return (
     <>
       {rects.map((r, i) => (
@@ -151,8 +155,8 @@ export function SplitDividers({ vs }: { vs: ViewState }): ReactNode {
             data-divider={d.index}
             className={`no-drag group absolute z-10 flex items-center justify-center ${horizontal ? 'cursor-col-resize' : 'cursor-row-resize'}`}
             style={{ left: d.rect.x, top: d.rect.y, width: d.rect.width, height: d.rect.height }}
-            onPointerDown={onDown(d.index, horizontal)}
-            onPointerMove={onMove(d.index, horizontal)}
+            onPointerDown={onDown(d.index, d.layout)}
+            onPointerMove={onMove(d.index)}
             onPointerUp={drag.end}
             onPointerCancel={drag.end}
             onLostPointerCapture={drag.end}

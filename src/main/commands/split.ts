@@ -130,10 +130,9 @@ interface Joining {
   owner: number | undefined
 }
 
-/** what adding a tab (or a new one) to the window's active item starts from; null when it is refused */
-function joining(core: Core, w: SwyrWindow, itemId: string | undefined): Joining | null {
+/** what adding a tab (or a new one) to an item, the window's active one unless given, starts from; null when it is refused */
+function joining(core: Core, w: SwyrWindow, itemId: string | undefined, active = itemById(core.store.state, w.activeItemId)): Joining | null {
   const s = core.store.state
-  const active = itemById(s, w.activeItemId)
   // only web tabs are panes: a note, canvas or folder as the active item has no split to join (a note made a pane was
   // dropped from the split and left inside it after the split dissolved)
   if (!active || (active.kind !== 'tab' && !isSplit(active))) return null
@@ -155,6 +154,23 @@ function joining(core: Core, w: SwyrWindow, itemId: string | undefined): Joining
  *  window's) stays in it: their page joins the split as a copy */
 const joinsAsCopy = (w: SwyrWindow, target: Item, owner: number | undefined): boolean => target.section === 'favorites' || target.blankWindow !== owner || !w.lists(target)
 
+/** whether the tab that joins is a pinned one that would be this window's own from then on */
+const unshared = (w: SwyrWindow, { active, target, current, owner }: Joining): boolean =>
+  target?.section === 'pinned' && (current ?? active).section !== 'pinned' && !w.space().incognito && !joinsAsCopy(w, target, owner)
+
+/** what a tab dropped on the page joins: the item in front, or the one that was there before the press on the tab's row put it in front */
+function dropBase(core: Core, w: SwyrWindow, itemId: string, baseId: string | undefined): Item | undefined {
+  const s = core.store.state
+  const before = baseId !== itemId && w.activeItemId === itemId ? itemById(s, baseId) : undefined
+  return before && w.lists(before) ? resolveActivation(core, before).item : itemById(s, w.activeItemId)
+}
+
+/** what a drop of this tab would do now: null when nothing, `elsewhere` when it stays where it is as another window has a page of it */
+function dropping(core: Core, w: SwyrWindow, itemId: string, baseId: string | undefined): { join: Joining; elsewhere: boolean } | null {
+  const join = joining(core, w, itemId, dropBase(core, w, itemId, baseId))
+  return join && { join, elsewhere: unshared(w, join) && openElsewhere(core, w, join.target!) }
+}
+
 /**
  * addToSplit for the person: a tab whose page the split would load again in another profile is asked first, and a Stay
  * leaves it where it was (false). A pinned tab that joins a split in this window's own list is this window's from then
@@ -168,10 +184,9 @@ async function addAsking(core: Core, w: SwyrWindow, opts: AddOptions): Promise<s
   const profileId = !join.current && active.section === 'favorites' ? space.profileId : active.profileId
   if (!target || joinsAsCopy(w, target, join.owner)) return addToSplit(core, w, opts)
   const reloads = target.profileId !== profileId
-  const unshared = (to: Joining): boolean => target.section === 'pinned' && (to.current ?? to.active).section !== 'pinned' && !space.incognito && !joinsAsCopy(w, target, to.owner)
-  const ownPageOnly = unshared(join)
+  const ownPageOnly = unshared(w, join)
   const refused = (to: Joining): boolean => {
-    if (!(ownPageOnly || unshared(to)) || !openElsewhere(core, w, target)) return false
+    if (!(ownPageOnly || unshared(w, to)) || !openElsewhere(core, w, target)) return false
     w.notice(openElsewhereNotice(target))
     return true
   }
@@ -529,10 +544,11 @@ export function registerSplitCommands(c: Commands): void {
     let ratios: number[] | undefined
     if (Array.isArray(p.ratios) && p.ratios.every((x) => typeof x === 'number')) ratios = normalizeRatios(n, p.ratios as number[])
     else {
-      // divider drag from the shell: { divider, pos } in window coordinates
+      // divider drag from the shell: { divider, pos, layout }, pos in window coordinates across the panes of the layout
+      // the window showed as the drag began. One from before the layout changed would be read on the other axis
       const divider = num(p.divider)
       const pos = num(p.pos)
-      if (divider === undefined || pos === undefined) return false
+      if (divider === undefined || pos === undefined || p.layout !== split.panes.layout) return false
       const [width, height] = w.win.getContentSize()
       const L = computeLayout({ width, height, sidebarVisible: w.sidebarVisible(), sidebarWidth: core.store.state.settings.sidebarWidth, panes: n, overlay: 'none', sidePanel: w.sidePanelWidth() })
       ratios = ratiosForDrag(L.paneArea, n, { layout: split.panes.layout, ratios: split.panes.ratios }, divider, pos)
@@ -542,7 +558,9 @@ export function registerSplitCommands(c: Commands): void {
     return ratios
   })
 
-  // payload { show } from a native drag; { show, x, y } (window coordinates) from a sidebar pointer drag also highlights the edge under the pointer
+  // payload { show } from a native drag; { show, x, y } (window coordinates) from a sidebar pointer drag also highlights the edge under the pointer.
+  // With { itemId, baseId } as split.drop takes them, the zones show while a drop of that item would be taken, and also
+  // for a tab over its own page, whose drop does nothing
   c.register('split.dropZones', ({ core, w }, p) => {
     if (!w) return false
     if (p.show === false) {
@@ -552,6 +570,16 @@ export function registerSplitCommands(c: Commands): void {
     const x = num(p.x)
     const y = num(p.y)
     const o = w.overlayState
+    const itemId = str(p.itemId)
+    if (itemId) {
+      const drop = dropping(core, w, itemId, str(p.baseId))
+      const base = dropBase(core, w, itemId, str(p.baseId))
+      const own = base?.id === itemId && base.kind === 'tab'
+      if (drop ? drop.elsewhere : !own) {
+        if (o?.kind === 'splitDrop') w.closeOverlay(false)
+        return false
+      }
+    }
     if (o?.kind === 'splitDrop') {
       if (x !== undefined && y !== undefined) {
         const edge = edgeAt(w.contentRect(), x, y)
@@ -580,7 +608,14 @@ export function registerSplitCommands(c: Commands): void {
     const y = num(p.y)
     const edge = (str(p.edge) as Edge | undefined) ?? (x !== undefined && y !== undefined ? (edgeAt(w.contentRect(), x, y) ?? undefined) : undefined)
     if (!itemId || !edge || !['left', 'right', 'top', 'bottom'].includes(edge)) return false
-    if (baseId && baseId !== itemId && itemById(core.store.state, baseId) && w.activeItemId === itemId) w.activate(baseId, { focus: false })
+    // a drop that is refused leaves the window on the tab it shows
+    const drop = dropping(core, w, itemId, baseId)
+    if (!drop) return false
+    if (drop.elsewhere) {
+      w.notice(openElsewhereNotice(drop.join.target!))
+      return false
+    }
+    if (drop.join.active.id !== w.activeItemId) w.activate(drop.join.active.id, { focus: false })
     return addAsking(core, w, {
       itemId,
       position: edge === 'left' || edge === 'top' ? 'start' : 'end',

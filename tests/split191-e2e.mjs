@@ -1,4 +1,6 @@
-// Split View in more than one window. Hidden launches, local pages and real mouse input:
+// Split View in more than one window, its drop zones and its divider. Hidden launches and local pages. The drags of A1,
+// A2, B1 to B4 and B6 are mouse input events sent to the hidden window; A3 drops by command; B5 dispatches made-up drag
+// events with an empty DataTransfer at the rows, whose own handler fills it. Layouts, swaps and tabs change by command:
 //   A1  the layout toggled in window 1: window 2, which shows the split too, stacks its panes with it, and its divider
 //       then goes where the mouse puts it. Window 2 is not raised or focused and stays on its tab and pane, and window 3
 //       stays on its own tab
@@ -6,6 +8,13 @@
 //       the same places
 //   A3  a tab of the page that the split's row is named after, dropped on the top edge in window 1, which stacks the
 //       panes: window 2 stacks the panes it has loaded
+//   B1  a folder, a split, and the split again now that it is in front, dragged to the edge of the page: no drop zones,
+//       and after the release the window is on the tab it was on during the drag
+//   B2  a tab dragged onto a split of four panes, and onto a note: the same
+//   B3  a pinned tab with a page of it in window 2, dragged onto a Today tab: no drop zones, and the release says why
+//   B4  a tab dragged onto a tab: the zones show, the left edge lights, and the drop makes a split of the two
+//   B5  an Option-drag of a split shows no drop zones, one of a tab does
+//   B6  the divider moved and held, the layout toggled, the button let go without a move: the ratios stay as they were
 // SPLIT191_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -252,6 +261,158 @@ await part('A3', 'a tab dropped on the top edge in window 1', async () => {
     assert.equal(b.paneRects[0].x, b.paneRects[1].x, 'the panes of window 2 are not stacked')
     assert.equal((await h.win(h.B)).activeItemId, h.split)
     assert.deepEqual(await raised(h, h.B), [], 'calls that raise or focus window 2')
+  } finally {
+    await h.t.close()
+  }
+})
+
+/** drags an item's row to the left edge of the page: the drop zones over the page then, and what is there after the release */
+async function toEdge(h, w, id) {
+  const row = await h.middle(w, `[data-item="${id}"]`)
+  const right = await h.shell(w, "Math.round(document.querySelector('[data-sidebar-root]').getBoundingClientRect().right)")
+  const s = {}
+  await h.drag(w, row.x, row.y, right + 40, 420, async () => {
+    const { overlay, activeItemId } = await h.win(w)
+    s.zones = overlay?.kind === 'splitDrop' ? `zones, ${overlay.edge ?? 'no edge'} lit` : (overlay?.kind ?? 'none')
+    s.during = activeItemId
+  })
+  const { overlay, activeItemId } = await h.win(w)
+  return { ...s, after: activeItemId, message: overlay?.message ?? overlay?.kind ?? null }
+}
+const splits = async (h) => (await h.t.state()).items.filter((i) => i.kind === 'split').map((i) => i.panes.itemIds)
+
+/** what was seen, by name, against a drag that nothing takes: `front` is the tab the window is on during and after it */
+const nothing = (front) => ({ zones: 'none', during: front, after: front, message: null })
+
+await part('B1', 'a folder and a split', async () => {
+  const h = await start()
+  try {
+    const one = await h.tab(h.A, '/one')
+    const split = await h.run(h.A, 'split.add', { url: at('/two') })
+    const folder = await h.run(h.A, 'folder.new', { name: 'Work' })
+    const three = await h.tab(h.A, '/three')
+    const before = await splits(h)
+    const seen = { folder: await toEdge(h, h.A, folder), split: await toEdge(h, h.A, split) }
+    seen.front = await toEdge(h, h.A, split)
+    assert.deepEqual(seen, { folder: nothing(three), split: nothing(split), front: nothing(split) })
+    assert.deepEqual(await splits(h), before)
+    assert.ok(before[0].includes(one))
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('B2', 'a split of four panes, and a note', async () => {
+  const h = await start()
+  try {
+    const more = await h.tab(h.A, '/more')
+    const note = await h.run(h.A, 'note.new')
+    await h.tab(h.A, '/one')
+    let split
+    for (const p of ['/two', '/three', '/four']) split = await h.run(h.A, 'split.add', { url: at(p) })
+    const before = await splits(h)
+    assert.equal(before[0].length, 4)
+    const seen = {}
+    for (const [name, id] of [['split', split], ['note', note]]) {
+      await h.run(h.A, 'tab.activate', { id })
+      await until(async () => (await h.win(h.A)).activeItemId === id, name)
+      await sleep(300)
+      seen[name] = await toEdge(h, h.A, more)
+    }
+    assert.deepEqual(seen, { split: nothing(more), note: nothing(more) })
+    assert.deepEqual(await splits(h), before)
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('B3', 'a pinned tab that window 2 has open', async () => {
+  const h = await start()
+  try {
+    const pinned = await h.tab(h.A, '/pinned', 'pinned')
+    const B = await h.open()
+    await h.run(B, 'tab.activate', { id: pinned })
+    await until(async () => (await h.win(B)).tabs[pinned]?.loading === false, 'the page in window 2')
+    await h.tab(h.A, '/today')
+    const { message, ...seen } = await toEdge(h, h.A, pinned)
+    assert.deepEqual(seen, { zones: 'none', during: pinned, after: pinned })
+    assert.match(message ?? '', /also open elsewhere/)
+    assert.deepEqual(await splits(h), [])
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('B4', 'a tab onto a tab', async () => {
+  const h = await start()
+  try {
+    const one = await h.tab(h.A, '/one')
+    const two = await h.tab(h.A, '/two')
+    const seen = await toEdge(h, h.A, one)
+    const [split] = (await h.t.state()).items.filter((i) => i.kind === 'split')
+    assert.deepEqual(split?.panes.itemIds, [one, two])
+    assert.deepEqual(seen, { zones: 'zones, left lit', during: one, after: split.id, message: null })
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('B5', 'Option-drags', async () => {
+  const h = await start()
+  try {
+    await h.tab(h.A, '/one')
+    const split = await h.run(h.A, 'split.add', { url: at('/two') })
+    const three = await h.tab(h.A, '/three')
+    await h.tab(h.A, '/four')
+    const zones = async (id) => {
+      await h.middle(h.A, `[data-item="${id}"]`)
+      const event = (type) => h.shell(h.A, `document.querySelector('[data-item="${id}"]').dispatchEvent(new DragEvent('${type}', { bubbles: true, cancelable: true, altKey: true, dataTransfer: new DataTransfer() })); 1`)
+      await event('dragstart')
+      await sleep(400)
+      const { overlay } = await h.win(h.A)
+      await event('dragend')
+      await until(async () => !(await h.win(h.A)).overlay, 'the zones to go')
+      return overlay?.kind ?? 'none'
+    }
+    assert.deepEqual({ tab: await zones(three), split: await zones(split) }, { tab: 'splitDrop', split: 'none' })
+  } finally {
+    await h.t.close()
+  }
+})
+
+await part('B6', 'the layout toggled while the divider is held', async () => {
+  const h = await start()
+  try {
+    await h.tab(h.A, '/one')
+    const split = await h.run(h.A, 'split.add', { url: at('/two') })
+    const ratio = async () => (await h.item(split)).panes.ratios[0]
+    const wrong = []
+    for (const layout of ['vertical', 'horizontal']) {
+      const d = await h.middle(h.A, '[data-divider="0"]')
+      const [x, y] = layout === 'vertical' ? [d.x + 90, d.y] : [d.x, d.y + 90]
+      const was = await ratio()
+      await h.mouse(h.A, [
+        { type: 'mouseMove', x: d.x, y: d.y },
+        { type: 'mouseDown', x: d.x, y: d.y, button: 'left', clickCount: 1 },
+        { wait: 60 },
+        { type: 'mouseMove', x, y, modifiers: ['leftButtonDown'] },
+        { wait: 300 }
+      ])
+      const held = await ratio()
+      assert.ok(held > was + 0.05, `the drag before the toggle to ${layout}: ${was} to ${held}`)
+      assert.equal(await h.run(h.A, 'split.setLayout'), layout)
+      await sleep(300)
+      const toggled = await ratio()
+      await h.mouse(h.A, [{ type: 'mouseUp', x, y, button: 'left', clickCount: 1 }])
+      await sleep(400)
+      const after = await ratio()
+      if (toggled !== held || after !== held) wrong.push(`to ${layout}: ${held}, ${toggled} after the toggle, ${after} after the release`)
+      await h.run(h.A, 'split.setRatios', { ratios: [1, 1] })
+    }
+    assert.deepEqual(wrong, [])
+    // a position without its layout, or with another one, changes nothing
+    for (const more of [{}, { layout: 'vertical' }, { layout: 'sideways' }, { layout: 1 }]) assert.equal(await h.run(h.A, 'split.setRatios', { divider: 0, pos: 700, ...more }), false)
+    assert.equal(await ratio(), 0.5)
   } finally {
     await h.t.close()
   }
