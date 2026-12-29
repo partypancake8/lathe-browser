@@ -6,15 +6,24 @@ export function docIdFromLocation(): string {
   return /^[A-Za-z0-9_-]{1,64}$/.test(seg) ? seg : ''
 }
 
+/** this page's name in its saves: main tells its own saves from another page's by it */
+export const PAGE = crypto.randomUUID()
+
 export interface DocUpdate {
   docId: string
   kind: 'note' | 'canvas'
+  /** the page whose save made the change (none: a command) */
+  from?: string
   /** note: the new content, set from outside the page */
   markdown?: string
   title?: string
   rev?: number
   /** canvas: element skeletons main added */
   add?: Record<string, unknown>[]
+  /** canvas: the new board, saved from another page or set by a command */
+  elements?: Record<string, unknown>[]
+  files?: Record<string, unknown>
+  appState?: Record<string, unknown>
   /** the page is about to go (its window closes, swyr quits): save the last edit now, then send document.flushed */
   flush?: boolean
 }
@@ -23,14 +32,15 @@ export interface DocUpdate {
 export function onDocUpdated(docId: string, cb: (u: DocUpdate) => void): () => void {
   const fn = (e: Event): void => {
     const detail = (e as CustomEvent<DocUpdate>).detail
-    if (detail && detail.docId === docId) cb(detail)
+    // what this page saved itself comes back to it when its window shows the document twice
+    if (detail && detail.docId === docId && detail.from !== PAGE) cb(detail)
   }
   window.addEventListener('doc-updated', fn)
   return () => window.removeEventListener('doc-updated', fn)
 }
 
 /** runs fn once the calls pause for ms, and at the latest maxMs after the first call still waiting */
-export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number, maxMs: number): { run: (...args: A) => void; cancel: () => void; flush: () => void; take: () => A | null } {
+export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number, maxMs: number): { run: (...args: A) => void; cancel: () => void; flush: () => void; take: () => A | null; waiting: () => boolean } {
   let timer: number | null = null
   let last: A | null = null
   let since = 0
@@ -66,7 +76,8 @@ export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: numb
       const a = last
       last = null
       return a
-    }
+    },
+    waiting: () => last !== null
   }
 }
 

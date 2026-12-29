@@ -2,7 +2,7 @@
 import './assetPath'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CaptureUpdateAction, Excalidraw, MainMenu, convertToExcalidrawElements, exportToBlob, getSceneVersion, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
+import { CaptureUpdateAction, Excalidraw, MainMenu, convertToExcalidrawElements, exportToBlob, getSceneVersion, restoreElements, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import type { ExcalidrawImperativeAPI, BinaryFileData, BinaryFiles, AppState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElementSkeleton } from '@excalidraw/excalidraw/data/transform'
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
@@ -15,7 +15,7 @@ import { isCommitEnter } from '@shared/keys'
 import { linkCardAddress } from '@shared/url'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { MAX_SAVE_MS, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
+import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from '../note/doc'
 
 const DOC_ID = docIdFromLocation()
 const UNTITLED = 'Untitled canvas'
@@ -57,10 +57,21 @@ async function thumbnailOf(elements: readonly ExcalidrawElement[], appState: App
   }
 }
 
+/** where the page looks at the board: kept for the next time it opens, and no change of the board */
+const viewToSave = (a: AppState): Record<string, unknown> => ({ scrollX: a.scrollX, scrollY: a.scrollY, zoom: a.zoom })
+
 /** the part of the board's view state a canvas keeps */
 function appStateToSave(appState: AppState): Record<string, unknown> {
-  return { viewBackgroundColor: appState.viewBackgroundColor, scrollX: appState.scrollX, scrollY: appState.scrollY, zoom: appState.zoom, gridModeEnabled: appState.gridModeEnabled }
+  return { viewBackgroundColor: appState.viewBackgroundColor, gridModeEnabled: appState.gridModeEnabled, ...viewToSave(appState) }
 }
+
+/** everything of the board but where the page looks at it: a change of it (the grid alone) is a change of the canvas */
+const contentSig = (elements: readonly ExcalidrawElement[], a: AppState, files: BinaryFiles): string =>
+  `${getSceneVersion(elements)}|${Object.keys(files).length}|${a.viewBackgroundColor}|${a.gridModeEnabled ? 1 : 0}`
+const viewSig = (a: AppState): string => `${Math.round(a.scrollX)}|${Math.round(a.scrollY)}|${a.zoom.value}`
+
+/** a stored board as another page or a command left it */
+type Board = { elements: Raw[]; files?: Record<string, unknown>; appState?: Record<string, unknown>; rev?: number }
 
 /** text is measured when it is converted, so wait (briefly) for the board's handwriting font first */
 function fontsReady(): Promise<unknown> {
@@ -165,55 +176,178 @@ function CanvasPage(): ReactNode {
   const [title, setTitle] = useState('')
   const [linking, setLinking] = useState(false)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
+  // the canvas changed elsewhere while this page held changes not yet saved: the board here stays as it is, saves wait, and
+  // the person picks Keep Mine or Use Other Version
+  const [conflict, setConflict] = useState(false)
+  const conflicted = useRef(false)
+  /** the board could not be kept as a new canvas (the page was to go with the question open) */
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copying = useRef(false)
+  const titleRef = useRef('')
+  /** the revision of the board this page last saw */
+  const rev = useRef(0)
+  /** changes of the board made in this page, and how many of them the last accepted save held */
+  const edits = useRef(0)
+  const savedEdits = useRef(0)
   const api = useRef<ExcalidrawImperativeAPI | null>(null)
-  const lastSig = useRef('')
-  const queued = useRef<Raw[]>([])
+  const lastContent = useRef('')
+  const lastView = useRef('')
+  const queued = useRef<Array<{ skeletons: Raw[]; mine: boolean }>>([])
   /** the board has loaded its stored scene (first onChange); elements added before that wait in `queued` */
   const sceneReady = useRef(false)
+  /** the canvas changed elsewhere before the board had loaded: it is asked for again then */
+  const outdated = useRef(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   /** each save's number, and the highest one sent: a save still waiting for its thumbnail never replaces a newer one */
   const saveNo = useRef(0)
   const sentNo = useRef(0)
+  /** the stored board goes on this page's board (null: it is asked for); what was waiting to be saved here is let go */
+  const adopt = useRef<(b: Board | null) => void>(() => undefined)
+
+  const showConflict = useCallback((newRev: number | undefined): void => {
+    rev.current = Math.max(rev.current, newRev ?? 0)
+    conflicted.current = true
+    setCopyFailed(false)
+    setConflict(true)
+  }, [])
+
+  /**
+   * send the board, with the revision it was drawn on: main writes it only when that is still the latest one. sent: how many
+   * edits the board holds (more can have been made since, while its thumbnail was). going: the
+   * page goes and can show no question, so a board that is not taken is kept as a new canvas
+   */
+  const send = useCallback(
+    (elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles, sent: number, more: Record<string, unknown> = {}): Promise<void> => {
+      return invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, baseRev: rev.current, page: PAGE, ...more }).then((res) => {
+        const r = res as (Partial<Board> & { ok?: boolean; copied?: string }) | null
+        if (r?.ok === false) {
+          setStatus('idle')
+          if (!Array.isArray(r.elements) || conflicted.current) return
+          // the canvas changed elsewhere first. Nothing drawn here is lost by taking it: the board was only made ready for
+          // use and nothing was drawn since, or it is in a new canvas already
+          if (edits.current <= savedEdits.current || (r.copied && edits.current === sent)) return adopt.current(r as Board)
+          return showConflict(r.rev)
+        }
+        if (!r?.ok) return setStatus('idle')
+        savedEdits.current = Math.max(savedEdits.current, sent)
+        rev.current = Math.max(rev.current, r.rev ?? 0)
+        setStatus('saved')
+      })
+    },
+    [showConflict]
+  )
   const saver = useMemo(
     () =>
-      debounce((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
+      debounce((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles, sent: number) => {
+        if (conflicted.current) return
         setStatus('saving')
         const no = ++saveNo.current
-        void thumbnailOf(elements, appState, files)
-          .then((thumbnail) => {
-            if (no < sentNo.current) return undefined
-            sentNo.current = no
-            return invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files, ...(thumbnail ? { thumbnail } : {}) })
-          })
-          .then(() => setStatus('saved'))
+        void thumbnailOf(elements, appState, files).then((thumbnail) => {
+          if (no < sentNo.current || conflicted.current) return undefined
+          sentNo.current = no
+          return send(elements, appState, files, sent, thumbnail ? { thumbnail } : {})
+        })
       }, SAVE_MS, MAX_SAVE_MS),
-    []
+    [send]
   )
-  const titleSaver = useMemo(() => debounce((t: string) => void invoke('canvas.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300, MAX_SAVE_MS), [])
+  const viewSaver = useMemo(() => debounce((appState: AppState) => void invoke('canvas.save', { docId: DOC_ID, view: viewToSave(appState) }), SAVE_MS, MAX_SAVE_MS), [])
+  const titleSaver = useMemo(() => debounce((t: string) => void invoke('canvas.setTitle', { docId: DOC_ID, title: t, fromPage: true, page: PAGE }), 300, MAX_SAVE_MS), [])
+
+  useEffect(() => {
+    adopt.current = (b) => {
+      // no save of the board as it was goes out any more
+      saver.cancel()
+      sentNo.current = ++saveNo.current
+      if (!b) {
+        void invoke('canvas.get', { docId: DOC_ID }).then((d) => {
+          if (d && edits.current <= savedEdits.current) adopt.current(d as Board)
+        })
+        return
+      }
+      const a = api.current
+      if (!a || !sceneReady.current) {
+        outdated.current = true
+        return
+      }
+      const st = { ...a.getAppState(), viewBackgroundColor: '#ffffff', gridModeEnabled: false, ...(b.appState as Partial<AppState>) }
+      a.addFiles(Object.values(b.files ?? {}) as BinaryFileData[])
+      a.updateScene({ elements: restoreElements(realize(b.elements), null), appState: { viewBackgroundColor: st.viewBackgroundColor, gridModeEnabled: st.gridModeEnabled }, captureUpdate: CaptureUpdateAction.NEVER })
+      // Undo starts afresh: an older step of this page would go over what was changed elsewhere since
+      a.history.clear()
+      lastContent.current = contentSig(a.getSceneElementsIncludingDeleted(), st, a.getFiles())
+      rev.current = Math.max(rev.current, b.rev ?? 0)
+      savedEdits.current = edits.current
+      setStatus(conflicted.current ? 'saved' : 'idle')
+      conflicted.current = false
+      setConflict(false)
+      setCopyFailed(false)
+    }
+  }, [saver])
+
   /**
-   * the change still waiting is saved at once, without a new thumbnail (making one takes a moment the page may not
-   * have: it is closing); the save with the thumbnail follows if the page is still there
+   * the page goes with the question still open: the board here is kept as a new canvas, the canvas keeps the other version.
+   * If the page stays (a quit called off), it then shows the canvas's own version; if the copy cannot be made the board
+   * stays here with the question, and the page says so
+   */
+  const keepCopy = useCallback((): void => {
+    const a = api.current
+    if (!a || copying.current) return
+    copying.current = true
+    const sent = edits.current
+    const board = { elements: a.getSceneElementsIncludingDeleted(), appState: appStateToSave(a.getAppState()), files: a.getFiles() }
+    const done = (res: unknown): void => {
+      copying.current = false
+      if (!conflicted.current) return
+      if (!(res as { ok?: boolean } | null)?.ok) return setCopyFailed(true)
+      // drawn on while the copy was made: that is not in the copy, so the question stays
+      if (edits.current === sent) takeOther.current()
+    }
+    void invoke('canvas.save', { docId: DOC_ID, copy: true, title: titleRef.current, ...board }).then(done, () => done(null))
+  }, [])
+  const takeOther = useRef((): void => {
+    savedEdits.current = edits.current
+    adopt.current(null)
+  })
+  const keepMine = (): void => {
+    const a = api.current
+    if (!a) return
+    conflicted.current = false
+    setConflict(false)
+    setCopyFailed(false)
+    edits.current++
+    saver.run(a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles(), edits.current)
+    saver.flush()
+  }
+
+  /**
+   * the page goes: the change not saved yet is sent at once, also one an unanswered save holds, without a new thumbnail
+   * (making one takes a moment the page may not have); the save with the thumbnail follows if the page is still there
    */
   const saveNow = useCallback(() => {
     titleSaver.flush()
+    viewSaver.flush()
+    if (conflicted.current) return keepCopy()
     const waiting = saver.take()
-    if (!waiting) return
-    const [elements, appState, files] = waiting
+    const a = api.current
+    const own = edits.current > savedEdits.current
+    const board: typeof waiting = own && a ? [a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles(), edits.current] : waiting
+    if (!board) return
     sentNo.current = ++saveNo.current
-    void invoke('canvas.save', { docId: DOC_ID, elements, appState: appStateToSave(appState), files })
-    saver.run(elements, appState, files)
-  }, [saver, titleSaver])
+    void send(...board, own ? { going: true, title: titleRef.current } : {})
+    saver.run(...board)
+  }, [saver, send, titleSaver, viewSaver, keepCopy])
 
   /**
    * add elements (skeletons) to the running board and save; until the board has loaded its stored scene they wait
-   * in a queue (an update before that would be replaced by the scene load, and never saved)
+   * in a queue (an update before that would be replaced by the scene load, and never saved). mine: added by the person
+   * in this page, not by main
    */
   const addSkeletons = useCallback(
-    (skeletons: Raw[]) => {
+    (skeletons: Raw[], mine = false) => {
       const a = api.current
       if (!a || !sceneReady.current) {
-        queued.current.push(...skeletons)
+        queued.current.push({ skeletons, mine })
         return
       }
       void fontsReady().then(() => {
@@ -222,8 +356,10 @@ function CanvasPage(): ReactNode {
         const add = fresh.filter((e) => !have.has(e.id))
         if (!add.length) return
         a.updateScene({ elements: [...a.getSceneElementsIncludingDeleted(), ...add], captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+        if (mine) edits.current++
+        lastContent.current = contentSig(a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles())
         // an element main added is saved (with a new thumbnail) whether or not the board reports the change
-        saver.run(a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles())
+        saver.run(a.getSceneElementsIncludingDeleted(), a.getAppState(), a.getFiles(), edits.current)
       })
     },
     [saver]
@@ -233,7 +369,11 @@ function CanvasPage(): ReactNode {
   const markSceneReady = useCallback(() => {
     if (sceneReady.current) return
     sceneReady.current = true
-    if (queued.current.length) addSkeletons(queued.current.splice(0))
+    if (outdated.current) {
+      outdated.current = false
+      adopt.current(null)
+    }
+    for (const q of queued.current.splice(0)) addSkeletons(q.skeletons, q.mine)
   }, [addSkeletons])
 
   useEffect(() => {
@@ -246,10 +386,19 @@ function CanvasPage(): ReactNode {
       }
       if (u.kind !== 'canvas') return
       if (Array.isArray(u.add)) addSkeletons(u.add.map((s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'swyrSkeleton'))))
-      if (typeof u.title === 'string') setTitle(u.title)
+      if (Array.isArray(u.elements)) {
+        // changes made here and not saved yet are never replaced: the person is asked instead
+        if (conflicted.current || edits.current > savedEdits.current) {
+          saver.cancel()
+          showConflict(u.rev)
+        } else adopt.current(u as Board)
+      }
+      // (a title typed here and not saved yet goes out in a moment, and is the later one)
+      if (typeof u.title === 'string' && !titleSaver.waiting()) setTitle(u.title)
     })
     void Promise.all([invoke('canvas.get', { docId: DOC_ID }), fontsReady()]).then(([d]) => {
-      const cd = d as CanvasDocument | null
+      const cd = d as (CanvasDocument & { rev?: number }) | null
+      if (cd) rev.current = cd.rev ?? 0
       setDoc(cd)
       if (cd) setTitle(cd.title)
     })
@@ -260,9 +409,10 @@ function CanvasPage(): ReactNode {
       window.removeEventListener('beforeunload', flush)
       saveNow()
     }
-  }, [addSkeletons, saveNow])
+  }, [addSkeletons, saveNow, saver, showConflict, titleSaver])
 
   useEffect(() => {
+    titleRef.current = title
     document.title = title.trim() || UNTITLED
   }, [title])
 
@@ -291,7 +441,7 @@ function CanvasPage(): ReactNode {
       const size = await imageSize(dataURL)
       const scale = Math.min(1, 480 / Math.max(size.width, size.height))
       a.addFiles([{ id: fileId, dataURL, mimeType: f.type, created: Date.now() } as unknown as BinaryFileData])
-      addSkeletons([{ type: 'image', fileId, x, y, width: Math.round(size.width * scale), height: Math.round(size.height * scale) }])
+      addSkeletons([{ type: 'image', fileId, x, y, width: Math.round(size.width * scale), height: Math.round(size.height * scale) }], true)
       x += 24
       y += 24
     }
@@ -321,8 +471,8 @@ function CanvasPage(): ReactNode {
             titleSaver.run(e.target.value)
           }}
         />
-        <span className="w-14 text-right text-[12px] font-semibold tabular-nums" aria-live="polite">
-          {status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
+        <span className="min-w-14 text-right text-[12px] font-semibold tabular-nums" aria-live="polite" data-canvas-status="">
+          {conflict ? 'Not saved' : status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
         </span>
         <button className="canvas-btn" onClick={() => setLinking((v) => !v)} aria-expanded={linking}>
           <Link2 size={15} strokeWidth={2} /> Add link
@@ -335,7 +485,7 @@ function CanvasPage(): ReactNode {
             onClose={() => setLinking(false)}
             onAdd={(url, t) => {
               const { x, y } = center()
-              addSkeletons([linkCard(url, t, x, y)])
+              addSkeletons([linkCard(url, t, x, y)], true)
               setLinking(false)
             }}
           />
@@ -353,6 +503,22 @@ function CanvasPage(): ReactNode {
           }}
         />
       </header>
+      {conflict && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]" role="alert" data-canvas-conflict="">
+          <span className="min-w-0 flex-1 font-semibold">This canvas changed somewhere else. Your board is still here and not saved.</span>
+          {copyFailed && (
+            <span className="order-last w-full font-semibold" data-canvas-copy-failed="">
+              A copy of your board could not be made. It is still here; choose Keep Mine or Use Other Version.
+            </span>
+          )}
+          <button className="h-8 rounded-lg bg-[var(--fg)] px-3 text-[13px] font-semibold text-(color:--content)" onClick={keepMine}>
+            Keep Mine
+          </button>
+          <button className="h-8 rounded-lg px-3 text-[13px] font-semibold hover:bg-[var(--select)]" onClick={() => takeOther.current()}>
+            Use Other Version
+          </button>
+        </div>
+      )}
       <div className="canvas-board relative min-h-0 flex-1">
         {initialData && (
           <Excalidraw
@@ -365,16 +531,18 @@ function CanvasPage(): ReactNode {
             }}
             onChange={(elements, appState, files) => {
               if (!sceneReady.current) setTimeout(markSceneReady, 0)
-              // everything appStateToSave keeps is in the signature, so a change to any one of them (the grid alone) is saved
-              const sig = `${getSceneVersion(elements)}|${Object.keys(files).length}|${Math.round(appState.scrollX)}|${Math.round(appState.scrollY)}|${appState.zoom.value}|${appState.viewBackgroundColor}|${appState.gridModeEnabled ? 1 : 0}`
-              if (!lastSig.current) {
-                lastSig.current = sig
+              const content = contentSig(elements, appState, files)
+              const view = viewSig(appState)
+              const [was, wasView] = [lastContent.current, lastView.current]
+              lastContent.current = content
+              lastView.current = view
+              if (!was) {
                 // the first change after load saves only when it converted stored skeletons
-                if (!(doc?.elements ?? []).some((e) => (e as Raw).swyrSkeleton)) return
-              }
-              if (sig === lastSig.current) return
-              lastSig.current = sig
-              saver.run(elements, appState, files)
+                if ((doc?.elements ?? []).some((e) => (e as Raw).swyrSkeleton)) saver.run(elements, appState, files, edits.current)
+              } else if (content !== was) {
+                edits.current++
+                saver.run(elements, appState, files, edits.current)
+              } else if (view !== wasView) viewSaver.run(appState)
             }}
             onLinkOpen={(element, event) => {
               event.preventDefault()

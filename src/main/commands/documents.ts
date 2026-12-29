@@ -44,9 +44,30 @@ export const DOCUMENT_PAGE_COMMANDS = [
 
 // ----- helpers
 
-/** main-side revision per document: bumped by changes that did not come from the page itself */
+/** the revision of each document's content (a note's text, a canvas's board): one up with every change, whoever made it */
 const revs = new Map<string, number>()
 const rev = (id: string): number => revs.get(id) ?? 0
+/** the page whose saves made the latest revisions of a document, and the revision its first one of them was made on */
+const runs = new Map<string, { page: string; from: number }>()
+
+/** the content of a document changed: a new revision. page: the page whose save it was (none for a command) */
+function nextRev(id: string, page?: string): number {
+  if (page === undefined) runs.delete(id)
+  else if (runs.get(id)?.page !== page) runs.set(id, { page, from: rev(id) })
+  revs.set(id, rev(id) + 1)
+  return rev(id)
+}
+
+/**
+ * whether a page's save was made on the content stored now: on its latest revision, or on an older one that only this
+ * page's own saves came after (a page sends its next save without waiting for the answer to the last one)
+ */
+function savedOnLatest(id: string, p: Record<string, unknown>): boolean {
+  const base = num(p.baseRev)
+  if (base === rev(id)) return true
+  const run = runs.get(id)
+  return base !== undefined && run !== undefined && run.page === str(p.page) && base >= run.from && base < rev(id)
+}
 
 /** canvas elements main added while a page showed the board, kept until a save from that page includes them */
 const pendingCanvas = new Map<string, Map<string, Record<string, unknown>>>()
@@ -103,11 +124,20 @@ function tell(wc: WebContents, detail: Record<string, unknown>): boolean {
   }
 }
 
-/** tell the open pages of a document about a change made outside them (the page listens for 'doc-updated') */
-function pushToPages(core: Core, docId: string, detail: Record<string, unknown>): number {
+/**
+ * tell the open pages of a document about a change made outside them (the page listens for 'doc-updated'). saved: the
+ * payload of the page's save that made the change, and its window. That page passes over what carries its own name; it is
+ * not told at all when it is the one page of its window that shows the document, so its own content does not come back
+ */
+function pushToPages(core: Core, docId: string, detail: Record<string, unknown>, saved?: { w: SwyrWindow | undefined; p: Record<string, unknown> }): number {
   // sent as data over IPC (the page preload turns it into the event); no script is built from document content
-  const pages = pagesFor(core, docId)
-  for (const wc of pages) tell(wc, { docId, ...detail })
+  const from = saved ? str(saved.p.page) : undefined
+  let pages = pagesFor(core, docId)
+  if (from !== undefined && saved?.w && saved.p.going !== true) {
+    const here = pages.filter((wc) => saved.w?.tabs.idOf(wc))
+    if (here.length === 1) pages = pages.filter((wc) => wc !== here[0])
+  }
+  for (const wc of pages) tell(wc, { docId, ...detail, ...(from !== undefined ? { from } : {}) })
   return pages.length
 }
 
@@ -277,16 +307,48 @@ function addCanvasElement(core: Core, doc: CanvasDocument, el: Record<string, un
   return el
 }
 
-const APP_STATE_KEYS = ['viewBackgroundColor', 'scrollX', 'scrollY', 'zoom', 'gridSize', 'gridModeEnabled', 'theme', 'currentItemFontFamily', 'currentItemStrokeColor']
+/** where a page looks at the board: each page has its own, and it is no part of the content */
+const VIEW_KEYS = ['scrollX', 'scrollY', 'zoom']
+const APP_STATE_KEYS = [...VIEW_KEYS, 'viewBackgroundColor', 'gridSize', 'gridModeEnabled', 'theme', 'currentItemFontFamily', 'currentItemStrokeColor']
 
-function appStateSubset(raw: unknown): Record<string, unknown> {
+function appStateSubset(raw: unknown, keys = APP_STATE_KEYS): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (!raw || typeof raw !== 'object') return out
-  for (const k of APP_STATE_KEYS) {
+  for (const k of keys) {
     const v = (raw as Record<string, unknown>)[k]
     if (v !== undefined) out[k] = v
   }
   return out
+}
+
+/** the board of a save: its elements, and the files (images) they use; files as they are kept when the save has none */
+function boardOf(p: Record<string, unknown>, kept: Record<string, unknown>[] = [], files: Record<string, unknown> = {}): Pick<CanvasDocument, 'elements' | 'files'> {
+  const elements = [...(p.elements as unknown[]).filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object'), ...kept]
+  if (!p.files || typeof p.files !== 'object' || Array.isArray(p.files)) return { elements, files }
+  // keep only files the board still uses
+  const used = new Set(elements.map((e) => e.fileId).filter((x): x is string => typeof x === 'string'))
+  return { elements, files: Object.fromEntries(Object.entries(p.files as Record<string, unknown>).filter(([k]) => used.has(k))) }
+}
+
+/** the content of a canvas as its other pages take it: the board without where one page looks at it */
+function boardPush(doc: CanvasDocument): Record<string, unknown> {
+  const { elements, files } = doc
+  return { kind: 'canvas', elements, files, appState: appStateSubset(doc.appState, APP_STATE_KEYS.filter((k) => !VIEW_KEYS.includes(k))), rev: rev(doc.id) }
+}
+
+/**
+ * the content of a page that goes and could not be saved, because the document changed elsewhere: kept as a document of
+ * its own beside it. Its item id, or undefined when none could be made
+ */
+function keepAsCopy(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, p: Record<string, unknown>): string | undefined {
+  const title = `${(str(p.title) ?? doc.title).trim() || (doc.kind === 'note' ? NOTE_TITLE : CANVAS_TITLE)} (your copy)`
+  const itemId = createDocItem(core, w, doc.kind, { title, markdown: p.markdown, activate: false })
+  if (doc.kind === 'note' || !itemId) return itemId
+  const copy = documents().get(docIdFromUrl(core.store.state.items.find((i) => i.id === itemId)?.url)?.id ?? '')
+  if (copy?.kind !== 'canvas') return undefined
+  Object.assign(copy, boardOf(p, [], doc.files), { appState: appStateSubset(p.appState) })
+  documents().put(copy)
+  return itemId
 }
 
 // ----- media for the Library
@@ -418,13 +480,17 @@ export function registerDocumentCommands(c: Commands): void {
     const doc = docOf(core, p, w, 'note') as NoteDocument | undefined
     if (!doc || typeof p.markdown !== 'string') return false
     const fromPage = num(p.baseRev) !== undefined
-    if (fromPage && (num(p.baseRev) ?? 0) < rev(doc.id)) return { ok: false, rev: rev(doc.id) }
+    if (fromPage && !savedOnLatest(doc.id, p)) {
+      // the note changed since the page last saw it: nothing is written, and the page gets what is stored
+      if (p.markdown === doc.markdown) return { ok: true, rev: rev(doc.id) }
+      const copied = p.going === true ? keepAsCopy(core, w, doc, p) : undefined
+      return { ok: false, rev: rev(doc.id), markdown: doc.markdown, ...(copied ? { copied } : {}) }
+    }
     doc.markdown = p.markdown.slice(0, 20_000_000)
     documents().put(doc)
-    if (!fromPage) {
-      revs.set(doc.id, rev(doc.id) + 1)
-      pushToPages(core, doc.id, { kind: 'note', markdown: doc.markdown, title: doc.title, rev: rev(doc.id) })
-    }
+    nextRev(doc.id, fromPage ? (str(p.page) ?? '') : undefined)
+    // every other page that shows the note takes the change (a command's change goes to all of them, with the title)
+    pushToPages(core, doc.id, { kind: 'note', markdown: doc.markdown, ...(fromPage ? {} : { title: doc.title }), rev: rev(doc.id) }, fromPage ? { w, p } : undefined)
     return { ok: true, rev: rev(doc.id) }
   })
 
@@ -434,7 +500,7 @@ export function registerDocumentCommands(c: Commands): void {
     doc.title = p.title.trim().slice(0, 300)
     documents().put(doc)
     retitleItems(core, doc.id, doc.title || (kind === 'note' ? NOTE_TITLE : CANVAS_TITLE))
-    if (p.fromPage !== true) pushToPages(core, doc.id, { kind, title: doc.title })
+    pushToPages(core, doc.id, { kind, title: doc.title }, p.fromPage === true ? { w, p } : undefined)
     return true
   }
   c.register('note.setTitle', setTitle('note'))
@@ -453,12 +519,30 @@ export function registerDocumentCommands(c: Commands): void {
     return doc ? doc.elements : null
   })
 
-  /** the canvas page saves its scene; elements main added that the page has not seen yet are kept */
+  /**
+   * the canvas page saves its board; elements main added that the page has not seen yet are kept. A save made on an older
+   * revision is not written, and the page gets the one stored. `view` alone (the page was panned or zoomed) changes only
+   * where the board opens. `copy`: the page goes with its question open, and its board is kept as a canvas of its own
+   */
   c.register('canvas.save', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'canvas') as CanvasDocument | undefined
-    if (!doc || !Array.isArray(p.elements)) return false
-    const incoming = p.elements.filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object')
-    const ids = new Set(incoming.map((e) => String(e.id)))
+    if (!doc) return false
+    if (p.view && typeof p.view === 'object') {
+      doc.appState = { ...doc.appState, ...appStateSubset(p.view, VIEW_KEYS) }
+      documents().put(doc)
+      return { ok: true, rev: rev(doc.id) }
+    }
+    if (!Array.isArray(p.elements)) return false
+    if (p.copy === true) {
+      const copied = keepAsCopy(core, w, doc, p)
+      return copied ? { ok: true, copied } : false
+    }
+    const fromPage = num(p.baseRev) !== undefined
+    if (fromPage && !savedOnLatest(doc.id, p)) {
+      const copied = p.going === true ? keepAsCopy(core, w, doc, p) : undefined
+      return { ok: false, ...boardPush(doc), ...(copied ? { copied } : {}) }
+    }
+    const ids = new Set(p.elements.map((e: unknown) => String((e as Record<string, unknown> | null)?.id)))
     const pend = pendingCanvas.get(doc.id)
     const kept: Record<string, unknown>[] = []
     if (pend) {
@@ -468,19 +552,14 @@ export function registerDocumentCommands(c: Commands): void {
       }
       if (!pend.size) pendingCanvas.delete(doc.id)
     }
-    doc.elements = [...incoming, ...kept]
+    Object.assign(doc, boardOf(p, kept, doc.files))
     doc.appState = appStateSubset(p.appState)
-    if (p.files && typeof p.files === 'object' && !Array.isArray(p.files)) {
-      // keep only files the board still uses
-      const used = new Set(doc.elements.map((e) => e.fileId).filter((x): x is string => typeof x === 'string'))
-      const files: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(p.files as Record<string, unknown>)) if (used.has(k)) files[k] = v
-      doc.files = files
-    }
     documents().put(doc)
+    nextRev(doc.id, fromPage ? (str(p.page) ?? '') : undefined)
+    pushToPages(core, doc.id, boardPush(doc), fromPage ? { w, p } : undefined)
     // the page exports a small PNG of the scene with every save; the Library shows it
     if (typeof p.thumbnail === 'string' && documents().setThumbnail(doc.id, p.thumbnail)) pushToLibrary(core, doc.id, { kind: 'canvas', thumbnail: true })
-    return { ok: true, kept: kept.length }
+    return { ok: true, kept: kept.length, rev: rev(doc.id) }
   })
 
   c.register('canvas.addText', ({ core, w }, p) => {
@@ -537,6 +616,7 @@ export function registerDocumentCommands(c: Commands): void {
       st.archive = st.archive.filter((a) => docIdFromUrl(a.item.url)?.id !== doc.id)
     })
     revs.delete(doc.id)
+    runs.delete(doc.id)
     pendingCanvas.delete(doc.id)
     return documents().remove(doc.id)
   })

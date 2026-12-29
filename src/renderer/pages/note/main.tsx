@@ -9,6 +9,7 @@ import Image from '@tiptap/extension-image'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { Placeholder } from '@tiptap/extensions'
 import { Markdown } from '@tiptap/markdown'
+import { EditorState } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { Bold, Code, Heading1, Heading2, ImagePlus, Italic, Link2, List, ListChecks, ListOrdered, StickyNote } from 'lucide-react'
 import '../../common/base.css'
@@ -18,7 +19,7 @@ import type { NoteDocument } from '@shared/types'
 import { isCommitEnter, isComposingKey } from '@shared/keys'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
-import { MAX_SAVE_MS, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
+import { MAX_SAVE_MS, PAGE, debounce, docIdFromLocation, onDocUpdated, readAsDataUrl } from './doc'
 import { noteLinkAddress } from '../../common/links'
 
 const DOC_ID = docIdFromLocation()
@@ -26,6 +27,16 @@ const UNTITLED = 'Untitled note'
 const SAVE_MS = 500
 
 type Loaded = (NoteDocument & { rev?: number }) | null | undefined
+
+/**
+ * a text of the note that was not typed here goes into the editor. Undo starts afresh from it: it is no undo step itself, and
+ * the steps before it belong to the text it replaced, so they would take away what was written elsewhere
+ */
+function putText(editor: Editor, markdown: string): void {
+  editor.commands.setContent(markdown, { contentType: 'markdown', emitUpdate: false })
+  const { doc, selection, plugins } = editor.state
+  editor.view.updateState(EditorState.create({ doc, selection, plugins }))
+}
 
 /** paste or drop image files: they go into the note as data URLs */
 function insertImages(view: EditorView, files: File[]): boolean {
@@ -173,7 +184,7 @@ function NotePage(): ReactNode {
   const [doc, setDoc] = useState<Loaded>(undefined)
   const [title, setTitle] = useState('')
   const [status, setStatus] = useState<'saved' | 'saving' | 'idle'>('idle')
-  // the note changed elsewhere (a command set its text) while this page held text not yet saved: the editor keeps
+  // the note changed elsewhere (in another window, or a command set its text) while this page held text not yet saved: the editor keeps
   // that text, autosave waits, and the person picks Keep Mine or Use Other Version
   const [conflict, setConflict] = useState(false)
   /** the text could not be kept as a new note (the page was to go with the question open) */
@@ -186,6 +197,8 @@ function NotePage(): ReactNode {
   const savedEdits = useRef(0)
   /** the other version while a conflict is shown */
   const other = useRef<string | null>(null)
+  /** showOther, for a save that ends after the page was made anew */
+  const leaveMine = useRef<() => void>(() => undefined)
   const titleRef = useRef('')
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -212,43 +225,53 @@ function NotePage(): ReactNode {
     setCopyFailed(false)
     setConflict(true)
   }, [])
-  const saver = useMemo(
-    () =>
-      debounce((markdown: string) => {
-        if (other.current !== null) return
-        setStatus('saving')
-        const sent = edits.current
-        void invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current }).then((res) => {
-          const r = res as { ok?: boolean; rev?: number } | null
-          if (r && r.ok === false) {
-            // the note changed elsewhere first: the text here is kept, and the other version is offered beside it
-            void invoke('note.get', { docId: DOC_ID }).then((d) => {
-              const nd = d as (NoteDocument & { rev?: number }) | null
-              if (nd) showConflict(nd.markdown, nd.rev)
-            })
-            setStatus('idle')
-            return
-          }
-          if (r?.ok) savedEdits.current = Math.max(savedEdits.current, sent)
-          setStatus(r?.ok ? 'saved' : 'idle')
-        })
-      }, SAVE_MS, MAX_SAVE_MS),
+  /**
+   * send the text, with the revision it was typed on: main writes it only when that is still the latest one. going: the
+   * page goes and can show no question, so a text that is not taken is kept as a new note
+   */
+  const save = useCallback(
+    (markdown: string, going = false): void => {
+      if (other.current !== null) return
+      setStatus('saving')
+      const sent = edits.current
+      void invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current, page: PAGE, ...(going ? { going, title: titleRef.current } : {}) }).then((res) => {
+        const r = res as { ok?: boolean; rev?: number; markdown?: string; copied?: string } | null
+        if (r?.ok === false) {
+          setStatus('idle')
+          // the note changed elsewhere first: the text here is kept, and the other version is offered beside it
+          if (typeof r.markdown !== 'string' || (other.current !== null && (r.rev ?? 0) < rev.current)) return
+          showConflict(r.markdown, r.rev)
+          // the text is in a new note already, and nothing was typed since: the page shows the note as it is
+          if (r.copied && edits.current === sent) leaveMine.current()
+          return
+        }
+        if (r?.ok) {
+          savedEdits.current = Math.max(savedEdits.current, sent)
+          rev.current = Math.max(rev.current, r.rev ?? 0)
+        }
+        setStatus(r?.ok ? 'saved' : 'idle')
+      })
+    },
     [showConflict]
   )
-  const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true }), 300, MAX_SAVE_MS), [])
+  const saver = useMemo(() => debounce((markdown: string) => save(markdown), SAVE_MS, MAX_SAVE_MS), [save])
+  const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true, page: PAGE }), 300, MAX_SAVE_MS), [])
 
   /** the note's own version is loaded into the editor: the page is a plain editor of the note again */
   const showOther = useCallback((): void => {
     if (!editor || other.current === null) return
     // a save still waiting holds the text being let go: it never goes out
     saver.cancel()
-    editor.commands.setContent(other.current, { contentType: 'markdown', emitUpdate: false })
+    putText(editor, other.current)
     other.current = null
     savedEdits.current = edits.current
     setConflict(false)
     setCopyFailed(false)
     setStatus('saved')
   }, [editor, saver])
+  useEffect(() => {
+    leaveMine.current = showOther
+  }, [showOther])
   /**
    * the page goes with a conflict still open: the text here is kept as a new note, the note keeps the other version.
    * If the page stays (a quit called off), it then shows the note's own version, ready to edit; if the copy cannot be
@@ -279,15 +302,20 @@ function NotePage(): ReactNode {
   }
   const takeOther = (): void => showOther()
 
-  // load the note, then follow changes made outside the page (note.setContent from a command)
+  // load the note, then follow changes made outside the page (in another window, or note.setContent from a command)
   useEffect(() => {
     if (!editor) return
+    /** the page is about to go: what is not saved yet is sent now, also what an unanswered save holds (it may be refused) */
+    const flush = (): void => {
+      saver.cancel()
+      titleSaver.flush()
+      if (other.current !== null) keepCopy()
+      else if (edits.current > savedEdits.current) save(editor.getMarkdown(), true)
+    }
     const off = onDocUpdated(DOC_ID, (u) => {
-      // the page is about to go (its window closes, swyr quits): the last edit is sent now, then main is told
+      // its window closes, or swyr quits: the last edit is sent, then main is told
       if (u.flush) {
-        saver.flush()
-        titleSaver.flush()
-        keepCopy()
+        flush()
         void invoke('document.flushed', { docId: DOC_ID })
         return
       }
@@ -299,20 +327,21 @@ function NotePage(): ReactNode {
         } else {
           saver.cancel()
           rev.current = u.rev ?? rev.current
-          editor.commands.setContent(u.markdown, { contentType: 'markdown', emitUpdate: false })
+          putText(editor, u.markdown)
         }
       }
-      if (typeof u.title === 'string') {
-        setTitle(u.title)
-      }
+      // (a title typed here and not saved yet goes out in a moment, and is the later one)
+      if (typeof u.title === 'string' && !titleSaver.waiting()) setTitle(u.title)
     })
     void invoke('note.get', { docId: DOC_ID }).then((d) => {
       const nd = d as (NoteDocument & { rev?: number }) | null
       setDoc(nd)
       if (!nd) return
-      rev.current = nd.rev ?? 0
       setTitle(nd.title)
-      editor.commands.setContent(nd.markdown, { contentType: 'markdown', emitUpdate: false })
+      // a later change is on the page already
+      if ((nd.rev ?? 0) < rev.current) return
+      rev.current = nd.rev ?? 0
+      putText(editor, nd.markdown)
       if (!nd.markdown) editor.commands.focus('end')
     })
     const onUpdate = (): void => {
@@ -320,12 +349,6 @@ function NotePage(): ReactNode {
       saver.run(editor.getMarkdown())
     }
     editor.on('update', onUpdate)
-    // the title has its own saver: both are sent before the page goes, as the canvas page does
-    const flush = (): void => {
-      saver.flush()
-      titleSaver.flush()
-      keepCopy()
-    }
     window.addEventListener('beforeunload', flush)
     return () => {
       off()
@@ -333,7 +356,7 @@ function NotePage(): ReactNode {
       window.removeEventListener('beforeunload', flush)
       flush()
     }
-  }, [editor, saver, titleSaver, keepCopy, showConflict])
+  }, [editor, save, saver, titleSaver, keepCopy, showConflict])
 
   useEffect(() => {
     titleRef.current = title
