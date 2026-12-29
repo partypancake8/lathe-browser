@@ -258,7 +258,13 @@ function addToSplit(core: Core, w: SwyrWindow, opts: AddOptions): string | false
   // (the other windows that show the split stay on their pane, and one that shows the tab it was made of on that tab)
   w.paneFocus.set(splitId, paneId)
   w.activate(splitId, { focus: opts.focus })
+  layoutShowing(core, splitId)
   return splitId
+}
+
+/** lays out the windows that show this split, after a change to its panes, layout or ratios: each stays on its tab and pane */
+function layoutShowing(core: Core, splitId: string): void {
+  for (const w of core.windows) if (w.activeItemId === splitId) w.layout()
 }
 
 /** remove one pane; the tab is archived, with the address, title and icon in `seen`, unless `keep`, in which case it becomes a tab after the split */
@@ -503,7 +509,7 @@ export function registerSplitCommands(c: Commands): void {
       split.panes.itemIds = ids
       split.panes.focused = f === a ? b : f === b ? a : f
     })
-    w.layout()
+    layoutShowing(core, split.id)
     return split.panes.itemIds
   })
 
@@ -512,7 +518,7 @@ export function registerSplitCommands(c: Commands): void {
     if (!split || !w) return false
     const layout = p.layout === 'horizontal' || p.layout === 'vertical' ? p.layout : split.panes.layout === 'horizontal' ? 'vertical' : 'horizontal'
     core.store.update(() => (split.panes.layout = layout))
-    w.layout()
+    layoutShowing(core, split.id)
     return layout
   })
 
@@ -532,7 +538,7 @@ export function registerSplitCommands(c: Commands): void {
       ratios = ratiosForDrag(L.paneArea, n, { layout: split.panes.layout, ratios: split.panes.ratios }, divider, pos)
     }
     core.store.update(() => (split.panes.ratios = ratios!))
-    w.layout()
+    layoutShowing(core, split.id)
     return ratios
   })
 
