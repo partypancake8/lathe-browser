@@ -9,6 +9,8 @@
 //   B2  the toolbar button does not close a panel that is not on screen (a page in full screen)
 //   C1  each pane of a split of four keeps a tenth of it, however its dividers are dragged, also in what is saved
 //   C2  a split saved with a narrower pane comes back with a tenth for it
+//   D1  the find bar is at the top right of the page, not over the side panel's header, at several widths and in a split
+//       with its panes side by side
 // PANEL_ONLY=A1[,A2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -325,6 +327,41 @@ await part('C2', 'a split saved with a narrower pane comes back with a tenth for
     atLeast(await shares(h), 0.1, 'after the restart')
   }, { userData: dir })
 })
+
+// ===================================================================================== D: the find bar
+await part('D1', 'the find bar is at the top right of the page, not over the side panel', () =>
+  withApp(async (h) => {
+    await h.open('page')
+    h.page = at('page')
+    const bar = async (label) => {
+      assert.ok(await h.t.dispatch('find.open'), label)
+      const v = await until(async () => (await h.look()).views.find((x) => x.url.startsWith('swyr://overlay')), `${label}: the find bar`)
+      await h.t.dispatch('find.close')
+      return v.bounds
+    }
+    await h.size(1200)
+    const alone = await bar('no panel')
+    assert.deepEqual(alone, { x: 1192 - 360 - 12, y: 50, width: 360, height: 52 }, 'without a panel')
+    assert.equal(await h.click(), true)
+    for (const [width, sidebar] of [[1200, 260], [854, 260], [600, 260], [600, 400]]) {
+      const label = `${width} with a sidebar of ${sidebar}`
+      await h.t.dispatch('sidebar.setWidth', { width: sidebar })
+      await h.size(width)
+      const { page, frame } = await onScreen(h, label)
+      const b = await bar(label)
+      assert.ok(b.x >= page.x && b.x + b.width <= page.x + page.width && b.y >= page.y, `${label}: the bar at ${JSON.stringify(b)} is in the page at ${JSON.stringify(page)}`)
+      // beside the panel, or under the header with the close button
+      assert.ok(b.x + b.width <= frame.x || b.y >= frame.y + 36, `${label}: the bar at ${JSON.stringify(b)} is off the panel's header at ${JSON.stringify(frame)}`)
+    }
+    // a split with its panes side by side: at the right of the last one
+    await h.t.dispatch('sidebar.setWidth', { width: 260 })
+    await h.size(1200)
+    assert.ok(await h.t.dispatch('split.add'))
+    await until(async () => (await h.win()).paneRects.length === 2 && (await h.win()).sidePanel, 'two panes beside the panel')
+    const last = (await h.win()).paneRects[1]
+    const b = await bar('split')
+    assert.equal(b.x + b.width + 12, last.x + last.width)
+  }))
 
 server.close()
 server.closeAllConnections?.()

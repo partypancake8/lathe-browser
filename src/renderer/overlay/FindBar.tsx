@@ -1,4 +1,4 @@
-// Find in page: a small bar at the top right of the content area; Find and Replace adds a second row.
+// Find in page: a small bar at the top right of the page area, clear of a side panel's header; Find and Replace adds a second row.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { invoke } from '../common/store'

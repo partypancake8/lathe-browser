@@ -216,8 +216,9 @@ export function computeLayout(input: LayoutInput): LayoutOutput {
       break
     case 'find':
     case 'findReplace': {
-      const w = Math.min(360, content.width)
-      overlay = { x: content.x + content.width - w - 12, y: content.y + 10, width: w, height: input.overlay === 'findReplace' ? 96 : 52 }
+      // at the top right of the panes, clear of a side panel's header
+      const w = Math.min(360, paneArea.width)
+      overlay = { x: Math.max(paneArea.x, paneArea.x + paneArea.width - w - 12), y: paneArea.y + 10, width: w, height: input.overlay === 'findReplace' ? 96 : 52 }
       break
     }
     case 'sidebar':
