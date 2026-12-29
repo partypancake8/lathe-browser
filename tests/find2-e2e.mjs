@@ -10,6 +10,7 @@
 // FR7: a tab selected while the find bar is open: the bar closes and the page left behind has no highlights any more.
 // FR8: the same when the window goes to another space, one with no tab.
 // FR9: the same when the tab in front leaves the window's list: pinned from a blank window, or moved to another space.
+// FR10: words that come from the find bar once it is closed are kept for the next time, and nothing is searched.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { launch, sleep } from './harness.mjs'
@@ -146,8 +147,12 @@ try {
   r = await timedRun('find.replace', { query: 'zz', replacement: 'q' })
   assert.equal(typeof r.v, 'number')
   assert.ok(r.ms < 6000, `answered in ${r.ms} ms`)
+  // (with no find bar open the words would not reach the page)
+  assert.equal(await t.dispatch('find.open'), true)
+  await t.waitFor((s) => s.windows[0].overlay?.kind === 'find', 'the find bar on the hanging tab')
   for (const c of ['find.update', 'find.next', 'find.prev', 'find.close']) {
     r = await timedRun(c, c === 'find.update' ? { query: 'zz' } : {})
+    if (c === 'find.update') assert.equal(r.v, true, 'the search was sent to the page')
     assert.ok(r.ms < 2000, `${c} answered in ${r.ms} ms`)
   }
 
@@ -220,6 +225,30 @@ try {
   left.pinned = await highlights(url('/words-d'), false)
   if (left.pinned) message += `; pinned, after repaint: ${await afterRepaint(blank, pinned, url('/words-d'))}`
   assert.deepEqual(left, { moved: 0, pinned: 0 }, message)
+
+  step('FR10 words that come once the find bar is closed search nothing')
+  const late = await inWin(main, 'tab.new', { url: url('/words-e') })
+  await t.waitFor((s) => winOf(s, main).activeItemId === late && s.items.find((i) => i.id === late).title === 'Words', 'one more page with the words')
+  await findWords(main, url('/words-e'))
+  await inWin(main, 'find.close')
+  await t.waitFor((s) => !winOf(s, main).overlay, 'no find bar')
+  assert.equal(await highlights(url('/words-e'), false), 0, 'highlights stay once the find bar is closed')
+  await t.app.evaluate(({ webContents }, address) => {
+    globalThis.__found = 0
+    webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address).on('found-in-page', () => globalThis.__found++)
+  }, url('/words-e'))
+  const began = await inWin(main, 'find.update', { query: 'and' })
+  // (the answer tells at once whether a search began; one that did shows in the page a moment later, and that nothing comes cannot be waited for)
+  await sleep(500)
+  assert.deepEqual(
+    { began, found: await t.app.evaluate(() => globalThis.__found), highlights: await highlights(url('/words-e'), false) },
+    { began: false, found: 0, highlights: 0 },
+    'the page was searched with no find bar open'
+  )
+  assert.ok(!winOf(await t.state(), main).overlay, 'still no find bar')
+  await inWin(main, 'find.open')
+  const reopened = await t.waitFor((s) => winOf(s, main).overlay?.kind === 'find' && winOf(s, main).overlay.matches === 2, 'the find bar with the words that came late')
+  assert.equal(winOf(reopened, main).overlay.query, 'and')
 } finally {
   for (const res of hung) res.destroy()
   for (const res of held.values()) res.destroy()

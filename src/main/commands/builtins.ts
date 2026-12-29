@@ -878,15 +878,14 @@ export function registerBuiltins(c: Commands): void {
   const privateFind = new WeakMap<SwyrWindow, string>()
   const lastFind = (w: SwyrWindow): string => (w.incognito ? (privateFind.get(w) ?? '') : regularFind)
   c.register('find.update', ({ w }, p) => {
-    const wc = w?.activeContents()
+    if (!w) return false
     const query = str(p.query) ?? ''
-    if (!wc || !w) return false
     if (w.incognito) privateFind.set(w, query)
     else regularFind = query
-    if (w.overlayState?.kind === 'find') {
-      w.overlayState.query = query
-      delete w.overlayState.stoppedAt
-    }
+    // (the bar's words can come once it is closed: kept for the next time, but no bar would end a search begun now)
+    if (w.overlayState?.kind !== 'find') return false
+    w.overlayState.query = query
+    delete w.overlayState.stoppedAt
     return w.find(query)
   })
   const findStep = (forward: boolean) => ({ core, w }: CommandContext) => {
