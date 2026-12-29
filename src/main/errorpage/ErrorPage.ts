@@ -1,6 +1,7 @@
 // Friendly error page: a tab whose main-frame load fails shows swyr://error?code=&name=&url= in place.
 import type { WebContents } from 'electron'
 import { startLoad } from '../dialogs/PageDialogs'
+import { httpsFirstAgain, httpsFirstLoadUrl } from '../network/HttpsFirst'
 
 export const ERROR_PAGE = 'swyr://error'
 
@@ -71,7 +72,7 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
 /** the one swyr or extension address main last showed an error page for in a page, while that error page is there */
 const reloadable = new WeakMap<WebContents, string>()
 
-/** the swyr and extension addresses main showed an error page for in a page: that error page can come again, with Back */
+/** the swyr, extension and file addresses main showed an error page for in a page: that error page can come again, with Back */
 const ownFailed = new WeakMap<WebContents, Set<string>>()
 
 /**
@@ -94,10 +95,9 @@ export function showErrorPage(wc: WebContents, code: number, name: string, url: 
   if (!isMainFrame || IGNORED.has(code) || wc.isDestroyed()) return false
   const ownPage = own && isOwnPageUrl(url) && !isErrorPageUrl(url)
   if (!ownPage && !WEB_OR_FILE.test(url)) return false
-  if (ownPage) {
-    reloadable.set(wc, url)
-    ownFailed.set(wc, (ownFailed.get(wc) ?? new Set()).add(url))
-  } else reloadable.delete(wc)
+  if (ownPage) reloadable.set(wc, url)
+  else reloadable.delete(wc)
+  if (ownPage || /^file:/i.test(url)) ownFailed.set(wc, (ownFailed.get(wc) ?? new Set()).add(url))
   dropFailedEntries(wc, url, (at) => failedUrlOf(at) === url)
   startLoad(wc, errorPageUrl(code, name || `ERR_${Math.abs(code)}`, url), false)
   return true
@@ -183,4 +183,77 @@ function loadInstead(wc: WebContents, page: string, url: string): void {
     dropFailedEntries(wc, url, (at) => sameAddress(at, url), page)
     startLoad(wc, url)
   })
+}
+
+/**
+ * Reload on an error page: the address that failed is loaded (a certificate that is not accepted fails again). After an
+ * HTTPS-first try that is the https address it tried, which gets the same page again when it fails again. false: the page is no error page, or one about a
+ * swyr, extension or file address main did not show it for: it is reloaded as any page.
+ */
+export function retryFailed(wc: WebContents, hard: boolean, byPerson: boolean | 'button'): boolean {
+  const page = wc.getURL()
+  const url = errorAddressOf(page)
+  if (!url) return false
+  if (isOwnPageUrl(url)) {
+    if (reloadable.get(wc) !== url) return false
+    loadInstead(wc, page, url)
+    return true
+  }
+  if (!WEB_OR_FILE.test(url) || (/^file:/i.test(url) && !ownFailed.get(wc)?.has(url))) return false
+  const load = httpsFirstLoadUrl(wc, url)
+  if (triedAddressOf(page)) httpsFirstAgain(wc, url)
+  dropRetried(wc, page, url)
+  // hard: past the cache, with the headers the engine's own hard reload sends
+  startLoad(wc, load, byPerson, hard ? { extraHeaders: 'pragma: no-cache\ncache-control: no-cache\n' } : undefined)
+  return true
+}
+
+/** the host and path of an address: the same for its http and its https form */
+const placeOf = (url: string): string => {
+  try {
+    const u = new URL(url)
+    return `${u.hostname}${u.pathname}${u.search}`
+  } catch {
+    return url
+  }
+}
+
+/** per page: takes back the history cleanup that waits for a retry */
+const waitingRetry = new WeakMap<WebContents, () => void>()
+
+/**
+ * a retry puts a page in the history after the error page `page`, as every load does: once the site or the next error
+ * page is there, the old error page leaves the history, with what the retry left between the two. A load of another
+ * address ends the wait and nothing is dropped.
+ */
+function dropRetried(wc: WebContents, page: string, url: string): void {
+  waitingRetry.get(wc)?.()
+  const h = wc.navigationHistory
+  const at = h.getActiveIndex()
+  if (h.getEntryAtIndex(at)?.url !== page) return
+  const off = (): void => {
+    waitingRetry.delete(wc)
+    if (wc.isDestroyed()) return
+    wc.off('did-navigate', onCommit)
+    wc.off('did-start-navigation', onStart)
+  }
+  const onCommit = (): void => {
+    off()
+    try {
+      if (h.getEntryAtIndex(at)?.url !== page) return
+      for (let i = h.getActiveIndex() - 1; i >= at; i--) h.removeEntryAtIndex(i)
+    } catch {
+      /* history cleanup is best effort */
+    }
+  }
+  const onStart = (d: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+    if (!d.isMainFrame || d.isSameDocument) return
+    if (!isErrorPageUrl(d.url) && placeOf(d.url) !== placeOf(url)) return off()
+    // after the cleanup of showErrorPage, which looks at the entry right behind the new error page
+    wc.off('did-navigate', onCommit)
+    wc.on('did-navigate', onCommit)
+  }
+  waitingRetry.set(wc, off)
+  wc.on('did-navigate', onCommit)
+  wc.on('did-start-navigation', onStart)
 }

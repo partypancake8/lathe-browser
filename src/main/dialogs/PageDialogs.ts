@@ -30,6 +30,7 @@ import { addressParts } from '@shared/address'
 import { hasShownPage, noteSpareLoad } from '../views/spareMark'
 // a cycle (HttpsFirst.ts -> this file): safe, both sides are only called once swyr runs
 import { httpsFirstLoadUrl } from '../network/HttpsFirst'
+import { retryFailed } from '../errorpage/ErrorPage'
 // a cycle too (PermissionPrompts.ts -> this file), called once swyr runs
 import { isDocumentPage, unsavedDocumentPages } from '../commands/documents'
 import { closeQuestion, openQuestion, stopWaiting, tooEarlyForYes, type Handover } from '../sitesettings/PermissionPrompts'
@@ -561,6 +562,8 @@ const firstCommits = new WeakMap<WebContents, FirstCommit>()
 const personRank = (b: boolean | 'button' | null): number => (b === true ? 3 : b === 'button' ? 2 : b === false ? 1 : 0)
 
 function reloadNow(wc: WebContents, hard: boolean, byPerson: boolean | 'button' | null): void {
+  // an error page stands for the address that failed: a reload someone or an extension asked for loads that address
+  if (byPerson !== false && retryFailed(wc, hard, byPerson ?? false)) return
   const run = (): void => (hard ? wc.reloadIgnoringCache() : wc.reload())
   if (byPerson === null) run()
   else startNavigation(wc, run, byPerson)

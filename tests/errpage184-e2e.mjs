@@ -1,4 +1,4 @@
-// The error page of a load that failed (A). Hidden launches with a temporary profile; servers on this machine
+// The error page of a load that failed (A, B). Hidden launches with a temporary profile; servers on this machine
 // only, with made-up names mapped to it.
 //   A1  a clicked link, a script and a redirect that end in a failure: the address bar, Copy URL, the bar of Cmd+L and
 //       the saved tab have the address that failed
@@ -10,6 +10,12 @@
 //       unload https is tried again and the notice is there again; nothing is asked for over http
 //   A7  the same where the https site sends the tab to an http address of its host
 //   A8  a link to a download and one that gets no page (204) leave the address of the page that stays
+//   B1  Cmd+R, the toolbar's Reload and Cmd+Shift+R on an error page load the address that failed; Back leaves the site
+//   B2  Reload while the site is still down shows the error page again and adds nothing to the history
+//   B3  Reload on a certificate error and on the notice of a site without https tries https again: the certificate is
+//       not accepted and nothing is asked for over http
+//   B4  Reload on the error page of a file that was not there opens the file
+//   B5  Reload on the notice of a site on a port of its own tries https again and does not go to http
 // ERRPAGE_ONLY=A1[,B2] runs only those parts; the run fails at the end when a part failed.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -20,6 +26,7 @@ import https from 'node:https'
 import net from 'node:net'
 import path from 'node:path'
 import tls from 'node:tls'
+import { pathToFileURL } from 'node:url'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
@@ -386,6 +393,136 @@ await part('A8', 'a link to a download and one that gets no page leave the addre
     await h.settled((f) => f.url === A, 'the page that stays')
     await h.says(A, name)
   }
+})
+
+await part('B1', 'Cmd+R, the toolbar button and Cmd+Shift+R load the address that failed', async (h) => {
+  const wrong = []
+  const A = home.at('b1')
+  await h.open(A)
+  const ways = {
+    'Cmd+R': () => h.key('r'),
+    'the toolbar button': async () => assert.ok(await h.page('swyr://shell', `(() => { const b = document.querySelector('button[title^="Reload"]'); b?.click(); return Boolean(b) })()`), 'the button is there'),
+    'Cmd+Shift+R': () => h.key('r', ['meta', 'shift'])
+  }
+  let n = 0
+  for (const [name, reload] of Object.entries(ways)) {
+    const B = other.at('back-' + ++n)
+    await h.go(A)
+    await h.inWin(h.W, 'tab.navigate', { url: B })
+    await h.error(B)
+    await other.start()
+    try {
+      const before = other.hits.length
+      await reload()
+      const f = await h.settled((x) => x.url === B && x.title === 'other back-' + n, `${name}: the page of the site`, h.W, 5000)
+      const got = other.hits.slice(before).filter((x) => x.url === '/back-' + n)
+      assert.equal(got.length, 1, `${name}: one request`)
+      if (n === 3) assert.equal(got[0].headers['cache-control'], 'no-cache', `${name} asks past the cache`)
+      assert.deepEqual(f.entries.slice(-2), [A, B], `${name}: the error page has left the history`)
+      await h.says(B, name)
+    } catch (e) {
+      wrong.push(e.message)
+    } finally {
+      await other.stop()
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('B2', 'Reload while the site is down: the error page again, nothing more in the history', async (h) => {
+  const A = linkTo('b2', other.at('down'))
+  const B = other.at('down')
+  await h.open(A)
+  await h.click()
+  const { entries } = await h.error(B)
+  assert.equal(entries.length, 2, entries.join(' '))
+  for (const hard of [false, true]) {
+    // the page is marked, so that the next one is told from it
+    await h.page('swyr://error', 'window.__old = true')
+    await h.inWin(h.W, 'tab.reload', { hard })
+    await until(async () => (await h.page('swyr://error', 'window.__old !== true && document.querySelectorAll("button").length > 0')) === true, 'the next error page')
+    const f = await h.error(B)
+    assert.deepEqual(f.entries, entries, 'the history after a reload')
+    assert.equal(f.index, 1)
+  }
+  await h.inWin(h.W, 'tab.back')
+  await h.settled((f) => f.url === A, 'the page before the site')
+  // (a retry the person leaves for another page takes nothing out of the history)
+  await h.click()
+  await h.error(B)
+  await other.start()
+  try {
+    await h.inWin(h.W, 'tab.reload')
+    const f = await h.settled((x) => x.url === B, 'the site', h.W, 5000)
+    assert.deepEqual(f.entries, [A, B])
+  } finally {
+    await other.stop()
+  }
+})
+
+await part('B3', 'Reload on a certificate error and on the notice tries https again and nothing else', async (h) => {
+  const wrong = []
+  for (const [name, host, url, https] of [
+    ['certificate', HOSTS[0], `https://${HOSTS[0]}:${SP}/shut`, null],
+    ['notice', HOSTS[1], `http://${HOSTS[1]}:${plain.port}/shut`, '1']
+  ]) {
+    try {
+      const A = home.at('b3-' + name)
+      await h.open(A)
+      await h.inWin(h.W, 'tab.navigate', { url })
+      await h.error(url, https)
+      const before = { tries: secure.tries, http: plain.hits.length, hits: secure.hits.length }
+      await h.inWin(h.W, 'tab.reload')
+      await until(() => secure.tries > before.tries, `${name}: another try over https`, 4000)
+      await sleep(500)
+      const f = await h.error(url, https)
+      assert.deepEqual([plain.hits.length, secure.hits.length], [before.http, before.hits], `${name}: no request over http, none past the certificate`)
+      assert.ok(f.entries.filter((e) => e.startsWith('swyr://error')).length === 1, `${name}: one error page in the history: ${f.entries.join(' ')}`)
+      secure.mended.add(host)
+      await h.inWin(h.W, 'tab.reload')
+      const at = `https://${host}:${SP}/shut`
+      const now = await h.settled((x) => x.url === at && x.title === 'secure shut', `${name}: the page over https`, h.W, 6000)
+      assert.equal(plain.hits.length, before.http, `${name}: still no request over http`)
+      assert.ok(!now.entries.some((e) => e.startsWith('swyr://error')), `${name}: no error page left in the history: ${now.entries.join(' ')}`)
+    } catch (e) {
+      wrong.push(e.message)
+    }
+  }
+  assert.deepEqual(wrong, [])
+})
+
+await part('B4', 'Reload on the error page of a file that was not there opens it', async (h) => {
+  const file = path.join(dir, 'late.html')
+  const url = pathToFileURL(file).href
+  await h.inWin(h.W, 'tab.new', { url })
+  await h.error(url)
+  fs.writeFileSync(file, '<!doctype html><title>late file</title>')
+  await h.inWin(h.W, 'tab.reload')
+  await until(async () => (await h.ev(({ webContents }, u) => webContents.getAllWebContents().find((x) => x.getURL() === u)?.getTitle(), url)) === 'late file', 'the file', 4000)
+})
+
+await part('B5', 'Reload on the notice of a site on a port of its own tries https again and does not go to http', async (h) => {
+  both.http.length = 0
+  const host = 'reload.example.com'
+  const O = `http://${host}:${OP}/x`
+  const T = `https://${host}:${OP}/x`
+  await h.open(home.at('b5'))
+  await h.inWin(h.W, 'tab.navigate', { url: `${host}:${OP}/x` })
+  await h.error(O, '1')
+  for (const hard of [false, true]) {
+    const tries = both.tries
+    await h.page('swyr://error', 'window.__old = true')
+    await h.inWin(h.W, 'tab.reload', { hard })
+    await until(async () => both.http.length || (await h.page('swyr://error', 'window.__old !== true && document.querySelectorAll("button").length > 0')) === true, 'the next page')
+    assert.deepEqual(await notOnNotice(h, O, T, 'after Reload'), [])
+    assert.ok(both.tries > tries, 'https was tried again')
+    const { entries } = await h.front()
+    assert.equal(entries.filter((e) => e.startsWith('swyr://error')).length, 1, 'one notice in the history: ' + entries.join(' '))
+  }
+  secure.mended.add(host)
+  await h.inWin(h.W, 'tab.reload')
+  await h.settled((x) => x.url === T && x.title === 'secure x', 'the page over https', h.W, 6000)
+  assert.deepEqual(both.http, [], 'asked for over http')
 })
 
 for (const s of [home, plain]) await s.stop()
