@@ -647,7 +647,9 @@ export class TabViews {
    * unload the least recent tabs past the warm limit. A tab still on its first load is unloaded only when the hard
    * cap (WARM_CACHE) leaves no other choice, so tabs opened in a quick burst get to finish loading and keep their
    * titles; one that is unloaded anyway is named after its address until it loads (see destroy). A page noted in typedIn
-   * is extra: it is not unloaded here and does not count, so noted pages make no other tab go.
+   * is extra: it is not unloaded here and does not count, so noted pages make no other tab go. A tab whose own side
+   * panel is open counts but stays (the panel closes with the page): the next least recent one goes instead, and with
+   * no other to take, more stay loaded than the limit.
    */
   private trim(current?: string): void {
     const keep = this.protectedIds()
@@ -656,6 +658,10 @@ export class TabViews {
       const wc = this.views.get(x)?.webContents
       return !!wc && !wc.isDestroyed() && !wc.isCrashed() && typedIn.has(wc)
     }
+    const hasPanel = (x: string): boolean => {
+      const wc = this.views.get(x)?.webContents
+      return !!wc && !wc.isDestroyed() && extensionsService()?.apis.sidePanels.openForTab(wc.id) === true
+    }
     const counted = this.mru.filter((x) => !typed(x))
     // tabs already on their way out (asked below, or by the idle unloading) no longer count
     const loaded = (): number => counted.filter((x) => !this.unloading.has(x) && this.views.has(x)).length
@@ -663,7 +669,7 @@ export class TabViews {
     while (loaded() > WARM_LIMIT) {
       const candidates = [...counted]
         .reverse()
-        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && this.views.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS)
+        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && this.views.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS && !hasPanel(x))
       const victim = candidates.find((x) => this.settled.has(x)) ?? (loaded() > WARM_CACHE ? candidates[0] : undefined)
       if (!victim) break
       if (this.mayObject(victim)) void this.evict(victim)

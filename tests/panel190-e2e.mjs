@@ -4,6 +4,8 @@
 //   A1  a tab whose own side panel is open is not unloaded for being out of sight, and what was typed in the panel stays;
 //       a tab without one is unloaded meanwhile, and so is that tab once its panel was closed
 //   A2  the same for the unload under memory pressure
+//   E1  nor by the unload that keeps at most eight pages loaded in a window: the next least recent tabs go instead
+//   E2  with a panel open on each tab that could go, more pages than that stay loaded
 //   B1  in a narrow window the page keeps at least 320 px beside the panel, and the panel lies over the page when there is
 //       no room for both; its close button is on screen, and what was typed in the panel stays through all sizes
 //   B2  the toolbar button does not close a panel that is not on screen (a page in full screen)
@@ -166,6 +168,35 @@ await part('A2', 'nor under memory pressure', () =>
     const own = await outOfSight(h, 25000)
     await stillThere(h, own)
   }, { env: { SWYR_TAB_UNLOAD_MS: '40000', SWYR_TAB_UNLOAD_RSS_MB: '1' } }))
+
+// ===================================================================================== E: the limit of loaded pages
+await part('E1', 'the unload that keeps at most eight pages loaded takes the next least recent tabs instead', () =>
+  withApp(async (h) => {
+    const own = await h.open('own')
+    await h.write('half a letter')
+    const tabs = []
+    for (let i = 0; i < 9; i++) tabs.push(await h.open('t' + i))
+    // pages still on their first load go last: each of these had finished
+    await sleep(1000)
+    const names = new Map([[own, 'own'], ...tabs.map((id, i) => [id, 't' + i])])
+    const loaded = (await h.win()).loaded.map((id) => names.get(id) ?? 'another tab')
+    assert.deepEqual(loaded.sort(), ['own', 't2', 't3', 't4', 't5', 't6', 't7', 't8'], 'loaded: ' + loaded.join(' '))
+    await stillThere(h, own)
+  }))
+
+await part('E2', 'with a panel open on each tab that could go, more pages stay loaded than the limit', () =>
+  withApp(async (h) => {
+    const own = []
+    for (const name of ['own', 'own2', 'own3']) {
+      own.push(await h.open(name))
+      await h.write('half a letter')
+    }
+    await h.open('front')
+    await sleep(1000)
+    const { loaded } = await h.win()
+    assert.deepEqual(own.map((id) => loaded.includes(id)), [true, true, true], `of three tabs with a panel ${own.filter((id) => loaded.includes(id)).length} are loaded`)
+    for (const id of own) await stillThere(h, id)
+  }, { env: { SWYR_WARM_TABS: '2' } }))
 
 // ===================================================================================== B: a narrow window
 const PAGE_MIN = 320
