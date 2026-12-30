@@ -4,9 +4,10 @@
 // site or another app something (site permissions, app link answers, blocker exceptions, certificate decisions,
 // installed extensions, secrets) is never read from the file. Security settings only move in the safe direction: a file
 // can turn protection on, never off. Page styles are never imported (they inject CSS into sites). A file that fails a
-// check changes nothing.
+// check changes nothing. Once a file is taken, entries that do not come in as it has them are counted by kind (countLost,
+// at the end, with what is not counted), and leftOutText says the numbers to the person.
 import fs from 'node:fs'
-import type { ArchiveEntry, Bookmark, Item, LinkRule, PersistedState, Profile, Settings, SiteSearch, Space, SwyrDocument } from '@shared/types'
+import type { ArchiveEntry, Bookmark, CanvasDocument, Item, LinkRule, PersistedState, Profile, Settings, SiteSearch, Space, SwyrDocument } from '@shared/types'
 import { spacesOn } from '@shared/ops'
 import { importFailure } from '@shared/importer'
 import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
@@ -56,6 +57,85 @@ export interface ImportedData {
   /** what was left out, for the confirmation and the result */
   dropped: { items: number; settings: string[] }
 }
+
+/** why something of a file does not come in as it is */
+const WHY = {
+  refused: 'Left out (not allowed in an import)',
+  over: 'Left out (too large or too many)',
+  here: 'Removed here (their space is not in the file)',
+  cut: 'Cut short (too long)',
+  changed: "Changed by the import's cleaning"
+}
+const count = (one: string, many: string) => (n: number) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
+/** what it is, in words for the person */
+const WHAT = {
+  profiles: count('private profile', 'private profiles'),
+  spaces: count('space', 'spaces'),
+  docTabs: count('tab with a note or canvas', 'tabs with notes or canvases'),
+  fileTabs: count('tab with a local file', 'tabs with local files'),
+  ownTabs: count("tab with a page of lathe's own", "tabs with pages of lathe's own"),
+  tabs: count('other tab', 'other tabs'),
+  items: count('other sidebar item', 'other sidebar items'),
+  archive: count('closed tab in the archive', 'closed tabs in the archive'),
+  bookmarks: count('bookmark', 'bookmarks'),
+  documents: count('note or canvas', 'notes and canvases'),
+  images: count('image on a canvas', 'images on canvases'),
+  shapes: count('frame or other element on a canvas', 'frames and other elements on canvases'),
+  shapeLinks: count('link on a canvas element', 'links on canvas elements'),
+  shapeData: count("canvas element's data of another program", "canvas elements' data of other programs"),
+  boards: count('canvas background or grid', 'canvas backgrounds and grids'),
+  searches: count('search shortcut', 'search shortcuts'),
+  linkRules: count('link rule', 'link rules'),
+  shortcuts: count('keyboard shortcut', 'keyboard shortcuts'),
+  styles: count('page style', 'page styles'),
+  settings: count('other setting', 'other settings'),
+  names: count('title, name or rule', 'titles, names and rules'),
+  notes: count('note', 'notes'),
+  places: count('item whose folder or split did not come in', 'items whose folder or split did not come in'),
+  splits: count('split (its panes)', 'splits (their panes)'),
+  looks: count('space (icon or colors)', 'spaces (icon or colors)'),
+  details: count('entry (another detail)', 'entries (other details)'),
+  parts: count('other part of the file', 'other parts of the file')
+}
+type Why = keyof typeof WHY
+type What = keyof typeof WHAT
+/** how many of each; incomplete: the counting failed on the way */
+export type Lost = Partial<Record<`${Why}.${What}`, number>> & { incomplete?: true }
+export function lose(lost: Lost, why: Why, what: What, n = 1): void {
+  if (n > 0) lost[`${why}.${what}`] = (lost[`${why}.${what}`] ?? 0) + n
+}
+const list = (parts: string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0])
+
+/** the same words with spaces off */
+const WHY_ONE = { ...WHY, here: 'Removed here (nothing in the file goes with them)' }
+const WHAT_ONE = { ...WHAT, spaces: count('other entry', 'other entries'), looks: count('sidebar (icon or colors)', 'sidebars (icon or colors)') }
+
+/** what is left out, cut short or changed, and why, with the numbers ('' for nothing) */
+export function leftOutText(lost: Lost, spaces: boolean): string {
+  const whys = spaces ? WHY : WHY_ONE
+  const whats = spaces ? WHAT : WHAT_ONE
+  const says = (Object.keys(WHY) as Why[])
+    .map((why) => ({ why, parts: (Object.keys(WHAT) as What[]).filter((what) => lost[`${why}.${what}`]).map((what) => whats[what](lost[`${why}.${what}`]!)) }))
+    .filter(({ parts }) => parts.length)
+    .map(({ why, parts }) => `${whys[why]}: ${list(parts)}.`)
+  return [...says, ...(lost.incomplete ? ['lathe could not count everything that was left out.'] : [])].join(' ')
+}
+/** what came in, with the numbers */
+export function cameInText(d: Pick<ImportedData, 'spaces' | 'items' | 'archive' | 'bookmarks'>, documents: number, spaces: boolean): string {
+  const closed = d.archive.reduce((n, a) => n + entrySize(a), 0)
+  return list([
+    ...(spaces ? [WHAT.spaces(d.spaces.length)] : []),
+    count('sidebar item', 'sidebar items')(d.items.length),
+    ...(closed ? [WHAT.archive(closed)] : []),
+    ...(d.bookmarks?.length ? [WHAT.bookmarks(d.bookmarks.length)] : []),
+    ...(documents ? [WHAT.documents(documents)] : [])
+  ])
+}
+/** how many closed tabs an entry of the archive is: the one it is for and those closed with it */
+export const entrySize = (a: unknown): number => 1 + (isObj(a) && Array.isArray(a.children) ? a.children.length : 0)
+
+/** for every export: what its file does not hold, and what an import does not take from it */
+export const NOT_CARRIED = 'The file has no history or passwords, and an import leaves out page styles, site permissions, extensions and some settings.'
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -479,13 +559,229 @@ export function sanitizeImport(raw: Record<string, unknown>, cur: PersistedState
 }
 
 /** the question before anything is replaced: what goes, what comes, and what is never taken from a file */
-export function importQuestion(d: ImportedData, spaces = true): { message: string; detail: string } {
+export function importQuestion(d: ImportedData, spaces = true, lost: Lost = {}): { message: string; detail: string } {
   return {
     message: 'Replace your lathe data with this export?',
     detail:
       `Your ${spaces ? 'spaces, ' : ''}tabs, favorites, archive and settings${d.bookmarks ? ' and bookmarks' : ''} are replaced by the ${spaces ? `${d.spaces.length} spaces and ` : ''}${d.items.length} items in the file, and its ${d.documents.length} notes and canvases are restored. ` +
+      (leftOutText(lost, spaces) && `${leftOutText(lost, spaces)} `) +
       'The file can change your search engine and its suggestions address, keyboard shortcuts and link rules. Page styles are not imported: the styles on this Mac stay as they are. ' +
       'Settings that grant sites or apps access (site permissions, app links, sites where the blocker is off, certificate decisions), installed extensions, history and passwords are not imported and stay as they are. ' +
       'A file can turn protections such as HTTPS-First and the blocker on, never off; the download folder, local file bookmarks, start at login and the default browser are not taken from it.'
   }
+}
+
+// ----- what does not come in, in numbers
+
+/** nothing set: off, 0, an empty text, an empty list */
+const isNone = (v: unknown): boolean => !v || (typeof v === 'object' && !Object.keys(v).length)
+
+/**
+ * whether the file has something there that did not come in as it is. A value the file leaves out or empty is nothing
+ * lost. This goes no deeper than what came in, however deep the file is
+ */
+function differs(given: unknown, got: unknown): boolean {
+  if (given === undefined || given === null || given === '' || given === got || (isNone(given) && isNone(got))) return false
+  if (Array.isArray(got)) return !Array.isArray(given) || given.length !== got.length || got.some((x, i) => differs(given[i], x))
+  if (isObj(got)) return !isObj(given) || Object.keys(given).some((k) => differs(given[k], Object.hasOwn(got, k) ? got[k] : undefined))
+  return true
+}
+
+/** how a kind of entry is counted */
+interface Fields {
+  /** texts that are cut at so many characters */
+  max?: Record<string, number>
+  /** fields with a word of their own for the person */
+  kinds?: Partial<Record<string, What>>
+  /** fields that are not compared here */
+  skip?: string[]
+}
+/** counts the fields of an entry that did not come in as they are; true when there is one without a word of its own */
+function countFields(lost: Lost, given: Record<string, unknown>, got: object, { max = {}, kinds = {}, skip = [] }: Fields): boolean {
+  const seen = new Set<What>()
+  let other = false
+  for (const [k, v] of Object.entries(given)) {
+    if (skip.includes(k) || !differs(v, Object.hasOwn(got, k) ? (got as Record<string, unknown>)[k] : undefined)) continue
+    if (typeof v === 'string' && Object.hasOwn(max, k) && v.length > max[k]) lose(lost, 'cut', 'names')
+    else if (Object.hasOwn(kinds, k)) seen.add(kinds[k]!)
+    else other = true
+  }
+  for (const what of seen) lose(lost, 'changed', what)
+  return other
+}
+const detail = (lost: Lost, other: boolean): void => lose(lost, 'changed', 'details', other ? 1 : 0)
+
+/** what lathe notes on an item for itself: its icon, the window it was in, when it was last in front and the like */
+const OWN_NOTES = ['favicon', 'faviconHost', 'triedHttps', 'windowKey', 'blankWindow', 'lastFrontAt', 'importId']
+
+/** an item that came in */
+function countItem(lost: Lost, given: Record<string, unknown>, got: Item): void {
+  // (an address comes in as the browser writes it)
+  const skip = [...OWN_NOTES, 'live', ...(got.url ? ['url'] : []), ...(got.pinnedUrl ? ['pinnedUrl'] : [])]
+  let other = countFields(lost, given, got, { max: { title: MAX_TITLE, customTitle: MAX_TITLE }, kinds: { parentId: 'places', ...(got.panes ? { panes: 'splits' } : {}) }, skip })
+  if (!got.live) other ||= !isNone(given.live)
+  else if (isObj(given.live)) {
+    other = countFields(lost, given.live, got.live, { skip: ['sourceConfig', 'lastRefreshedAt', 'error'] }) || other
+    if (isObj(given.live.sourceConfig)) other = countFields(lost, given.live.sourceConfig, got.live.sourceConfig, { max: { query: 500 }, skip: got.live.source === 'rss' ? ['url'] : [] }) || other
+    else other ||= !isNone(given.live.sourceConfig)
+  }
+  detail(lost, other)
+}
+
+/** an item that did not: a tab by the kind of its address when that is why, anything else as what */
+function countLeftOut(lost: Lost, given: unknown, profileIds: Set<string>, spaceIds: Set<string>, what: 'items' | 'archive'): void {
+  const v = isObj(given) ? given : {}
+  if (v.kind !== 'tab' || !sanitizeItem({ id: v.id, profileId: v.profileId, spaceId: v.spaceId, section: v.section, kind: 'tab', url: 'https://a.example/' }, profileIds, spaceIds)) return lose(lost, 'refused', what)
+  const bad = importableUrl(v.url) ? v.pinnedUrl : v.url
+  const url = typeof bad === 'string' ? bad : ''
+  if (/^swyr:/i.test(url)) lose(lost, 'refused', docIdFromUrl(url) ? 'docTabs' : 'ownTabs')
+  else if (/^file:/i.test(url)) lose(lost, 'refused', 'fileTabs')
+  else lose(lost, url.length > MAX_URL && /^https?:/i.test(url) ? 'over' : 'refused', 'tabs')
+}
+
+/** the drawings, images and settings of a canvas that came in */
+function countCanvas(lost: Lost, given: Record<string, unknown>, got: CanvasDocument): void {
+  const files = isObj(given.files) ? given.files : {}
+  if (!Array.isArray(given.elements)) lose(lost, 'refused', 'shapes', isNone(given.elements) ? 0 : 1)
+  for (const e of Array.isArray(given.elements) ? (given.elements as unknown[]) : []) {
+    // (one the person deleted is still in the file, and nothing is lost with it)
+    if (isObj(e) && e.isDeleted === true) continue
+    if (!isObj(e) || typeof e.type !== 'string' || !CANVAS_TYPES.has(e.type)) lose(lost, 'refused', 'shapes')
+    else if (e.type === 'image' && (typeof e.fileId !== 'string' || !Object.hasOwn(got.files, e.fileId))) {
+      const f = typeof e.fileId === 'string' && Object.hasOwn(files, e.fileId) ? files[e.fileId] : null
+      lose(lost, isObj(f) && typeof f.dataURL === 'string' && f.dataURL.length > MAX_CANVAS_FILE ? 'over' : 'refused', 'images')
+    } else {
+      if (!isNone(e.link) && !(typeof e.link === 'string' && WEB_LINK.test(e.link))) lose(lost, 'refused', 'shapeLinks')
+      if (!isNone(e.customData)) lose(lost, 'refused', 'shapeData')
+    }
+  }
+  const look = isObj(given.appState) ? given.appState : { given: given.appState }
+  const plain = (k: string, v: unknown): boolean => ['scrollX', 'scrollY', 'zoom'].includes(k) || isNone(v) || (k === 'viewBackgroundColor' && typeof v === 'string' && /^(#fff(fff)?|transparent)$/i.test(v))
+  if (Object.entries(look).some(([k, v]) => !plain(k, v))) lose(lost, 'refused', 'boards')
+}
+
+/** the entries of a list of settings: checked one by one as the import does, those past its limit counted as too many */
+function countList<T extends object>(lost: Lost, given: unknown[], got: T[], what: What, takes: (v: Record<string, unknown>) => boolean, fields: Fields): void {
+  let n = 0
+  for (const v of given) {
+    if (!isObj(v) || !takes(v)) lose(lost, 'refused', what)
+    else if (n >= got.length) lose(lost, 'over', what)
+    else detail(lost, countFields(lost, v, got[n++], fields))
+  }
+}
+
+function countSettings(lost: Lost, v: Record<string, unknown>, got: ImportedData, cur: Settings): void {
+  const next = got.settings
+  if (Array.isArray(v.siteSearch)) {
+    const takes = (s: Record<string, unknown>): boolean => typeof s.urlTemplate === 'string' && sanitizeSettings({ siteSearch: [s] }, cur, []).settings.siteSearch.length > 0
+    countList(lost, v.siteSearch, next.siteSearch, 'searches', takes, { max: { keyword: 32, name: 100 } })
+  }
+  if (Array.isArray(v.linkRules)) {
+    const byId = new Map(got.spaces.map((s) => [s.id, s]))
+    const takes = (r: Record<string, unknown>): boolean => {
+      const space = typeof r.spaceId === 'string' ? byId.get(r.spaceId) : undefined
+      return space !== undefined && sanitizeSettings({ linkRules: [r] }, cur, [space]).settings.linkRules.length > 0
+    }
+    countList(lost, v.linkRules, next.linkRules, 'linkRules', takes, { max: { pattern: 500, sourceApp: 120 }, skip: ['id', 'profileId'] })
+  } else lose(lost, 'here', 'linkRules', cur.linkRules.length - next.linkRules.length)
+  if (isObj(v.shortcuts)) {
+    const all = Object.entries(v.shortcuts)
+    const fit = all.filter(([id, keys]) => typeof keys === 'string' && keys.length <= 64 && id.length <= 100).length
+    lose(lost, 'refused', 'shortcuts', all.length - fit)
+    lose(lost, 'over', 'shortcuts', fit - (got.shortcuts?.length ?? 0))
+  }
+  // every other setting that is not the same here afterwards, but for what lathe notes about its windows and first start
+  for (const [k, given] of Object.entries(v)) {
+    if (['windows', 'windowBounds', 'onboarded', 'wasDefaultBrowser'].includes(k)) continue
+    if (k === 'shortcuts' ? isObj(given) : ['siteSearch', 'linkRules'].includes(k) && Array.isArray(given)) continue
+    if (differs(given, (next as unknown as Record<string, unknown>)[k])) lose(lost, 'refused', 'settings')
+  }
+}
+
+function countAll(lost: Lost, raw: Record<string, unknown>, got: ImportedData, cur: PersistedState): void {
+  const lists = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  const profileIds = new Set(got.profiles.map((p) => p.id))
+  const spaceIds = new Set(got.spaces.map((s) => s.id))
+  let n = 0
+  for (const p of lists(raw.profiles)) {
+    if (!isObj(p) || p.incognito) lose(lost, 'refused', 'profiles')
+    else detail(lost, countFields(lost, p, got.profiles[n++], { max: { name: MAX_NAME }, skip: ['partition'] }))
+  }
+  n = 0
+  for (const s of lists(raw.spaces)) {
+    if (!isObj(s) || !sanitizeSpace(s, profileIds, true)) lose(lost, 'refused', 'spaces')
+    else detail(lost, countFields(lost, s, got.spaces[n++], { max: { name: MAX_NAME }, kinds: { icon: 'looks', theme: 'looks' }, skip: ['importId', 'removedFolders'] }))
+  }
+  /** a list of items and what came of it, in the same order */
+  const items = (given: unknown[], came: Item[], what: 'items' | 'archive'): void => {
+    let at = 0
+    for (const v of given) {
+      if (sanitizeItem(v, profileIds, spaceIds)) countItem(lost, v as Record<string, unknown>, came[at++])
+      else countLeftOut(lost, v, profileIds, spaceIds, what)
+    }
+  }
+  items(lists(raw.items), got.items, 'items')
+  n = 0
+  for (const a of lists(raw.archive)) {
+    if (n >= MAX_ARCHIVE) lose(lost, 'over', 'archive', entrySize(a))
+    else if (!isObj(a)) lose(lost, 'refused', 'archive')
+    else if (!sanitizeItem(a.item, profileIds, spaceIds)) {
+      countLeftOut(lost, a.item, profileIds, spaceIds, 'archive')
+      // (those closed with it go too)
+      lose(lost, 'refused', 'archive', entrySize(a) - 1)
+    } else {
+      const came = got.archive[n++]
+      items([a.item], [came.item], 'archive')
+      items(lists(a.children), came.children ?? [], 'archive')
+      detail(lost, countFields(lost, a, came, { skip: ['item', ...(Array.isArray(a.children) ? ['children'] : [])] }))
+    }
+  }
+  n = 0
+  for (const [i, b] of lists(raw.bookmarks).entries()) {
+    if (i >= MAX_BOOKMARKS) lose(lost, 'over', 'bookmarks')
+    else if (!sanitizeBookmark(b, profileIds)) lose(lost, 'refused', 'bookmarks')
+    else detail(lost, countFields(lost, b as Record<string, unknown>, got.bookmarks![n++], { max: { title: MAX_TITLE, folder: MAX_NAME }, skip: ['url'] }))
+  }
+  countSettings(lost, raw.settings as Record<string, unknown>, got, cur.settings)
+  const docs = isObj(raw.documents) ? raw.documents : { documents: raw.documents }
+  if (!Array.isArray(docs.documents) && !isNone(docs.documents)) lose(lost, 'refused', 'documents')
+  n = 0
+  for (const d of lists(docs.documents)) {
+    if (!isObj(d) || !isDocId(d.id) || (d.kind !== 'note' && d.kind !== 'canvas')) {
+      lose(lost, 'refused', 'documents')
+      continue
+    }
+    const came = got.documents[n++]
+    detail(lost, countFields(lost, d, came, { max: { title: MAX_TITLE }, kinds: { markdown: came.kind === 'note' ? 'notes' : 'details' }, skip: came.kind === 'canvas' ? ['elements', 'files', 'appState'] : [] }))
+    if (came.kind === 'canvas') countCanvas(lost, d, came)
+  }
+  // (of those with one id only one is kept)
+  lose(lost, 'refused', 'documents', got.documents.length - new Set(got.documents.map((d) => d.id)).size)
+  // (page styles never come from a file: these are the ones that are not here as they are in it)
+  const styles = new Map(cur.styles.map((x) => [x.id as unknown, x]))
+  for (const x of lists(raw.styles)) if (!isObj(x) || !styles.has(x.id) || differs(x, styles.get(x.id))) lose(lost, 'refused', 'styles')
+  if (!Array.isArray(raw.styles) && !isNone(raw.styles)) lose(lost, 'refused', 'parts')
+  const known = ['schemaVersion', 'profiles', 'spaces', 'items', 'archive', 'bookmarks', 'settings', 'documents', 'styles']
+  lose(lost, 'refused', 'parts', Object.keys(raw).filter((k) => !known.includes(k) && !isNone(raw[k])).length)
+  if (isObj(raw.documents)) lose(lost, 'refused', 'parts', Object.keys(docs).filter((k) => !['folder', 'documents'].includes(k) && !isNone((docs as Record<string, unknown>)[k])).length)
+}
+
+/**
+ * the entries of a file that is taken that do not come in as they are there: left out, cut short or changed. got is what
+ * sanitizeImport made of it, so this work comes after the last refusal, and an error in it keeps no file from coming in.
+ * Not counted, among others: the icons of sites; how an address is written; what the file leaves empty; its version; the
+ * data folder of a profile; the folder notes were in; the id and the profile of a link rule; the type, date and other
+ * fields beside the data of a canvas image, image data that no element shows, and elements that were deleted; how far a
+ * canvas was scrolled; and what lathe notes for itself: OWN_NOTES, when a Live Folder was last read and how that failed,
+ * which sidebar file a space came from and the folders deleted since, and its windows and first start
+ */
+export function countLost(raw: Record<string, unknown>, got: ImportedData, cur: PersistedState): Lost {
+  const lost: Lost = {}
+  try {
+    countAll(lost, raw, got, cur)
+  } catch (err) {
+    console.error('[swyr] counting what an import leaves out', err)
+    lost.incomplete = true
+  }
+  return lost
 }

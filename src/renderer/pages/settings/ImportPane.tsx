@@ -61,7 +61,8 @@ export function AdvancedPane({ spaces }: { spaces: boolean }): ReactNode {
           <Button
             onClick={() =>
               void invoke('data.export').then((r) => {
-                if (typeof r === 'string') setExported(r)
+                // (when it failed the window says why)
+                setExported(typeof r === 'string' ? r : null)
               })
             }
           >
@@ -75,7 +76,7 @@ export function AdvancedPane({ spaces }: { spaces: boolean }): ReactNode {
           <Button
             onClick={() =>
               void invoke('data.import').then((r) => {
-                if (r && typeof r === 'object') setImported('error' in r ? String((r as { error: unknown }).error) : 'Restored from the file.')
+                if (r && typeof r === 'object') setImported('error' in r ? String((r as { error: unknown }).error) : `Restored from the file: ${(r as { cameIn: string }).cameIn}. ${(r as { leftOut: string }).leftOut}`.trim())
               })
             }
           >

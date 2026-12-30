@@ -41,9 +41,11 @@ import type { CommandContext, Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { exportDocuments } from './documents' // round 3b
+import { tell } from './bookmarks'
 import { documents } from '../documents/DocumentStore'
 import { applySettingsInput } from '../state/settingsInput'
-import { ImportRejected, importQuestion, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
+import { cameInText, countLost, entrySize, ImportRejected, importQuestion, IMPORT_MAX_BYTES, leftOutText, lose, NOT_CARRIED, readImportFile, sanitizeImport, type ImportedData } from '../state/ImportData'
+import { notWritten, writeChosenFile } from '../util/atomicWrite'
 import { updateRuntime } from '../updates/Updater' // round 7
 import { externalOpenKind, isDangerousDownload } from '../security/urlPolicy'
 import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
@@ -1169,7 +1171,24 @@ export function registerPlatformCommands(c: Commands): void {
     return { ...added, ...(summary.skipped ? { skipped: summary.skipped } : {}), spaceIds }
   })
 
-  c.register('data.export', async ({ core }, p) => {
+  /**
+   * what to say of the export just written, which is read back and checked as an import on this Mac would: what that would
+   * leave out, cut short or change, or that it would be refused and why; and what an import does not take. A shortcut that
+   * clashes or is for no command here, and a note whose id is a canvas where it comes in, are found only by an import
+   */
+  const notComingBack = (core: Core, file: string): [string, string] => {
+    try {
+      // (not readImportFile, which calls a file it cannot read refused too: that says nothing about what is in it)
+      if (fs.statSync(file).size > IMPORT_MAX_BYTES) throw new ImportRejected('That file is too large to be a lathe data export.')
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+      const { state } = core.store
+      const left = leftOutText(countLost(raw, sanitizeImport(raw, state), state), spacesOn(state))
+      return left ? ['Saved. An import on this Mac would not bring all of it back.', `${left} ${NOT_CARRIED}`] : ['Saved.', NOT_CARRIED]
+    } catch (err) {
+      return err instanceof ImportRejected ? ['Saved, but an import will refuse this file.', err.message] : ['Saved, but lathe could not check whether an import takes this file.', NOT_CARRIED]
+    }
+  }
+  c.register('data.export', async ({ core, w }, p) => {
     let file = str(p.path)
     if (!file) {
       if (core.test) return false
@@ -1180,7 +1199,15 @@ export function registerPlatformCommands(c: Commands): void {
     }
     // round 3b: notes and canvases go along in full; the GitHub token for Live Folders stays out
     const data = withoutPrivate(core.store.state)
-    fs.writeFileSync(file, JSON.stringify({ ...data, documents: exportDocuments() }, null, 1))
+    const all = { ...data, documents: exportDocuments() }
+    try {
+      await writeChosenFile(file, JSON.stringify(all, null, 1))
+    } catch (err) {
+      const error = err instanceof RangeError ? 'lathe data was not exported: it is too large for one file.' : notWritten('lathe data was', err)
+      tell(core, w, error)
+      return { error }
+    }
+    tell(core, w, ...notComingBack(core, file))
     return file
   })
 
@@ -1213,7 +1240,7 @@ export function registerPlatformCommands(c: Commands): void {
     } catch (err) {
       return notChecked(err)
     }
-    const question = importQuestion(next, spacesOn(core.store.state))
+    const question = importQuestion(next, spacesOn(core.store.state), countLost(raw, next, core.store.state))
     if (!core.test) {
       const opts = { type: 'warning' as const, buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1, ...question }
       const r = w && !w.closed ? await whilePanel(w.win, dialog.showMessageBox(w.win, opts)) : await dialog.showMessageBox(opts)
@@ -1229,11 +1256,13 @@ export function registerPlatformCommands(c: Commands): void {
     }
     const docList = next.documents
     const cur = core.store.state
+    const lost = countLost(raw, next, cur)
     const priv = privateIds(cur)
     // what grants a site or an app something, this Mac's extensions and window places and secrets stay as they are
     const settings = next.settings as unknown as Record<string, unknown>
     const kept = (x: Item): boolean => priv.has(x.profileId) || x.blankWindow !== undefined
     const replaced = replacedItems(cur, next)
+    const archive = [...next.archive]
     const moved = replaced.filter(kept)
     for (const it of replaced) core.destroyItemViews(it.id)
     core.store.update((st) => {
@@ -1250,11 +1279,19 @@ export function registerPlatformCommands(c: Commands): void {
       spacesForProfiles(st)
     })
     const store = documents()
+    // (the archive has its own limit, and the oldest go: Store.ts update)
+    lose(lost, 'over', 'archive', archive.slice(0, archive.length - next.archive.length).reduce((n, a) => n + entrySize(a), 0))
+    const stored = new Set<string>()
     for (const doc of docList) {
       const id = doc.id
       const prev = store.get(id)
-      if (!prev || prev.kind === doc.kind) store.put(doc, { touch: false })
+      if (!prev || prev.kind === doc.kind) {
+        store.put(doc, { touch: false })
+        stored.add(id)
+      }
     }
+    // (an id that is a note here and a canvas in the file, or the other way round)
+    lose(lost, 'refused', 'documents', new Set(docList.map((d) => d.id)).size - stored.size)
     store.flush()
     // shortcuts one by one through the same checks as Settings > Shortcuts (a key needs a modifier and no clash)
     const shortcutsSkipped: string[] = []
@@ -1274,8 +1311,13 @@ export function registerPlatformCommands(c: Commands): void {
       win.layout()
     }
     core.store.flush()
-    if (!core.test) w?.toast('lathe data imported')
-    return { spaces: next.spaces.length, items: next.items.length, documents: docList.length, dropped: { ...next.dropped, shortcuts: shortcutsSkipped }, question }
+    lose(lost, 'refused', 'shortcuts', shortcutsSkipped.length)
+    const spaces = spacesOn(core.store.state)
+    const leftOut = leftOutText(lost, spaces)
+    const cameIn = cameInText(next, stored.size, spaces)
+    // (told here for every caller: the import closes the Settings tab, which could not show the answer)
+    if (leftOut || !core.test) tell(core, w, `lathe data imported: ${cameIn}.`, leftOut)
+    return { spaces: next.spaces.length, items: next.items.length, documents: docList.length, dropped: { ...next.dropped, shortcuts: shortcutsSkipped }, cameIn, leftOut, question }
   })
 
   // ----- profiles

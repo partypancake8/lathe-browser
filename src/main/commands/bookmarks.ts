@@ -3,13 +3,15 @@
 // saved bookmarks as the standard bookmarks HTML file (the Netscape format) that Chrome, Safari, Firefox and Edge
 // import. Bookmarks always belong to a regular profile: one saved in a private window goes to the first regular one.
 import { app, dialog } from 'electron'
-import fs from 'node:fs'
 import path from 'node:path'
 import type { Bookmark, Item, PersistedState } from '@shared/types'
 import { itemTitle, sortedSpaces, spacesOn } from '@shared/ops'
 import type { Commands } from './Commands'
 import { newId } from '../util/id'
+import { notWritten, writeChosenFile } from '../util/atomicWrite'
 import { whilePanel } from '../windows/NativePanels'
+import type { Core } from '../windows/WindowManager'
+import type { SwyrWindow } from '../windows/SwyrWindow'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 /** a folder name: trimmed, one line, at most 80 characters; '' is no folder */
@@ -93,6 +95,18 @@ export function renderBookmarksHtml(s: PersistedState): string {
   return out.join('\n') + '\n'
 }
 
+/**
+ * tells the person how an export or an import went, in the window it was asked for or the one in front: a short text as
+ * a notice, which has room for two lines, and a longer one, or one with no window open, in a box
+ */
+export function tell(core: Core, w: SwyrWindow | undefined | null, message: string, detail = ''): void {
+  const at = w && !w.gone() ? w : core.current()
+  const whole = [message, detail].filter(Boolean).join(' ')
+  if (at && (core.test || whole.length <= 130)) return at.notice(whole)
+  const opts = { type: 'info' as const, buttons: ['OK'], message, detail }
+  void (at ? whilePanel(at.win, dialog.showMessageBox(at.win, opts)) : dialog.showMessageBox(opts)).catch(() => undefined)
+}
+
 export function registerBookmarkCommands(c: Commands): void {
   /** save a page (the focused tab by default) as a bookmark; one per address and profile, saved again it moves */
   c.register('bookmark.add', ({ core, w }, p) => {
@@ -156,7 +170,13 @@ export function registerBookmarkCommands(c: Commands): void {
       if (res.canceled || !res.filePath) return false
       file = res.filePath
     }
-    fs.writeFileSync(file, renderBookmarksHtml(core.store.state))
+    try {
+      await writeChosenFile(file, renderBookmarksHtml(core.store.state))
+    } catch (err) {
+      const error = notWritten('Bookmarks were', err)
+      tell(core, w, error)
+      return { error }
+    }
     if (!core.test) w?.toast('Bookmarks exported')
     return file
   })
