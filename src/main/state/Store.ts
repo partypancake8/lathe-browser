@@ -2,7 +2,7 @@
 import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { SCHEMA_VERSION, type ArchiveEntry, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
+import { SCHEMA_VERSION, type ArchiveEntry, type Bookmark, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
 import { defaultSettings, defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
@@ -108,9 +108,18 @@ function cleanItem(v: unknown, now: number): Item | null {
   }
 }
 
-/** keep the entries of a saved list that clean() accepts; counts the ones dropped */
+/** a saved bookmark that is well formed and points at a web page or a local file, as it is; null for any other */
+function cleanBookmark(v: unknown): Bookmark | null {
+  if (!isObj(v) || ![v.id, v.url, v.profileId, v.title, v.folder].every((x) => typeof x === 'string')) return null
+  return BOOKMARK_SCHEMES.test(v.url as string) ? (v as unknown as Bookmark) : null
+}
+
+/** keep the entries of a saved list that clean() accepts; counts the ones dropped, and a list that is something else as one */
 function cleanList<T>(v: unknown, clean: (x: unknown, i: number) => T | null, report: { dropped: number }): T[] {
-  if (!Array.isArray(v)) return []
+  if (!Array.isArray(v)) {
+    if (v !== undefined && v !== null) report.dropped++
+    return []
+  }
   const out: T[] = []
   v.forEach((x, i) => {
     const c = clean(x, i)
@@ -152,7 +161,7 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
       if (!item) return null
       // no time: 0, never now, so no Clear of a time range takes it for a tab just closed
       const entry = { ...(x as unknown as ArchiveEntry), item, archivedAt: numOr(x.archivedAt, 0), reason: (['auto', 'manual', 'closed'] as const).find((r) => r === x.reason) ?? 'closed' }
-      if (x.children !== undefined) entry.children = Array.isArray(x.children) ? x.children.map((c) => cleanItem(c, now)).filter((c): c is Item => Boolean(c)) : []
+      if (x.children !== undefined) entry.children = cleanList(x.children, (c) => cleanItem(c, now), report)
       return entry
     },
     report
@@ -166,20 +175,12 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     settings: { ...defaultSettings(), ...(isObj(s.settings) ? (s.settings as Partial<PersistedState['settings']>) : {}) },
     styles: cleanList(s.styles, (x) => (isObj(x) ? (x as unknown as PersistedState['styles'][number]) : null), report)
   }
-  // saved bookmarks (added in 0.2.4): kept when well formed and pointing at a web page or a local file (a script or
-  // data address written into the file by hand is dropped); the field stays absent until the first one
-  if (Array.isArray(s.bookmarks)) {
-    out.bookmarks = s.bookmarks.filter(
-      (b) =>
-        b &&
-        typeof b.id === 'string' &&
-        typeof b.url === 'string' &&
-        typeof b.profileId === 'string' &&
-        typeof b.title === 'string' &&
-        typeof b.folder === 'string' &&
-        BOOKMARK_SCHEMES.test(b.url)
-    )
-  }
+  // settings that are something else than an object: the defaults stand in for them
+  if (s.settings !== undefined && s.settings !== null && !isObj(s.settings)) report.dropped++
+  // saved bookmarks (added in 0.2.4): a script or data address written into the file by hand is dropped; the field
+  // stays absent until the first one
+  const bookmarks = cleanList(s.bookmarks, cleanBookmark, report)
+  if (Array.isArray(s.bookmarks)) out.bookmarks = bookmarks
   if (version < 1) {
     // version 0 had no schema field; nothing else to convert yet
   }
@@ -337,10 +338,10 @@ export class Store {
   private dirtySince = 0
   /** failed writes in a row (the next try waits longer) */
   private failures = 0
-  /** state.json could not be loaded and no copy of it could be kept: it is not overwritten before one is (flush) */
+  /** state.json could not be loaded whole and no copy of it could be kept: it is not overwritten before one is (flush) */
   private writeBlocked = false
-  /** the text of that file */
-  private damaged = ''
+  /** the text of that file, and whether it was loaded without its damaged entries */
+  private damaged = { text: '', loaded: false }
   /** the ids of the closed tabs Clear Browsing Data took out of the archive in this run (cleanCopy) */
   private readonly clearedTabs = new Set<string>()
   /**
@@ -419,7 +420,7 @@ export class Store {
       return main.state
     }
     // repaired or unusable: a copy is kept, by keepCorrupt's rule, before anything overwrites the file
-    this.keepCorrupt(text)
+    this.keepCorrupt(text, main !== null)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
       if (main.purged) {
@@ -483,35 +484,44 @@ export class Store {
 
   /**
    * the damaged file is kept as a copy for recovery, without the private window's entries found in it; when they
-   * cannot be taken out (the file does not parse, say) no copy is kept
+   * cannot be taken out (the file does not parse, say) no copy is kept. A file that could be loaded stays at its name
+   * when no copy can be made; one that could not is moved to the copy's name then
    */
-  private keepCorrupt(text = ''): void {
+  private keepCorrupt(text: string, loaded: boolean): void {
     this.writeBlocked = false
-    this.damaged = text
+    this.damaged = { text, loaded }
     const clean = withoutPrivateText(text, withoutSecrets)
     if (marksPrivate(clean ?? text)) {
       console.warn('[swyr] no copy of the damaged state.json is kept: it holds private entries that cannot be taken out')
       return
     }
     const copy = this.file + '.corrupt-' + Date.now()
+    const tmp = copy + '.tmp'
     try {
-      if (clean !== null) fs.writeFileSync(copy, clean)
-      else this.copyOrMove(copy)
+      if (clean !== null) {
+        fs.writeFileSync(tmp, clean)
+        fs.renameSync(tmp, copy)
+      } else this.copyOrMove(tmp, copy, !loaded)
     } catch (err) {
       // the file stays as it is until the copy can be made
       if (clean !== null || (err as NodeJS.ErrnoException).code !== 'ENOENT') this.writeBlocked = true
       console.error('[swyr] could not keep a copy of the damaged state.json', err instanceof Error ? err.message : err)
-      // a copy cut off half way (a full disk) must not count as one of the newest
-      this.removeCopy(copy)
       return
+    } finally {
+      // what a copy cut off half way left (a full disk)
+      this.removeCopy(tmp)
     }
     this.removeOlderCopies(copy)
   }
 
-  private copyOrMove(copy: string): void {
+  /** the copy gets its name once it is whole */
+  private copyOrMove(tmp: string, copy: string, mayMove: boolean): void {
     try {
-      fs.copyFileSync(this.file, copy)
-    } catch {
+      fs.copyFileSync(this.file, tmp)
+      fs.renameSync(tmp, copy)
+    } catch (err) {
+      // moved away, a file that loads would be missing at the next start if nothing can be written in its place
+      if (!mayMove) throw err
       fs.renameSync(this.file, copy)
     }
   }
@@ -533,9 +543,10 @@ export class Store {
   /**
    * the copies of damaged state files already on disk (earlier versions kept them whole, or those that did not
    * parse) lose a private window's entries by the rule of keepCorrupt: a copy they cannot be taken out of is
-   * removed
+   * removed. What a copy cut off by a kill left goes too: the file it was made from is still there
    */
   private cleanCorruptCopies(): void {
+    for (const file of this.corruptCopies('.tmp')) this.removeCopy(file)
     for (const file of this.corruptCopies()) this.cleanAtStart(file, false)
   }
 
@@ -568,13 +579,14 @@ export class Store {
     }
   }
 
-  /** the copies of damaged state files, oldest first */
-  private corruptCopies(): string[] {
+  /** the copies of damaged state files, oldest first; with an ending, the files named like a copy with it added */
+  private corruptCopies(ending = ''): string[] {
     const name = `${path.basename(this.file)}.corrupt-`
-    const time = (f: string): number => Number(f.slice(name.length))
+    const stamp = (f: string): string => f.slice(name.length, f.length - ending.length)
+    const time = (f: string): number => Number(stamp(f))
     const dir = path.dirname(this.file)
     try {
-      const all = fs.readdirSync(dir).filter((f) => f.startsWith(name) && /^\d+$/.test(f.slice(name.length)))
+      const all = fs.readdirSync(dir).filter((f) => f.startsWith(name) && f.endsWith(ending) && /^\d+$/.test(stamp(f)))
       return all.sort((a, b) => time(a) - time(b)).map((f) => path.join(dir, f))
     } catch {
       return []
@@ -982,7 +994,7 @@ export class Store {
     }
     if (this.writeBlocked) {
       // the damaged file has no copy yet (the folder was read-only when swyr started): tried again first
-      this.keepCorrupt(this.damaged)
+      this.keepCorrupt(this.damaged.text, this.damaged.loaded)
       if (this.writeBlocked) return this.retryLater('no copy of the damaged file yet')
     }
     const tmp = this.file + '.tmp'
