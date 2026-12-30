@@ -404,6 +404,16 @@ export function setAppLinkDecision(core: Core, origin: string, scheme: string, v
   return true
 }
 
+/**
+ * a closed private window: its answers for sites, for frames and for app links are forgotten. The session stays marked
+ * as private, so that an answer that came late would still not be saved
+ */
+export function forgetPrivateAnswers(ses: Session): void {
+  privateDecisions.delete(ses)
+  privateFrames.delete(ses)
+  privateAppLinks.delete(ses)
+}
+
 // a remembered Allow of a site's app links holds in a frame on another page only when it was given there (in memory,
 // like the answers for frames above, per profile); Block holds for the site everywhere
 

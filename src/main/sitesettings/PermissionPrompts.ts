@@ -92,7 +92,7 @@ function quieted(ses: Session, origin: string, perms: readonly string[]): boolea
   return false
 }
 
-/** a deleted profile: the sites kept quiet there are forgotten (an import can bring its session back) */
+/** a deleted profile (an import can bring its session back) or a closed private window: the sites kept quiet there are forgotten */
 export function forgetQuietSites(ses: Session): void {
   quiet.delete(ses)
 }

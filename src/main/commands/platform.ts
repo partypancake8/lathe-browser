@@ -49,8 +49,8 @@ import { captiveRuntime, onNetworkBack, startNetwork } from '../network/Network'
 import { attachWebAuthn } from '../security/WebAuthn'
 import { forgetCertExceptions } from '../security/CertErrors'
 import { forgetClientCertificates } from '../security/ClientCerts'
-import { forgetProfileFrames } from '../sitesettings/SiteSettings'
-import { adsAllowedOn, privateSessionOf, setAdsAllowedOn } from '../sitesettings/privateSites'
+import { forgetPrivateAnswers, forgetProfileFrames } from '../sitesettings/SiteSettings'
+import { adsAllowedOn, forgetPrivateSites, privateSessionOf, setAdsAllowedOn } from '../sitesettings/privateSites'
 import { dropPrivateSecrets } from '../secrets/Secrets'
 import { forgetQuietSites } from '../sitesettings/PermissionPrompts'
 import { clearRecentMedia } from '../media/Media'
@@ -307,10 +307,13 @@ function purgePrivate(core: Core, profileId?: string): void {
     st.profiles = st.profiles.filter((p) => !ids.has(p.id))
   })
   for (const id of ids) {
+    const ses = liveSessions().get(id)
     // each on its own: an error in one must not keep the next, nor the session
-    runStep(() => P?.downloads.forgetProfile(id))
+    runStep(() => P?.downloads.forgetProfile(id, ses))
     runStep(() => historyService()?.forgetProfile(id))
     dropPrivateSecrets(id)
+    // the answers kept in memory for its session, which the app holds until it quits
+    if (ses) for (const forget of [forgetCertExceptions, forgetClientCertificates, forgetPrivateAnswers, forgetAllowedHttp, forgetQuietSites, forgetPrivateSites]) runStep(() => forget(ses))
     void forgetProfileSession(id, true)
   }
 }

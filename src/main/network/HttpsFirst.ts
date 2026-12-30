@@ -221,7 +221,7 @@ function allowHttp(ses: Session, httpUrl: string): void {
   set.add(hostPort(httpUrl))
 }
 
-/** a deleted profile: the hosts opened over http there are forgotten (an import can bring its session back) */
+/** a deleted profile (an import can bring its session back) or a closed private window: the hosts opened over http there are forgotten */
 export function forgetAllowedHttp(ses: Session): void {
   allowed.delete(ses)
 }

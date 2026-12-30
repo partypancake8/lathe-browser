@@ -35,7 +35,7 @@ export interface CertFailure {
 
 /** per tab: the last main-frame certificate failure (subresource errors never land here) */
 const failures = new WeakMap<WebContents, CertFailure>()
-/** the certificates the person chose to accept, per host:port, per session (memory only: gone when swyr quits) */
+/** the certificates the person chose to accept, per host:port, per session (memory only: gone when swyr quits, a private window's when it closes) */
 const accepted = new WeakMap<Session, Map<string, Set<string>>>()
 
 /** host:port of an https (or wss) address, the port always written out; '' for anything else */
@@ -62,7 +62,7 @@ function acceptedOf(ses: Session): Map<string, Set<string>> {
   return x
 }
 
-/** a deleted profile: the certificates accepted there are forgotten (an import can bring its session back) */
+/** a deleted profile (an import can bring its session back) or a closed private window: the certificates accepted there are forgotten */
 export function forgetCertExceptions(ses: Session): void {
   accepted.delete(ses)
 }

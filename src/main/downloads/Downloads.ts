@@ -190,10 +190,13 @@ function requestedPlace(dir: string, r: RequestedDownload, fallback: string, cre
 /** Save Link As: the link downloads through the normal path, and the person picks where (test runs: the folder) */
 export function saveLinkAs(wc: WebContents, url: string): boolean {
   if (!current || wc.isDestroyed()) return false
-  current.askWhere.set(url, Date.now())
+  current.askFor(wc.session, url)
   wc.downloadURL(url)
   return true
 }
+
+/** how long after Save Link As the download of its address still asks where to save */
+const ASK_WHERE_MS = 60_000
 
 /**
  * a download that asks where to save is refused when more than this many are in its window's queue already, the one on
@@ -209,7 +212,7 @@ export const SAVE_PANELS_WAITING = 3
  */
 export const saveAsTest = {
   hold: false,
-  /** every panel so far: its window (0: none), the file it suggested, and its answer once given */
+  /** every panel of a test run so far (noteTestPanel): its window (0: none), the file it suggested, and its answer once given */
   log: [] as Array<{ window: number; suggested: string; answer?: string | null; refused?: boolean }>,
   /** the panels on screen now (held), oldest first */
   open: [] as Array<{ window: number; suggested: string; resolve: (a: string | null) => void }>,
@@ -234,6 +237,11 @@ export const saveAsTest = {
       }
     }
   }
+}
+
+/** the log is kept in test runs only: file names and chosen paths are not collected in real use */
+function noteTestPanel(entry: (typeof saveAsTest.log)[number]): void {
+  if (process.env.SWYR_TEST === '1') saveAsTest.log.push(entry)
 }
 
 /** the system's save panel, on a window or on its own; null: cancelled. (Not async: one left open would keep the window) */
@@ -716,8 +724,8 @@ export class Downloads {
   private readonly forgotten = new Set<string>()
   /** where each download came from, for Retry */
   private readonly sources = new Map<string, Source>()
-  /** links the person chose Save Link As for, and when: their download asks where to save */
-  readonly askWhere = new Map<string, number>()
+  /** links the person chose Save Link As for, by the session of their page, and when: their download there asks where to save */
+  private readonly askWhere = new Map<Session, Map<string, number>>()
   /** Retry starts on the session itself, like an extension's download: these are told apart from extension requests */
   private readonly restarting: Restart[] = []
   /**
@@ -814,6 +822,31 @@ export class Downloads {
     ses.on('will-download', (event, item, page) => this.track(event, item, origin, ses, page))
   }
 
+  /** Save Link As: the next download of the address in this session asks where to save. One that does not start is not kept */
+  askFor(ses: Session, url: string): void {
+    const links = this.askWhere.get(ses) ?? new Map<string, number>()
+    this.askWhere.set(ses, links.set(url, Date.now()))
+    // (the timer holds no address, so a private window's can go before it)
+    setTimeout(() => this.dropOldAsks(), ASK_WHERE_MS + 100).unref()
+  }
+
+  private dropOldAsks(): void {
+    for (const [ses, links] of this.askWhere) {
+      for (const [url, at] of links) if (Date.now() - at >= ASK_WHERE_MS) links.delete(url)
+      if (!links.size) this.askWhere.delete(ses)
+    }
+  }
+
+  /** whether a download that starts is the one Save Link As was chosen for, which is then no longer waited for */
+  private takeAsked(ses: Session, url: string): boolean {
+    const links = this.askWhere.get(ses)
+    const at = links?.get(url)
+    if (!links || at === undefined) return false
+    links.delete(url)
+    if (!links.size) this.askWhere.delete(ses)
+    return Date.now() - at < ASK_WHERE_MS
+  }
+
   /**
    * the downloads one window may list: a private window sees only its own profile's private downloads, every
    * other window only the regular ones
@@ -834,10 +867,11 @@ export class Downloads {
 
   /**
    * a private window closed or a profile was deleted: its downloads leave the list (finished files stay on disk,
-   * unfinished ones stop)
+   * unfinished ones stop), and with its session given, the links it was to ask about are forgotten
    */
-  forgetProfile(profileId: string): number {
+  forgetProfile(profileId: string, ses?: Session): number {
     this.forgotten.add(profileId)
+    if (ses) this.askWhere.delete(ses)
     // a Retry still waiting for its answer never puts its row back, and its answer is refused
     runStep(() => this.dropRestarts((d) => d.profileId === profileId))
     const gone = this.list.filter((d) => d.profileId === profileId)
@@ -898,9 +932,8 @@ export class Downloads {
       return
     }
     // Save Link As of this address: a Retry or an extension's download of it is not the one that asks
-    const asked = again || ext ? undefined : this.askWhere.get(first)
-    if (asked !== undefined) this.askWhere.delete(first)
-    const saveAs = again?.entry.saveAs === true || (asked !== undefined && Date.now() - asked < 60_000) || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
+    const asked = !again && !ext && this.takeAsked(ses, first)
+    const saveAs = again?.entry.saveAs === true || asked || this.host.askEachTime?.() === true || ext?.saveAs === true || ext?.conflict === 'prompt'
     // Save Link As, or every download with "Ask where to save each file" on: a save panel on the window, starting in
     // the downloads folder, one at a time per window (later ones wait, past SAVE_PANELS_WAITING they are refused);
     // the extension's folders are made only once that path is the answer. A test run answers at once with the
@@ -909,7 +942,7 @@ export class Downloads {
     const win = panel ? windowFor(page) : null
     const key = win ?? 'app'
     if (panel && (this.panels.get(key)?.filter((w) => !w.moved).length ?? 0) > SAVE_PANELS_WAITING) {
-      saveAsTest.log.push({ window: win?.id ?? 0, suggested: item.getFilename(), refused: true })
+      noteTestPanel({ window: win?.id ?? 0, suggested: item.getFilename(), refused: true })
       event.preventDefault()
       if (again) this.putBack(again)
       return
@@ -955,7 +988,7 @@ export class Downloads {
     let q: SaveQuestion | undefined
     if (panel) {
       const log = { window: win?.id ?? 0, suggested: savePath }
-      saveAsTest.log.push(log)
+      noteTestPanel(log)
       q = { item, entry, suggested: savePath, dir, ext, fallback: item.getFilename(), hidden, win, key, release, releaseSuggested: reservePath(savePath), log }
       const asked = q
       questions.set(item, q)

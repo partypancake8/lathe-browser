@@ -28,6 +28,11 @@ function own(ses: Session): PrivateSites {
   return p
 }
 
+/** a closed private window: the sites ads were allowed on and the styles set in it are forgotten */
+export function forgetPrivateSites(ses: Session): void {
+  bySession.delete(ses)
+}
+
 /** the session of a private window, where its choices are kept; null for any other window, whose choices are saved */
 export function privateSessionOf(core: Core, w: SwyrWindow | undefined): Session | null {
   if (!w?.incognito) return null
