@@ -9,6 +9,24 @@ import { reloadPage, startNavigation } from '../dialogs/PageDialogs'
 import { extensionsService } from '../extensions/Extensions'
 import { saveLinkAs } from '../downloads/Downloads'
 
+/**
+ * the addresses a link or an image in a page's menu is judged by, all of which have to allow it: the page's own, and in
+ * a frame the frame's origin too. '' stands for a frame without an origin of its own (a sandboxed one, also when it was
+ * loaded from an address) and for one that is gone or cannot be read: it counts as neither an extension's nor lathe's.
+ */
+function clickedIn(wc: Electron.WebContents, params: ContextMenuParams): string[] {
+  const page = wc.getURL()
+  try {
+    const frame: Electron.WebFrameMain | null | undefined = params.frame
+    // (the engine names the frame of a click in the page itself too; test events may say nothing of a frame)
+    if (frame ? !frame.parent : frame === undefined && !params.frameURL) return [page]
+    const origin = frame?.origin
+    return [page, origin && origin !== 'null' ? origin : '']
+  } catch {
+    return [page, '']
+  }
+}
+
 export class ContextMenus {
   /** test mode only: the last menu that would have been shown (menus never pop up headless) */
   last: MenuItemConstructorOptions[] | null = null
@@ -115,8 +133,10 @@ export class ContextMenus {
     if (!wc) return
     const sep: MenuItemConstructorOptions = { type: 'separator' }
     const t: MenuItemConstructorOptions[] = []
+    const from = clickedIn(wc, params)
+    const mayOpen = (url: string): boolean => from.every((address) => webContentMayOpen(url, address))
     // links a page may not open (swyr:// pages, local files, script URLs) get only Copy Link
-    if (params.linkURL && !webContentMayOpen(params.linkURL, wc.getURL())) {
+    if (params.linkURL && !mayOpen(params.linkURL)) {
       t.push({ label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) }, sep)
     } else if (params.linkURL) {
       const link = params.linkURL
@@ -135,10 +155,11 @@ export class ContextMenus {
     }
     // an image: open it, save it through the downloads path (and its dangerous-file rules), copy it or its address.
     // Open in a new tab only for web images (a data: or blob: image is no page of its own; it is saved or copied)
-    const image = params.mediaType === 'image' && params.srcURL ? webImageKind(params.srcURL, wc.getURL()) : null
+    const shows = params.mediaType === 'image' && params.srcURL && from.every((address) => webImageKind(params.srcURL, address))
+    const image = shows ? webImageKind(params.srcURL, from[0]) : null
     if (image) {
       const src = params.srcURL
-      if (image === 'web' && webContentMayOpen(src, wc.getURL())) t.push({ label: 'Open Image in New Tab', click: this.run(w, 'tab.new', { url: src, background: true }) })
+      if (image === 'web' && mayOpen(src)) t.push({ label: 'Open Image in New Tab', click: this.run(w, 'tab.new', { url: src, background: true }) })
       t.push(
         { label: 'Save Image', click: () => !wc.isDestroyed() && wc.downloadURL(src) },
         { label: 'Copy Image', click: () => !wc.isDestroyed() && wc.copyImageAt(params.x, params.y) },
