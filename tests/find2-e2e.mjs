@@ -46,7 +46,7 @@ const url = (p) => `http://127.0.0.1:${server.address().port}${p}`
 const t = await launch()
 const inTab = (js) => t.app.evaluate((_e, code) => globalThis.__swyr.evalInActiveTab(code), js)
 const activeUrl = (s) => s.items.find((i) => i.id === s.windows[0].activeItemId)?.url || ''
-/** a picture of the page on this address, shown or not: how many pixels have the orange of the match find is at, how many its text's black, and how many the pale blue of afterRepaint */
+/** a picture of the page on this address, shown or not: how many pixels have the orange of the match find is at, how many its text's black, and how many the pale blue of leftHighlights */
 const pictured = (u) =>
   t.app.evaluate(async ({ webContents }, address) => {
     const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
@@ -60,39 +60,37 @@ const pictured = (u) =>
     }
     return { orange, black, blue }
   }, u)
-/** until the page has highlights (or has none); the last count. A picture without the page's text counts for neither */
+/** until the page has highlights (or has none); the last count. A picture without the page's text, or with the pale blue of leftHighlights, counts for neither, and as the last one it fails the test */
 async function highlights(u, some) {
   let seen
-  for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) if ((seen = await pictured(u)).black > 0 && seen.orange > 0 === some) break
+  for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) if ((seen = await pictured(u)).black > 0 && seen.blue === 0 && seen.orange > 0 === some) break
   assert.ok(seen.black > 0, 'the picture of the page does not show its text')
+  assert.equal(seen.blue, 0, 'the picture of the page still has the pale blue background')
   return seen.orange
 }
 const inWin = (id, command, payload = {}) => t.app.evaluate((_e, [i, c, p]) => globalThis.__swyr.dispatchIn(i, c, p), [id, command, payload])
 const winOf = (s, id) => s.windows.find((w) => w.id === id)
+const background = (u, colour) =>
+  t.app.evaluate(({ webContents }, [address, c]) => {
+    const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
+    void wc.executeJavaScript(`document.body.style.background = '${c}'; 1`).catch(() => undefined)
+  }, [u, colour])
 /**
- * for a failure only: the highlights of a tab's page once it is in front of the window again and drawn anew, which its
- * background made pale blue shows. Above 0: the page still has them. 0: they were gone by then, so the pictures before
- * were of an old frame or the page cleared them late
+ * the highlights of a page that was just left, still out of sight. While such a page is busy its pictures are of an
+ * old frame, so its background is made pale blue here, after the command that ends the find: a picture that shows the
+ * blue was drawn after that, and the first one is what counts. The test fails when none comes
  */
-async function afterRepaint(id, tab, u) {
-  try {
-    await inWin(id, 'tab.activate', { id: tab })
-    await t.waitFor((s) => winOf(s, id).activeItemId === tab, 'the tab in front again', 8000)
-    await t.app.evaluate(({ webContents }, address) => {
-      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
-      void wc.executeJavaScript(`document.body.style.background = '#def'; 1`).catch(() => undefined)
-    }, u)
-    for (const t0 = Date.now(); Date.now() - t0 < 8000; await sleep(100)) {
-      const seen = await pictured(u)
-      if (seen.blue > 0 && seen.black > 0) return seen.orange
-    }
-    return 'no new picture'
-  } catch (err) {
-    return `not known (${err.message})`
+async function leftHighlights(u) {
+  await background(u, '#def')
+  for (const t0 = Date.now(); Date.now() - t0 < 30_000; await sleep(100)) {
+    const seen = await pictured(u)
+    if (seen.blue > 0 && seen.black > 0) return seen.orange
   }
+  assert.fail('no new picture of the page left behind within 30 s')
 }
 /** opens the find bar of a window on the tab in front, on this address, and finds its three words */
 async function findWords(id, u) {
+  await background(u, '#fff')
   await inWin(id, 'find.open')
   await inWin(id, 'find.update', { query: 'zz' })
   await t.waitFor((s) => winOf(s, id).overlay?.kind === 'find' && winOf(s, id).overlay.matches === 3, 'three matches')
@@ -193,7 +191,7 @@ try {
   await findWords(main, url('/words-a'))
   await t.dispatch('tab.activate', { id: other })
   await t.waitFor((s) => s.windows[0].activeItemId === other && !s.windows[0].overlay, 'the other tab, with no find bar')
-  assert.equal(await highlights(url('/words-a'), false), 0, 'highlights stay in the page left behind')
+  assert.equal(await leftHighlights(url('/words-a')), 0, 'highlights stay in the page left behind')
 
   step('FR8 so does going to another space')
   await t.dispatch('settings.set', { spacesEnabled: true })
@@ -203,18 +201,16 @@ try {
   await findWords(main, url('/words-a'))
   await t.dispatch('space.switch', { id: away })
   await t.waitFor((s) => s.windows[0].activeSpaceId === away && !s.windows[0].overlay, 'the other space, with no find bar')
-  assert.equal(await highlights(url('/words-a'), false), 0, 'highlights stay in the page of the space left behind')
+  assert.equal(await leftHighlights(url('/words-a')), 0, 'highlights stay in the page of the space left behind')
 
   step('FR9 so does a tab in front that leaves the list of the window')
   const left = {}
-  let message = 'highlights stay in the page of the tab that left'
   await t.dispatch('tab.activate', { id: words })
   await t.waitFor((s) => s.windows[0].activeItemId === words, 'the page with the words once more')
   await findWords(main, url('/words-a'))
   assert.equal(await inWin(main, 'tab.move', { itemId: words, spaceId: away }), true)
   await t.waitFor((s) => winOf(s, main).activeItemId !== words && !winOf(s, main).overlay, 'another tab, with no find bar')
-  left.moved = await highlights(url('/words-a'), false)
-  if (left.moved) message += `; moved, after repaint: ${await afterRepaint(main, words, url('/words-a'))}`
+  left.moved = await leftHighlights(url('/words-a'))
   const blank = await inWin(main, 'window.newBlank')
   const stays = await inWin(blank, 'tab.new', { url: url('/words-c') })
   const pinned = await inWin(blank, 'tab.new', { url: url('/words-d') })
@@ -222,9 +218,8 @@ try {
   await findWords(blank, url('/words-d'))
   assert.equal(await inWin(blank, 'tab.pin', { id: pinned }), true)
   await t.waitFor((s) => winOf(s, blank).activeItemId === stays && !winOf(s, blank).overlay, 'the other tab of the blank window, with no find bar')
-  left.pinned = await highlights(url('/words-d'), false)
-  if (left.pinned) message += `; pinned, after repaint: ${await afterRepaint(blank, pinned, url('/words-d'))}`
-  assert.deepEqual(left, { moved: 0, pinned: 0 }, message)
+  left.pinned = await leftHighlights(url('/words-d'))
+  assert.deepEqual(left, { moved: 0, pinned: 0 }, 'highlights stay in the page of the tab that left')
 
   step('FR10 words that come once the find bar is closed search nothing')
   const late = await inWin(main, 'tab.new', { url: url('/words-e') })
