@@ -5,10 +5,12 @@ import type { Session } from 'electron'
 import type { LibraryContext } from './common'
 import type { ApiWindow, ExtensionApiHost } from './host'
 
-let lastUsed: ((ses: Session) => ApiWindow | undefined) | null = null
+/** whether a window can do what it is looked for */
+type Takes = (w: ApiWindow) => boolean
+let lastUsed: ((ses: Session, takes: Takes) => ApiWindow | undefined) | null = null
 
 /** where the order the windows were used in is read from (set once by platform.ts, from the window manager) */
-export function useLastWindow(find: (ses: Session) => ApiWindow | undefined): void {
+export function useLastWindow(find: (ses: Session, takes: Takes) => ApiWindow | undefined): void {
   lastUsed = find
 }
 
@@ -17,8 +19,9 @@ export function windowSeenBy(host: ExtensionApiHost, w: ApiWindow | undefined, s
   return !!w && !w.closed && !w.win.isDestroyed() && !w.incognito && host.windowShowsProfileOf(w, ses)
 }
 
-export function lastWindowFor(host: ExtensionApiHost, ses: Session): ApiWindow | undefined {
-  const w = lastUsed?.(ses)
+/** takes: only windows it holds for are looked at */
+export function lastWindowFor(host: ExtensionApiHost, ses: Session, takes: Takes = () => true): ApiWindow | undefined {
+  const w = lastUsed?.(ses, takes)
   return windowSeenBy(host, w, ses) ? w : undefined
 }
 

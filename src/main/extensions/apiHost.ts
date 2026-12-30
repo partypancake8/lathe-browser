@@ -7,6 +7,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import type { CommandHandler, Commands } from '../commands/Commands'
 import type { ExtensionApiHost } from './api/host'
+import { lastWindowFor } from './api/lastWindow'
 import type { Extensions } from './Extensions'
 import { extensionApis } from './api'
 import { clampSidePanel, SIDE_PANEL_DEFAULT } from '../layout/Layout'
@@ -34,7 +35,6 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
     windows: live,
     windowById: (id) => live().find((w) => w.id === id),
     windowOfTab: (wc) => itemOf(core, wc)?.w,
-    focusedWindow: () => core.current(),
     tabIndex(wc) {
       const at = itemOf(core, wc)
       if (!at) return -1
@@ -181,15 +181,14 @@ export function makeApiHost(core: Core, extensions: () => Extensions | null, not
       notify()
     },
     askOptionalPermissions(ses, ext, asks, from) {
-      // the window of the extension page or popup that asked, and no other; a worker (no page) asks in the window the
-      // person is in, or else another window of the profile. The window must show the extension's own profile (never
-      // a private window) and be on screen. When the window picked has no tab for the question, the request is refused
-      // and no other window is tried.
+      // the window of the extension page or popup that asked, and no other; a worker (no page) asks in the window used
+      // last of those that fit (lastWindow.ts). The window must show the extension's own profile (never a private
+      // window) and be on screen. When the window picked has no tab for the question, the request is refused and no
+      // other window is tried.
       const self = from && !from.isDestroyed() ? extensionApis()?.contexts.self(from) : undefined
       const onScreen = (x: SwyrWindow): boolean => !x.win.isDestroyed() && !x.win.isMinimized() && (core.test || x.win.isVisible())
       const fits = (x: SwyrWindow | undefined): x is SwyrWindow => Boolean(x) && !x!.closed && !x!.incognito && x!.space().profileId === profileOf(ses)?.id && onScreen(x!)
-      const front = core.current()
-      const w = (self && self.windowId >= 0 ? [live().find((x) => x.id === self.windowId)] : [front, ...live()]).find(fits)
+      const w = self && self.windowId >= 0 ? [live().find((x) => x.id === self.windowId)].find(fits) : (lastWindowFor(this, ses, (x) => fits(x as SwyrWindow)) as SwyrWindow | undefined)
       // the prompt hangs on the asking page's tab, or the window's tab in front
       const tab = w ? (self?.type === 'tab' ? from : w.activeContents()) : undefined
       if (!w || !tab || tab.isDestroyed() || tab.session !== ses) return Promise.reject(new Error('Could not find an active window.'))

@@ -25,8 +25,6 @@ export interface ExtensionApiHost {
   windowById(id: number): ApiWindow | undefined
   /** the window a tab is in */
   windowOfTab(wc: WebContents): ApiWindow | undefined
-  /** the window in front, whichever it is: what an extension is told goes by lastWindowFor (lastWindow.ts) instead */
-  focusedWindow(): ApiWindow | undefined
   /** the tab's position among its window's tabs in sidebar order, or -1 */
   tabIndex(wc: WebContents): number
   /** the tab is pinned (or a favorite) in the sidebar */
@@ -70,8 +68,8 @@ export interface ExtensionApiHost {
    * ask the person, in the permission prompt, whether an extension may have the optional permissions and sites it
    * lists; resolves true when allowed, false when declined or unanswered for the prompt time limit (test runs answer
    * through permission.respond). The prompt shows in the window of the extension page or popup that asked (from), or
-   * else the window the person is in or another window of the extension's profile; the window must show that profile
-   * and be on screen, or the request is refused (rejects with Chrome's error). No window is brought to the front.
+   * else in the one used last of the windows that show the extension's profile and are on screen; with no such window,
+   * or no tab in it, the request is refused (rejects with Chrome's error). No window is brought to the front.
    */
   askOptionalPermissions(ses: Electron.Session, ext: { id: string; name: string; iconDataUrl?: string }, asks: string[], from?: Electron.WebContents): Promise<boolean>
   /** the extension's display name and toolbar icon */

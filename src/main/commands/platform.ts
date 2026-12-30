@@ -352,10 +352,10 @@ function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space
 
 const showsProfile = (w: SwyrWindow, profile: Profile): boolean => !w.gone() && !w.incognito && w.space().profileId === profile.id
 
-/** of the windows that show a profile, and are not private, the one the person used last; none is made */
-function lastWindowOf(core: Core, profile: Profile | undefined): SwyrWindow | undefined {
+/** of the windows that show a profile, are not private and that takes holds for, the one the person used last; none is made */
+function lastWindowOf(core: Core, profile: Profile | undefined, takes: (w: SwyrWindow) => boolean = () => true): SwyrWindow | undefined {
   if (!profile || profile.incognito) return undefined
-  const fits = (w: SwyrWindow): boolean => showsProfile(w, profile)
+  const fits = (w: SwyrWindow): boolean => showsProfile(w, profile) && takes(w)
   return core.windows.some(fits) ? core.lastUsed(fits) : undefined
 }
 
@@ -438,7 +438,7 @@ export function initPlatform(core: Core): void {
 
   const userData = app.getPath('userData')
   let extensionsRef: Extensions | null = null
-  useLastWindow((ses) => lastWindowOf(core, profileOf(ses)))
+  useLastWindow((ses, takes) => lastWindowOf(core, profileOf(ses), takes))
   const extensions = new Extensions({
     api: makeApiHost(core, () => extensionsRef, () => notifyPlatform()),
     test: core.test,
