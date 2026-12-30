@@ -11,6 +11,7 @@ import { installNativeMessaging } from './NativeMessaging'
 import { securePrefs } from '../security/Hardening'
 import { ExtensionApis, setExtensionApis } from './api'
 import type { ApiWindow, ExtensionApiHost } from './api/host'
+import { usePrivateWindows } from './api/libraryGates'
 import { personIn } from './api/personIn'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
@@ -614,6 +615,8 @@ export interface ExtensionsHost {
   selectTab(wc: WebContents): void
   closeTab(wc: WebContents): void
   createWindow(url: string | undefined, ses: Session): Promise<BaseWindow>
+  /** open a private window (chrome.windows.create with incognito); nothing about it is handed back */
+  createPrivateWindow(url: string | undefined, ses: Session): Promise<void>
   /** close a window for an extension, its pages asked first; false when it stays open */
   closeWindow(win: BaseWindow): Promise<boolean>
   changed(): void
@@ -948,8 +951,8 @@ export class Extensions {
   private personOpens = false
   /** told of each tab that comes to the front of its window: the open popups an extension opened itself (showQuietly) */
   private readonly quietPopups = new Set<(wc: WebContents) => void>()
-  /** the tab swyr last reported as focused */
-  private lastSelected: WebContents | null = null
+  /** the tab of each session swyr last reported as focused */
+  private readonly lastSelected = new WeakMap<Session, WeakRef<WebContents>>()
 
   /** tabs swyr is letting go of itself (tabRemoved): not a chrome.tabs.remove request */
   private readonly releasing = new WeakSet<WebContents>()
@@ -959,6 +962,7 @@ export class Extensions {
   constructor(private readonly host: ExtensionsHost) {
     this.apis = new ExtensionApis(host.api)
     setExtensionApis(this.apis)
+    usePrivateWindows((url, ses) => host.createPrivateWindow(url, ses))
     // _execute_action: the same as a click on the extension's toolbar button
     this.apis.clickAction = (tab, id) => this.openPopup(tab, id, COMMAND_ANCHOR)
     // keys no swyr binding uses go to the extension keyboard commands (manifest "commands")
@@ -1650,8 +1654,8 @@ export class Extensions {
     this.selecting = true
     try {
       ElectronChromeExtensions.fromSession(wc.session)?.addTab(wc, win)
-      const last = this.lastSelected
-      if (last && last !== wc && !last.isDestroyed() && last.session === wc.session) ElectronChromeExtensions.fromSession(wc.session)?.selectTab(last)
+      const last = this.lastSelected.get(wc.session)?.deref()
+      if (last && last !== wc && !last.isDestroyed()) ElectronChromeExtensions.fromSession(wc.session)?.selectTab(last)
     } catch {
       /* the tab's session has no extension support */
     } finally {
@@ -1661,8 +1665,8 @@ export class Extensions {
   }
 
   tabRemoved(wc: WebContents): void {
-    // a page that is gone is no tab to select again (tabAdded), and would keep its window in memory
-    if (this.lastSelected === wc) this.lastSelected = null
+    // a page that is no tab any more is not selected again (tabAdded)
+    if (!wc.isDestroyed() && this.lastSelected.get(wc.session)?.deref() === wc) this.lastSelected.delete(wc.session)
     this.releasing.add(wc)
     try {
       const ext = wc.isDestroyed() ? undefined : ElectronChromeExtensions.fromSession(wc.session)
@@ -1681,7 +1685,7 @@ export class Extensions {
 
   tabSelected(wc: WebContents): void {
     for (const tell of this.quietPopups) tell(wc)
-    this.lastSelected = wc
+    if (!wc.isDestroyed()) this.lastSelected.set(wc.session, new WeakRef(wc))
     this.selecting = true
     try {
       if (!wc.isDestroyed()) ElectronChromeExtensions.fromSession(wc.session)?.selectTab(wc)

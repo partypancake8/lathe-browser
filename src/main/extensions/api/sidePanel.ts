@@ -12,6 +12,7 @@ import type { SidePanelRects } from '../../layout/Layout'
 import { securePrefs } from '../../security/Hardening'
 import { apiError, apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ApiWindow, ExtensionApiHost } from './host'
+import { windowSeenBy } from './lastWindow'
 import { sidePanelUrl } from './patterns'
 import type { UserActions } from './userActions'
 
@@ -199,8 +200,8 @@ export class SidePanels {
       return undefined
     }
     const w = typeof opts.windowId === 'number' ? this.host.windowById(opts.windowId) : undefined
-    // extensions never reach private windows
-    if (!w || w.incognito) throw new Error(`No window with id: ${String(opts.windowId)}.`)
+    // a private window or another profile's window is answered like an id that names no window
+    if (!windowSeenBy(this.host, w, ses)) throw new Error(`No window with id: ${String(opts.windowId)}.`)
     if (!this.userActions.takeFor(e, ses)) throw new Error(SIDE_PANEL_GESTURE_ERROR)
     if (!this.open(w, ses, e.extension.id, undefined)) return apiError(`No active side panel for windowId: ${w.id}`)
     return undefined

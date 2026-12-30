@@ -4,8 +4,8 @@
 //  - move: swyr's tab order is the sidebar's (favorites, pinned with their folders, today), the order tabs.query and
 //    Tab.index use. A tab keeps its section and folder: the index is clamped to the run of tabs it shares them with
 //    (ExtensionApiHost.moveTab). A window id must be the tab's own window; a private window or another profile's
-//    window is refused with Chrome's errors, and another window of the same profile with an error saying swyr cannot
-//    (a tab's page lives in one window).
+//    window is answered like an id that names no window, and another window of the same profile with an error saying
+//    swyr cannot (a tab's page lives in one window).
 //  - highlight: swyr has one highlighted tab per window, the active one, so highlighting activates the first tab named;
 //    the others are only checked to exist, never loaded (a sleeping tab stays asleep).
 //  - move and highlight take at most MAX_TAB_LIST ids or indices; the caller, and the window or tabs being of its own
@@ -15,6 +15,7 @@
 import type { WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type Router, type TabsInternals } from './common'
 import type { ApiWindow, ExtensionApiHost } from './host'
+import { windowSeenBy } from './lastWindow'
 import type { MiscApis, TabAccess } from './misc'
 
 const WINDOW_ID_CURRENT = -2
@@ -77,9 +78,9 @@ export class TabsExtra {
 
   /** a window of this profile, not a private one: the caller's current window when none is named */
   private window(e: ApiEvent, ctx: LibraryContext, id: unknown): ApiWindow {
-    const want = id === undefined || id === null || id === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e) : id
+    const want = id === undefined || id === null || id === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e, ctx.session) : id
     const w = typeof want === 'number' ? this.host.windowById(want) : undefined
-    if (!w || w.incognito || !this.host.windowShowsProfileOf(w, ctx.session)) throw new Error(`No window with id: ${String(id ?? WINDOW_ID_CURRENT)}.`)
+    if (!windowSeenBy(this.host, w, ctx.session)) throw new Error(`No window with id: ${String(id ?? WINDOW_ID_CURRENT)}.`)
     return w
   }
 
@@ -130,11 +131,7 @@ export class TabsExtra {
   private checkMove(e: ApiEvent, ctx: LibraryContext, what: string, tabs: Array<{ wc: WebContents; w: ApiWindow }>, props: unknown): number {
     if (!isRecord(props) || typeof props.index !== 'number' || !Number.isInteger(props.index) || props.index < -1) throw new Error(`Error in invocation of ${what}: 'moveProperties.index' must be an integer of -1 or more.`)
     if (props.windowId !== undefined && props.windowId !== null) {
-      const want = props.windowId === WINDOW_ID_CURRENT ? this.misc.currentWindowId(e) : props.windowId
-      const target = typeof want === 'number' ? this.host.windowById(want) : undefined
-      if (!target) throw new Error(`No window with id: ${String(props.windowId)}.`)
-      if (target.incognito) throw new Error('Tabs can only be moved to and from normal windows.')
-      if (!this.host.windowShowsProfileOf(target, ctx.session)) throw new Error('Tabs can only be moved between windows in the same profile.')
+      const target = this.window(e, ctx, props.windowId)
       if (tabs.some((t) => t.w.id !== target.id)) throw new Error('Tabs cannot be moved to another window in lathe: a tab stays in the window it was opened in.')
     }
     const stuck = tabs.find((t) => this.host.tabIndex(t.wc) < 0)

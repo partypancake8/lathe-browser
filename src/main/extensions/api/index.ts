@@ -26,6 +26,7 @@ import { PrivacyApi } from './privacy'
 import { StaticRulesets } from './rulesets'
 import { TabValues } from './tabValues'
 import { installLibraryGates } from './libraryGates'
+import { followLastWindow, lastWindowFor, windowSeenBy } from './lastWindow'
 import { installSenderKinds } from './senders'
 import { SidePanels } from './sidePanel'
 import { TabGroups } from './tabGroups'
@@ -238,6 +239,8 @@ export class ExtensionApis {
     }
     const send = router.sendEvent.bind(router)
     router.sendEvent = (target: string | undefined, eventName: string, ...args: unknown[]): void => {
+      // the focus of a window the extension cannot see now (lastWindow.ts)
+      if (eventName === 'windows.onFocusChanged' && !windowSeenBy(this.host, this.host.windowById(Number(args[0])), ses)) return
       const shape = TAB_EVENTS[eventName]
       if (!shape) return send(target, eventName, ...args)
       const ids = target ? [target] : [...new Set((router.listeners?.get(eventName) ?? []).map((l) => l.extensionId))]
@@ -263,15 +266,14 @@ export class ExtensionApis {
   }
 
   /**
-   * the details of the window a windows.getCurrent (the caller's own window for a page, else the one in front) or
+   * the details of the window a windows.getCurrent (the caller's own window for a page, else the one used last) or
    * windows.getLastFocused call means, when the library does not know it yet: a window showing this profile, never a
    * private one, with the fields the library gives a window
    */
   private untrackedWindow(ctx: LibraryContext, e: ApiEvent, current: boolean): Record<string, unknown> | null {
     const ses = ctx.session
-    const shows = (w: ApiWindow | undefined): w is ApiWindow => !!w && !w.closed && !w.win.isDestroyed() && !w.incognito && this.host.windowShowsProfileOf(w, ses)
-    const own = current && e?.extension ? this.misc.currentWindowId(e) : undefined
-    const pick = [own !== undefined ? this.host.windowById(own) : undefined, this.host.focusedWindow(), ...this.host.windows()].find(shows)
+    const own = current && e?.extension ? this.misc.currentWindowId(e, ses) : undefined
+    const pick = own !== undefined ? this.host.windowById(own) : lastWindowFor(this.host, ses)
     if (!pick) return null
     const win = pick.win
     const [left, top] = win.getPosition()
@@ -313,6 +315,7 @@ export class ExtensionApis {
     const lib = library as LibraryInternals
     this.internals.set(lib.ctx.session, lib)
     countCalls(lib.ctx.router, lib.ctx.session)
+    followLastWindow(this.host, lib.ctx)
     this.sidePanels.install(lib.ctx)
     this.debugger.install(lib.ctx)
     this.tabGroups.install(lib.ctx)
@@ -328,7 +331,7 @@ export class ExtensionApis {
     this.installed.install(lib.ctx)
     this.contexts.install(lib.ctx)
     installSenderKinds(lib.ctx)
-    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e), loadedWithoutFileAccess: (id) => this.extensionInfo.loadedWithoutFileAccess(lib.ctx.session, id) })
+    installLibraryGates(lib.ctx, { activeTab: this.activeTab, userActions: this.userActions, host: this.host, currentWindowId: (e) => this.misc.currentWindowId(e, lib.ctx.session), loadedWithoutFileAccess: (id) => this.extensionInfo.loadedWithoutFileAccess(lib.ctx.session, id) })
     this.guardTabs(lib.ctx)
     this.documents.install(lib.ctx)
     lib.ctx.session.extensions.on('extension-unloaded', (_e, ext) => {

@@ -8,6 +8,7 @@
 import type { Session, WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext } from './common'
 import type { ExtensionApiHost } from './host'
+import { lastWindowFor } from './lastWindow'
 import { extensionMayReachPage } from './patterns'
 
 const MIN_FACTOR = 0.25
@@ -43,10 +44,10 @@ export class ZoomApi {
     })
   }
 
-  /** the tab a call names, or the active tab of the window in front */
+  /** the tab a call names, or the active tab of the extension's last used window */
   private tab(_e: ApiEvent, ctx: LibraryContext, tabId: unknown): WebContents {
     if (tabId === undefined || tabId === null) {
-      const wc = this.host.focusedWindow()?.activeContents()
+      const wc = lastWindowFor(this.host, ctx.session)?.activeContents()
       if (!wc || wc.isDestroyed() || wc.session !== ctx.session) throw new Error('No active tab.')
       return wc
     }

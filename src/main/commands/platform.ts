@@ -34,6 +34,7 @@ import {
   regularProfiles
 } from '../profiles/Profiles'
 import { allMayClose, openTabAt } from './builtins'
+import { useLastWindow } from '../extensions/api/lastWindow'
 import { openingQuietly, personIn } from '../extensions/api/personIn'
 import { historyService } from './pages'
 import type { CommandContext, Commands } from './Commands'
@@ -349,25 +350,49 @@ function extensionSpace(core: Core, ses: Session, prefer?: string | null): Space
   return spaces.find((x) => x.id === prefer) ?? spaces[0]
 }
 
+const showsProfile = (w: SwyrWindow, profile: Profile): boolean => !w.gone() && !w.incognito && w.space().profileId === profile.id
+
+/** of the windows that show a profile, and are not private, the one the person used last; none is made */
+function lastWindowOf(core: Core, profile: Profile | undefined): SwyrWindow | undefined {
+  if (!profile || profile.incognito) return undefined
+  const fits = (w: SwyrWindow): boolean => showsProfile(w, profile)
+  return core.windows.some(fits) ? core.lastUsed(fits) : undefined
+}
+
 /**
- * the window an extension's new tab opens in, as Chrome picks it: the focused window when it shows the extension's
- * own profile and is not private, else the newest such window, else a new window on a space of that profile. An
+ * the window an extension's new tab opens in, as Chrome picks it: of the windows that show the extension's own profile and
+ * are not private the one used last, else a new window on a space of that profile. An
  * extension never opens a tab in a private window, nor in a window of another profile. windowId: the window the call
  * named, taken when it is such a window. quiet: a new window opens as in windowForExtension
  */
 export function extensionWindow(core: Core, ses: Session, windowId?: number, quiet = false): SwyrWindow {
   const profile = profileOf(ses)
   if (!profile || profile.incognito) throw new Error('No window for this extension.')
-  const fits = (w: SwyrWindow | undefined): boolean => !!w && !w.gone() && !w.incognito && w.space().profileId === profile.id
   const named = windowId === undefined ? undefined : core.windows.find((w) => w.id === windowId)
-  if (named && fits(named)) return named
+  if (named && showsProfile(named, profile)) return named
+  const last = lastWindowOf(core, profile)
+  if (last) return last
   const focused = core.current()
-  if (focused && fits(focused)) return focused
-  const newest = [...core.windows].reverse().find(fits)
-  if (newest) return newest
   const space = extensionSpace(core, ses, focused?.incognito ? undefined : focused?.activeSpaceId)
   if (!space) throw new Error('No window for this extension.')
   return windowForExtension(core, space.id, quiet)
+}
+
+/** a new private window, on a space of a private profile of its own; open: makes the window on that space */
+function newPrivateWindow(core: Core, open: (spaceId: string) => SwyrWindow): SwyrWindow {
+  const profile = makeIncognitoProfile()
+  const s = core.store.state
+  const order = s.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
+  const space = makeSpace('Private', profile.id, order)
+  space.incognito = true
+  space.theme = { colors: ['#2c2e35', '#3b3546'], angle: 160, noise: 0.12, appearance: 'dark' }
+  core.store.update((st) => {
+    st.profiles.push(profile)
+    st.spaces.push(space)
+  })
+  // the private profile goes when the last window on its space closes (New Window from it opens another one there)
+  core.onPrivateClosed = (profileId) => purgePrivate(core, profileId)
+  return open(space.id)
 }
 
 /**
@@ -376,6 +401,8 @@ export function extensionWindow(core: Core, ses: Session, windowId?: number, qui
  */
 function windowForExtension(core: Core, spaceId: string, quiet: boolean): SwyrWindow {
   const before = core.current()
+  // the last used window of the same profile stays that too, whichever window is in front
+  const last = lastWindowOf(core, core.store.state.profiles.find((p) => p.id === core.store.state.spaces.find((x) => x.id === spaceId)?.profileId))
   const w = core.createWindow({ spaceId })
   if (!quiet) return w
   const win = w.win as { show?: () => void }
@@ -385,6 +412,7 @@ function windowForExtension(core: Core, spaceId: string, quiet: boolean): SwyrWi
     w.win.showInactive()
     core.windows.find((x) => x !== w && personIn(x.win, false))?.win.moveTop()
   }
+  if (last) core['toFront'](last)
   if (before) core.onWindowFocus(before)
   return w
 }
@@ -410,6 +438,7 @@ export function initPlatform(core: Core): void {
 
   const userData = app.getPath('userData')
   let extensionsRef: Extensions | null = null
+  useLastWindow((ses) => lastWindowOf(core, profileOf(ses)))
   const extensions = new Extensions({
     api: makeApiHost(core, () => extensionsRef, () => notifyPlatform()),
     test: core.test,
@@ -429,7 +458,7 @@ export function initPlatform(core: Core): void {
       // the extensions library takes a tab it is told of for the one selected in its window, until told again
       const shown = w.activeContents()
       if (shown && shown !== view.webContents) {
-        const front = core.current()?.activeContents()
+        const front = lastWindowOf(core, profileOf(ses))?.activeContents()
         extensions.tabSelected(shown)
         if (front && front !== shown) extensions.tabSelected(front)
       }
@@ -460,6 +489,13 @@ export function initPlatform(core: Core): void {
       if (url) await openForExtension(core, w, url, { focus: !quiet })
       else if (!w.activeItemId) await core.commands.run('tab.new', { focus: !quiet }, w)
       return w.win
+    },
+    createPrivateWindow: async (url, ses) => {
+      // refused where a regular window is
+      if (!extensionSpace(core, ses)) throw new Error('No window for this extension.')
+      const quiet = openingQuietly()
+      const w = newPrivateWindow(core, (spaceId) => windowForExtension(core, spaceId, quiet))
+      if (url) await core.commands.run('tab.new', { url, focus: !quiet }, w)
     },
     closeWindow: async (win) => core.windows.find((w) => w.win === win)?.closeForExtension() ?? true,
     changed: notifyPlatform
@@ -1344,19 +1380,7 @@ export function registerPlatformCommands(c: Commands): void {
   })
 
   c.register('window.newIncognito', async ({ core }, p) => {
-    const profile = makeIncognitoProfile()
-    const s = core.store.state
-    const order = s.spaces.reduce((m, x) => Math.max(m, x.order), -1) + 1
-    const space = makeSpace('Private', profile.id, order)
-    space.incognito = true
-    space.theme = { colors: ['#2c2e35', '#3b3546'], angle: 160, noise: 0.12, appearance: 'dark' }
-    core.store.update((st) => {
-      st.profiles.push(profile)
-      st.spaces.push(space)
-    })
-    // the private profile goes when the last window on its space closes (New Window from it opens another one there)
-    core.onPrivateClosed = (profileId) => purgePrivate(core, profileId)
-    const w = core.createWindow({ spaceId: space.id })
+    const w = newPrivateWindow(core, (spaceId) => core.createWindow({ spaceId }))
     // Open Link in Private Window: the link opens as the private window's tab
     const url = str(p.url)
     if (url) await core.commands.run('tab.new', { url }, w)

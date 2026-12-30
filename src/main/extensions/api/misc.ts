@@ -20,6 +20,7 @@ import { isDangerousDownload } from '../../security/urlPolicy'
 import type { ActiveTabGrants } from './activeTab'
 import { apiError, apiHandler, hostPermissions, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
+import { lastWindowFor, windowSeenBy } from './lastWindow'
 import type { TabValues } from './tabValues'
 import { downloadFilenameRefusal, downloadMatchesQuery, isInternalAddress, isInternalHost, matchesPattern, mayDebugUrl, safeDownloadHeaders, sortDownloads, titleMatches } from './patterns'
 import { shownTitle, shownUrl } from '../../views/spareMark'
@@ -448,15 +449,18 @@ export class MiscApis {
 
   // ----- tabs
 
-  /** the window a call counts as "current": the caller's own window for a page in a tab or side panel, else the focused one */
-  currentWindowId(e: ApiEvent): number | undefined {
+  /**
+   * the window a call counts as "current": the caller's own window for a page in a tab or side panel, else the one used
+   * last. One the extension can see, or none
+   */
+  currentWindowId(e: ApiEvent, ses: Session): number | undefined {
     const wc = e.type === 'frame' ? (e.sender as unknown as WebContents) : undefined
     if (wc && typeof wc.getURL === 'function' && !wc.isDestroyed()) {
       const own = this.host.windowOfTab(wc)
-      if (own) return own.id
-      for (const w of this.host.windows()) if (w.win.contentView.children.some((v) => (v as WebContentsView).webContents === wc)) return w.id
+      if (windowSeenBy(this.host, own, ses)) return own.id
+      for (const w of this.host.windows()) if (windowSeenBy(this.host, w, ses) && w.win.contentView.children.some((v) => (v as WebContentsView).webContents === wc)) return w.id
     }
-    return this.host.focusedWindow()?.id
+    return lastWindowFor(this.host, ses)?.id
   }
 
   /** a tab's details as Chrome reports them, with what swyr knows filled in fresh (for every extension: see view) */
@@ -486,8 +490,8 @@ export class MiscApis {
 
   private query(e: ApiEvent, ctx: LibraryContext, q: unknown): unknown[] {
     const info = isRecord(q) ? q : {}
-    const current = this.currentWindowId(e)
-    const focused = this.host.focusedWindow()?.id
+    const current = this.currentWindowId(e, ctx.session)
+    const focused = lastWindowFor(this.host, ctx.session)?.id
     const set = (k: string): boolean => info[k] !== undefined && info[k] !== null
     const ext = e.extension
     // a url or title filter looks only at tabs the extension may read
@@ -522,8 +526,9 @@ export class MiscApis {
   private async capture(e: ApiEvent, ctx: LibraryContext, a: unknown, b: unknown): Promise<string> {
     const windowId = typeof a === 'number' ? a : undefined
     const options = (isRecord(a) ? a : isRecord(b) ? b : {}) as { format?: unknown; quality?: unknown }
-    const w = windowId !== undefined && windowId !== WINDOW_ID_CURRENT ? this.host.windowById(windowId) : this.host.windowById(this.currentWindowId(e) ?? -1)
-    if (!w) throw new Error(`No window with id: ${windowId ?? WINDOW_ID_CURRENT}.`)
+    const w = windowId !== undefined && windowId !== WINDOW_ID_CURRENT ? this.host.windowById(windowId) : this.host.windowById(this.currentWindowId(e, ctx.session) ?? -1)
+    // a private window or another profile's window is answered like an id that names no window
+    if (!windowSeenBy(this.host, w, ctx.session)) throw new Error(`No window with id: ${windowId ?? WINDOW_ID_CURRENT}.`)
     const wc = w.activeContents()
     if (!wc || wc.session !== ctx.session) throw new Error('No active tab in that window.')
     const url = wc.getURL()
@@ -1010,9 +1015,8 @@ export class MiscApis {
     const interactive = details.interactive === true
     const ses = ctx.session
     if (this.deletedSessions.has(ses)) throw new Error('The profile was deleted.')
-    // the sign-in runs in a normal window showing the caller's profile (the one in front if it does), never a private one
-    const focused = this.host.focusedWindow()
-    const authWindow = [focused, ...this.host.windows()].find((w) => w && !w.closed && !w.incognito && this.host.windowShowsProfileOf(w, ses))
+    // the sign-in runs in a normal window showing the caller's profile, the one used last, never a private one
+    const authWindow = lastWindowFor(this.host, ses)
     return new Promise<string>((resolve, reject) => {
       let done = false
       let wc: WebContents | undefined

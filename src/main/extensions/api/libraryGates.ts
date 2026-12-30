@@ -126,6 +126,25 @@ export interface GateDeps {
   loadedWithoutFileAccess(extensionId: string): boolean
 }
 
+/** opens a private window, on an address when one is given (set once by Extensions.ts) */
+let openPrivate: ((url: string | undefined, ses: Electron.Session) => Promise<void>) | null = null
+
+export function usePrivateWindows(open: (url: string | undefined, ses: Electron.Session) => Promise<void>): void {
+  openPrivate = open
+}
+
+/**
+ * the address a private window opens for an extension's windows.create, undefined for none: `urls` passed
+ * checkNavigation. One address at most, and one that loads without the extension, which private windows do not have
+ */
+function privateAddress(e: ApiEvent, urls: unknown[]): string | undefined {
+  if (urls.length > 1) throw new Error('A private window opens with one URL at most.')
+  if (!urls.length || isNewTabUrl(String(urls[0]))) return undefined
+  const u = new URL(String(urls[0]), `chrome-extension://${e.extension.id}/`)
+  if (!['http:', 'https:', 'file:'].includes(u.protocol) && u.href !== 'about:blank') throw new Error(`Cannot open URL "${String(urls[0])}" in a private window.`)
+  return u.href
+}
+
 function urlOf(v: unknown): string {
   const raw = isRecord(v) && typeof v.url === 'string' ? v.url : ''
   try {
@@ -321,9 +340,18 @@ export function installLibraryGates(ctx: LibraryContext, deps: GateDeps): void {
   gate('windows.create', (create) =>
     apiHandler(router, 'windows.create', (e, details) => {
       const d = isRecord(details) ? { ...details } : {}
+      const urls = d.url === undefined ? [] : Array.isArray(d.url) ? d.url : [d.url]
+      for (const u of urls) checkNavigation(e, u, deps)
+      if (d.incognito !== undefined && d.incognito !== null && typeof d.incognito !== 'boolean') throw new Error("Error in invocation of windows.create: 'createData.incognito' must be a boolean.")
+      if (d.incognito === true) {
+        const url = privateAddress(e, urls)
+        const open = openPrivate
+        if (!open) throw new Error('No private window can be opened.')
+        // not through the library, which would list the window: the extension gets null for it, as Chrome answers one
+        // without access to private windows
+        return (recentAction(e, ses, deps.userActions) ? open(url, ses) : quietly(() => open(url, ses))).then(() => null)
+      }
       if (d.url !== undefined) {
-        const urls = Array.isArray(d.url) ? d.url : [d.url]
-        for (const u of urls) checkNavigation(e, u, deps)
         const pages = urls.filter((u) => !isNewTabUrl(String(u)))
         if (pages.length) d.url = Array.isArray(d.url) ? pages : pages[0]
         else delete d.url

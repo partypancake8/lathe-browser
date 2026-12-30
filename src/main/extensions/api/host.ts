@@ -25,7 +25,7 @@ export interface ExtensionApiHost {
   windowById(id: number): ApiWindow | undefined
   /** the window a tab is in */
   windowOfTab(wc: WebContents): ApiWindow | undefined
-  /** the window that last had focus */
+  /** the window in front, whichever it is: what an extension is told goes by lastWindowFor (lastWindow.ts) instead */
   focusedWindow(): ApiWindow | undefined
   /** the tab's position among its window's tabs in sidebar order, or -1 */
   tabIndex(wc: WebContents): number

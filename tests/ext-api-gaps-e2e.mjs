@@ -2,7 +2,7 @@
 // with three local fixture extensions (tests/fixtures/ext-api-gaps: mv3 with fontSettings, privacy, an action, an
 // omnibox keyword and commands; mv2, an event page with a browser action; bare, with no permissions at all):
 //   G1  tabs.move: one tab and several, index -1 for the end, a pinned tab keeps its section, tabs.onMoved fires, and a
-//       move into a private window or another profile's window is refused
+//       move into a private window or another profile's window is refused as for an id that names no window
 //   G2  tabs.detectLanguage from the document's lang, then its content-language, else "und"
 //   G3  tabs.highlight activates the (first) tab, returns the window and fires tabs.onHighlighted
 //   G4  action.setIcon and browserAction.setIcon with imageData (one ImageData or a dictionary of sizes), global and per
@@ -202,8 +202,8 @@ try {
   const toPrivate = await call(mv3, 'tabs.move', b.tabId, { index: 0, windowId: privWin })
   const noTab = await call(mv3, 'tabs.move', 987654, { index: 0 })
   console.log('refused moves', JSON.stringify({ otherWin, privWin, toOther, toPrivate, noTab }))
-  await check('G1 a move into another profile window is refused', () => assert.match(err(toOther, 'other profile'), /same profile/i))
-  await check('G1 a move into a private window is refused', () => assert.match(err(toPrivate, 'private window'), /normal windows|same profile/i))
+  await check('G1 a move into another profile window is refused', () => assert.match(err(toOther, 'other profile'), new RegExp(`^No window with id: ${otherWin}\\.$`)))
+  await check('G1 a move into a private window is refused', () => assert.match(err(toPrivate, 'private window'), new RegExp(`^No window with id: ${privWin}\\.$`)))
   await check('G1 a tab that does not exist', () => assert.match(err(noTab, 'no tab'), /No tab with id: 987654/))
   for (const w of [otherWin, privWin]) await t.app.evaluate((_e, id) => globalThis.__swyr.dispatchIn(id, 'window.close', {}), w).catch(() => undefined)
   await sleep(500)

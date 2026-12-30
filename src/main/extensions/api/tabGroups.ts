@@ -8,6 +8,7 @@
 import type { Session, WebContents } from 'electron'
 import { apiHandler, isRecord, type ApiEvent, type LibraryContext, type TabsInternals } from './common'
 import type { ExtensionApiHost } from './host'
+import { lastWindowFor } from './lastWindow'
 import { GROUP_COLORS, globMatch, isGroupColor, type GroupColor } from './patterns'
 
 export const TAB_GROUP_ID_NONE = -1
@@ -79,7 +80,7 @@ export class TabGroups {
 
   private query(ses: Session, extensionId: string, q: unknown): TabGroup[] {
     const info = isRecord(q) ? q : {}
-    const current = this.host.focusedWindow()?.id
+    const current = lastWindowFor(this.host, ses)?.id
     return [...this.state(ses, extensionId).groups.values()]
       .filter((g) => {
         if (typeof info.title === 'string' && !globMatch(info.title, g.title)) return false
