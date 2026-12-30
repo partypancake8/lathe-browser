@@ -1957,7 +1957,7 @@
   "requirement": "The bundled Chromium carries Chrome's security fixes within about two weeks, and a check fails when it falls behind.",
   "priority": "P0",
   "status": "done",
-  "evidence": "package.json pins Electron 45.8.2; tests/engine-age.mjs (in npm test) fails when npm has had a newer stable Electron of the pinned major for more than 14 days, when the major leaves the three Electron supports, or when node_modules runs another version than the pin (the decision is checked on fixed registry data too; with no network it says so); the bump itself is made by hand or by a script outside the repo",
+  "evidence": "package.json pins Electron 45.8.3; tests/engine-age.mjs (in npm test) fails when npm has had a newer stable Electron of the pinned major for more than 14 days, when the major leaves the three Electron supports, or when node_modules runs another version than the pin (the decision is checked on fixed registry data too; with no network it says so); the bump itself is made by hand or by a script outside the repo",
   "check": "tests/engine-age.mjs: SEC-01 the pinned Electron is the newest patch of its major, or behind by at most 14 days"
  },
  {
