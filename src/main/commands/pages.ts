@@ -13,7 +13,7 @@ import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
 import { sitePattern, stylesFor } from '../styles/match'
-import { History, isPrivateProfileId, type VisitRange } from '../history/History'
+import { History, HISTORY_LIMIT, isPrivateProfileId, type VisitRange } from '../history/History'
 import { arrivedIn } from '../state/tabHistories'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { readerState, showReader } from '../reader/Reader'
@@ -761,13 +761,6 @@ export function registerPageCommands(c: Commands): void {
       file = res.filePaths[0]
     }
     if (!file) return { error: 'No history file was found for that browser.' }
-    let read: ReturnType<typeof readBrowserHistory>
-    try {
-      read = readBrowserHistory(file)
-    } catch (err) {
-      return { error: importFailure(err, { missing: 'No history file was found at that path.', wrong: 'That file is not a browser history database.' }) }
-    }
-    const { format, visits } = read
     // a private window's profile keeps nothing: history imported there goes to the first regular profile, as an
     // import of spaces or bookmarks from a private window does
     const s = core.store.state
@@ -776,9 +769,24 @@ export function registerPageCommands(c: Commands): void {
     const isPrivate = Boolean(askedProfile?.incognito) || Boolean(asked && isPrivateProfileId(asked))
     const profileId = asked && !isPrivate ? asked : regularProfiles(s)[0]?.id
     if (!profileId) return { error: 'There is no profile to import into.' }
-    const added = start(core).history.importVisits(profileId, visits)
-    if (!core.test) w?.toast(`Imported ${added} history entries`)
-    return { browser, format, visits: visits.length, added, profileId }
+    const { history } = start(core)
+    const have = history.visits(profileId)
+    let read: ReturnType<typeof readBrowserHistory>
+    try {
+      read = readBrowserHistory(file, have, HISTORY_LIMIT - have.length)
+    } catch (err) {
+      return { error: importFailure(err, { missing: 'No history file was found at that path.', wrong: 'That file is not a browser history database.' }) }
+    }
+    const { format, visits, found } = read
+    const done = history.importVisits(profileId, visits)
+    const added = done.added
+    const leftOut = read.leftOut + done.leftOut
+    const [some, out, most] = [added, leftOut, HISTORY_LIMIT].map((n) => n.toLocaleString('en-US'))
+    if (!leftOut) w?.toast(`Imported ${some} history entries`)
+    else if (added) w?.notice(`Imported ${some} history entries; ${out} older ones were left out, as history holds ${most}`)
+    else w?.notice(`Nothing was imported: history is full at ${most} entries, and ${out} of the file were left out`)
+    // loaded: the rows taken out of the file, for the tests
+    return { browser, format, visits: found, added, leftOut, profileId, ...(core.test ? { loaded: visits.length } : {}) }
   })
 
   void c.run('pages.start')

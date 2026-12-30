@@ -232,19 +232,28 @@ export class History {
     return this.list(profileId).some((v) => v.url.startsWith(under))
   }
 
-  /** merge visits imported from another browser; returns how many were new */
-  importVisits(profileId: string, visits: Visit[]): number {
-    if (isPrivateProfileId(profileId)) return 0
+  /** a profile's visits, oldest first */
+  visits(profileId: string): readonly Visit[] {
+    return this.list(profileId)
+  }
+
+  /**
+   * merge visits imported from another browser. None of the visits already there goes for them: past HISTORY_LIMIT only
+   * the newest that fit beside those are taken. Returns how many were added, and how many new ones were left out
+   */
+  importVisits(profileId: string, visits: Visit[]): { added: number; leftOut: number } {
+    if (isPrivateProfileId(profileId)) return { added: 0, leftOut: visits.length }
     const l = this.list(profileId)
     const seen = new Set(l.map((v) => v.url + '\u0000' + v.visitedAt))
     const fresh = visits.filter((v) => !seen.has(v.url + '\u0000' + v.visitedAt))
-    if (!fresh.length) return 0
-    const merged = [...l, ...fresh].sort((a, b) => a.visitedAt - b.visitedAt)
-    if (merged.length > HISTORY_LIMIT) merged.splice(0, merged.length - HISTORY_LIMIT)
-    this.lists.set(profileId, merged)
+    const byTime = (a: Visit, b: Visit): number => a.visitedAt - b.visitedAt
+    const leftOut = Math.max(0, fresh.length - Math.max(0, HISTORY_LIMIT - l.length))
+    const taken = fresh.sort(byTime).slice(leftOut)
+    if (!taken.length) return { added: 0, leftOut }
+    this.lists.set(profileId, [...l, ...taken].sort(byTime))
     this.touch(profileId)
     this.flush()
-    return fresh.length
+    return { added: taken.length, leftOut }
   }
 
   /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms) */

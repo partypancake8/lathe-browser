@@ -40,8 +40,30 @@ const SAFARI_EPOCH_OFFSET_S = 978307200 // 1970-01-01 to 2001-01-01
 
 type Row = Record<string, unknown>
 
-/** read visits from a browser history database; the format is detected from its tables */
-export function readBrowserHistory(file: string, limit = 50000): { format: 'chromium' | 'firefox' | 'safari'; visits: Visit[] } {
+// The pages of each format as url, title and t: the time of the newest visit in whole milliseconds since 1970
+const CHROMIUM_PAGES = `SELECT url, title, ROUND(last_visit_time / 1000 - ${CHROME_EPOCH_OFFSET_MS}) AS t FROM urls WHERE last_visit_time > 0`
+const FIREFOX_PAGES = 'SELECT url, title, ROUND(last_visit_date / 1000) AS t FROM moz_places WHERE last_visit_date IS NOT NULL'
+const SAFARI_PAGES = `SELECT i.url AS url, v.title AS title, ROUND((MAX(v.visit_time) + ${SAFARI_EPOCH_OFFSET_S}) * 1000) AS t
+  FROM history_items i JOIN history_visits v ON v.history_item = i.id GROUP BY i.id`
+/** web and file addresses with a time (LIKE does not look at the case) */
+const USABLE = `typeof(url) = 'text' AND (url LIKE 'http:%' OR url LIKE 'https:%' OR url LIKE 'file:%') AND t BETWEEN -1e300 AND 1e300`
+const NEW = 'NOT EXISTS (SELECT 1 FROM temp.have h WHERE h.url = p.url AND h.t = p.t)'
+
+export interface HistoryRead {
+  format: 'chromium' | 'firefox' | 'safari'
+  /** the newest entries of the file that are not in `have`, `room` of them at most, oldest first */
+  visits: Visit[]
+  /** the entries of the file, with those in `have` */
+  found: number
+  /** the entries that are not in `have` and did not fit in `room` */
+  leftOut: number
+}
+
+/**
+ * read visits from a browser history database; the format is detected from its tables. have: the visits there already.
+ * The file can be of any size: SQLite compares and counts its entries, and no more than `room` of them are loaded
+ */
+export function readBrowserHistory(file: string, have: readonly Visit[] = [], room = 50000): HistoryRead {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite')
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-history-'))
   const copy = path.join(tmp, 'history.sqlite')
@@ -52,34 +74,22 @@ export function readBrowserHistory(file: string, limit = 50000): { format: 'chro
     fs.copyFileSync(file, copy)
     for (const ext of ['-wal', '-shm']) if (fs.existsSync(file + ext)) fs.copyFileSync(file + ext, copy + ext)
     db = new DatabaseSync(copy, { readOnly: true })
-    const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Row[]).map((r) => String(r.name)))
-    let format: 'chromium' | 'firefox' | 'safari'
-    let rows: Row[]
-    if (tables.has('urls')) {
-      format = 'chromium'
-      // microseconds since 1601 overflow a JavaScript number, so SQLite divides first
-      rows = db.prepare('SELECT url, title, last_visit_time / 1000 AS t FROM urls WHERE last_visit_time > 0 ORDER BY last_visit_time DESC LIMIT ?').all(limit) as Row[]
-      rows = rows.map((r) => ({ ...r, t: Math.round(Number(r.t) - CHROME_EPOCH_OFFSET_MS) }))
-    } else if (tables.has('moz_places')) {
-      format = 'firefox'
-      rows = db.prepare('SELECT url, title, last_visit_date / 1000 AS t FROM moz_places WHERE last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT ?').all(limit) as Row[]
-      rows = rows.map((r) => ({ ...r, t: Math.round(Number(r.t)) }))
-    } else if (tables.has('history_items') && tables.has('history_visits')) {
-      format = 'safari'
-      rows = db
-        .prepare(
-          'SELECT i.url AS url, v.title AS title, MAX(v.visit_time) AS t FROM history_items i JOIN history_visits v ON v.history_item = i.id GROUP BY i.id ORDER BY t DESC LIMIT ?'
-        )
-        .all(limit) as Row[]
-      rows = rows.map((r) => ({ ...r, t: Math.round((Number(r.t) + SAFARI_EPOCH_OFFSET_S) * 1000) }))
-    } else {
-      throw new Error('That file is not a browser history database.')
-    }
-    const visits = rows
-      .filter((r) => typeof r.url === 'string' && /^(https?|file):/i.test(r.url as string) && Number.isFinite(r.t as number))
-      .map((r) => ({ url: r.url as string, title: typeof r.title === 'string' ? r.title : '', visitedAt: r.t as number }))
-      .sort((a, b) => a.visitedAt - b.visitedAt)
-    return { format, visits }
+    const has = (table: string): boolean => Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
+    let format: HistoryRead['format']
+    let pages: string
+    if (has('urls')) [format, pages] = ['chromium', CHROMIUM_PAGES]
+    else if (has('moz_places')) [format, pages] = ['firefox', FIREFOX_PAGES]
+    else if (has('history_items') && has('history_visits')) [format, pages] = ['safari', SAFARI_PAGES]
+    else throw new Error('That file is not a browser history database.')
+    // (a temporary table is not part of the file, which stays read-only)
+    db.exec('CREATE TEMP TABLE have (url TEXT, t REAL, PRIMARY KEY (url, t)) WITHOUT ROWID; BEGIN')
+    const add = db.prepare('INSERT OR IGNORE INTO temp.have VALUES (?, ?)')
+    for (const v of have) add.run(v.url, v.visitedAt)
+    db.exec('COMMIT')
+    const n = db.prepare(`SELECT COUNT(*) AS found, COALESCE(SUM(${NEW}), 0) AS fresh FROM (${pages}) p WHERE ${USABLE}`).get() as Row
+    const rows = db.prepare(`SELECT url, title, t FROM (${pages}) p WHERE ${USABLE} AND ${NEW} ORDER BY t DESC LIMIT ?`).all(Math.max(0, room)) as Row[]
+    const visits = rows.map((r) => ({ url: r.url as string, title: typeof r.title === 'string' ? r.title : '', visitedAt: r.t as number })).reverse()
+    return { format, visits, found: Number(n.found), leftOut: Number(n.fresh) - visits.length }
   } finally {
     db?.close()
     fs.rmSync(tmp, { recursive: true, force: true })
