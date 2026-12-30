@@ -156,28 +156,52 @@ async function library(fn) {
   }
 }
 
+/** the downloads that never ended, by id, with the part that left each: that part has failed for them, no later one does */
+const stuck = new Map()
+/** ends what the part left under way */
+async function settle(id) {
+  release()
+  await panels(false)
+  const underWay = async () => (await list()).filter((d) => d.state === 'progressing' && !stuck.has(d.id))
+  for (const d of await underWay()) await t.dispatch('downloads.cancel', { id: d.id })
+  // a finished file is still progressing until it is marked: a cancel does nothing then, and a clear leaves its row
+  try {
+    await until(underWay, (l) => l.length === 0, `nothing of ${id} under way`)
+  } catch (err) {
+    for (const d of await underWay()) stuck.set(d.id, `${id} (${d.filename})`)
+    throw err
+  }
+}
+
 async function part(id, label, fn) {
   if (only.length && !only.includes(id)) return
   console.log('--', id, label)
-  try {
-    release()
+  const before = [...stuck.values()]
+  let ok = true
+  const step = async (run) => {
+    try {
+      await run()
+    } catch (err) {
+      if (ok) failed.push(id)
+      ok = false
+      console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 14).join('\n    '))
+      if (before.length) console.log('    still under way from earlier parts:', before.join(', '))
+    }
+  }
+  await step(async () => {
     dir = tmpDir('swyr-dlsafe171-dl-')
     await panels(false)
     await env('SWYR_TEST_OTHER_DISK', null)
     await t.dispatch('settings.set', { downloadDirectory: dir, askDownloadLocation: false })
     await panel(W, false)
-    for (const d of await list()) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
-    // a finished file is still progressing until it is marked: a cancel does nothing then, and a clear leaves its row
-    await until(list, (l) => l.every((d) => d.state !== 'progressing'), 'nothing under way')
     await t.dispatch('downloads.clear')
     await until(() => notice(W), (n) => !n, 'no notice')
     await handedOver()
     await fn()
-    console.log('ok', id, label)
-  } catch (err) {
-    failed.push(id)
-    console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 14).join('\n    '))
-  }
+  })
+  // (here and not before the next part, so that a download that does not end fails the part that left it)
+  await step(() => settle(id))
+  if (ok) console.log('ok', id, label)
 }
 
 await t.waitFor((s) => s.windows?.length === 1, 'window')

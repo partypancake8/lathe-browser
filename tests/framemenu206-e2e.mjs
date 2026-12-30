@@ -4,18 +4,21 @@
 //   M1  a web page framed in an extension's page: a link to a page of that extension that web pages may not open, and
 //       one to a page of lathe's own, get Copy Link and nothing that opens them
 //   M2  the same links in the same web page in a tab of its own (the control)
-//   M3  an ordinary link and an image in that frame still open in a new tab
+//   M3  an ordinary link and an image in that frame still open in a new tab, and the image has the entries it has in M2's tab
 //   M4  the extension's own page, and a frame in it with a document it wrote itself, still offer the extension's page
 //   M5  a page of the extension framed in a web page: Copy Link alone for a link to the extension's page
 //   M6  a sandboxed frame in the extension's page, with a document written there: the same
 //   M7  a sandboxed frame loaded from the extension's address, in a web page and in the extension's page: the same
 //   M8  a page of the second extension framed in a page of the first, with a link to the second's page: the same
 //   M9  a frame that is gone, or that cannot be read, in the extension's page: the same (made-up events)
+//   M10 an image of this Mac's disk, in a web page framed in a web page and in a file: no entries for the image, which the
+//       file itself has for it
 // What picking an offered link to an extension's page opens is not checked: the tab searches for its address.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { launch, sleep, tmpDir } from './harness.mjs'
 import { watchdog } from '../qa/watchdog.mjs'
 
@@ -56,6 +59,8 @@ const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x')
   if (pathname === '/dot.png') return void res.writeHead(200, { 'content-type': 'image/png' }).end(PNG)
   const body = {
+    '/disk-image': () => diskImage,
+    '/frames-disk-image': () => `<iframe ${FRAME} src="${web}/disk-image"></iframe>`,
     '/links': () => links(web, extId),
     '/frames-ext': () => `<iframe ${FRAME} src="chrome-extension://${extId}/open.html"></iframe>`,
     '/frames-sandboxed': () => `<iframe ${FRAME} sandbox src="chrome-extension://${extId}/open.html"></iframe>`
@@ -76,6 +81,14 @@ for (const [to, name, resources] of [[ext, 'framemenu206', ['open.html', 'page.h
 const html = (title, body) => `<!doctype html><title>${title}</title><body>${body}`
 write('private.html', html('private', 'private page'))
 
+// an image on the disk, and two pages there: one with it, one with the web page that names it in a frame
+fs.writeFileSync(path.join(work, 'dot.png'), PNG)
+const DISK = pathToFileURL(path.join(fs.realpathSync(work), 'dot.png')).href
+const diskImage = `<img style="position:absolute;left:0;top:0;width:300px;height:50px;display:block" src="${DISK}">`
+write('image.html', html('image', diskImage), work)
+write('frames-image.html', html('frames-image', `<iframe ${FRAME} src="${web}/disk-image"></iframe>`), work)
+const onDisk = (name) => new URL(name, DISK).href
+
 // the page engine resolves nothing but 127.0.0.1, so no page opened here reaches another host
 const names = path.join(work, 'names.cjs')
 fs.writeFileSync(names, `require('electron').app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1')\n`)
@@ -93,7 +106,8 @@ async function rightClick(url, row) {
   const first = `${web}/start?${had.length}-${Date.now()}`
   await t.dispatch('tab.new', { url: first })
   const { id } = await until(async () => (await contents()).find((c) => c.url === first && !c.loading), first)
-  await ev(({ webContents }, [i, u]) => void webContents.fromId(i).executeJavaScript(`location.href = ${JSON.stringify(u)}; 1`, true), [id, url])
+  // (a web page may not go to a file: the tab is sent there)
+  await ev(({ webContents }, [i, u]) => void (u.startsWith('file:') ? webContents.fromId(i).loadURL(u) : webContents.fromId(i).executeJavaScript(`location.href = ${JSON.stringify(u)}; 1`, true)), [id, url])
   await until(async () => (await contents()).find((c) => c.id === id && c.url === url && !c.loading), url)
   await sleep(500)
   const clicked = () =>
@@ -106,7 +120,7 @@ async function rightClick(url, row) {
           const timer = setTimeout(() => resolve(null), 1500)
           wc.once('context-menu', (_e, p) => {
             clearTimeout(timer)
-            resolve({ linkURL: p.linkURL, srcURL: p.srcURL, pageURL: p.pageURL, frameURL: p.frameURL, origin: p.frame?.origin ?? null, inFrame: Boolean(p.frame?.parent) })
+            resolve({ linkURL: p.linkURL, srcURL: p.srcURL, mediaType: p.mediaType, pageURL: p.pageURL, frameURL: p.frameURL, origin: p.frame?.origin ?? null, inFrame: Boolean(p.frame?.parent) })
           })
         })
         wc.debugger.attach('1.3')
@@ -136,6 +150,8 @@ const copyAlone = ({ params, menu }, link, inFrame = true) => {
   assert.equal(params.inFrame, inFrame)
   assert.deepEqual({ opens: opens(menu), copy: menu.includes('Copy Link') }, { opens: [], copy: true }, link)
 }
+/** the entries for an image */
+const images = (menu) => menu.filter((l) => /\bImage\b/.test(l))
 const opens = (menu) => menu.filter((l) => l.startsWith('Open '))
 /** picks an entry of the last menu: the pages that opened by it (null when the menu does not have it) */
 async function pick(label) {
@@ -191,9 +207,13 @@ try {
     assert.ok(link.params.inFrame)
     assert.deepEqual(opens(link.menu), OPENS)
     assert.deepEqual(await pick('Open Link in New Tab'), [`${web}/plain page /plain`])
+    const alone = await rightClick(`${web}/links`, ROW.image)
+    assert.equal(alone.params.inFrame, false)
+    for (const label of ['Open Image in New Tab', 'Save Image', 'Copy Image', 'Copy Image Address']) assert.ok(alone.menu.includes(label), label)
     const image = await rightClick(E('page.html'), ROW.image)
     assert.ok(image.params.inFrame)
     assert.deepEqual(opens(image.menu), ['Open Image in New Tab'])
+    assert.deepEqual(images(image.menu), images(alone.menu), 'the entries of the image in a tab of its own')
     assert.equal(image.params.srcURL, `${web}/dot.png`)
     const opened = await pick('Open Image in New Tab')
     assert.ok(opened.length === 1 && opened[0].startsWith(`${web}/dot.png `), 'the image opened: ' + opened)
@@ -248,6 +268,17 @@ try {
       got[kind] = { opens: opens(menu), copy: menu.includes('Copy Link') }
     }
     for (const [kind, g] of Object.entries(got)) assert.deepEqual(g, { opens: [], copy: true }, kind)
+  })
+
+  await part('M10', 'an image of the disk in a framed web page has no entries of its own', async () => {
+    const got = []
+    for (const [url, inFrame] of [[`${web}/frames-disk-image`, true], [onDisk('frames-image.html'), true], [onDisk('image.html'), false]]) {
+      const { params, menu } = await rightClick(url, 0)
+      assert.deepEqual([params.srcURL, params.mediaType, params.inFrame], [DISK, 'image', inFrame], url)
+      got.push(images(menu))
+    }
+    assert.deepEqual(got.slice(0, 2), [[], []])
+    assert.ok(got[2].includes('Save Image') && got[2].includes('Copy Image'), 'the file has them: ' + got[2])
   })
 } finally {
   await t.close()
