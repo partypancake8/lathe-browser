@@ -82,6 +82,11 @@ async function part(id, label, fn) {
     console.log('FAIL', id, label, '\n   ', String(err?.stack ?? err).split('\n').slice(0, 8).join('\n    '))
   } finally {
     for (const d of await list()) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
+    // a finished file is still progressing until it is marked: a cancel does nothing then, and a clear leaves its row
+    await until(list, (l) => l.every((d) => d.state !== 'progressing'), 'nothing under way').catch((err) => {
+      failed.push(id)
+      console.log('FAIL', id, 'clean-up', err.message)
+    })
     await t.dispatch('downloads.clear')
     server.closeAllConnections()
   }

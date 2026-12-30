@@ -167,6 +167,8 @@ async function part(id, label, fn) {
     await t.dispatch('settings.set', { downloadDirectory: dir, askDownloadLocation: false })
     await panel(W, false)
     for (const d of await list()) if (d.state === 'progressing') await t.dispatch('downloads.cancel', { id: d.id })
+    // a finished file is still progressing until it is marked: a cancel does nothing then, and a clear leaves its row
+    await until(list, (l) => l.every((d) => d.state !== 'progressing'), 'nothing under way')
     await t.dispatch('downloads.clear')
     await until(() => notice(W), (n) => !n, 'no notice')
     await handedOver()
