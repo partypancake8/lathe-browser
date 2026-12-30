@@ -206,6 +206,17 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone: () => void }): 
   )
 }
 
+/**
+ * a click on a link in the text opens it, with no opener: a window that has one is not kept (TabViews.ts), and the link
+ * extension's own click handler asks for one
+ */
+function openLink(view: EditorView, event: MouseEvent): boolean {
+  const link = event.button === 0 && event.target instanceof Element ? event.target.closest('a') : null
+  if (!link?.href || !view.dom.contains(link)) return false
+  window.open(link.href, link.target || '_blank', 'noopener')
+  return true
+}
+
 function NotePage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
@@ -241,7 +252,7 @@ function NotePage(): ReactNode {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false, heading: { levels: [1, 2, 3] } }),
-      Link.configure({ autolink: true, linkOnPaste: true, openOnClick: true, defaultProtocol: 'https', HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } }),
+      Link.configure({ autolink: true, linkOnPaste: true, openOnClick: false, defaultProtocol: 'https', HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } }),
       Image.configure({ allowBase64: true }),
       TaskList,
       TaskItem.configure({ nested: true }),
@@ -250,6 +261,7 @@ function NotePage(): ReactNode {
     ],
     editorProps: {
       attributes: { class: 'note-prose', 'aria-label': 'Note' },
+      handleClick: (view, _pos, event) => openLink(view, event),
       handlePaste: (view, event) => addImages.current(view, event.clipboardData?.files),
       handleDrop: (view, event) => addImages.current(view, (event as DragEvent).dataTransfer?.files)
     }
@@ -531,6 +543,17 @@ function NotePage(): ReactNode {
     </div>
   )
 }
+
+// a link that names a window asks for one with no opener, also where it does not say so itself: main keeps no other (TabViews.ts)
+for (const type of ['click', 'auxclick'])
+  window.addEventListener(
+    type,
+    (e) => {
+      const link = e.target instanceof Element ? e.target.closest('a[target]') : null
+      if (link instanceof HTMLAnchorElement) link.relList.add('noopener')
+    },
+    true
+  )
 
 startViewSync()
 createRoot(document.getElementById('root')!).render(<NotePage />)

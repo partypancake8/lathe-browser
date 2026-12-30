@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { computeLayout, normalizeRatios, splitRect, clampSidebar, clampSidePanel, TOOLBAR, SIDE_PANEL_HEADER, SIDE_PANEL_MIN } from '../src/main/layout/Layout.ts'
 import { matchesPattern, globMatch, mayDebugUrl, debuggerCommandRefusal, sidePanelUrl, isGroupColor, safeDownloadHeaders, DEBUGGER_ALLOW_LIST, iconRequestHost, isInternalHost, isInternalAddress } from '../src/main/extensions/api/patterns.ts'
 import { resolveInput, resolveWithSettings, looksLikeUrl, displayUrl, cleanSuggestTemplate, cleanSearchTemplate } from '../src/shared/url.ts'
-import { isDangerousDownload } from '../src/main/security/urlPolicy.ts'
+import { isDangerousDownload, isDocumentPage, isNoteMailLink, webContentMayNavigate, webContentMayOpen } from '../src/main/security/urlPolicy.ts'
 import { acceleratorLabel, resolveBindings, DEFAULT_BINDINGS, bindingAction, normalizeAccelerator, pageFirstFor, isReservedAccelerator, isFieldKey } from '../src/shared/commands.ts'
 import { Layout, findShortcut, parseAccelerator } from '../src/main/shortcuts/keys.ts'
 import { sectionOrder, strongTabMatch, suggestionRows, suggestEndpoint, parseSuggestions, queryTokens } from '../src/shared/commandbarRank.ts'
@@ -1473,6 +1473,34 @@ if (failedAsync) {
     assert.equal(f(' https://a.example/x '), 'https://a.example/x')
     assert.equal(f('mailto:someone@example.com'), 'mailto:someone@example.com')
     for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/hosts', 'vbscript:x', 'tel:123', 'example.com:abc', 'https://', 'a b']) assert.equal(f(bad), null, bad)
+  })
+
+  await hunt('notelink220 a note or canvas page opens and goes to web addresses, and to no page of lathe but itself', () => {
+    const docs = ['swyr://note/note_1', 'swyr://canvas/canvas_1', 'swyr://note/note_1/', 'swyr://note/note_1#a', 'swyr://canvas/']
+    const web = ['https://example.com/', 'http://127.0.0.1:8080/a', 'HTTPS://example.com']
+    // (the last two are the other kind of document page, and one of the same kind)
+    const refused = ['swyr://settings/', 'swyr://history', ' SWYR://library/', 'about:blank', 'blob:swyr://note/1', 'data:image/png;base64,AA', 'data:text/html,x', 'file:///etc/hosts', 'ftp://example.com/', 'tel:123', 'sms:123', 'view-source:https://example.com/', 'chrome-extension://aaaa/a.html', 'x-swyr-test-app:a', 'javascript:1', '', 'swyr://canvas/other', 'swyr://note/other']
+    for (const page of docs) {
+      assert.equal(isDocumentPage(page), true, page)
+      for (const u of web) assert.deepEqual([webContentMayOpen(u, page), webContentMayNavigate(u, page)], [true, true], `${u} from ${page}`)
+      for (const u of refused) assert.deepEqual([webContentMayOpen(u, page), webContentMayNavigate(u, page)], [false, false], `${u} from ${page}`)
+      // itself: a reload, and a move within the page
+      assert.equal(webContentMayNavigate(page, page), true, page)
+      assert.equal(webContentMayNavigate(page.replace(/#.*$/, '') + '#b', page), true, page)
+      assert.equal(webContentMayOpen(page, page), false, page)
+      // mail opens no window: a note's goes to the mail app, a canvas asks over IPC
+      assert.equal(webContentMayOpen('mailto:someone@example.com', page), false, page)
+      assert.equal(webContentMayNavigate('mailto:someone@example.com', page), true, page)
+    }
+    assert.equal(isNoteMailLink('mailto:someone@example.com', 'swyr://note/note_1'), true)
+    // the origin alone, as the context menu judges a frame by
+    assert.equal(webContentMayOpen('swyr://settings/', 'swyr://note'), false)
+    // lathe's other pages, and a web page whose address only looks like a note's
+    for (const page of ['swyr://settings/', 'swyr://library', 'swyr://history/', 'swyr://notes/a', 'https://note/a', 'https://example.com/swyr://note/a']) assert.equal(isDocumentPage(page), false, page)
+    for (const page of ['swyr://settings/', 'swyr://library', 'swyr://history/']) {
+      for (const u of ['swyr://history/', 'swyr://note/note_1', 'about:blank']) assert.equal(webContentMayOpen(u, page), true, `${u} from ${page}`)
+      for (const u of ['swyr://history/', 'swyr://note/note_1', 'tel:123']) assert.equal(webContentMayNavigate(u, page), true, `${u} from ${page}`)
+    }
   })
 
   await hunt('ui9-707 a swyr://styles path with a bad % sequence reads as no style, never an error', () => {

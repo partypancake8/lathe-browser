@@ -586,5 +586,19 @@ function CanvasPage(): ReactNode {
   )
 }
 
+// a link that names a window asks for one with no opener, also where it does not say so itself: main keeps no other (TabViews.ts)
+for (const type of ['click', 'auxclick'])
+  window.addEventListener(
+    type,
+    (e) => {
+      const link = e.target instanceof Element ? e.target.closest('a[target]') : null
+      if (link instanceof HTMLAnchorElement) link.relList.add('noopener')
+    },
+    true
+  )
+// so does a window the board's own code opens; one named _self, _parent or _top is this page, and no new one
+const openWindow = window.open.bind(window)
+window.open = (url, target, features) => openWindow(url, target, /^_(self|parent|top)$/i.test(target ?? '') ? features : [features, 'noopener'].filter(Boolean).join(','))
+
 startViewSync()
 createRoot(document.getElementById('root')!).render(<CanvasPage />)

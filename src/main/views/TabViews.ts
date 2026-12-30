@@ -1,7 +1,7 @@
 // One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent (pages typed in since they
 // last loaded are extra); background tabs are unloaded after a while out of sight or under memory pressure, and come
 // back with their history when selected.
-import { app, type WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
+import { app, WebContentsView, type DownloadItem, type Session, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { makePageView } from './SparePage'
 import { historyAt, withoutPicked, type TabHistory, type TabPage } from '../state/tabHistories'
@@ -17,7 +17,9 @@ import { flushBeforeGoing, isDocumentPage, unsavedDocumentPages } from '../comma
 import { PAGE_UNRESPONSIVE, committedInTab, errorAddressOf, errorPageNavigation, failedAddress, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage, triedAddressOf } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
-import { isNoteMailLink, webContentMayOpen } from '../security/urlPolicy'
+import { isDocumentPage as isDocumentAddress, isNoteMailLink, webContentMayOpen } from '../security/urlPolicy'
+import { makeItem } from '../commands/builtins'
+import { WrongProfile } from '../commands/Commands'
 import { placeholderTitle } from './lazyTitle'
 import { activatingInputAt, inputAt, popupMayAsk, takeLimiterPass, takePopupGesture } from '../security/UserGesture'
 import { noteRefused, refusedForNow, watchEngineActivation } from '../security/PopupEngine'
@@ -158,6 +160,15 @@ function markCert(r: TabRuntime, wc: WebContents): void {
   else delete r.certException
 }
 
+/** whether contents the engine made have an opener; when that cannot be read they count as having one */
+function hasOpener(guest: WebContents): boolean {
+  try {
+    return guest.opener !== null
+  } catch {
+    return true
+  }
+}
+
 export class TabViews {
   readonly views = new Map<string, WebContentsView>()
   readonly runtime = new Map<string, TabRuntime>()
@@ -289,6 +300,40 @@ export class TabViews {
     if (!this.attached.includes(item.id)) this.hiddenSince.set(item.id, Date.now())
     this.touch(item.id)
     return view
+  }
+
+  /**
+   * a tab behind the one in front, on the contents the engine made for a page of the tab `openerId`: the page's own request
+   * goes on in them, as the page's (a load main starts would count as the person's). Whether they were taken over
+   */
+  private keepBehind(openerId: string, url: string, guest: WebContents): boolean {
+    const w = this.w
+    const s = w.core.store.state
+    const opener = s.items.find((i) => i.id === openerId)
+    const space = w.space()
+    let item: Item
+    try {
+      item = makeItem(s, {
+        url,
+        section: 'today',
+        profileId: opener?.profileId ?? space.profileId,
+        spaceId: !w.blank && opener?.section === 'today' && opener.spaceId ? opener.spaceId : space.id,
+        title: ''
+      })
+    } catch (err) {
+      if (!(err instanceof WrongProfile)) throw err
+      w.toast(err.message)
+      return false
+    }
+    if (w.blank) item.blankWindow = w.id
+    else if (w.key) item.windowKey = w.key
+    const view = new WebContentsView({ webContents: guest })
+    view.setBackgroundColor('#ffffff')
+    w.core.store.update((st) => st.items.push(item))
+    this.adopt(item, view)
+    extensionsService()?.tabAdded(guest, w.win)
+    w.core.scheduleBroadcast()
+    return true
   }
 
   /**
@@ -1011,6 +1056,10 @@ export class TabViews {
     // blocked one is kept for this tab and shown in the toolbar only while this tab is in front (see commands/popups)
     watchEngineActivation(wc, (d) => {
       const w = this.w
+      // a web page opened from a note or canvas never has an opener, whatever the document's page asked for: it could send
+      // the document's tab elsewhere, and the document's page could reach it again. Such a window is not kept
+      const ofDocument = isDocumentAddress(wc.getURL())
+      if (ofDocument && hasOpener(d.guest)) return false
       // the kinds of window Electron itself would make; anything else is not kept
       if (d.disposition !== 'foreground-tab' && d.disposition !== 'new-window' && d.disposition !== 'background-tab' && d.disposition !== 'save-to-disk') return false
       // kept: the engine says the frame that asked has user activation, and the page's one action is live (and used
@@ -1020,6 +1069,8 @@ export class TabViews {
         noteRefused(wc, d.referrer)
         return false
       }
+      // one opened behind a note or canvas stays the document's request, not the person's
+      if (ofDocument && d.disposition === 'background-tab') return !w.closed && !w.win.isDestroyed() && this.keepBehind(id, d.url, d.guest)
       // a background tab is a new tab of swyr's own, as before; these contents go
       if (d.disposition === 'background-tab') {
         void core.commands.run('tab.new', { url: d.url, background: true }, w)
@@ -1043,7 +1094,7 @@ export class TabViews {
         }
         return { action: 'deny' }
       }
-      // web pages open web pages only: never swyr:// pages, local files or script URLs
+      // web pages, notes and canvases open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
       // nor from a beforeunload handler swyr runs to ask the page whether it may go (as inside a real unload)
       if (pageBeingAsked(wc)) return { action: 'deny' }

@@ -135,7 +135,7 @@ export class ContextMenus {
     const t: MenuItemConstructorOptions[] = []
     const from = clickedIn(wc, params)
     const mayOpen = (url: string): boolean => from.every((address) => webContentMayOpen(url, address))
-    // links a page may not open (swyr:// pages, local files, script URLs) get only Copy Link
+    // links a page may not open (swyr:// pages, local files, script URLs; in a note or canvas all but web pages) get only Copy Link
     if (params.linkURL && !mayOpen(params.linkURL)) {
       t.push({ label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) }, sep)
     } else if (params.linkURL) {

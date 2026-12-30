@@ -50,6 +50,22 @@ export function isScriptUrl(url: string, depth = 0): boolean {
 
 export const isInternal = (url: string): boolean => schemeOf(url) === 'swyr'
 
+/** a note or canvas page: what it shows is a document's own content, which can be imported or pasted */
+export function isDocumentPage(url: string): boolean {
+  if (!isInternal(url)) return false
+  try {
+    return ['note', 'canvas'].includes(new URL(cleanUrl(url)).hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+/** the same address, whatever follows a # in either: a page that reloads itself or moves within itself */
+function samePage(a: string, b: string): boolean {
+  const sansHash = (url: string): string => cleanUrl(url).replace(/#.*$/, '')
+  return sansHash(a) === sansHash(b)
+}
+
 /**
  * a local file, also behind up to VIEW_SOURCE_DEPTH view-source:. An address with more of them is none: isScriptUrl and
  * isCodeUrl refuse it already wherever a local file is refused, and a page there gets nothing a local file may do
@@ -76,8 +92,10 @@ export function webContentMayOpen(target: string, opener: string): boolean {
   const scheme = schemeOf(target)
   if (isScriptUrl(target)) return false
   if (scheme === 'http' || scheme === 'https') return true
+  // a note or canvas opens web pages and nothing else here (its mail links go to the mail app: isNoteMailLink)
+  if (isDocumentPage(opener)) return false
   if (cleanUrl(target) === 'about:blank') return true
-  // swyr's own pages may open one another; web pages and extensions never reach them
+  // swyr's other pages may open one another; web pages and extensions never reach them
   if (scheme === 'swyr') return isInternal(opener)
   // an extension page may open its own pages
   if (scheme === 'chrome-extension') return schemeOf(opener) === 'chrome-extension' && sameOrigin(target, opener)
@@ -103,6 +121,9 @@ export function webImageKind(src: string, page: string): 'web' | 'blob' | 'data'
 export function webContentMayNavigate(target: string, current: string, depth = 0): boolean {
   const scheme = schemeOf(target)
   if (scheme === 'javascript' || scheme === 'vbscript') return false
+  // a note or canvas goes to web pages, and may reload itself. A mail address passes here as it does from other pages, and
+  // no page is left for it: the engine asks for the hand-off (PermissionPrompts.ts), which is for web pages alone
+  if (isDocumentPage(current)) return scheme === 'http' || scheme === 'https' || scheme === 'mailto' || samePage(target, current)
   // the source of a page is judged as the page itself
   if (scheme === 'view-source') return depth < VIEW_SOURCE_DEPTH && webContentMayNavigate(cleanUrl(target).slice('view-source:'.length), current, depth + 1)
   if (scheme === 'data') return !isScriptUrl(target) || schemeOf(current) === 'data'
