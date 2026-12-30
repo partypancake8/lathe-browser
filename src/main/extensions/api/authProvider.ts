@@ -13,7 +13,8 @@
 //   goes to swyr's dialog, so a wrong password cannot loop.
 // - While the extensions are being asked, swyr's own dialog (dialogs/PageDialogs.ts, a later 'login' listener) is held
 //   back by marking the request as not a navigation for that one dispatch; if no extension answers, the request is
-//   handed to the other 'login' listeners exactly as it came, so the dialog appears as before.
+//   handed to the other 'login' listeners exactly as it came, so the dialog appears as before. A listener that only takes
+//   note of a request asks isNavigationLogin instead.
 // - A navigation request is reported as main_frame, frame 0, when it is for the address the contents' main frame is on its way to
 //   and no other frame there is recorded as on its way to it. Any other navigation is reported as sub_frame (frameFor).
 import { app, webContents, webFrameMain, type AuthenticationResponseDetails, type AuthInfo, type Session, type WebContents } from 'electron'
@@ -29,6 +30,14 @@ export const CREDENTIALS_GRACE_MS = 1000
 const TRIED_MS = 30_000
 
 const sansHash = (url: string): string => url.split('#')[0]
+
+/** the login requests held back from swyr's dialog, and whether each is for a navigation */
+const heldBack = new WeakMap<AuthenticationResponseDetails, boolean>()
+
+/** whether a login request is for a navigation, also while extensions are asked about it and its own field says it is not */
+export function isNavigationLogin(details: AuthenticationResponseDetails): boolean {
+  return heldBack.get(details) ?? details.isRequestForNavigation
+}
 
 type LoginCallback = (username?: string, password?: string) => void
 type Answer = { kind: 'credentials'; username: string; password: string } | { kind: 'cancel' } | { kind: 'none' }
@@ -146,6 +155,7 @@ export class AuthProviders {
     event.preventDefault()
     // hold swyr's own dialog back for this dispatch (it only answers navigations); handed over unchanged below
     const navigation = details.isRequestForNavigation
+    heldBack.set(details, navigation)
     details.isRequestForNavigation = false
     setImmediate(() => (details.isRequestForNavigation = navigation))
     const isTab = ctx.store.tabs.has(wc)

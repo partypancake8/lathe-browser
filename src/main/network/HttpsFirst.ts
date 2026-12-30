@@ -34,6 +34,7 @@
 // that first request is handled like any other request, and the backup above, which is not told the method, still
 // upgrades such a form. Settings > Network turns it all off (settings.httpsFirst, on when unset).
 import { app, session, webContents, type Session, type WebContents } from 'electron'
+import { isNavigationLogin } from '../extensions/api/authProvider'
 import { isInternalHost } from '../extensions/api/patterns'
 import { startLoad } from '../dialogs/PageDialogs'
 import { classify } from '../security/IpcGuard'
@@ -446,10 +447,11 @@ function watchTab(wc: WebContents): void {
     // a redirect is an answer from the https site: no timeout from here (a failure later still falls back)
     if (a && d.isMainFrame && d.url !== a.httpsUrl) answered(a)
   })
-  // the site, or a proxy on the way to it, asks for a user name and password (PageDialogs.ts shows the question)
+  // the site, or a proxy on the way to it, asks for a user name and password (an extension may be asked first; when none
+  // answers, PageDialogs.ts shows the question)
   wc.on('login', (_e, details, authInfo) => {
     const a = attempts.get(wc)
-    if (!a || !details.isRequestForNavigation || (details as { isMainFrame?: boolean }).isMainFrame === false) return
+    if (!a || !isNavigationLogin(details) || (details as { isMainFrame?: boolean }).isMainFrame === false) return
     answered(a)
     // (a proxy's question says nothing about the site)
     if (!authInfo.isProxy) a.asked = true
