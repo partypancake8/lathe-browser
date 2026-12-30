@@ -7,12 +7,12 @@ import { blankItems, childrenOf, itemTitle, nextOrder, siblingsOf, sortedSpaces,
 import { newId } from '../util/id'
 import { documents, docIdFromUrl, docUrl, isDocId } from '../documents/DocumentStore'
 import { blankBoardDataUrl } from '../documents/BoardThumb'
-import { AUTO_REFRESH_MS, cleanConfig, isLiveSource, liveFolders, refreshFolder } from '../livefolders/LiveFolders'
+import { AUTO_REFRESH_MS, cleanConfig, isLiveSource, liveFolders, privateProfileOf, refreshFolder } from '../livefolders/LiveFolders'
 import { allMayClose, archiveItems } from './builtins'
 import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { cleanToken, secrets } from '../secrets/Secrets'
+import { cleanToken, secretFor, setSecretFor } from '../secrets/Secrets'
 import { recentMedia } from '../media/Media'
 import { inputAt } from '../security/UserGesture'
 
@@ -676,6 +676,9 @@ export function registerDocumentCommands(c: Commands): void {
   c.register('library.mediaRecent', () => recentMedia())
 
   // ----- live folders
+  /** where a token goes: null for the stored one; in a private window, and for a folder of one, that window's own */
+  const tokenOwner = (core: Core, w: SwyrWindow | undefined, profileId?: string): string | null =>
+    w?.privateProfileId ?? (profileId ? privateProfileOf(core, profileId) : null)
   c.register('liveFolder.new', ({ core, w }, p) => {
     const s = core.store.state
     const source = p.source
@@ -684,7 +687,7 @@ export function registerDocumentCommands(c: Commands): void {
     const name = (str(p.name) ?? str(p.title) ?? 'Live Folder').trim().slice(0, 200) || 'Live Folder'
     const raw = (p.sourceConfig && typeof p.sourceConfig === 'object' ? p.sourceConfig : {}) as Record<string, unknown>
     const token = cleanToken(raw.token)
-    if (token) secrets().set('githubToken', token)
+    if (token) setSecretFor(tokenOwner(core, w, space.profileId), 'githubToken', token)
     const now = Date.now()
     const folder: Item = {
       id: newId('live'),
@@ -736,7 +739,7 @@ export function registerDocumentCommands(c: Commands): void {
     return n
   })
 
-  c.register('liveFolder.edit', ({ core }, p) => {
+  c.register('liveFolder.edit', ({ core, w }, p) => {
     const folder = liveOf(core, p)
     if (!folder?.live) return false
     const live = folder.live
@@ -750,20 +753,22 @@ export function registerDocumentCommands(c: Commands): void {
       if (typeof p.collapsed === 'boolean') folder.collapsed = p.collapsed
       if (changedSource) folder.live = { ...live, source, sourceConfig: cleanConfig(source, raw ?? live.sourceConfig), error: null }
     })
-    if (token !== undefined) secrets().set('githubToken', token || undefined)
+    if (token !== undefined) setSecretFor(tokenOwner(core, w, folder.profileId), 'githubToken', token || undefined)
     if (changedSource || token !== undefined) void refreshFolder(core, folder.id).catch(() => undefined)
     return true
   })
 
-  // the GitHub token goes to the encrypted secrets file; renderers only ever see whether one is set
-  c.register('liveFolder.setToken', ({ core }, p) => {
+  // the GitHub token goes to the encrypted secrets file, one given in a private window to memory only; renderers only
+  // ever see whether one is set
+  c.register('liveFolder.setToken', ({ core, w }, p) => {
     const token = cleanToken(p.token)
     if (token === null) return false
-    secrets().set('githubToken', token || undefined)
+    const owner = tokenOwner(core, w)
+    setSecretFor(owner, 'githubToken', token || undefined)
     core.store.notify()
-    return secrets().has('githubToken')
+    return Boolean(secretFor(owner, 'githubToken'))
   })
-  c.register('liveFolder.hasToken', () => secrets().has('githubToken'))
+  c.register('liveFolder.hasToken', ({ core, w }) => Boolean(secretFor(tokenOwner(core, w), 'githubToken')))
 
   c.register('liveFolder.toggle', ({ core }, p) => {
     const folder = liveOf(core, p)

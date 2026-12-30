@@ -127,10 +127,32 @@ export function secrets(): Secrets {
   return shared
 }
 
-/** what renderers may know about secrets: only whether each one is set */
-export function secretsView(): Record<SecretName, boolean> {
-  const s = secrets()
-  return { githubToken: s.has('githubToken') }
+/**
+ * secrets given in a private window, by the id of its private profile: in memory only, dropped with that profile
+ * (dropPrivateSecrets). '' is one cleared there, so the stored one is not used in its place
+ */
+const privateValues = new Map<string, Partial<Record<SecretName, string>>>()
+
+/** the secret in use for a private profile: the one given or cleared there, else the stored one; null: the stored one */
+export function secretFor(privateProfileId: string | null, name: SecretName): string | undefined {
+  const own = privateProfileId === null ? undefined : privateValues.get(privateProfileId)?.[name]
+  return own === undefined ? secrets().get(name) : own || undefined
+}
+
+/** set or clear a secret: for a private profile in memory, with the stored one left as it is; null: the stored one */
+export function setSecretFor(privateProfileId: string | null, name: SecretName, value: string | undefined): void {
+  if (privateProfileId === null) secrets().set(name, value)
+  else privateValues.set(privateProfileId, { ...privateValues.get(privateProfileId), [name]: value ?? '' })
+}
+
+/** a private profile is gone, and the secrets given there with it */
+export function dropPrivateSecrets(privateProfileId: string): void {
+  privateValues.delete(privateProfileId)
+}
+
+/** what renderers may know about secrets: only whether each one is set (for a private window, whether one is in use there) */
+export function secretsView(privateProfileId: string | null): Record<SecretName, boolean> {
+  return { githubToken: Boolean(secretFor(privateProfileId, 'githubToken')) }
 }
 
 /** a GitHub token as typed: trimmed, printable ASCII only, at most 512 characters; '' clears it */

@@ -5,7 +5,7 @@ import { childrenOf, pageAddress, sameUrl } from '@shared/ops'
 import { newId } from '../util/id'
 import type { Core } from '../windows/WindowManager'
 import { githubQuery, parseFeed, parseFixture, parseGithub, type LiveEntry } from './feed'
-import { secrets } from '../secrets/Secrets'
+import { secretFor } from '../secrets/Secrets'
 
 export const LIVE_SOURCES: LiveFolderSource[] = ['github-prs', 'github-issues', 'rss', 'test']
 export const AUTO_REFRESH_MS = 10 * 60 * 1000
@@ -76,8 +76,12 @@ async function fetchText(url: string, headers: Record<string, string>): Promise<
   }
 }
 
-/** the entries a folder's source lists right now */
-export async function fetchEntries(core: Core, live: LiveFolderInfo): Promise<LiveEntry[]> {
+/** the profile when it is a private window's, else null: a token given for its folders is kept for it alone (secrets/Secrets.ts) */
+export const privateProfileOf = (core: Core, profileId: string): string | null =>
+  core.store.state.profiles.some((p) => p.id === profileId && p.incognito) ? profileId : null
+
+/** the entries a folder's source lists right now; profileId: the folder's profile */
+export async function fetchEntries(core: Core, live: LiveFolderInfo, profileId: string): Promise<LiveEntry[]> {
   const cfg = live.sourceConfig ?? {}
   switch (live.source) {
     case 'test': {
@@ -93,7 +97,7 @@ export async function fetchEntries(core: Core, live: LiveFolderInfo): Promise<Li
     }
     case 'github-prs':
     case 'github-issues': {
-      const token = secrets().get('githubToken')
+      const token = secretFor(privateProfileOf(core, profileId), 'githubToken')
       const q = githubQuery(live.source, cfg.query)
       if (!token && /@me\b/.test(q)) throw new Error('add a GitHub token to use @me in the query')
       const headers: Record<string, string> = { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'swyr' }
@@ -183,7 +187,7 @@ export function refreshFolder(core: Core, folderId: string): Promise<number> {
       const folder = core.store.state.items.find((i) => i.id === folderId && i.kind === 'liveFolder')
       if (!folder?.live) throw new Error('not a live folder')
       try {
-        const entries = await fetchEntries(core, folder.live)
+        const entries = await fetchEntries(core, folder.live, folder.profileId)
         return applyEntries(core, folder, entries)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)

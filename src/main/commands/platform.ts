@@ -51,6 +51,7 @@ import { forgetCertExceptions } from '../security/CertErrors'
 import { forgetClientCertificates } from '../security/ClientCerts'
 import { forgetProfileFrames } from '../sitesettings/SiteSettings'
 import { adsAllowedOn, privateSessionOf, setAdsAllowedOn } from '../sitesettings/privateSites'
+import { dropPrivateSecrets } from '../secrets/Secrets'
 import { forgetQuietSites } from '../sitesettings/PermissionPrompts'
 import { clearRecentMedia } from '../media/Media'
 import { forgetAllowedHttp, setRequestPathCheck, startHttpsFirst } from '../network/HttpsFirst'
@@ -309,6 +310,7 @@ function purgePrivate(core: Core, profileId?: string): void {
     // each on its own: an error in one must not keep the next, nor the session
     runStep(() => P?.downloads.forgetProfile(id))
     runStep(() => historyService()?.forgetProfile(id))
+    dropPrivateSecrets(id)
     void forgetProfileSession(id, true)
   }
 }

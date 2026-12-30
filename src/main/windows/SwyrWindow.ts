@@ -978,7 +978,7 @@ export class SwyrWindow {
     // the closed tabs of the profile this window shows and of profiles that are gone; a private window sees only those it
     // closed (offersClosed)
     const archive = state.archive.filter((a) => this.offersClosed(a.item))
-    return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView() }
+    return { state: archive.length === state.archive.length ? state : { ...state, archive }, window: this.runtime(), systemDark: this.core.systemDark(), secrets: secretsView(this.privateProfileId) }
   }
 
   sendState(): void {
