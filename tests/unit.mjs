@@ -959,15 +959,6 @@ await atest('sidebar import: tab addresses are web pages, local files from the f
   assert.ok(got.includes('https://ok.example/a') && got.includes('file:///tmp/swyr-import-page.html'), JSON.stringify(got))
 })
 
-await atest('history import: the temporary copy goes when the database cannot be copied', async () => {
-  const { readBrowserHistory } = await import('../src/main/import/BrowserHistory.ts')
-  const mine = () => new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('swyr-history-')))
-  const before = mine()
-  assert.throws(() => readBrowserHistory(path.join(os.tmpdir(), `swyr-no-such-history-${process.pid}.db`)))
-  const left = [...mine()].filter((f) => !before.has(f))
-  assert.deepEqual(left, [], 'a temporary folder was left behind')
-})
-
 if (failedAsync) {
   console.log(`unit: ${failedAsync} failed`)
   process.exit(1)
@@ -1830,9 +1821,9 @@ if (failedAsync) {
   }
   const tellWorst = () => console.log(`fuzzy222 longest slice so far, without the clearing up: ${worst.own.toFixed(1)} ms in any run, ${worst.least.toFixed(1)} ms in the best run of a search (at most ${STRETCH}); longest clearing up within one ${worst.gc.toFixed(1)} ms`)
 
-  await hunt('fuzzy222 a history with an entry that has no title and one that has no address is searched by the History page and by the command bar', async () => {
+  /** fn(history) with the history of a profile p read from a file with this text, in a folder of its own */
+  const withHistoryFile = async (text, fn) => {
     const { registerHooks } = await import('node:module')
-    const [fs, os, path] = await Promise.all(['node:fs', 'node:os', 'node:path'].map((m) => import(m)))
     // (History.ts reads the file; what it has from the rest of the app is not needed here)
     const none = 'data:text/javascript,export const app = { on: () => undefined }; export const profileOf = () => null; export const onQuitCleanup = () => undefined'
     const hooks = registerHooks({
@@ -1840,6 +1831,21 @@ if (failedAsync) {
         context.parentURL?.endsWith('/history/History.ts') && ['electron', '../profiles/Profiles', '../util/QuitCleanup'].includes(what) ? { url: none, shortCircuit: true } : next(what, context)
     })
     const { History } = await import('../src/main/history/History.ts').finally(() => hooks.deregister())
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fuzzy222-'))
+    const file = path.join(dir, 'p.json')
+    fs.writeFileSync(file, text)
+    const history = new History(dir)
+    try {
+      await fn(history, file)
+    } finally {
+      // (nothing is written after the folder is gone)
+      history.flush()
+      fs.unlinkSync(file)
+      fs.rmdirSync(dir)
+    }
+  }
+
+  await hunt('fuzzy222 a history with an entry that has no title and one that has no address is searched by the History page and by the command bar', async () => {
     const visits = [
       { url: 'https://garden.example/', title: 'Garden', visitedAt: NOW - 5_000 },
       { url: 'https://lantern.example/a', visitedAt: NOW - 4_000 },
@@ -1847,23 +1853,16 @@ if (failedAsync) {
       { url: 'https://number.example/', title: 7, visitedAt: NOW - 2_000 },
       { url: 'https://bridge.example/', title: 'Lantern bridge', visitedAt: NOW - 1_000 }
     ]
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fuzzy222-'))
-    const file = path.join(dir, 'p.json')
-    fs.writeFileSync(file, JSON.stringify(visits))
-    try {
-      const history = new History(dir)
+    await withHistoryFile(JSON.stringify(visits), async (history) => {
       const [bridge, number, lantern, garden] = ['https://bridge.example/', 'https://number.example/', 'https://lantern.example/a', 'https://garden.example/']
       for (const dedupe of [true, false]) {
         const page = async (query) => (await history.query({ query, profiles: 'p', dedupe })).map((r) => [r.url, r.title])
-        assert.deepEqual(await page(''), [[bridge, 'Lantern bridge'], [number, 7], [lantern, undefined], [garden, 'Garden']])
-        assert.deepEqual(await page('lantern'), [[bridge, 'Lantern bridge'], [lantern, undefined]])
+        assert.deepEqual(await page(''), [[bridge, 'Lantern bridge'], [number, '7'], [lantern, ''], [garden, 'Garden']])
+        assert.deepEqual(await page('lantern'), [[bridge, 'Lantern bridge'], [lantern, '']])
       }
       assert.deepEqual(await history.suggest('', 20, 'p'), [])
       assert.deepEqual((await history.suggest('lantern', 20, 'p')).map((r) => [r.url, r.title]).sort(), [[bridge, 'Lantern bridge'], ['https://lantern.example/', ''], [lantern, '']])
-    } finally {
-      fs.unlinkSync(file)
-      fs.rmdirSync(dir)
-    }
+    })
     // the same without the reading of the file, which leaves an entry with no address out
     const lists = [{ profileId: 'p', visits }]
     for (const dedupe of [true, false]) {
@@ -1871,7 +1870,141 @@ if (failedAsync) {
       assert.deepEqual(page(''), ['Lantern bridge', 7, 'Lantern with no address', undefined, 'Garden'])
       assert.deepEqual(page('lantern'), ['Lantern bridge', 'Lantern with no address', undefined])
     }
-    assert.ok(whole(histM.rankSteps([{ profileId: 'p', index: indexed(visits) }], 'lantern', 20, NOW, [undefined, 'https://garden.example/'])).length >= 3)
+    assert.deepEqual(whole(histM.rankSteps([{ profileId: 'p', index: indexed(visits) }], 'lantern', 20, NOW, [undefined, 'https://garden.example/'])).map((r) => [r.url, r.title, r.visitCount]), [
+      [undefined, 'Lantern with no address', 1],
+      ['https://lantern.example/', '', 0],
+      ['https://lantern.example/a', '', 1],
+      ['https://bridge.example/', 'Lantern bridge', 1]
+    ])
+    const { queryVisits } = await import('../src/main/history/query.ts')
+    assert.deepEqual(queryVisits(lists, 'lantern').map((r) => r.title), ['Lantern bridge', 'Lantern with no address', undefined])
+  })
+
+  await hunt('histshape87 an entry of the history file whose title is no text is listed and found by its address, with the text the page showed for it or none', async () => {
+    const address = 'https://lantern.example/a'
+    // (the page showed numbers, and the texts of a list one after the other)
+    for (const [title, text] of [[{ toString: 1 }, ''], [{ a: 1 }, ''], [null, ''], [true, ''], [[], ''], [['Gar', { a: 1 }], ''], [7, '7'], [-1.5, '-1.5'], [['Garden'], 'Garden'], [['Gar', 'den'], 'Garden']]) {
+      const visits = [
+        { url: address, title, visitedAt: NOW - 3_000 },
+        { url: address, title: 'Garden', visitedAt: NOW - 2_000 },
+        { url: 'https://bridge.example/', title, visitedAt: NOW - 1_000 }
+      ]
+      await withHistoryFile(JSON.stringify(visits), async (history) => {
+        const page = async (query, dedupe) => (await history.query({ query, profiles: 'p', dedupe })).map((r) => [r.url, r.title, r.visitCount])
+        const what = JSON.stringify(title)
+        assert.deepEqual(await page('lantern', false), [[address, 'Garden', 1], [address, text, 1]], what)
+        assert.deepEqual(await page('lantern', true), [[address, 'Garden', 2]], what)
+        assert.deepEqual(await page('', false), [['https://bridge.example/', text, 1], [address, 'Garden', 1], [address, text, 1]], what)
+        assert.deepEqual((await history.suggest('bridge', 20, 'p')).map((r) => [r.url, r.title]), [['https://bridge.example/', text]], what)
+      })
+    }
+  })
+
+  await hunt('histshape87 the title of an entry of the history file is the text the page showed for each kind of value, or none', async () => {
+    const lists = (levels, inner) => '['.repeat(levels) + inner + ']'.repeat(levels)
+    const items = (n) => `[${Array(n).fill('"a"').join()}]`
+    // (as they are in the file; 1e999 is read as Infinity. What `title || address` showed; a number too large was saved as null)
+    const table = [
+      // a text
+      ['"Garden"', 'Garden'], ['""', ''], ['"0"', '0'],
+      // a number
+      ['7', '7'], ['-1.5', '-1.5'], ['1e21', '1e+21'], ['0', ''], ['-0', ''], ['1e999', ''], ['-1e999', ''],
+      // true, false, null and none
+      ['true', ''], ['false', ''], ['null', ''], [undefined, ''],
+      // a list
+      ['["Garden"]', 'Garden'], ['["Gar","den"]', 'Garden'], ['["Chapter ",7]', 'Chapter 7'], ['[1,2]', '12'], ['[1,0]', '10'], ['[0]', '0'], ['[-0]', '0'], ['["a",1e999,-1e999]', 'aInfinity-Infinity'],
+      ['["Garden",null]', 'Garden'], ['["Garden",true]', 'Garden'], ['[false,"Garden"]', 'Garden'], ['[null,true,false]', ''],
+      ['[["Gar"],["den"]]', 'Garden'], ['["G",["ar",[["d"],[]],7],"en"]', 'Gard7en'], ['[]', ''], ['[[],[[]]]', ''], ['[""]', ''],
+      ['["a",{}]', ''], ['["a",[["b",{"c":1}]]]', ''], ['[{"toString":1}]', ''],
+      // any other object
+      ['{}', ''], ['{"a":1}', ''], ['{"toString":1}', ''], ['{"length":1,"0":"a"}', ''], ['{"__proto__":["a"]}', ''],
+      // the bounds of a list: 64 levels, 10,000 items of all levels
+      [lists(64, '"a"'), 'a'], [lists(65, '"a"'), ''], [lists(1_000, ''), ''], [items(10_000), 'a'.repeat(10_000)], [items(10_001), ''], [`[${items(9_999)}]`, 'a'.repeat(9_999)], [`[${items(10_000)}]`, '']
+    ]
+    const text = `[${table.map(([title], i) => `{"url":"https://garden.example/${i}",${title === undefined ? '' : `"title":${title},`}"visitedAt":${NOW - i}}`).join()}]`
+    await withHistoryFile(text, async (history) => {
+      assert.deepEqual(history.visits('p').map((v, i) => [table[i][0]?.slice(0, 40), v.title]), table.map(([title, shown]) => [title?.slice(0, 40), shown]))
+      assert.equal((await history.query({ query: 'garden', profiles: 'p', limit: 100 })).length, table.length)
+    })
+  })
+
+  await hunt('histshape87 an entry of the history file whose time is no date is the oldest, on a day of its own, and is still there after the file is written', async () => {
+    const { dayBounds, groupByDay } = await import('../src/renderer/pages/history/days.ts')
+    // (JSON.parse makes 1e999 Infinity; the last date there is lies at 8.64e15)
+    for (const time of ['1e999', '-1e999', '1e300', '8.65e15', '-8.65e15']) {
+      const text = `[{"url":"https://garden.example/","title":"Garden","visitedAt":${NOW - 2_000}},{"url":"https://lantern.example/","title":"Lantern","visitedAt":${time}},{"url":"https://bridge.example/","title":"Bridge","visitedAt":${NOW - 1_000}}]`
+      await withHistoryFile(text, async (history, file) => {
+        const rows = await history.query({ profiles: 'p', dedupe: false })
+        assert.deepEqual(rows.map((r) => r.title), ['Bridge', 'Garden', 'Lantern'], time)
+        const days = groupByDay(rows, NOW)
+        assert.deepEqual(days.map((d) => d.rows.length), [2, 1], time)
+        assert.doesNotMatch(days.map((d) => d.day).join(), /Invalid/, time)
+        // (the bounds of a day are what the page removes a row by)
+        const { from, to } = dayBounds(rows[2].visitedAt)
+        assert.ok(from <= rows[2].visitedAt && rows[2].visitedAt < to, `${time}: from ${from} to ${to}`)
+        assert.ok(history.record('p', 'https://motor.example/', 'Motor'))
+        history.flush()
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map((v) => [v.title, typeof v.visitedAt]), [['Garden', 'number'], ['Lantern', 'number'], ['Bridge', 'number'], ['Motor', 'number']], time)
+      })
+    }
+  })
+
+  await hunt('histshape87 all of a damaged history goes with Clear History for all time, and for a time range the entries of that range', async () => {
+    const entry = (host, title, time) => `{"url":"https://${host}.example/","title":${title},"visitedAt":${time}}`
+    const text = `[${entry('object', '{"a":1}', NOW - 3_000)},${entry('number', '7', NOW - 2 * 86_400_000)},${entry('late', '"Late"', '1e300')},${entry('never', '"Never"', '1e999')},${entry('early', '"Early"', '-1e999')},{"title":"No address","visitedAt":${NOW}}]`
+    await withHistoryFile(text, async (history, file) => {
+      const left = () => history.visits('p').map((v) => new URL(v.url).host.split('.')[0])
+      assert.equal(history.clear('p', { from: NOW - 3_600_000 }), 1)
+      assert.deepEqual(left(), ['number', 'late', 'never', 'early'])
+      assert.equal(history.clear('p'), 4)
+      assert.deepEqual(left(), [])
+      assert.equal(fs.readFileSync(file, 'utf8'), '[]')
+    })
+  })
+
+  await hunt('history import: the temporary copy goes when the database cannot be copied', async () => {
+    const { readBrowserHistory } = await import('../src/main/import/BrowserHistory.ts')
+    const mine = () => new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('swyr-history-')))
+    const before = mine()
+    assert.throws(() => readBrowserHistory(path.join(os.tmpdir(), `swyr-no-such-history-${process.pid}.db`)))
+    const left = [...mine()].filter((f) => !before.has(f))
+    assert.deepEqual(left, [], 'a temporary folder was left behind')
+  })
+
+  await hunt('histshape87 the times and titles of a browser history that is imported are as well-formed, and a second import of it adds nothing', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { readBrowserHistory } = await import('../src/main/import/BrowserHistory.ts')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'histshape87-'))
+    const from = path.join(dir, 'History')
+    const db = new DatabaseSync(from)
+    db.exec('CREATE TABLE urls (url TEXT, title, last_visit_time INTEGER)')
+    const add = db.prepare('INSERT INTO urls VALUES (?, ?, ?)')
+    add.run('https://garden.example/', 'Garden', (BigInt(NOW) + 11644473600000n) * 1000n)
+    add.run('https://lantern.example/', null, 9_200_000_000_000_000_000n)
+    add.run('https://bridge.example/', new Uint8Array([1, 2]), (BigInt(NOW - 1_000) + 11644473600000n) * 1000n)
+    db.close()
+    try {
+      await withHistoryFile('[]', async (history) => {
+        const bring = () => history.importVisits('p', readBrowserHistory(from, history.visits('p')).visits)
+        assert.deepEqual(bring(), { added: 3, leftOut: 0 })
+        assert.deepEqual(history.visits('p').map((v) => [v.url, v.title, v.visitedAt]), [['https://lantern.example/', '', 0], ['https://bridge.example/', '', NOW - 1_000], ['https://garden.example/', 'Garden', NOW]])
+        // (once more with the file as it is now: nothing in it is new, and what is no date takes no room)
+        const has = (room) => (({ visits, found, leftOut }) => [visits.length, found, leftOut])(readBrowserHistory(from, history.visits('p'), room))
+        assert.deepEqual(has(1), [0, 3, 0])
+        assert.deepEqual(readBrowserHistory(from, history.visits('p').slice(0, 1), 1).visits.map((v) => v.title), ['Garden'])
+        assert.deepEqual(bring(), { added: 0, leftOut: 0 })
+      })
+      // of a file with a time of any size in it the entries that are newest by a date come first
+      const other = new DatabaseSync(from)
+      other.exec(`DROP TABLE urls; CREATE TABLE moz_places (url, title, last_visit_date);
+        INSERT INTO moz_places VALUES ('https://a.example/', 'A', 1e200), ('https://b.example/', 'B', ${NOW}000), ('https://c.example/', 'C', -1e200), ('https://d.example/', 'D', 9e999), ('https://e.example/', 'E', 'x')`)
+      other.close()
+      const read = readBrowserHistory(from, [], 2)
+      assert.deepEqual([read.visits.at(-1), read.visits[0].visitedAt, read.found, read.leftOut], [{ url: 'https://b.example/', title: 'B', visitedAt: NOW }, 0, 4, 2])
+    } finally {
+      fs.unlinkSync(from)
+      fs.rmdirSync(dir)
+    }
   })
 
   await hunt('fuzzy222 a slice with too much work of its own in each run is over the bound, also when the engine cleared up for long within it', async () => {

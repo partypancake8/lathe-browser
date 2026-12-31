@@ -11,6 +11,9 @@
 //   A5  Reopen Closed Tab brings back the last tab closed in the window's profile, and nothing when it has none
 //   A6  a closed tab whose space went to another profile comes back in a space of its own profile
 //   A7  the history and the closed tabs of a profile that is gone are offered, so that they can be cleared
+//   A8  the history page shows its rows, also in a search, when the history file has an entry whose title is no text
+//   A9  an entry of that file whose time is no date is shown as the oldest, and Remove on its row leaves that page's
+//       visits of other days
 //   B1  user:password@host typed into the command bar, also in quotes or with punctuation after it: Enter opens the host
 //       without them and says so, nothing goes to the search engine or the suggestions, and they are in no page, file of
 //       the profile or log
@@ -347,6 +350,65 @@ await part('A7', 'what a profile that is gone left is offered and can be cleared
   } finally {
     await t.close()
   }
+})
+
+/** a launch on a profile whose history file has these visits, with the history page in a tab of its window */
+async function damagedHistory(h, visits, fn) {
+  const s = await h.state()
+  const { profileId } = s.spaces.find((x) => x.id === s.windows[0].activeSpaceId)
+  const userData = h.t.userData
+  await h.t.close({ keepProfile: true })
+  const file = path.join(userData, 'history', `${profileId}.json`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, JSON.stringify(visits))
+  const t = await launch({ userData })
+  try {
+    const g = helpers(t)
+    await t.waitFor((x) => x.windows?.length === 1, 'started')
+    await g.inWin((await t.state()).windows[0].id, 'tab.new', { url: 'swyr://history/' })
+    const rows = () => g.page('swyr://history', `[...document.querySelectorAll('[data-history-entry]')].map((r) => r.dataset.url.split('/').pop())`)
+    await fn(g, async (want, label) => {
+      let last
+      for (const end = Date.now() + 8000; Date.now() < end; await sleep(100)) if (JSON.stringify((last = await rows())) === JSON.stringify(want)) return
+      assert.deepEqual(last, want, `${label}; the page has: ${await g.page('swyr://history', 'document.body.innerText')}`)
+    })
+  } finally {
+    await t.close()
+  }
+}
+const DAY = 24 * 60 * 60 * 1000
+
+await part('A8', 'the history page shows a history that has an entry whose title is no text, also in a search', async (h) => {
+  const visits = [
+    { url: at('zebra-title'), title: { text: 'Page' }, visitedAt: Date.now() - 3 * DAY },
+    { url: at('zebra-other'), title: 'Page zebra-other', visitedAt: Date.now() - 2000 },
+    { url: at('zebra-title'), title: 'Page zebra-title', visitedAt: Date.now() - 1000 }
+  ]
+  await damagedHistory(h, visits, async (g, shown) => {
+    const search = (q) =>
+      g.page('swyr://history', `(() => { const i = document.querySelector('input[aria-label="Search history"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(q)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+    await shown(['zebra-title', 'zebra-other', 'zebra-title'], 'the rows')
+    await search('zebra-title')
+    await shown(['zebra-title', 'zebra-title'], 'the rows of a search')
+    await search('')
+    await shown(['zebra-title', 'zebra-other', 'zebra-title'], 'the rows again')
+  })
+})
+
+await part('A9', 'the history page shows an entry whose time is no date as the oldest, and removes it alone', async (h) => {
+  const visits = [
+    { url: at('zebra-time'), title: 'Page zebra-time', visitedAt: Date.now() - 2000 },
+    { url: at('zebra-time'), title: 'Page zebra-time', visitedAt: 1e300 },
+    { url: at('zebra-other'), title: 'Page zebra-other', visitedAt: Date.now() - 1000 }
+  ]
+  await damagedHistory(h, visits, async (g, shown) => {
+    await until(async () => /zebra-other/.test((await g.text('swyr://history')) ?? ''), 'the rows')
+    const text = await g.text('swyr://history')
+    const damaged = await g.page('swyr://history', `(() => { const of = [...document.querySelectorAll('[data-history-entry]')].filter((r) => r.dataset.url.endsWith('zebra-time')); const r = of.find((x) => /invalid/i.test(x.innerText)) ?? of.at(-1); r.querySelector('button').click(); return true })()`)
+    assert.equal(damaged, true)
+    await shown(['zebra-other', 'zebra-time'], 'the rows after Remove on the damaged one')
+    assert.doesNotMatch(text, /invalid/i)
+  })
 })
 
 // ----- a user name and password in front of a host

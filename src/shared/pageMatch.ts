@@ -102,7 +102,7 @@ export interface PageText {
 const SCHEME = /^[a-z][a-z0-9+.-]{0,30}:(\/\/)?/i
 
 export function pageText(url: string, title: string, more = ''): PageText {
-  // (an entry of a history file can be without a title)
+  // (what is no text is as good as none)
   if (typeof title !== 'string') title = ''
   if (typeof url !== 'string') url = ''
   const short = url.slice(0, ADDRESS_MAX)

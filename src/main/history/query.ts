@@ -10,12 +10,15 @@ export interface Visit {
   typed?: true
 }
 
+/** a time further than this from 1970 (ms) is no date, or next to the last one there is: a visit read from a file with one is from 1970 */
+export const TIME_MAX = 8.6e15
+
 /** whether a visit is one a search is for; age: how many visits of its list are newer */
 export type VisitTest = (v: Visit, age: number) => boolean
 
 /**
  * the clock is looked at each time this many visits or pages were gone over (two or four times as many where less is done
- * with each), and once more for each long one (steps.ts)
+ * with each), and where their addresses or titles are read once more for each long one (steps.ts)
  */
 export const A_STEP = 16
 
@@ -24,7 +27,7 @@ export const TOLD_BY = 16_000
 const LONG = 1_000
 /** whether a visit or page has so much address and title that the clock is looked at for it alone too */
 export const isLong = (v: { url: unknown; title?: unknown }): boolean => lengthOf(v.url) + lengthOf(v.title) > LONG
-/** (a history file is not checked for titles) */
+/** 0 for what is no text (History.ts makes the visits it reads from a file well-formed) */
 export const lengthOf = (text: unknown): number => (typeof text === 'string' ? text.length : 0)
 /**
  * an address as the key of a Map or Set. A long one is a key by its start, its length and a number made of its first
@@ -72,7 +75,8 @@ export function* visitSteps(lists: ReadonlyArray<{ profileId: string; visits: re
 /** pure, all of it in one go: the visits `query` is found in, in one piece, whatever the case */
 export function queryVisits(lists: Array<{ profileId: string; visits: Visit[] }>, query = '', limit = 100, dedupe = true): HistoryEntry[] {
   const q = query.trim().toLowerCase()
-  const steps = visitSteps(lists, (v) => !q || v.url.toLowerCase().includes(q) || v.title.toLowerCase().includes(q), limit, dedupe)
+  const has = (text: unknown): boolean => typeof text === 'string' && text.toLowerCase().includes(q)
+  const steps = visitSteps(lists, (v) => !q || has(v.url) || has(v.title), limit, dedupe)
   let r = steps.next()
   while (!r.done) r = steps.next()
   return r.value

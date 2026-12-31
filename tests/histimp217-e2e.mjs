@@ -12,6 +12,7 @@
 //       because test runs did not show the message, not because its text differed)
 //   H7  a file with a million pages, three of its oldest in the history already: the own visits stay, the numbers are
 //       right, and no more rows are loaded than are added (`loaded`, which import.history returns in test runs only)
+//   H8  entries of the file whose time is no date, imported before, take no room from new ones when the history is nearly full
 // HISTIMP217_ONLY=H1[,H3] runs only those steps.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -176,6 +177,19 @@ await part('H7', 'a file far larger than the limit', [...hundred, ...[0, 1, 2].m
   assert.deepEqual([r.visits, r.added, r.leftOut], [MANY, LIMIT - 103, MANY - 3 - (LIMIT - 103)])
   assert.equal(message, 'Imported 49,897 history entries; 950,100 older ones were left out, as history holds 50,000')
   assert.equal(r.loaded, r.added, 'the rows loaded from the file')
+})
+
+const undated = [0, 1].map((i) => ({ url: `${web}/undated/${i}`, title: `undated ${i}`, visitedAt: 0 }))
+await part('H8', 'entries with no date that are there already take no room', [...undated, ...ownVisits(LIMIT - 4)], async ({ run, kept, told }) => {
+  const file = historyFile('h8', 2)
+  const db = new DatabaseSync(file)
+  for (const v of undated) db.prepare('INSERT INTO urls (url, title, visit_count, last_visit_time) VALUES (?, ?, 1, ?)').run(v.url, v.title, 9_200_000_000_000_000_000n)
+  db.close()
+  const r = await run(file)
+  const message = await told()
+  assert.deepEqual([r.visits, r.added, r.leftOut], [4, 2, 0])
+  assert.equal(message, 'Imported 2 history entries')
+  assert.deepEqual([fromFile(kept()).length, kept().length], [2, LIMIT])
 })
 
 server.closeAllConnections()

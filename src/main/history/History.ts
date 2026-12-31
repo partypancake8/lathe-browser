@@ -7,7 +7,7 @@ import path from 'node:path'
 import { pageKey } from '@shared/pageMatch'
 import { PAGE_SEARCH_MS, SEARCH_MS, Turns } from '@shared/steps'
 import type { HistoryEntry } from '@shared/types'
-import type { Visit } from './query'
+import { TIME_MAX, type Visit } from './query'
 import { HistoryIndex, PageTexts, rankSteps, searchSteps } from './rank'
 import { inPageStep, newInPageRun, type InPageRun } from './inPage'
 import { profileOf } from '../profiles/Profiles'
@@ -35,6 +35,47 @@ export interface VisitRange {
   to?: number
 }
 const inRange = (v: Visit, r: VisitRange): boolean => (r.from === undefined || v.visitedAt >= r.from) && (r.to === undefined || v.visitedAt < r.to)
+
+/** a title of the history file that is a list has at most this many levels of lists in it, and items in all of them; else it is none */
+const TITLE_LEVELS = 64
+const TITLE_ITEMS = 10_000
+/**
+ * the text for a title of the history file, which can be any JSON value: of a number (but 0) and of a list what the History
+ * page would show for it, that is the texts and numbers in the list and in lists within it, one after the other. For what
+ * it could not show (a list with an object in it, another object) or shows nothing for, none
+ */
+const titleText = (title: unknown): string => {
+  if (typeof title === 'string') return title
+  if (typeof title === 'number') return title && Number.isFinite(title) ? String(title) : ''
+  if (!Array.isArray(title)) return ''
+  let text = ''
+  let items = 0
+  /** the lists being gone through, each an item of the one before it */
+  const open: Array<Iterator<unknown>> = [title.values()]
+  while (open.length) {
+    const next = open[open.length - 1].next()
+    if (next.done) {
+      open.pop()
+      continue
+    }
+    if (++items > TITLE_ITEMS) return ''
+    const item = next.value
+    if (typeof item === 'string' || typeof item === 'number') text += String(item)
+    else if (Array.isArray(item)) {
+      if (open.length === TITLE_LEVELS) return ''
+      open.push(item.values())
+    } else if (typeof item === 'object' && item !== null) return ''
+  }
+  return text
+}
+/**
+ * a visit of the history file as the searches and the History page need it: a title that has no text becomes none, and a
+ * time that is no date becomes 1970. The visit is kept, for its address
+ */
+const wellFormed = (v: Visit): Visit => {
+  const dated = Math.abs(v.visitedAt) <= TIME_MAX
+  return typeof v.title === 'string' && dated ? v : { ...v, title: titleText(v.title), visitedAt: dated ? v.visitedAt : 0 }
+}
 
 const siteHost = (url: string): string => /^[a-z]+:\/\/(?:[^/?#]*@)?(?:www\.)?([^/?#]*)/i.exec(url)?.[1].toLowerCase() ?? ''
 
@@ -115,7 +156,7 @@ export class History {
       } catch {
         raw = undefined
       }
-      if (Array.isArray(raw)) l = raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number')
+      if (Array.isArray(raw)) l = raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number').map(wellFormed)
       else {
         try {
           fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`)

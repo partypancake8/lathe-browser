@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { Visit } from '../history/query'
+import { TIME_MAX, type Visit } from '../history/query'
 
 export type HistoryBrowser = 'chrome' | 'edge' | 'brave' | 'firefox' | 'safari'
 
@@ -47,6 +47,8 @@ const SAFARI_PAGES = `SELECT i.url AS url, v.title AS title, ROUND((MAX(v.visit_
   FROM history_items i JOIN history_visits v ON v.history_item = i.id GROUP BY i.id`
 /** web and file addresses with a time (LIKE does not look at the case) */
 const USABLE = `typeof(url) = 'text' AND (url LIKE 'http:%' OR url LIKE 'https:%' OR url LIKE 'file:%') AND t BETWEEN -1e300 AND 1e300`
+/** these entries of a format's pages; a time that is no date is 1970 here already, as in the history they are compared with */
+const usable = (pages: string): string => `SELECT url, title, CASE WHEN t BETWEEN -${TIME_MAX} AND ${TIME_MAX} THEN t ELSE 0 END AS t FROM (${pages}) WHERE ${USABLE}`
 const NEW = 'NOT EXISTS (SELECT 1 FROM temp.have h WHERE h.url = p.url AND h.t = p.t)'
 
 export interface HistoryRead {
@@ -86,8 +88,8 @@ export function readBrowserHistory(file: string, have: readonly Visit[] = [], ro
     const add = db.prepare('INSERT OR IGNORE INTO temp.have VALUES (?, ?)')
     for (const v of have) add.run(v.url, v.visitedAt)
     db.exec('COMMIT')
-    const n = db.prepare(`SELECT COUNT(*) AS found, COALESCE(SUM(${NEW}), 0) AS fresh FROM (${pages}) p WHERE ${USABLE}`).get() as Row
-    const rows = db.prepare(`SELECT url, title, t FROM (${pages}) p WHERE ${USABLE} AND ${NEW} ORDER BY t DESC LIMIT ?`).all(Math.max(0, room)) as Row[]
+    const n = db.prepare(`SELECT COUNT(*) AS found, COALESCE(SUM(${NEW}), 0) AS fresh FROM (${usable(pages)}) p`).get() as Row
+    const rows = db.prepare(`SELECT url, title, t FROM (${usable(pages)}) p WHERE ${NEW} ORDER BY t DESC LIMIT ?`).all(Math.max(0, room)) as Row[]
     const visits = rows.map((r) => ({ url: r.url as string, title: typeof r.title === 'string' ? r.title : '', visitedAt: r.t as number })).reverse()
     return { format, visits, found: Number(n.found), leftOut: Number(n.fresh) - visits.length }
   } finally {
