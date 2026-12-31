@@ -5,14 +5,20 @@
 /** the answer to a yield is whether the time is out: what is there by then is put in order and returned */
 export type Steps<R> = Generator<void, R, boolean | undefined>
 
-/** the longest a slice goes on before the thread is given back (a step that has begun is ended) */
-export const SLICE_MS = 10
+/**
+ * the longest a slice goes on before the thread is given back: the clock is looked at after each step, and a step that has
+ * begun is ended. The engine clearing up its memory within a step comes on top
+ */
+export const SLICE_MS = 5
 /** the work one search of the command bar may take in main, in slices */
 export const SEARCH_MS = 50
 /** of these, what the pages the person chose may take (main/history/rank.ts); the others have the rest */
 export const CHOSEN_MS = 30
 /** the work one search of the History page may take in main, in slices */
 export const PAGE_SEARCH_MS = 1000
+
+/** for tests/unit.mjs, which sees by it how much is looked at from one step to the next: pages, and characters of their texts */
+export const looked = { items: 0, chars: 0 }
 
 /** in one go; after `ms` it is told to end with what there is */
 export function inTime<R>(steps: Steps<R>, ms: number): R {

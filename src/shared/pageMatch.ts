@@ -19,7 +19,7 @@
 // characters of the title and as many of the address. TYPO and LETTERS look for WORDS_MAX words, or parts of words that are
 // split at a dot or dash, each in LOOSE_TEXT letters, WORD_MAX times at most. SCATTERED goes over SCATTERED_TEXT characters
 // twice at most for each word. How many pages are looked at is the caller's to bound (steps.ts).
-import { inTime, type Steps } from './steps'
+import { inTime, looked, type Steps } from './steps'
 
 export const START = 6
 export const MIDDLE = 5
@@ -113,6 +113,7 @@ export function pageText(url: string, title: string, more = ''): PageText {
   const dot = host.lastIndexOf('.')
   const path = end < 0 ? '' : fold(decoded(rest.slice(end), url.length > ADDRESS_MAX))
   const name = title.slice(0, TITLE_MAX)
+  looked.chars += short.length + name.length
   return {
     url,
     name: more ? `${title} ${more}` : title,
@@ -184,6 +185,7 @@ function longWord(word: string): LongWord {
 
 /** 2: text has the word at the start of one of its words (before `end`), 1: elsewhere, 0: not at all */
 function place(text: string, word: string, from = 0, end = text.length): number {
+  looked.chars += text.length
   let found = 0
   if (word.length <= HEAD) {
     let left = PLACES_MAX
@@ -293,6 +295,7 @@ const ADDRESS_LIKE = /^[\p{L}\p{M}./_-]+$/u
 function tokensOf(p: PageText): Letters[] {
   if (p.tokens) return p.tokens
   const path = p.address.slice(p.host.length).split(/[?#]/, 1)[0]
+  looked.chars += p.address.length + p.title.length
   const tokens: Letters[] = []
   let left = LOOSE_TEXT
   for (const w of new Set(`${p.host.slice(0, p.suffix)} ${p.title} ${path}`.match(TOKENS) ?? [])) {
@@ -322,6 +325,9 @@ function oneOff(word: Letters, token: Letters): boolean {
   return (i < token.length && rest(i + 1, i + 1)) || rest(i, i + 1) || rest(i + 1, i) || (i + 1 < n && word[i] === token[i + 1] && word[i + 1] === token[i] && rest(i + 2, i + 2))
 }
 
+/** lettersIn: for each letter of the word (WORD_MAX at most); the same three are used for each page */
+const WAYS = [0, 1, 2].map(() => new Float64Array(WORD_MAX))
+
 /**
  * whether the letters of a word are there in order: from the start of a token, going on in it or at the start of the
  * next one, with not much more left out than typed. One pass over the letters of the tokens, which keeps for each letter
@@ -331,13 +337,14 @@ function lettersIn(word: Letters, tokens: readonly Letters[]): boolean {
   const n = word.length
   const most = Math.ceil(n * 2.5)
   /** in the token before: the shortest way to each letter; in this one: that less the place where it ended */
-  let before = new Array<number>(n).fill(Infinity)
-  let ways = new Array<number>(n).fill(Infinity)
-  const here = new Array<number>(n).fill(Infinity)
+  let before = WAYS[0].fill(Infinity)
+  let ways = WAYS[1].fill(Infinity)
+  const here = WAYS[2].fill(Infinity)
   /** whether the token before has a way that may go on */
   let going = false
   for (const token of tokens) {
     if (!going && token[0] !== word[0]) continue
+    looked.chars += n * token.length
     going = false
     here.fill(Infinity)
     ways.fill(Infinity)
@@ -369,6 +376,7 @@ function looseWord(word: string, p: PageText): number {
   // numbers and ids are found as typed or not at all, and so is a script written without spaces
   if (!LETTERS_ONLY.test(word) || UNSPACED.test(word) || letters.length < LETTERS_LEAST || letters.length > WORD_MAX) return 0
   const tokens = tokensOf(p)
+  looked.chars += tokens.length * letters.length
   if (letters.length >= TYPO_LEAST && tokens.some((t) => oneOff(letters, t))) return TYPO
   return lettersIn(letters, tokens) ? LETTERS : 0
 }
@@ -399,6 +407,7 @@ export function looseMatch(words: readonly string[], p: PageText): Match | null 
 
 /** whether the letters of a word come in this order in a text */
 function inOrder(letters: Letters, text: Letters): boolean {
+  looked.chars += text.length
   let k = 0
   for (let i = 0; i < text.length && k < letters.length; i++) if (text[i] === letters[k]) k++
   return k === letters.length
@@ -417,7 +426,11 @@ export function scatteredMatch(words: readonly string[], p: PageText): Match | n
     })
   const found = within(lettersOf(`${p.title} ${p.front}${p.address}`)) || (p.rest && within(lettersOf(`${p.name.slice(0, SCATTERED_TEXT / 2)} ${p.url.slice(0, SCATTERED_TEXT / 2)}`.toLowerCase())))
   if (!found) return null
-  const initials = (p.initials ??= (p.title.match(TOKENS) ?? []).map((t) => t[0]).join(''))
+  if (p.initials === undefined) {
+    looked.chars += p.title.length
+    p.initials = (p.title.match(TOKENS) ?? []).map((t) => t[0]).join('')
+  }
+  const initials = p.initials
   const points = words.map((w) => (initials.startsWith(w) ? 200 : inOrder(w, initials) ? 100 : 0))
   return { kind: SCATTERED, points: Math.min(...points) }
 }
@@ -440,27 +453,32 @@ export interface Found<T> {
 }
 
 /**
- * the things a query finds, best first and else in the order given. The list is gone through twice, the newest first: for
- * what matches as typed, then for what matches by its letters. Out of time: those found so far
+ * the things a query finds, best first and else in the order given; out of time, those found so far. The list is gone
+ * through once, the newest first, and the search in slices keeps no text of what does not match: for a long list that
+ * would be much memory, and clearing it up a long wait within a slice. With typedFirst, for a search in one go that can run out of time, it is
+ * gone through for what matches as typed, and what does not is kept with its text and gone through after that for what
+ * matches by its letters
  */
-export function* findSteps<T>(query: string, list: readonly T[], text: (x: T) => PageText, { extra = () => 0, scattered = false, whole, newestLast = false }: FindOptions<T> = {}): Steps<Found<T>[]> {
+export function* findSteps<T>(query: string, list: readonly T[], text: (x: T) => PageText, { extra = () => 0, scattered = false, whole, newestLast = false }: FindOptions<T> = {}, typedFirst = false): Steps<Found<T>[]> {
   const words = queryWords(query)
   if (!words.length && !(whole && query.trim())) return []
   const found: Array<Found<T> & { score: number; at: number }> = []
   const add = (at: number, match: Match): void => void found.push({ item: list[at], match, at, score: match.kind * 1000 + match.points + extra(list[at]) })
+  const asTyped = (x: T, p: PageText): Match | null => exactMatch(words, p) ?? (whole && hasAsTyped(query, whole(x), Infinity) ? { kind: PIECE, points: 0 } : null)
+  const byLetters = (p: PageText): Match | null => looseMatch(words, p) ?? (scattered ? scatteredMatch(words, p) : null)
   const others: Array<[number, PageText]> = []
   let out: boolean | undefined = false
   for (let n = 0; n < list.length && !out; n++) {
     const i = newestLast ? list.length - 1 - n : n
     const p = text(list[i])
-    const match = exactMatch(words, p) ?? (whole && hasAsTyped(query, whole(list[i]), Infinity) ? { kind: PIECE, points: 0 } : null)
+    const match = asTyped(list[i], p) ?? (typedFirst ? null : byLetters(p))
     if (match) add(i, match)
-    else others.push([i, p])
+    else if (typedFirst) others.push([i, p])
     out = yield
   }
   for (const [i, p] of others) {
     if (out) break
-    const match = looseMatch(words, p) ?? (scattered ? scatteredMatch(words, p) : null)
+    const match = byLetters(p)
     if (match) add(i, match)
     out = yield
   }
@@ -468,4 +486,4 @@ export function* findSteps<T>(query: string, list: readonly T[], text: (x: T) =>
 }
 
 /** the same in one go; ms: what is found within this time */
-export const findPages = <T>(query: string, list: readonly T[], text: (x: T) => PageText, options: FindOptions<T> = {}, ms = Infinity): Found<T>[] => inTime(findSteps(query, list, text, options), ms)
+export const findPages = <T>(query: string, list: readonly T[], text: (x: T) => PageText, options: FindOptions<T> = {}, ms = Infinity): Found<T>[] => inTime(findSteps(query, list, text, options, ms < Infinity), ms)

@@ -1632,96 +1632,230 @@ if (failedAsync) {
     assert.deepEqual(may(['tab', 'search', 'history', 'suggestion'], rankM.sectionOrder('a', 'search', true)), [true, true, false, true])
   })
 
-  // the most work in one go in three runs, as time this thread was at work: the clock also counts the time the machine
-  // gave to others or slept (a slice of 4 ms of work was seen to take 156 ms by it). That time is told, not checked
-  const STRETCH = 30
-  const OWN_LISTS = 60
-  const atWork = (fn) => {
-    const [cpu, from] = [process.threadCpuUsage(), performance.now()]
-    fn()
-    const wall = performance.now() - from
-    const used = process.threadCpuUsage(cpu)
-    return { work: (used.user + used.system) / 1000, wall }
-  }
-  const stretches = async (steps, ms) => {
-    let longest = 0
-    let clock = 0
-    let rows
-    for (let i = 0; i < 3; i++) {
-      const turns = new stepsM.Turns((fn) =>
-        setImmediate(() => {
-          const { work, wall } = atWork(fn)
-          longest = Math.max(longest, work)
-          clock = Math.max(clock, wall)
-        })
-      )
-      rows = await turns.run(steps(), ms)
-    }
-    return { longest, clock, rows }
-  }
-
-  await hunt('fuzzy222 on 50,000 pages, each with a long hostile address and title, nothing goes on for long in one go: a key, a search of the History page, the index, the lists', async () => {
+  // hostile sets, each with its searches: [what, its steps, the time its slices may take together]
+  const TWELVE = 'xa ae ex xo ox xi it ax tx aex exo oxi'
+  const manyPages = () => {
     const pad = (i) => 'xaexoxit'.repeat(300).slice(i % 8, 1_900 + (i % 8))
     const list = Array.from({ length: 50_000 }, (_, i) => ({ url: `https://s${i}x.example/${pad(i)}${i}`, title: `z${pad(i + 3).slice(0, 1_000)}`, visitedAt: NOW - (50_000 - i) * 300_000 }))
     // (some addresses are far longer still)
     for (let i = 5; i < list.length; i += 25) list[i].url = `https://s${i}x.example/${'xaexoxit'.repeat(2_500)}${i}`
     // (pages of the person's own among them, long ago, visited often)
     list.splice(100, 5, ...page('https://lantern.example/axe', 'Lantern axe', 100, 5))
-    const over = []
-    const told = []
-    const check = async (what, steps, ms) => {
-      const { longest, clock, rows } = await stretches(steps, ms)
-      told.push(`${what} clock ${clock.toFixed(1)} work ${longest.toFixed(1)}`)
-      if (longest > STRETCH) over.push(`${what}: ${longest.toFixed(1)} ms, over ${STRETCH}`)
-      return rows
+    return list
+  }
+  const textOf = (v) => matchM.pageText(v.url, v.title)
+  const manySearches = (list, index) => {
+    const lists = [{ profileId: 'p', visits: list }]
+    const own = list.slice(-20_000)
+    return [
+      ['index', () => new histM.HistoryIndex(list, NOW).build()],
+      ...['a', 'x', TWELVE, 'aexo exox oxit xaex itxa txae xoxi exoxi aexox oxitx itxae xitxa', 'xaexoxat xaexoyit', 'xaexoxit'.repeat(30), 'https://s', 'zzzz', 'lantern'].flatMap((q) => [
+        [`key ${q.slice(0, 12)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW), stepsM.SEARCH_MS],
+        [`History page ${q.slice(0, 12)}`, () => histM.searchSteps(lists, q, 3000, false, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS]
+      ]),
+      ['History page, nothing typed', () => histM.searchSteps(lists, '', 3000, true, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS],
+      ...['a', TWELVE, 'zzzz'].map((q) => [`Archive and Library ${q.slice(0, 12)}`, () => matchM.findSteps(q, own, textOf, { scattered: true, whole: (v) => `${v.title} ${v.url}` })])
+    ]
+  }
+  const longPages = () => {
+    const tail = 'a'.repeat(2_000_000)
+    const list = Array.from({ length: 64 }, (_, i) => ({ url: `https://long.example/${tail}${i + 10}`, title: tail.slice(0, 4_000), visitedAt: NOW - (64 - i) * 1_000 }))
+    // (as a navigation or the file gives them: in one piece in memory)
+    for (const v of list) v.url = JSON.parse(JSON.stringify(v.url))
+    return list
+  }
+  const longSearches = (list, index) => [
+    ['index', () => new histM.HistoryIndex(list, NOW).build()],
+    ...[`${'a'.repeat(200)}b`, 'aaaaaaaab', 'z/z', Array.from({ length: 75 }, (_, i) => `aa${String.fromCharCode(97 + (i % 26))}`).join('.'), 'a '.repeat(12)].flatMap((q) => [
+      [`key ${q.slice(0, 10)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW)],
+      [`History page ${q.slice(0, 10)}`, () => histM.searchSteps([{ profileId: 'p', visits: list }], q, 3000, true, new histM.PageTexts())],
+      [`Archive and Library ${q.slice(0, 10)}`, () => matchM.findSteps(q, list, textOf, { scattered: true, whole: (v) => matchM.wholeText(v.title, v.url, '') })]
+    ])
+  ]
+
+  // how much is looked at from one look at the clock to the next, whatever the machine: pages and addresses, and
+  // characters of their texts. Counted by the code (steps.ts looked) are the making of a page's text, the going over a text
+  // for a word (pageMatch.ts place, inOrder, oneOff and lettersIn) and the taking of the words and initials from one; here,
+  // each reading of an address, as a key. Not counted are, among others, the short checks of a word against a site's name
+  // and against the start of a title or of its initials, the lowercasing and copying of a text before it is looked
+  // through, the copy of the list and the one sorting of the rows at the end
+  // (an entry of the Archive or a bookmark is read twice, for its words and in one piece; on the History page the visits of
+  // each address are counted 64 at a time, by keys of up to 16,000 characters each)
+  const A_STEP_AT_MOST = { 'Archive and Library': [2, 80_000], 'own lists': [2, 80_000], index: [128, 300_000], key: [128, 300_000], 'History page': [128, 1_600_000] }
+  await hunt('fuzzy222 from one look at the clock to the next no search looks at more than a fixed number of pages and characters, on the same hostile sets', () => {
+    const { looked } = stepsM
+    const read = { items: 0, chars: 0 }
+    /** (of an address longer than this much, no more is read for a key: query.ts TOLD_BY) */
+    const KEY = 16_000
+    class Read {
+      #url
+      constructor({ url, title, visitedAt }) {
+        this.#url = url
+        this.title = title
+        this.visitedAt = visitedAt
+      }
+      get url() {
+        read.items++
+        read.chars += Math.min(this.#url.length, KEY)
+        return this.#url
+      }
     }
-    await check('index', () => new histM.HistoryIndex(list, NOW).build())
+    const over = []
+    const seen = {}
+    const short = []
+    // out: the search is told from its start that its time is out
+    const check = (what, steps, out, least) => {
+      const most = { items: 0, chars: 0 }
+      const start = [{ ...looked }, { ...read }]
+      for (let done = false; !done; ) {
+        const before = [{ ...looked }, { ...read }]
+        done = steps.next(out).done
+        for (const k of ['items', 'chars']) most[k] = Math.max(most[k], looked[k] - before[0][k] + read[k] - before[1][k])
+      }
+      // (a search with all the time it wants goes over the whole set: the counting has to show that)
+      if (!out) {
+        const counted = { pages: looked.items - start[0].items, chars: looked.chars - start[0].chars, reads: read.items - start[1].items, keys: read.chars - start[1].chars }
+        for (const [k, n] of Object.entries(least)) if (!(n > 0 && counted[k] >= n)) short.push(`${what}: ${k} ${counted[k]}, under ${n}`)
+      }
+      if (process.env.FUZZY222_TOLD) console.log(`step ${what}${out ? ', out of time' : ''} items ${most.items} characters ${most.chars}`)
+      const kind = Object.keys(A_STEP_AT_MOST).find((k) => what.startsWith(k))
+      const [items, chars] = A_STEP_AT_MOST[kind]
+      if (most.items > items || most.chars > chars) over.push(`${what}: ${most.items} pages, ${most.chars} characters in one step, over ${items} or ${chars}`)
+      seen[kind] = [Math.max(seen[kind]?.[0] ?? 0, most.items), Math.max(seen[kind]?.[1] ?? 0, most.chars)]
+    }
+    for (const [set, searches] of [[manyPages(), manySearches], [longPages(), longSearches]]) {
+      const list = set.map((v) => new Read(v))
+      const index = indexed(list)
+      const all = searches(list, index)
+      for (const q of ['a', TWELVE, 'zzzz']) all.push([`own lists ${q.slice(0, 12)}`, () => matchM.findSteps(q, list.slice(-20_000), textOf, { scattered: true, newestLast: true }, true)])
+      const sum = (of, n) => of.reduce((all, v) => all + n(v), 0)
+      const keys = (of) => sum(of, (v) => Math.min(v.url.length, KEY))
+      const titles = (of) => sum(of, (v) => Math.min(v.title.length, matchM.TITLE_MAX))
+      const texts = (of) => titles(of) + sum(of, (v) => Math.min(v.url.length, matchM.ADDRESS_MAX))
+      // (long addresses that are the same for their first 16,000 characters, and as long, are one page)
+      const once = [...index.byKey.values()]
+      const last = set.slice(-20_000)
+      /** the least that one pass over the set for this search is */
+      const leastOf = (what) => {
+        // (each host starts with an s: nothing else of the page is looked at)
+        if (what === 'key https://s') return { pages: once.length }
+        if (what.startsWith('key')) return { pages: once.length, chars: titles(once) }
+        if (what === 'History page, nothing typed') return { reads: set.length, keys: keys(set) }
+        if (what.startsWith('History page') || what === 'index') return { reads: set.length, keys: keys(set), chars: texts(once) }
+        return { reads: last.length, chars: texts(last) }
+      }
+      for (const [what, steps] of all) for (const out of [false, true]) check(what, steps(), out, leastOf(what))
+    }
+    for (const [kind, [items, chars]] of Object.entries(seen)) console.log(`fuzzy222 most in one step, ${kind}: ${items} pages (at most ${A_STEP_AT_MOST[kind][0]}), ${chars} characters (at most ${A_STEP_AT_MOST[kind][1]})`)
+    assert.deepEqual(over, [])
+    assert.deepEqual(short, [], 'the counting')
+  })
+
+  // the most work in one go in five runs (the check above has run the same searches before, and an index was made before the
+  // timed ones), as time this thread was at work: the clock also counts the time the machine gave to others or slept (a
+  // slice of 4 ms of work was seen to take 156 ms by it). That time is told, not checked. The engine clears up its memory
+  // whenever it likes, which with its helper threads off took more than 50 ms: what it says it took of that within a slice
+  // is told by itself, and the rest of the slice is checked
+  const STRETCH = 30
+  const OWN_LISTS = 60
+  const { PerformanceObserver } = await import('node:perf_hooks')
+  const atWork = (fn) => {
+    const [cpu, from] = [process.threadCpuUsage(), performance.now()]
+    fn()
+    const to = performance.now()
+    const used = process.threadCpuUsage(cpu)
+    return { work: (used.user + used.system) / 1000, from, to }
+  }
+  /**
+   * a slice apart from the pauses (from, to; in order) in which the engine cleared up. No script runs in a pause, so the
+   * slice's own work is at most its time by the clock without them, and at most the time the thread was at work. (The
+   * pauses are by the clock, and the thread may have waited in one: they are not taken off the time it was at work)
+   */
+  const apart = ({ work, from, to }, pauses) => {
+    // (one can lie within another: no time is taken off twice)
+    let [gc, till] = [0, from]
+    for (const [start, end] of pauses) {
+      if (end <= till || start >= to) continue
+      gc += Math.min(to, end) - Math.max(till, start)
+      till = Math.min(to, end)
+    }
+    return { own: Math.min(work, Math.max(0, to - from - gc)), gc, work, clock: to - from }
+  }
+  /** runs fn(note), which notes what atWork gives; for each of those the clearing up within it and the work without that */
+  const cleared = async (fn) => {
+    const pauses = []
+    const take = (entries) => pauses.push(...entries.map((e) => [e.startTime, e.startTime + e.duration]))
+    const seen = new PerformanceObserver((l) => take(l.getEntries()))
+    seen.observe({ entryTypes: ['gc'] })
+    const noted = []
+    await fn((slice) => noted.push(slice))
+    // (the engine's notes come with the next turns of the loop; one that did not come would leave its time in the work)
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r))
+    take(seen.takeRecords())
+    seen.disconnect()
+    pauses.sort((a, b) => a[0] - b[0])
+    return noted.map((slice) => apart(slice, pauses))
+  }
+  const worst = { own: 0, gc: 0 }
+  /** what is over the bound of a list of slices; tells their longest, each number by itself */
+  const judged = (what, slices, bound) => {
+    const [own, gc, work, clock] = ['own', 'gc', 'work', 'clock'].map((k) => slices.reduce((n, x) => Math.max(n, x[k]), 0))
+    if (bound === STRETCH) [worst.own, worst.gc] = [Math.max(worst.own, own), Math.max(worst.gc, gc)]
+    if (process.env.FUZZY222_TOLD) console.log(`${what} clock ${clock.toFixed(1)} work ${work.toFixed(1)} clearing up ${gc.toFixed(1)} without it ${own.toFixed(1)}`)
+    return own > bound ? [`${what}: ${own.toFixed(1)} ms without the clearing up (${gc.toFixed(1)} ms at most), over ${bound}`] : []
+  }
+  const stretches = async (steps, ms) => {
+    let rows
+    const slices = await cleared(async (note) => {
+      for (let i = 0; i < 5; i++) rows = await new stepsM.Turns((fn) => setImmediate(() => note(atWork(fn)))).run(steps(), ms)
+    })
+    return { slices, rows }
+  }
+  const tellWorst = () => console.log(`fuzzy222 longest slice so far: ${worst.own.toFixed(1)} ms without the clearing up (at most ${STRETCH}), longest clearing up within one ${worst.gc.toFixed(1)} ms`)
+
+  await hunt('fuzzy222 a slice with too much work of its own is over the bound also when the engine cleared up for long within it', () => {
+    const fails = (slice, pauses) => judged('made up', [apart(slice, pauses)], STRETCH).length === 1
+    // 60 ms of matching, and a pause of 50 ms of which the thread was at work for 5
+    assert.equal(apart({ work: 65, from: 1_000, to: 1_110 }, [[1_030, 1_080]]).own, 60)
+    assert.equal(fails({ work: 65, from: 1_000, to: 1_110 }, [[1_030, 1_080]]), true)
+    // the same with a pause within the pause, and others that reach over the slice's ends or lie outside it
+    const many = [[900, 990], [990, 1_005], [1_030, 1_080], [1_040, 1_050], [1_105, 1_300], [1_301, 1_400]]
+    assert.deepEqual(apart({ work: 65, from: 1_000, to: 1_110 }, many), { own: 50, gc: 60, work: 65, clock: 110 })
+    // the thread was off for 200 ms outside a pause, and at work for 6; 5 ms of matching and a pause of 90
+    assert.equal(fails({ work: 6, from: 0, to: 206 }, []), false)
+    assert.equal(fails({ work: 95, from: 0, to: 95 }, [[2, 92]]), false)
+    ;[worst.own, worst.gc] = [0, 0]
+  })
+
+  await hunt('fuzzy222 on 50,000 pages, each with a long hostile address and title, nothing goes on for long in one go: a key, a search of the History page, the index, the lists', async () => {
+    const list = manyPages()
     const index = indexed(list)
+    const over = []
     const one = atWork(() => {
       index.changed(list.length - 1, list.at(-1), () => (list.at(-1).title = 'Newest'))
       index.added(list[7])
     })
     assert.ok(one.work < STRETCH, 'a change of the index')
-    const lists = [{ profileId: 'p', visits: list }]
-    const twelve = 'xa ae ex xo ox xi it ax tx aex exo oxi'
-    for (const q of ['a', 'x', twelve, 'aexo exox oxit xaex itxa txae xoxi exoxi aexox oxitx itxae xitxa', 'xaexoxat xaexoyit', 'xaexoxit'.repeat(30), 'https://s', 'zzzz', 'lantern']) {
-      const rows = await check(`key ${q.slice(0, 12)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW), stepsM.SEARCH_MS)
-      if (q === 'lantern') assert.equal(rows[0].url, 'https://lantern.example/', 'a page visited often is found among them')
-      if (q === 'a') assert.equal(rows.length, 20)
-      await check(`History page ${q.slice(0, 12)}`, () => histM.searchSteps(lists, q, 3000, false, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS)
+    for (const [what, steps, ms] of manySearches(list, index)) {
+      const { slices, rows } = await stretches(steps, ms)
+      over.push(...judged(what, slices, STRETCH))
+      if (what === 'key lantern') assert.equal(rows[0].url, 'https://lantern.example/', 'a page visited often is found among them')
+      if (what === 'key a') assert.equal(rows.length, 20)
     }
-    await check('History page, nothing typed', () => histM.searchSteps(lists, '', 3000, true, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS)
-    const text = (v) => matchM.pageText(v.url, v.title)
-    for (const q of ['a', twelve, 'zzzz']) {
-      await check(`Archive and Library ${q.slice(0, 12)}`, () => matchM.findSteps(q, list.slice(-20_000), text, { scattered: true, whole: (v) => `${v.title} ${v.url}` }))
-      // (the bar's three lists, one after the other, for 15 ms each; the rest of them goes in slices as above)
-      const { work, wall } = atWork(() => [0, 1, 2].forEach(() => matchM.findPages(q, list.slice(-20_000), text, { scattered: true, newestLast: true }, 15)))
-      told.push(`own lists ${q.slice(0, 12)} clock ${wall.toFixed(1)} work ${work.toFixed(1)}`)
-      if (work > OWN_LISTS) over.push(`own lists ${q.slice(0, 12)}: ${work.toFixed(1)} ms, over ${OWN_LISTS}`)
+    // (the bar's three lists, one after the other, for 15 ms each; the rest of them goes in slices as above)
+    for (const q of ['a', TWELVE, 'zzzz']) {
+      const three = await cleared((note) => note(atWork(() => [0, 1, 2].forEach(() => matchM.findPages(q, list.slice(-20_000), textOf, { scattered: true, newestLast: true }, 15)))))
+      over.push(...judged(`own lists ${q.slice(0, 12)}`, three, OWN_LISTS))
     }
-    if (process.env.FUZZY222_TOLD) console.log(told.join('\n'))
+    tellWorst()
     assert.deepEqual(over, [])
   })
 
   await hunt('fuzzy222 addresses of two million characters, all as long, do not make a step long', async () => {
-    const tail = 'a'.repeat(2_000_000)
-    const list = Array.from({ length: 64 }, (_, i) => ({ url: `https://long.example/${tail}${i + 10}`, title: tail.slice(0, 4_000), visitedAt: NOW - (64 - i) * 1_000 }))
-    // (as a navigation or the file gives them: in one piece in memory)
-    for (const v of list) v.url = JSON.parse(JSON.stringify(v.url))
+    const list = longPages()
     const over = []
-    const check = async (what, steps) => {
-      const { longest, clock } = await stretches(steps)
-      if (process.env.FUZZY222_TOLD) console.log(`2 MB ${what} clock ${clock.toFixed(1)} work ${longest.toFixed(1)}`)
-      if (longest > STRETCH) over.push(`${what}: ${longest.toFixed(1)} ms, over ${STRETCH}`)
-    }
-    await check('index', () => new histM.HistoryIndex(list, NOW).build())
-    const index = indexed(list)
-    const parts = Array.from({ length: 75 }, (_, i) => `aa${String.fromCharCode(97 + (i % 26))}`).join('.')
-    for (const q of [`${'a'.repeat(200)}b`, 'aaaaaaaab', 'z/z', parts, 'a '.repeat(12)]) {
-      await check(`key ${q.slice(0, 10)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW))
-      await check(`History page ${q.slice(0, 10)}`, () => histM.searchSteps([{ profileId: 'p', visits: list }], q, 3000, true, new histM.PageTexts()))
-      await check(`Archive and Library ${q.slice(0, 10)}`, () => matchM.findSteps(q, list, (v) => matchM.pageText(v.url, v.title), { scattered: true, whole: (v) => (matchM.wholeText ?? ((...x) => x.join(' ')))(v.title, v.url, '') }))
-    }
+    for (const [what, steps] of longSearches(list, indexed(list))) over.push(...judged(`2 MB ${what}`, (await stretches(steps)).slices, STRETCH))
+    tellWorst()
     assert.deepEqual(over, [])
   })
 

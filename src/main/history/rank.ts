@@ -5,7 +5,7 @@
 import { getDomain } from 'tldts-experimental'
 import { SITE_ROWS } from '@shared/commandbarRank'
 import { exactMatch, hasPiece, isLoose, looseMatch, pageKey, pageText, pieceMatch, pieceOf, queryWords, type Match, type PageText } from '@shared/pageMatch'
-import { CHOSEN_MS, within, type Steps } from '@shared/steps'
+import { CHOSEN_MS, looked, within, type Steps } from '@shared/steps'
 import type { Bookmark, HistoryEntry, Item } from '@shared/types'
 import { A_STEP, urlKey, visitSteps, type Visit } from './query'
 
@@ -78,6 +78,7 @@ function* byWeight(pages: Iterable<Page>): Steps<Page[][]> {
   const buckets: Page[][] = Array.from({ length: BUCKETS }, () => [])
   let n = 0
   for (const p of pages) {
+    looked.items++
     const at = Math.floor(FINE * (30 + Math.log2(p.weight)))
     buckets[Math.max(0, Math.min(BUCKETS - 1, at))].push(p)
     if (++n % (4 * A_STEP) === 0) yield
@@ -129,6 +130,7 @@ export class HistoryIndex {
     const typed = this.typed.values()
     let t = typed.next()
     for (let n = 0; !t.done || n < urls.length; n++) {
+      looked.items++
       if (!t.done) {
         pages.add(t.value)
         t = typed.next()
@@ -161,6 +163,7 @@ export class HistoryIndex {
     const turns: Page[][] = []
     for (const bucket of yield* byWeight(this.byKey.values()))
       for (const p of bucket) {
+        looked.items++
         const own = met.get(p.site) ?? 0
         met.set(p.site, own + 1)
         ;(turns[Math.floor(own / SITE_TURN)] ??= []).push(p)
@@ -168,6 +171,7 @@ export class HistoryIndex {
       }
     for (const turn of turns)
       for (const p of turn) {
+        looked.items++
         order.push(p)
         if (++n % (4 * A_STEP) === 0) yield
       }
@@ -322,6 +326,7 @@ class Matches {
     const first = new Best(this.most)
     let n = 0
     for (const own of this.firsts.values()) {
+      looked.items++
       for (const h of own) first.add(h)
       if (++n % (4 * A_STEP) === 0) yield
     }
@@ -339,7 +344,10 @@ function* inTurns(lists: ReadonlyArray<readonly Page[]>, look: (page: Page, list
   const last = Math.max(0, ...lists.map((l) => l.length))
   for (let from = 0; from < last; from += A_STEP)
     for (let l = 0; l < lists.length; l++) {
-      for (let i = from; i < Math.min(from + A_STEP, lists[l].length); i++) look(lists[l][i], l)
+      for (let i = from; i < Math.min(from + A_STEP, lists[l].length); i++) {
+        looked.items++
+        look(lists[l][i], l)
+      }
       if (yield) return
     }
 }
@@ -400,6 +408,7 @@ export function* rankSteps(lists: ReadonlyArray<{ profileId: string; index: Hist
   })
   let n = 0
   for (const { hit, site, itself } of roots.values()) {
+    looked.items++
     if (++n % (4 * A_STEP) === 0) yield
     const score = hit.score + 0.5
     if (!exact.takes(site, score)) continue
