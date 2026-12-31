@@ -1,5 +1,7 @@
 // Browsing history: every committed main-frame navigation per profile, in userData/history/<profileId>.json
-// (a JSON array of visits, newest last, capped at 50k, written with debounced atomic writes).
+// (a JSON array of visits, newest last, capped at 50k, written with debounced atomic writes). Beside it there can be
+// <profileId>.json.tmp, of a write that was cut short, and <profileId>.json.corrupt-<time>, a copy of a file that did not
+// parse: a clear takes them too (clear).
 // Private windows and swyr:// pages are never recorded.
 import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
@@ -40,9 +42,9 @@ const inRange = (v: Visit, r: VisitRange): boolean => (r.from === undefined || v
 const TITLE_LEVELS = 64
 const TITLE_ITEMS = 10_000
 /**
- * the text for a title of the history file, which can be any JSON value: of a number (but 0) and of a list what the History
- * page would show for it, that is the texts and numbers in the list and in lists within it, one after the other. For what
- * it could not show (a list with an object in it, another object) or shows nothing for, none
+ * the text for a title of the history file, which can be any JSON value: of a finite number (but 0) and of a list what the
+ * History page would show for it, that is the texts and numbers in the list and in lists within it, one after the other.
+ * For what it could not show (a list with an object in it, another object) or shows nothing for, none
  */
 const titleText = (title: unknown): string => {
   if (typeof title === 'string') return title
@@ -78,6 +80,9 @@ const wellFormed = (v: Visit): Visit => {
 }
 
 const siteHost = (url: string): string => /^[a-z]+:\/\/(?:[^/?#]*@)?(?:www\.)?([^/?#]*)/i.exec(url)?.[1].toLowerCase() ?? ''
+
+/** the files of the history folder: a profile's own, what a write that was cut short left, and the copies of one that did not parse */
+const STORE_FILE = /^(.+)\.json(?:\.tmp|\.corrupt-\d+)?$/
 
 /** an address typed, or a page picked in the command bar, that is about to be opened */
 interface Typed {
@@ -133,13 +138,15 @@ export class History {
   /**
    * a profile's visits, read from its file once. A file that does not parse is kept as <file>.corrupt-<time> before
    * anything is written over it; a file that exists but cannot be read is never written over (the visits of this run
-   * stay in memory).
+   * stay in memory), but by a clear of all time. Entries without an address or a time are left out, and the file is written
+   * again without them a moment later.
    */
   private list(profileId: string): Visit[] {
     const known = this.lists.get(profileId)
     if (known) return known
     const file = this.file(profileId)
     let l: Visit[] = []
+    let dropped = false
     let text: string | null = null
     try {
       text = fs.readFileSync(file, 'utf8')
@@ -156,8 +163,10 @@ export class History {
       } catch {
         raw = undefined
       }
-      if (Array.isArray(raw)) l = raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number').map(wellFormed)
-      else {
+      if (Array.isArray(raw)) {
+        l = raw.filter((v) => v && typeof v.url === 'string' && typeof v.visitedAt === 'number').map(wellFormed)
+        dropped = l.length < raw.length
+      } else {
         try {
           fs.copyFileSync(file, `${file}.corrupt-${Date.now()}`)
           console.error('[swyr] history file did not parse; kept as .corrupt')
@@ -168,6 +177,7 @@ export class History {
       }
     }
     this.lists.set(profileId, l)
+    if (dropped) this.touch(profileId)
     return l
   }
 
@@ -187,7 +197,10 @@ export class History {
   private knownProfiles(): string[] {
     const ids = new Set(this.lists.keys())
     try {
-      for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.json') && !isPrivateProfileId(f)) ids.add(f.slice(0, -5))
+      for (const f of fs.readdirSync(this.dir)) {
+        const id = STORE_FILE.exec(f)?.[1]
+        if (id && !isPrivateProfileId(id)) ids.add(id)
+      }
     } catch {
       /* no history yet */
     }
@@ -290,7 +303,7 @@ export class History {
     return true
   }
 
-  /** a deleted profile: its visits and its history file go */
+  /** a deleted profile: its visits and its history files go */
   forgetProfile(profileId: string): void {
     this.lists.delete(profileId)
     this.removed()
@@ -302,6 +315,32 @@ export class History {
     } catch (err) {
       console.error('[swyr] history file of a deleted profile could not be removed', err instanceof Error ? err.message : err)
     }
+    this.removeBeside(profileId, true)
+  }
+
+  /**
+   * removes what is beside a profile's history file: what a write that was cut short left and, with damaged, the copies of
+   * a file that did not parse. Returns how many could not be removed
+   */
+  private removeBeside(profileId: string, damaged: boolean): number {
+    const name = path.basename(this.file(profileId))
+    let failed = 0
+    let files: string[]
+    try {
+      files = fs.readdirSync(this.dir)
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1
+    }
+    for (const f of files) {
+      if (f === name || STORE_FILE.exec(f)?.[1] !== name.slice(0, -5) || !(damaged || f.endsWith('.tmp'))) continue
+      try {
+        fs.rmSync(path.join(this.dir, f), { force: true })
+      } catch (err) {
+        failed++
+        console.error('[swyr] a file beside the history could not be removed', err instanceof Error ? err.message : err)
+      }
+    }
+    return failed
   }
 
   /** the title arrived after the navigation: put it on the newest visit of that URL */
@@ -449,23 +488,34 @@ export class History {
     return { added: taken.length, leftOut }
   }
 
-  /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms). What was typed before is not marked after */
-  clear(profiles?: string | readonly string[], range: VisitRange = {}): number {
+  /**
+   * remove every visit (or only those in a time range: from inclusive, to exclusive, ms). What was typed before is not
+   * marked after. With no range the file is emptied whatever it holds: entries that were left out when it was read, text
+   * that does not parse, or what could not be read. Its damaged copies go then too: nobody can tell what time their visits
+   * are from. failed: how many files could not be written or removed
+   */
+  clear(profiles?: string | readonly string[], range: VisitRange = {}): { removed: number; failed: number } {
     this.typed.clear()
     this.clears++
-    let n = 0
-    for (const id of this.ids(profiles)) {
+    const all = range.from === undefined && range.to === undefined
+    const ids = this.ids(profiles)
+    let removed = 0
+    for (const id of ids) {
       const l = this.list(id)
       const kept = l.filter((v) => !inRange(v, range))
-      n += l.length - kept.length
-      if (kept.length !== l.length) {
+      removed += l.length - kept.length
+      const whole = all && (this.unreadable.has(id) || fs.existsSync(this.file(id)))
+      if (whole) this.unreadable.delete(id)
+      if (whole || kept.length !== l.length) {
         this.lists.set(id, kept)
         this.touch(id)
         this.removed()
       }
     }
     this.flush()
-    return n
+    let failed = 0
+    for (const id of ids) failed += Number(this.dirty.has(id)) + this.removeBeside(id, all)
+    return { removed, failed }
   }
 
   /** remove every visit of one URL (or only those in a time range, such as one day of the history page) */

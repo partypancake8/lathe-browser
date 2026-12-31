@@ -47,15 +47,19 @@ const SAFARI_PAGES = `SELECT i.url AS url, v.title AS title, ROUND((MAX(v.visit_
   FROM history_items i JOIN history_visits v ON v.history_item = i.id GROUP BY i.id`
 /** web and file addresses with a time (LIKE does not look at the case) */
 const USABLE = `typeof(url) = 'text' AND (url LIKE 'http:%' OR url LIKE 'https:%' OR url LIKE 'file:%') AND t BETWEEN -1e300 AND 1e300`
-/** these entries of a format's pages; a time that is no date is 1970 here already, as in the history they are compared with */
-const usable = (pages: string): string => `SELECT url, title, CASE WHEN t BETWEEN -${TIME_MAX} AND ${TIME_MAX} THEN t ELSE 0 END AS t FROM (${pages}) WHERE ${USABLE}`
+/**
+ * these entries of a format's pages, one for each address and time, with a title that is a text if there is one; a time that
+ * is no date is 1970 here already, as in the history they are compared with
+ */
+const usable = (pages: string): string =>
+  `SELECT url, MAX(CASE WHEN typeof(title) = 'text' THEN title END) AS title, CASE WHEN t BETWEEN -${TIME_MAX} AND ${TIME_MAX} THEN t ELSE 0 END AS t FROM (${pages}) WHERE ${USABLE} GROUP BY 1, 3`
 const NEW = 'NOT EXISTS (SELECT 1 FROM temp.have h WHERE h.url = p.url AND h.t = p.t)'
 
 export interface HistoryRead {
   format: 'chromium' | 'firefox' | 'safari'
   /** the newest entries of the file that are not in `have`, `room` of them at most, oldest first */
   visits: Visit[]
-  /** the entries of the file, with those in `have` */
+  /** the entries of the file, one for each address and time, with those in `have` */
   found: number
   /** the entries that are not in `have` and did not fit in `room` */
   leftOut: number

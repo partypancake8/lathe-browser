@@ -14,6 +14,10 @@
 //   A8  the history page shows its rows, also in a search, when the history file has an entry whose title is no text
 //   A9  an entry of that file whose time is no date is shown as the oldest, and Remove on its row leaves that page's
 //       visits of other days
+//   A10 Clear Browsing Data for all time, in its sheet, leaves no address in the files of a history none of whose entries
+//       could be used
+//   A11 Clear History for all time, on the history page, leaves none in them either, nor in an unfinished write and a
+//       damaged copy beside the history file
 //   B1  user:password@host typed into the command bar, also in quotes or with punctuation after it: Enter opens the host
 //       without them and says so, nothing goes to the search engine or the suggestions, and they are in no page, file of
 //       the profile or log
@@ -352,8 +356,11 @@ await part('A7', 'what a profile that is gone left is offered and can be cleared
   }
 })
 
-/** a launch on a profile whose history file has these visits, with the history page in a tab of its window */
-async function damagedHistory(h, visits, fn) {
+/**
+ * a launch on a profile whose history file has these visits, with the history page in a tab of its window. beside: what
+ * other files there have, by the end of their names; after: is given the files of the history once the app has quit
+ */
+async function damagedHistory(h, visits, fn, beside = {}, after = () => undefined) {
   const s = await h.state()
   const { profileId } = s.spaces.find((x) => x.id === s.windows[0].activeSpaceId)
   const userData = h.t.userData
@@ -361,6 +368,7 @@ async function damagedHistory(h, visits, fn) {
   const file = path.join(userData, 'history', `${profileId}.json`)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify(visits))
+  for (const [end, text] of Object.entries(beside)) fs.writeFileSync(file + end, text)
   const t = await launch({ userData })
   try {
     const g = helpers(t)
@@ -372,6 +380,9 @@ async function damagedHistory(h, visits, fn) {
       for (const end = Date.now() + 8000; Date.now() < end; await sleep(100)) if (JSON.stringify((last = await rows())) === JSON.stringify(want)) return
       assert.deepEqual(last, want, `${label}; the page has: ${await g.page('swyr://history', 'document.body.innerText')}`)
     })
+    await t.close({ keepProfile: true })
+    const dir = path.dirname(file)
+    after(Object.fromEntries(fs.readdirSync(dir).map((f) => [f.replace(profileId, 'profile'), fs.readFileSync(path.join(dir, f), 'utf8')])))
   } finally {
     await t.close()
   }
@@ -409,6 +420,55 @@ await part('A9', 'the history page shows an entry whose time is no date as the o
     await shown(['zebra-other', 'zebra-time'], 'the rows after Remove on the damaged one')
     assert.doesNotMatch(text, /invalid/i)
   })
+})
+
+/** entries of a history file that the app cannot use: no address, or a time that is no number */
+const unusable = () => [
+  { url: at('zebra-text'), title: 'Page zebra-text', visitedAt: 'yesterday' },
+  { url: at('zebra-none'), title: 'Page zebra-none' },
+  { url: [at('zebra-list')], title: 'Page zebra-list', visitedAt: Date.now() },
+  { title: at('zebra-title'), visitedAt: Date.now() }
+]
+const allTime = (root) => `(() => { const s = document.querySelector('${root} [aria-label="Time range"]'); if (!s) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'all'); s.dispatchEvent(new Event('change', { bubbles: true })); return true })()`
+const press = (label) => `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '${label}' && !x.disabled); b?.click(); return Boolean(b) })()`
+/** the files that still name a page of the fixture */
+const naming = (files) => Object.keys(files).filter((f) => files[f].includes('zebra'))
+
+await part('A10', 'Clear Browsing Data for all time leaves no address of a history that has no entry the app can use', async (h) => {
+  await damagedHistory(
+    h,
+    unusable(),
+    async (g) => {
+      const w = (await g.state()).windows[0].id
+      await until(async () => /No history yet/.test((await g.text('swyr://history')) ?? ''), 'the empty history page')
+      await g.inWin(w, 'browsingData.open')
+      const sheet = (code) => g.page('swyr://overlay', code, `Boolean(document.querySelector('[role="dialog"] [aria-label="Time range"]'))`)
+      await until(() => sheet(allTime('[role="dialog"]')), 'the sheet')
+      await until(() => sheet(`document.querySelector('[role="dialog"] [aria-label="Time range"]').value === 'all'`), 'All time')
+      assert.equal(await sheet(press('Clear Data')), true)
+      await g.t.waitFor((s) => s.windows[0].overlay?.kind !== 'dialog', 'the sheet closed')
+    },
+    {},
+    (files) => assert.deepEqual([naming(files), files['profile.json']], [[], '[]'])
+  )
+})
+
+await part('A11', 'Clear History for all time on the history page leaves no address in any file of the history', async (h) => {
+  const text = `[${JSON.stringify({ url: at('zebra-copy'), title: 'Page zebra-copy', visitedAt: Date.now() })}`
+  await damagedHistory(
+    h,
+    [...unusable(), { url: at('zebra-row'), title: 'Page zebra-row', visitedAt: Date.now() - 1000 }],
+    async (g, shown) => {
+      await shown(['zebra-row'], 'the row')
+      const page = (code) => g.page('swyr://history', code)
+      await until(() => page(press('Clear History…')), 'the button')
+      await until(() => page(allTime('')), 'the time range')
+      await until(() => page(press('Clear History')), 'the second button')
+      await shown([], 'no rows')
+    },
+    { '.tmp': text, '.corrupt-1700000000000': text },
+    (files) => assert.deepEqual([naming(files), files['profile.json']], [[], '[]'])
+  )
 })
 
 // ----- a user name and password in front of a host

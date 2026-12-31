@@ -743,12 +743,12 @@ export function registerPageCommands(c: Commands): void {
     const all = r.from === undefined && r.to === undefined
     const profileId = historyProfile(w, p.profileId)
     const profiles = profileId ? [profileId] : core.store.state.profiles.filter((x) => !x.incognito).map((x) => x.id)
-    const n = history.clear(historyLists(core, w, p.profileId), r)
+    const { removed: n, failed } = history.clear(historyLists(core, w, p.profileId), r)
     // the pages open tabs can go Back and Forward to: all of them, or those arrived at in the range, whether or not the
     // history lists them (it keeps one visit of a page that changes its address, and none of a page that failed)
     const tabs = profiles.map((id) => core.clearTabHistories(all ? () => true : arrivedIn(r), id))
     const copies = tabs.reduce((sum, t) => sum + t.copies, 0)
-    const done = tabs.some((t) => t.failed) ? NOT_ALL_CLEARED : all ? 'History cleared' : n === 1 ? '1 visit removed' : `${n} visits removed`
+    const done = failed || tabs.some((t) => t.failed) ? NOT_ALL_CLEARED : all ? 'History cleared' : n === 1 ? '1 visit removed' : `${n} visits removed`
     w?.toast([done, ...damagedRemoved(copies)].join('; '))
     return n
   })

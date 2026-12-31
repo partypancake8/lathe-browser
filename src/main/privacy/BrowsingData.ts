@@ -14,8 +14,6 @@
 // Bookmarks, Favorites, pinned and open tabs, notes, canvases and Live Folders stay, with the addresses in them.
 // Also Site Settings' storage figures for one site (siteSettings.storage).
 import { app, session, type Session, type WebContents } from 'electron'
-import fs from 'node:fs'
-import path from 'node:path'
 import type { Profile } from '@shared/types'
 import type { Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
@@ -95,7 +93,7 @@ export interface ClearResult {
   archive: number
   /** copies of the state removed whole */
   copies: number
-  /** files that could not be cleaned: copies of the state, state.json itself, damaged history files */
+  /** files that could not be cleaned: copies of the state, state.json itself, history files */
   failed: number
   sites: number
   cookies: number
@@ -154,30 +152,6 @@ export async function clearSiteData(ses: Session, from: number | undefined, visi
   return { sites: origins.size, cookies }
 }
 
-/**
- * a profile's history files that did not parse, kept as copies (history/History.ts): nobody can tell what time their
- * visits are from, so they go when all of the profile's history does. Returns how many could not be removed
- */
-function clearDamagedHistory(profileId: string): number {
-  const dir = historyService()?.dir
-  if (!dir) return 0
-  let failed = 0
-  const name = `${profileId.replace(/[^a-zA-Z0-9_-]/g, '_')}.json.corrupt-`
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      if (!f.startsWith(name) || !/^\d+$/.test(f.slice(name.length))) continue
-      try {
-        fs.rmSync(path.join(dir, f), { force: true })
-      } catch {
-        failed++
-      }
-    }
-  } catch {
-    /* no history yet */
-  }
-  return failed
-}
-
 export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, opts: ClearOptions): Promise<ClearResult> {
   const profile = profileFor(core, w)
   const ses = profileSession(profile)
@@ -187,8 +161,9 @@ export async function clearBrowsingData(core: Core, w: SwyrWindow | undefined, o
   if (opts.history) {
     // a private window keeps no history, only the tabs it closed
     if (!profile.incognito) {
-      out.history = historyService()?.clear(profile.id, opts.from !== undefined ? { from: opts.from } : {}) ?? 0
-      if (opts.from === undefined) out.failed += clearDamagedHistory(profile.id)
+      const cleared = historyService()?.clear(profile.id, opts.from !== undefined ? { from: opts.from } : {})
+      out.history = cleared?.removed ?? 0
+      out.failed += cleared?.failed ?? 0
       clearRecentMedia(profile.id, opts.from)
       clearSuggestions()
     }

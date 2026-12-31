@@ -1840,7 +1840,7 @@ if (failedAsync) {
     } finally {
       // (nothing is written after the folder is gone)
       history.flush()
-      fs.unlinkSync(file)
+      for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f))
       fs.rmdirSync(dir)
     }
   }
@@ -1954,12 +1954,205 @@ if (failedAsync) {
     const text = `[${entry('object', '{"a":1}', NOW - 3_000)},${entry('number', '7', NOW - 2 * 86_400_000)},${entry('late', '"Late"', '1e300')},${entry('never', '"Never"', '1e999')},${entry('early', '"Early"', '-1e999')},{"title":"No address","visitedAt":${NOW}}]`
     await withHistoryFile(text, async (history, file) => {
       const left = () => history.visits('p').map((v) => new URL(v.url).host.split('.')[0])
-      assert.equal(history.clear('p', { from: NOW - 3_600_000 }), 1)
+      assert.equal(history.clear('p', { from: NOW - 3_600_000 }).removed, 1)
       assert.deepEqual(left(), ['number', 'late', 'never', 'early'])
-      assert.equal(history.clear('p'), 4)
+      assert.equal(history.clear('p').removed, 4)
       assert.deepEqual(left(), [])
       assert.equal(fs.readFileSync(file, 'utf8'), '[]')
     })
+  })
+
+  // entries the app cannot use: no address, an address that is no text, a time that is no number, no entry at all
+  const UNUSABLE = [
+    '{"title":"https://lantern.example/title","visitedAt":1}',
+    '{"url":["https://lantern.example/list"],"title":"","visitedAt":1}',
+    '{"url":"https://lantern.example/text","title":"","visitedAt":"yesterday"}',
+    '{"url":"https://lantern.example/none","title":""}',
+    '"https://lantern.example/alone"',
+    'null'
+  ]
+  const usableVisit = (name, visitedAt) => ({ url: `https://${name}.example/`, title: name, visitedAt })
+  /** the files of a history folder that name the address of the entries above */
+  const naming = (file) =>
+    fs
+      .readdirSync(path.dirname(file))
+      .filter((f) => fs.readFileSync(path.join(path.dirname(file), f), 'utf8').includes('lantern'))
+      .sort()
+  const hosts = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).map((v) => new URL(v.url).host.split('.')[0])
+  /** fn() while nothing can be written in the folder of this file */
+  const noWrites = (file, fn) => {
+    const said = console.error
+    console.error = () => undefined
+    fs.chmodSync(path.dirname(file), 0o500)
+    try {
+      fn()
+    } finally {
+      fs.chmodSync(path.dirname(file), 0o700)
+      console.error = said
+    }
+  }
+  const quietly = async (fn) => {
+    const said = console.error
+    console.error = () => undefined
+    try {
+      await fn()
+    } finally {
+      console.error = said
+    }
+  }
+
+  await hunt('histclear88 Clear History for all time leaves no entry in the file when none of its entries could be used', async () => {
+    await withHistoryFile(`[${UNUSABLE.join()}]`, async (history, file) => {
+      assert.deepEqual(history.visits('p'), [])
+      history.clear('p')
+      assert.deepEqual([naming(file), fs.readFileSync(file, 'utf8')], [[], '[]'])
+    })
+  })
+
+  await hunt('histclear88 Clear History for all time leaves no entry of a file that does not parse, nor of the copy made of it', async () => {
+    for (const text of ['[{"url":"https://lantern.example/a","title":"","visitedAt":1},{"url":"https://lant', '{"url":"https://lantern.example/a"}', 'https://lantern.example/a'])
+      await quietly(() =>
+        withHistoryFile(text, async (history, file) => {
+          history.visits('p')
+          assert.deepEqual(naming(file).map((f) => f.replace(/\d+$/, '')), ['p.json', 'p.json.corrupt-'], 'kept until then')
+          history.clear('p', { from: NOW - 3_600_000 })
+          assert.equal(naming(file).length, 2, 'and with a time range')
+          history.clear('p')
+          assert.deepEqual([naming(file), fs.readFileSync(file, 'utf8')], [[], '[]'], text)
+        })
+      )
+  })
+
+  await hunt('histclear88 Clear History for all time takes the files left beside the history file, also those of a profile that has no other; another profile keeps its own', async () => {
+    for (const profiles of ['p', undefined])
+      await withHistoryFile(JSON.stringify([usableVisit('garden', NOW)]), async (history, file) => {
+        const beside = ['p.json.tmp', 'p.json.corrupt-1700000000000', 'q.json.tmp', 'q.json.corrupt-1700000000000']
+        for (const f of beside) fs.writeFileSync(path.join(path.dirname(file), f), '[{"url":"https://lantern.example/a","title":"","visitedAt":1}')
+        history.clear(profiles)
+        assert.deepEqual(naming(file), profiles ? ['q.json.corrupt-1700000000000', 'q.json.tmp'] : [], String(profiles))
+        assert.deepEqual(hosts(file), [])
+      })
+  })
+
+  await hunt('histclear88 Clear History for all time clears a history file that cannot be read, and what is visited later is kept', async () => {
+    await quietly(() =>
+      withHistoryFile('[{"url":"https://lantern.example/a","title":"","visitedAt":1}]', async (history, file) => {
+        fs.chmodSync(file, 0o000)
+        try {
+          history.visits('p')
+          history.clear('p')
+        } finally {
+          fs.chmodSync(file, 0o600)
+        }
+        assert.deepEqual([naming(file), fs.readFileSync(file, 'utf8')], [[], '[]'])
+        history.record('p', 'https://garden.example/', 'Garden')
+        history.flush()
+        assert.deepEqual(hosts(file), ['garden'])
+      })
+    )
+  })
+
+  await hunt('histclear88 Clear History for a time range with no visit in it leaves none of the entries that cannot be used, and keeps every other', async () => {
+    const kept = [usableVisit('garden', NOW - 86_400_000), usableVisit('bridge', NOW - 7_200_000)]
+    await withHistoryFile(`[${[UNUSABLE[0], JSON.stringify(kept[0]), ...UNUSABLE.slice(1), JSON.stringify(kept[1])].join()}]`, async (history, file) => {
+      history.clear('p', { from: NOW - 3_600_000 })
+      assert.deepEqual([naming(file), JSON.parse(fs.readFileSync(file, 'utf8'))], [[], kept])
+    })
+  })
+
+  await hunt('histclear88 Clear History for a time range takes what a write that was cut short left beside the history file', async () => {
+    const kept = [usableVisit('garden', NOW - 86_400_000)]
+    await withHistoryFile(JSON.stringify(kept), async (history, file) => {
+      fs.writeFileSync(file + '.tmp', '[{"url":"https://lantern.example/a","title":"","visitedAt":1}')
+      history.clear('p', { from: NOW - 3_600_000 })
+      assert.deepEqual([fs.readdirSync(path.dirname(file)), JSON.parse(fs.readFileSync(file, 'utf8'))], [['p.json'], kept])
+    })
+  })
+
+  await hunt('histclear88 a history file is written without the entries that cannot be used once it was read, and stays as it is while that fails', async () => {
+    const kept = [usableVisit('garden', NOW - 2_000), usableVisit('bridge', NOW - 1_000)]
+    const text = `[${[JSON.stringify(kept[0]), ...UNUSABLE, JSON.stringify(kept[1])].join()}]`
+    await withHistoryFile(text, async (history, file) => {
+      noWrites(file, () => {
+        assert.deepEqual(history.visits('p'), kept)
+        history.flush()
+        assert.equal(fs.readFileSync(file, 'utf8'), text)
+      })
+      history.flush()
+      assert.deepEqual([naming(file), JSON.parse(fs.readFileSync(file, 'utf8'))], [[], kept])
+    })
+    // (by itself, a moment later)
+    await withHistoryFile(text, async (history, file) => {
+      history.visits('p')
+      for (const end = Date.now() + 5_000; naming(file).length && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50))
+      assert.deepEqual([naming(file), JSON.parse(fs.readFileSync(file, 'utf8'))], [[], kept])
+    })
+  })
+
+  await hunt('histclear88 a history file that has nothing to leave out is not written when it is read', async () => {
+    // (also not for a title or a time that was made well-formed)
+    const text = `[ ${JSON.stringify(usableVisit('garden', NOW))}, {"url":"https://bridge.example/","title":7,"visitedAt":1e300} ]`
+    await withHistoryFile(text, async (history, file) => {
+      assert.equal(history.visits('p').length, 2)
+      history.flush()
+      assert.equal(fs.readFileSync(file, 'utf8'), text)
+    })
+    // nor is anything written for a private window
+    await withHistoryFile('[]', async (history, file) => {
+      const own = path.join(path.dirname(file), 'private_a.json')
+      const damaged = `[${UNUSABLE.join()}]`
+      fs.writeFileSync(own, damaged)
+      history.visits('private_a')
+      history.flush()
+      assert.equal(fs.readFileSync(own, 'utf8'), damaged)
+    })
+  })
+
+  await hunt('histclear88 a clear that could not be written says so, and is written with the next write', async () => {
+    await withHistoryFile('[{"url":"https://lantern.example/a","title":"","visitedAt":1}]', async (history, file) => {
+      noWrites(file, () => assert.deepEqual(history.clear('p'), { removed: 1, failed: 1 }))
+      history.flush()
+      assert.deepEqual(naming(file), [])
+      assert.deepEqual(history.clear('p'), { removed: 0, failed: 0 })
+    })
+  })
+
+  await hunt('histclear88 a deleted profile leaves no file of its history', async () => {
+    await withHistoryFile('[{"url":"https://lantern.example/a","title":"","visitedAt":1}]', async (history, file) => {
+      for (const end of ['.tmp', '.corrupt-1700000000000']) fs.writeFileSync(file + end, 'https://lantern.example/a')
+      history.forgetProfile('p')
+      assert.deepEqual(fs.readdirSync(path.dirname(file)), [])
+    })
+  })
+
+  await hunt('histclear88 an address that a browser history has twice with times that are no date, or twice at one time, is imported once', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { readBrowserHistory } = await import('../src/main/import/BrowserHistory.ts')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'histclear88-'))
+    const from = path.join(dir, 'places')
+    const db = new DatabaseSync(from)
+    db.exec(`CREATE TABLE moz_places (url, title, last_visit_date);
+      INSERT INTO moz_places VALUES ('https://lantern.example/', x'0102', 1e200), ('https://lantern.example/', 'Lantern', -1e200), ('https://lantern.example/', NULL, 1e199),
+        ('https://garden.example/', 'Garden', ${NOW}000), ('https://garden.example/', 'Garden', ${NOW}000), ('https://garden.example/', 'Garden', ${NOW - 1_000}000),
+        ('https://bridge.example/', 'Bridge', 9e999), ('ftp://bridge.example/', 'Bridge', 1e200)`)
+    db.close()
+    try {
+      const all = [['https://lantern.example/', 'Lantern', 0], ['https://garden.example/', 'Garden', NOW - 1_000], ['https://garden.example/', 'Garden', NOW]]
+      const rows = (visits) => visits.map((v) => [v.url, v.title, v.visitedAt])
+      await withHistoryFile('[]', async (history) => {
+        const read = readBrowserHistory(from, history.visits('p'))
+        assert.deepEqual([rows(read.visits), read.found, read.leftOut], [all, 3, 0])
+        assert.deepEqual(history.importVisits('p', read.visits), { added: 3, leftOut: 0 })
+        assert.deepEqual(rows(history.visits('p')), all)
+        const again = readBrowserHistory(from, history.visits('p'))
+        assert.deepEqual([again.visits, again.found, again.leftOut], [[], 3, 0])
+      })
+      const few = readBrowserHistory(from, [], 2)
+      assert.deepEqual([rows(few.visits), few.found, few.leftOut], [all.slice(1), 3, 1])
+    } finally {
+      fs.unlinkSync(from)
+      fs.rmdirSync(dir)
+    }
   })
 
   await hunt('history import: the temporary copy goes when the database cannot be copied', async () => {
