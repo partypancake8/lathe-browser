@@ -169,7 +169,7 @@ const PAGE_USES: Readonly<Record<string, ReadonlySet<string>>> = {
     'extensions.toggle',
     'platform.state'
   ]),
-  history: new Set(['history.clear', 'history.query', 'history.remove', 'history.visit']),
+  history: new Set(['history.clear', 'history.holds', 'history.query', 'history.remove', 'history.visit']),
   styles: new Set(['style.delete', 'style.export', 'style.import', 'style.list', 'style.save', 'style.toggle']),
   note: new Set(['note.get', 'note.new', 'note.setContent', 'note.setTitle']),
   canvas: new Set(['canvas.get', 'canvas.save', 'canvas.setTitle']),

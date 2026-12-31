@@ -173,6 +173,8 @@ function CanvasPage(): ReactNode {
   const space = vs ? activeSpace(vs) : undefined
   const { dark } = useSpaceTheme(space, vs?.systemDark ?? false)
   const [doc, setDoc] = useState<CanvasDocument | null | undefined>(undefined)
+  /** its file is there, and could not be read */
+  const [unreadable, setUnreadable] = useState(false)
   const [title, setTitle] = useState('')
   const [linking, setLinking] = useState(false)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
@@ -264,7 +266,7 @@ function CanvasPage(): ReactNode {
       sentNo.current = ++saveNo.current
       if (!b) {
         void invoke('canvas.get', { docId: DOC_ID }).then((d) => {
-          if (d && edits.current <= savedEdits.current) adopt.current(d as Board)
+          if (Array.isArray((d as Board | null)?.elements) && edits.current <= savedEdits.current) adopt.current(d as Board)
         })
         return
       }
@@ -414,7 +416,9 @@ function CanvasPage(): ReactNode {
       if (typeof u.title === 'string' && !titleSaver.waiting()) setTitle(u.title)
     })
     void Promise.all([invoke('canvas.get', { docId: DOC_ID }), fontsReady()]).then(([d]) => {
-      const cd = d as (CanvasDocument & { rev?: number }) | null
+      const got = d as (CanvasDocument & { rev?: number }) | { unreadable: true } | null
+      const cd = got && 'unreadable' in got ? null : got
+      setUnreadable(got !== cd)
       if (cd) rev.current = cd.rev ?? 0
       setDoc(cd)
       if (cd) setTitle(cd.title)
@@ -462,6 +466,16 @@ function CanvasPage(): ReactNode {
       x += 24
       y += 24
     }
+  }
+
+  if (unreadable) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--content)] px-6 text-center" data-unreadable="canvas">
+        <Shapes size={30} strokeWidth={1.8} />
+        <h1 className="text-[20px] font-bold">this canvas could not be read</h1>
+        <p className="max-w-[380px] text-[14px] leading-6">its file is still there, and the library lists it.</p>
+      </div>
+    )
   }
 
   if (!DOC_ID || doc === null) {

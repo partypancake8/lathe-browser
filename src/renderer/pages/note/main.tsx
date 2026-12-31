@@ -222,6 +222,8 @@ function NotePage(): ReactNode {
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? false)
   const [doc, setDoc] = useState<Loaded>(undefined)
+  /** its file is there, and could not be read */
+  const [unreadable, setUnreadable] = useState(false)
   const [title, setTitle] = useState('')
   const [status, setStatus] = useState<'saved' | 'saving' | 'idle'>('idle')
   // the note changed elsewhere (in another window, or a command set its text) while this page held text not yet saved: the editor keeps
@@ -412,7 +414,9 @@ function NotePage(): ReactNode {
       if (typeof u.title === 'string' && !titleSaver.waiting()) setTitle(u.title)
     })
     void invoke('note.get', { docId: DOC_ID }).then((d) => {
-      const nd = d as (NoteDocument & { rev?: number }) | null
+      const got = d as (NoteDocument & { rev?: number }) | { unreadable: true } | null
+      const nd = got && 'unreadable' in got ? null : got
+      setUnreadable(got !== nd)
       setDoc(nd)
       if (!nd) return
       setTitle(nd.title)
@@ -441,6 +445,16 @@ function NotePage(): ReactNode {
     titleRef.current = title
     document.title = title.trim() || UNTITLED
   }, [title])
+
+  if (unreadable) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-6 text-center" data-unreadable="note">
+        <StickyNote size={30} strokeWidth={1.8} />
+        <h1 className="text-[20px] font-bold">this note could not be read</h1>
+        <p className="max-w-[380px] text-[14px] leading-6">its file is still there, and the library lists it.</p>
+      </div>
+    )
+  }
 
   if (!DOC_ID || doc === null) {
     return (

@@ -105,7 +105,7 @@ export function DocumentsView({ vs, kind }: { vs: ViewState | null; kind: Docume
                 <button className="min-w-0 flex-1 text-left" onClick={() => invoke('document.open', { docId: d.id })} title={`Open ${d.title}`}>
                   <div className="truncate text-[15px] font-semibold">{d.title}</div>
                   <div className="truncate text-[12px]">
-                    {when(d.updatedAt)}
+                    {d.unreadable ? 'could not be read' : when(d.updatedAt)}
                     {' · '}
                     {!where.length ? 'not in the sidebar' : vs && spacesOn(vs.state) ? where.map((s) => s?.name ?? '').join(', ') : 'in the sidebar'}
                     {d.preview ? ` · ${d.preview}` : ''}

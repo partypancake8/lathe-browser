@@ -725,6 +725,8 @@ export interface DocumentSummary {
   preview: string
   /** canvases: a PNG data URL of the board, exported by the canvas page when it saves */
   thumbnail?: string | null
+  /** its file is there and could not be read: no time, preview or thumbnail of it */
+  unreadable?: true
 }
 
 export type LiveFolderSource = 'github-prs' | 'github-issues' | 'rss' | 'test'

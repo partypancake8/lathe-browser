@@ -83,6 +83,8 @@ const siteHost = (url: string): string => /^[a-z]+:\/\/(?:[^/?#]*@)?(?:www\.)?([
 
 /** the files of the history folder: a profile's own, what a write that was cut short left, and the copies of one that did not parse */
 const STORE_FILE = /^(.+)\.json(?:\.tmp|\.corrupt-\d+)?$/
+/** those of a private window's profile, which this version makes none of */
+const PRIVATE_FILE = /^private_[A-Za-z0-9_-]+\.json(?:\.tmp|\.corrupt-\d+)?$/
 
 /** an address typed, or a page picked in the command bar, that is about to be opened */
 interface Typed {
@@ -119,12 +121,7 @@ export class History {
 
   constructor(dir = path.join(app.getPath('userData'), 'history')) {
     this.dir = dir
-    // a private profile's history file left by an older version goes: private windows keep no history
-    try {
-      for (const f of fs.readdirSync(dir)) if (f.endsWith('.json') && isPrivateProfileId(f)) fs.rmSync(path.join(dir, f), { force: true })
-    } catch {
-      /* no history yet */
-    }
+    this.removePrivate()
     // written when the quit starts and again once the windows have closed (a title that arrived meanwhile), also when
     // the quit watchdog ends the process
     app.on('before-quit', () => this.flush())
@@ -318,12 +315,8 @@ export class History {
     this.removeBeside(profileId, true)
   }
 
-  /**
-   * removes what is beside a profile's history file: what a write that was cut short left and, with damaged, the copies of
-   * a file that did not parse. Returns how many could not be removed
-   */
-  private removeBeside(profileId: string, damaged: boolean): number {
-    const name = path.basename(this.file(profileId))
+  /** the files of the history folder with these names go (of a link the link itself). Returns how many could not be removed */
+  private removeFiles(which: (name: string) => boolean): number {
     let failed = 0
     let files: string[]
     try {
@@ -332,15 +325,29 @@ export class History {
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1
     }
     for (const f of files) {
-      if (f === name || STORE_FILE.exec(f)?.[1] !== name.slice(0, -5) || !(damaged || f.endsWith('.tmp'))) continue
+      if (!which(f)) continue
       try {
         fs.rmSync(path.join(this.dir, f), { force: true })
       } catch (err) {
         failed++
-        console.error('[swyr] a file beside the history could not be removed', err instanceof Error ? err.message : err)
+        console.error('[swyr] a file of the history could not be removed', err instanceof Error ? err.message : err)
       }
     }
     return failed
+  }
+
+  /** a private profile's history files left by an older version go: private windows keep no history */
+  private removePrivate(): number {
+    return this.removeFiles((f) => PRIVATE_FILE.test(f))
+  }
+
+  /**
+   * removes what is beside a profile's history file: what a write that was cut short left and, with damaged, the copies of
+   * a file that did not parse. Returns how many could not be removed
+   */
+  private removeBeside(profileId: string, damaged: boolean): number {
+    const name = path.basename(this.file(profileId))
+    return this.removeFiles((f) => f !== name && STORE_FILE.exec(f)?.[1] === name.slice(0, -5) && (damaged || f.endsWith('.tmp')))
   }
 
   /** the title arrived after the navigation: put it on the newest visit of that URL */
@@ -492,7 +499,8 @@ export class History {
    * remove every visit (or only those in a time range: from inclusive, to exclusive, ms). What was typed before is not
    * marked after. With no range the file is emptied whatever it holds: entries that were left out when it was read, text
    * that does not parse, or what could not be read. Its damaged copies go then too: nobody can tell what time their visits
-   * are from. failed: how many files could not be written or removed
+   * are from, and what is left of the history of private windows. failed: how many files could not be written or removed
+   * or, with a range, could not be read, so that what they have of it is not known
    */
   clear(profiles?: string | readonly string[], range: VisitRange = {}): { removed: number; failed: number } {
     this.typed.clear()
@@ -513,9 +521,22 @@ export class History {
       }
     }
     this.flush()
-    let failed = 0
-    for (const id of ids) failed += Number(this.dirty.has(id)) + this.removeBeside(id, all)
+    let failed = all ? this.removePrivate() : 0
+    for (const id of ids) failed += Number(this.dirty.has(id) || this.unreadable.has(id)) + this.removeBeside(id, all)
     return { removed, failed }
+  }
+
+  /** whether a clear of all time would have something to take there: a visit, a file with anything in it, or one beside it */
+  holds(profiles?: string | readonly string[]): boolean {
+    const ids = this.ids(profiles)
+    if (ids.some((id) => this.list(id).length > 0 || this.unreadable.has(id))) return true
+    const own = new Set(ids.map((id) => path.basename(this.file(id))))
+    try {
+      // (an emptied history file is "[]")
+      return fs.readdirSync(this.dir).some((f) => (own.has(f) ? fs.statSync(path.join(this.dir, f)).size > 2 : own.has(`${STORE_FILE.exec(f)?.[1]}.json`)))
+    } catch {
+      return false
+    }
   }
 
   /** remove every visit of one URL (or only those in a time range, such as one day of the history page) */

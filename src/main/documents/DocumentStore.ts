@@ -176,6 +176,17 @@ export class DocumentStore {
     return this.damaged.has(id)
   }
 
+  /** whether there is a file of this document from which nothing could be read (as of the last get): it does not parse, is none of a document, or cannot be opened */
+  isUnreadable(id: string): boolean {
+    return this.damaged.has(id) && !this.cache.has(id)
+  }
+
+  /** the ids of the documents that is so for now; each is tried again */
+  unreadable(): string[] {
+    this.list()
+    return [...this.damaged].filter((id) => !this.get(id) && this.isUnreadable(id))
+  }
+
   note(id: string): NoteDocument | undefined {
     const d = this.get(id)
     return d?.kind === 'note' ? d : undefined
@@ -186,7 +197,7 @@ export class DocumentStore {
     return d?.kind === 'canvas' ? d : undefined
   }
 
-  /** every document on disk (read once, then served from the cache) */
+  /** every document on disk that could be read (read once, then served from the cache) */
   list(): SwyrDocument[] {
     if (!this.scanned) {
       this.scanned = true
@@ -223,9 +234,9 @@ export class DocumentStore {
   /** the document is deleted for good, with the copies kept of its file */
   remove(id: string): boolean {
     if (!isDocId(id)) return false
-    const had = this.cache.delete(id)
+    const damaged = this.damaged.delete(id)
+    const had = this.cache.delete(id) || damaged
     this.dirty.delete(id)
-    this.damaged.delete(id)
     this.unsaved.delete(id)
     this.thumbs.delete(id)
     try {
@@ -293,6 +304,12 @@ export class DocumentStore {
     this.failures++
     this.timer = setTimeout(() => this.flush(), Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (this.failures - 1)))
   }
+}
+
+/** whether an address is that of a note or canvas whose file is there and could not be read: its page knows no name of it */
+export function isUnreadablePage(url: string): boolean {
+  const id = docIdFromUrl(url)?.id
+  return id !== undefined && !documents().get(id) && documents().isUnreadable(id)
 }
 
 let shared: DocumentStore | null = null

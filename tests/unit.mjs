@@ -2117,6 +2117,74 @@ if (failedAsync) {
     })
   })
 
+  await hunt('histclear90 a clear of a time range counts a history file that could not be read, or not be kept, as not cleared', async () => {
+    const text = '[{"url":"https://lantern.example/a","title":"","visitedAt":1}]'
+    await quietly(() =>
+      withHistoryFile(text, async (history, file) => {
+        fs.chmodSync(file, 0o000)
+        let told
+        try {
+          told = [history.clear('p', { from: 0 }), history.clear('p', { from: 0, to: NOW })]
+        } finally {
+          fs.chmodSync(file, 0o600)
+        }
+        assert.deepEqual([told, fs.readFileSync(file, 'utf8')], [[{ removed: 0, failed: 1 }, { removed: 0, failed: 1 }], text])
+        // for all time it is emptied, and that is everything
+        assert.deepEqual([history.clear('p'), fs.readFileSync(file, 'utf8')], [{ removed: 0, failed: 0 }, '[]'])
+        assert.deepEqual(history.clear('p', { from: 0 }), { removed: 0, failed: 0 })
+      })
+    )
+    await quietly(() =>
+      withHistoryFile(text.slice(0, -1), async (history, file) => {
+        noWrites(file, () => history.visits('p'))
+        assert.equal(history.clear('p', { from: 0 }).failed, 1)
+      })
+    )
+  })
+
+  await hunt('histclear90 the history files an older version left of a private window go at the start and with a clear of all time, and no other file', async () => {
+    await withHistoryFile('[]', async (history, file) => {
+      const dir = path.dirname(file)
+      const away = fs.mkdtempSync(path.join(os.tmpdir(), 'histclear90-'))
+      const target = path.join(away, 'target.json')
+      fs.writeFileSync(target, 'https://lantern.example/a')
+      const own = ['private_0123456789ab.json', 'private_0123456789ab.json.tmp', 'private_0123456789ab.json.corrupt-1700000000000', 'private_ba9876543210.json.tmp']
+      const others = ['private_0123456789ab.json.tmp.old', 'private_.json.tmp', 'private_a b.json.tmp', 'my private_0123456789ab.json.tmp', 'private_0123456789ab.txt', 'private_0123456789ab.json.corrupt-x', 'profile_private_a.json.tmp']
+      const fill = () => {
+        for (const f of [...own, ...others]) fs.writeFileSync(path.join(dir, f), 'https://lantern.example/a')
+        fs.symlinkSync(target, path.join(dir, 'private_111111111111.json.tmp'))
+      }
+      const left = () => fs.readdirSync(dir).sort()
+      try {
+        fill()
+        // (one profile's clear leaves what belongs to another, but these belong to none)
+        history.clear('p', { from: 0 })
+        assert.equal(left().length, own.length + others.length + 2, 'a time range takes none')
+        assert.equal(history.clear('p').failed, 0)
+        assert.deepEqual(left(), [...others, 'p.json'].sort(), 'after a clear')
+        fill()
+        new history.constructor(dir)
+        assert.deepEqual(left(), [...others, 'p.json'].sort(), 'after the start')
+        assert.equal(fs.readFileSync(target, 'utf8'), 'https://lantern.example/a', 'what a link leads to')
+      } finally {
+        fs.unlinkSync(target)
+        fs.rmdirSync(away)
+      }
+    })
+  })
+
+  await hunt('histclear90 the history page learns whether a clear would have something to take', async () => {
+    for (const [name, text, want] of [['p.json', '[]', false], ['p.json', '[{"url":"https://garden.example/","title":"","visitedAt":1}]', true], ['p.json', '[{"url":"https://garden.example/"}]', true], ['p.json', 'x', true], ['p.json.tmp', '', true], ['p.json.corrupt-1700000000000', '', true], ['q.json', 'https://garden.example/', false]])
+      await quietly(() =>
+        withHistoryFile('[]', async (history, file) => {
+          fs.writeFileSync(path.join(path.dirname(file), name), text)
+          assert.equal(history.holds('p'), want, `${name} ${text}`)
+          history.clear('p')
+          assert.equal(history.holds('p'), false, `${name} ${text} after a clear`)
+        })
+      )
+  })
+
   await hunt('histclear88 a deleted profile leaves no file of its history', async () => {
     await withHistoryFile('[{"url":"https://lantern.example/a","title":"","visitedAt":1}]', async (history, file) => {
       for (const end of ['.tmp', '.corrupt-1700000000000']) fs.writeFileSync(file + end, 'https://lantern.example/a')
@@ -3046,6 +3114,33 @@ if (failedAsync) {
       assert.deepEqual(left.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).sort(), ['old 3', 'old 4', 'old 5', 'old 6', text].sort())
       store.remove('d')
       assert.deepEqual(names(), ['d2.json', 'd2.json.corrupt-1'])
+    })
+  })
+
+  await hunt('docread90 a note or canvas file that does not parse, is empty or cannot be read is known as such, and stays as it is', async () => {
+    const texts0 = { cut: '{"id":"cut","kind":"note","markdown":"wor', empty: '', none: 'null', list: '{"kind":"list"}', locked: '{"kind":"note","title":"Locked","markdown":"words"}', fine: '{"kind":"note","title":"Fine","markdown":"words"}' }
+    await withDocuments(texts0, async (store, texts) => {
+      const locked = path.join(store.dir, 'locked.json')
+      fs.chmodSync(locked, 0o000)
+      try {
+        assert.deepEqual(store.list().map((d) => d.id), ['fine'])
+        assert.deepEqual(store.unreadable().sort(), ['cut', 'empty', 'list', 'locked', 'none'])
+        for (const id of Object.keys(texts0)) assert.equal(Boolean(store.get(id)), id === 'fine')
+        store.put(store.get('fine'), { touch: false })
+        store.flush()
+      } finally {
+        fs.chmodSync(locked, 0o600)
+      }
+      const { 'fine.json': _fine, ...rest } = texts()
+      assert.deepEqual(rest, Object.fromEntries(Object.entries(texts0).filter(([id]) => id !== 'fine').map(([id, text]) => [`${id}.json`, text])))
+      // one that can be read again is a document again, and one whose file is gone is none
+      fs.unlinkSync(path.join(store.dir, 'cut.json'))
+      assert.deepEqual(store.unreadable().sort(), ['empty', 'list', 'none'])
+      assert.deepEqual(store.list().map((d) => d.id).sort(), ['fine', 'locked'])
+      assert.deepEqual([store.isUnreadable('cut'), store.isUnreadable('empty'), store.isUnreadable('fine')], [false, true, false])
+      // deleting it takes its file
+      assert.equal(store.remove('empty'), true)
+      assert.deepEqual([store.unreadable().sort(), fs.existsSync(path.join(store.dir, 'empty.json'))], [['list', 'none'], false])
     })
   })
 

@@ -51,6 +51,7 @@ export const PAGE_3A_COMMANDS = [
   'style.export',
   'style.import',
   'history.query',
+  'history.holds',
   'history.clear',
   'history.remove',
   'history.open',
@@ -731,6 +732,8 @@ export function registerPageCommands(c: Commands): void {
     }
     return h.query({ query: str(p.query) ?? '', limit, profiles: historyLists(core, w, p.profileId), dedupe: p.dedupe !== false, asker })
   })
+  /** whether Clear History has something to take, also what the page has no row for */
+  c.register('history.holds', ({ core, w }, p) => start(core).history.holds(historyLists(core, w, p.profileId)))
   // a time range: from (inclusive) and to (exclusive), ms; History's Clear uses from (the last hour, day, week...),
   // a row's remove the bounds of its day
   const range = (p: Record<string, unknown>): VisitRange => {

@@ -6,7 +6,8 @@
 // is emptied whole for any range. History also takes: the web pages (http, https) closed into the archive in the range,
 // those of a deleted profile included (and the same ones in the copies of the state swyr keeps), the list of what
 // played in it, the pages open tabs can go Back and Forward to (for a range, those arrived at in it), and the suggestions held in memory for typed words (all of them, for any range). All time also takes the damaged copies of the profile's history
-// file, and whole the damaged copies of the state that cannot be read; a time range takes only those of them that do not
+// file and what an older version left of the history of private windows, and whole the damaged copies of the state that
+// cannot be read; a time range takes only those of them that do not
 // parse. The private entries in the copies that can be read go for any range.
 // A private window clears its own session and closed tabs; its history choice takes nothing out of any file.
 // swyr's own session, which loads site icons for the sidebar and is shared by every profile, loses all of its cookies

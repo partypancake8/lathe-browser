@@ -850,9 +850,10 @@ const isPersonLoad = (ses: Session, dir: string): boolean => personLoads.get(ses
 
 /**
  * the folder the system resolves a path to, for comparing folders (.native asks the system; the plain realpathSync reads
- * a '..' in what a link leads to as text). Of a path that is not there: the nearest folder above it that is, resolved,
- * and the rest as text. The engine does not resolve links for an extension's id: with no key in the manifest, the id
- * follows from the path it is given
+ * a '..' in what a link leads to as text). A '.' or '..' in the path given is taken out first, as text. Of a path that
+ * does not resolve, for whatever reason: the nearest folder above it that does, resolved, and the rest as text. The
+ * engine does not resolve links for an extension's id: with no key in the manifest, the id follows from the path it is
+ * given
  */
 function realFolder(dir: string): string {
   const at = path.resolve(dir)

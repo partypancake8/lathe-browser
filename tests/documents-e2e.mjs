@@ -195,4 +195,124 @@ try {
   assert.deepEqual(copies('note_b'), [note.replace('note_a', 'note_b')])
   assert.equal(JSON.parse(fs.readFileSync(file('note_b'), 'utf8')).markdown, 'new words')
 }
+// notes and canvases whose files do not parse, are empty or cannot be read (BUGS.md row 2986)
+{
+  const userData = tmpDir('swyr-docs-unread-')
+  const dir = path.join(userData, 'documents')
+  const file = (id) => path.join(dir, id + '.json')
+  const start = async () => {
+    const l = await launch({ userData })
+    await l.waitFor((x) => x.windows?.length === 1, 'window')
+    return l
+  }
+  /** what the code gives in the page at this address, which is waited for until it gives something */
+  const inPage = async (l, address, code, label) => {
+    for (const end = Date.now() + 15000; Date.now() < end; await sleep(100)) {
+      const got = await l.app.evaluate(
+        ({ webContents }, [a, c]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(a))?.executeJavaScript(c, true),
+        [address, code]
+      ).catch(() => null)
+      if (got) return got
+    }
+    throw new Error('timeout waiting for ' + label)
+  }
+  const row = (id) => `document.querySelector('[data-doc="${id}"]')`
+  const message = (l, what) => l.waitFor((x) => x.windows[0].overlay?.kind === 'toast' && x.windows[0].overlay.message.includes(what), `the message "${what}"`, 5000)
+
+  step('documents are made, and then their files are damaged')
+  let d = await start()
+  const made = {}
+  try {
+    for (const [name, kind] of [['cut', 'note'], ['empty', 'note'], ['locked', 'note'], ['gone', 'note'], ['board', 'canvas']]) {
+      const itemId = await d.dispatch(kind + '.new', { title: 'Plans ' + name, activate: false })
+      made[name] = { itemId, kind, id: (await d.state()).items.find((i) => i.id === itemId).url.split('/').pop() }
+    }
+    await d.dispatch('note.setContent', { docId: made.cut.id, markdown: 'the words' })
+  } finally {
+    await d.close()
+  }
+  const cut = (id) => fs.readFileSync(file(id), 'utf8').slice(0, -12)
+  const bytes = { cut: cut(made.cut.id), empty: '', locked: fs.readFileSync(file(made.locked.id), 'utf8'), board: cut(made.board.id) }
+  for (const [name, text] of Object.entries(bytes)) fs.writeFileSync(file(made[name].id), text)
+  fs.chmodSync(file(made.locked.id), 0o000)
+  fs.unlinkSync(file(made.gone.id))
+  const unread = Object.keys(bytes)
+  const failures = []
+  const check = (what, fn) => {
+    try {
+      fn()
+    } catch (err) {
+      failures.push(`${what}: ${err.message.split('\n')[0]}`)
+    }
+  }
+
+  d = await start()
+  try {
+    step('the Library lists a document whose file could not be read, and says so')
+    for (const kind of ['note', 'canvas']) {
+      const listed = await d.dispatch('documents.list', { kind })
+      check(`the list of kind ${kind}`, () => assert.deepEqual(listed.map((x) => x.title).sort(), unread.filter((n) => made[n].kind === kind).map((n) => 'Plans ' + n).sort()))
+    }
+    await d.dispatch('library.open', { section: 'notes' })
+    const { id, itemId } = made.cut
+    const text = await inPage(d, 'swyr://library', `${row(id)}?.innerText`, 'the row in the Library').catch((err) => err.message)
+    check('the row', () => assert.match(text, /could not be read/))
+
+    step('its page says that it could not be read; clicks and typing there change no file')
+    if (failures.length) await d.dispatch('tab.activate', { id: itemId })
+    else await inPage(d, 'swyr://library', `(() => { const b = [...(${row(id)}?.querySelectorAll('button') ?? [])].find((x) => x.innerText.trim() === 'Open'); b?.click(); return Boolean(b) })()`, 'Open')
+    for (const name of [...unread, 'gone']) {
+      const { kind, id: doc, itemId: item } = made[name]
+      if (name !== 'cut') await d.dispatch('tab.activate', { id: item })
+      const said = await inPage(d, `swyr://${kind}/${doc}`, `document.querySelector('h1')?.innerText && document.body.innerText`, `the page of ${name}`)
+      check(`the page of ${name}`, () => {
+        assert.equal(/could not be read/.test(said), name !== 'gone', said)
+        assert.equal(/no longer exists|was deleted/.test(said), name === 'gone', said)
+      })
+      if (name !== 'gone') await message(d, 'could not be read').catch((err) => failures.push(`${name}: ${err.message}`))
+      await d.app.evaluate(({ webContents }, address) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
+        for (const y of [80, 300, 400]) for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 400, y, button: 'left', clickCount: 1 })
+        for (const keyCode of ['a', 'b', 'Enter']) for (const type of ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type, keyCode })
+      }, `swyr://${kind}/${doc}`)
+      const save = kind === 'note' ? ['note.setContent', { docId: doc, markdown: 'x', baseRev: 0 }] : ['canvas.save', { docId: doc, elements: [], appState: {}, files: {}, baseRev: 0 }]
+      assert.equal(await d.dispatch(...save), false)
+      await d.dispatch(kind + '.setTitle', { docId: doc, title: 'x' })
+      if (name !== 'gone') {
+        const title = (await d.state()).items.find((i) => i.id === item).title
+        check(`the name of ${name} in the sidebar`, () => assert.equal(title, 'Plans ' + name))
+      }
+      await d.dispatch('overlay.close', {})
+    }
+
+    step('an export says that it holds none of them')
+    const out = path.join(userData, 'export.json')
+    assert.equal(await d.dispatch('data.export', { path: out }), out)
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).documents.documents, [])
+    await message(d, '4 notes or canvases could not be read').catch((err) => failures.push(`the export: ${err.message}`))
+    // (longer than a change waits before it is written)
+    await sleep(2500)
+  } finally {
+    await d.close()
+    fs.chmodSync(file(made.locked.id), 0o600)
+  }
+  for (const name of unread) assert.equal(fs.readFileSync(file(made[name].id), 'utf8'), bytes[name], `the file of ${name} was changed`)
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.json')).sort(), unread.map((n) => made[n].id + '.json').sort())
+  assert.ok(!failures.length, failures.join('\n'))
+
+  step('a file that can be read again is shown again; Delete in the Library takes one that cannot')
+  d = await start()
+  try {
+    assert.equal((await d.dispatch('note.get', { docId: made.locked.id })).title, 'Plans locked')
+    await d.dispatch('library.open', { section: 'notes' })
+    const press = (label) => inPage(d, 'swyr://library', `(() => { const b = [...(${row(made.cut.id)}?.querySelectorAll('button') ?? [])].find((x) => x.innerText.trim() === '${label}'); b?.click(); return Boolean(b) })()`, label)
+    await press('Delete')
+    await press('Delete for good')
+    await d.waitFor((x) => !x.items.some((i) => i.id === made.cut.itemId), 'its tab gone')
+    assert.equal(fs.existsSync(file(made.cut.id)), false)
+    assert.deepEqual((await d.dispatch('documents.list', { kind: 'note' })).map((x) => x.id).sort(), [made.empty.id, made.locked.id].sort())
+  } finally {
+    await d.close()
+  }
+}
 console.log('documents e2e passed')

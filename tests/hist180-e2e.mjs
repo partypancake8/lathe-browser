@@ -14,10 +14,14 @@
 //   A8  the history page shows its rows, also in a search, when the history file has an entry whose title is no text
 //   A9  an entry of that file whose time is no date is shown as the oldest, and Remove on its row leaves that page's
 //       visits of other days
-//   A10 Clear Browsing Data for all time, in its sheet, leaves no address in the files of a history none of whose entries
-//       could be used
+//   A10 Clear Browsing Data for all time, in its sheet, leaves no address in the files of a history that has entries the
+//       app can use, which were on disk until then, and entries it cannot
 //   A11 Clear History for all time, on the history page, leaves none in them either, nor in an unfinished write and a
 //       damaged copy beside the history file
+//   A12 a clear of a time range says that not everything was cleared when the history file could not be read, and one for
+//       all time empties that file
+//   A13 the history page has its Clear History button on, with no row, for a history that does not parse of a profile that
+//       is gone, and it clears it
 //   B1  user:password@host typed into the command bar, also in quotes or with punctuation after it: Enter opens the host
 //       without them and says so, nothing goes to the search engine or the suggestions, and they are in no page, file of
 //       the profile or log
@@ -358,9 +362,10 @@ await part('A7', 'what a profile that is gone left is offered and can be cleared
 
 /**
  * a launch on a profile whose history file has these visits, with the history page in a tab of its window. beside: what
- * other files there have, by the end of their names; after: is given the files of the history once the app has quit
+ * other files there have, by the end of their names; after: is given the files of the history once the app has quit; mode:
+ * of the history file while the app runs
  */
-async function damagedHistory(h, visits, fn, beside = {}, after = () => undefined) {
+async function damagedHistory(h, visits, fn, beside = {}, after = () => undefined, mode = 0o600) {
   const s = await h.state()
   const { profileId } = s.spaces.find((x) => x.id === s.windows[0].activeSpaceId)
   const userData = h.t.userData
@@ -369,6 +374,7 @@ async function damagedHistory(h, visits, fn, beside = {}, after = () => undefine
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify(visits))
   for (const [end, text] of Object.entries(beside)) fs.writeFileSync(file + end, text)
+  fs.chmodSync(file, mode)
   const t = await launch({ userData })
   try {
     const g = helpers(t)
@@ -381,10 +387,12 @@ async function damagedHistory(h, visits, fn, beside = {}, after = () => undefine
       assert.deepEqual(last, want, `${label}; the page has: ${await g.page('swyr://history', 'document.body.innerText')}`)
     })
     await t.close({ keepProfile: true })
+    fs.chmodSync(file, 0o600)
     const dir = path.dirname(file)
     after(Object.fromEntries(fs.readdirSync(dir).map((f) => [f.replace(profileId, 'profile'), fs.readFileSync(path.join(dir, f), 'utf8')])))
   } finally {
     await t.close()
+    fs.chmodSync(file, 0o600)
   }
 }
 const DAY = 24 * 60 * 60 * 1000
@@ -434,13 +442,19 @@ const press = (label) => `(() => { const b = [...document.querySelectorAll('butt
 /** the files that still name a page of the fixture */
 const naming = (files) => Object.keys(files).filter((f) => files[f].includes('zebra'))
 
-await part('A10', 'Clear Browsing Data for all time leaves no address of a history that has no entry the app can use', async (h) => {
+await part('A10', 'Clear Browsing Data for all time leaves no address of a history with entries the app can use and entries it cannot', async (h) => {
   await damagedHistory(
     h,
-    unusable(),
-    async (g) => {
+    [...unusable(), { url: at('zebra-row'), title: 'Page zebra-row', visitedAt: Date.now() - 1000 }],
+    async (g, shown) => {
       const w = (await g.state()).windows[0].id
-      await until(async () => /No history yet/.test((await g.text('swyr://history')) ?? ''), 'the empty history page')
+      await shown(['zebra-row'], 'the row')
+      // (the file is written once more without what the app cannot use: what is in it after that goes by the clear)
+      const dir = path.join(g.t.userData, 'history')
+      const onDisk = () => fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('')
+      await until(() => !onDisk().includes('zebra-text'), 'the file without the entries that cannot be used')
+      await sleep(500)
+      assert.ok(onDisk().includes(at('zebra-row')), 'the row is on disk before the clear')
       await g.inWin(w, 'browsingData.open')
       const sheet = (code) => g.page('swyr://overlay', code, `Boolean(document.querySelector('[role="dialog"] [aria-label="Time range"]'))`)
       await until(() => sheet(allTime('[role="dialog"]')), 'the sheet')
@@ -469,6 +483,61 @@ await part('A11', 'Clear History for all time on the history page leaves no addr
     { '.tmp': text, '.corrupt-1700000000000': text },
     (files) => assert.deepEqual([naming(files), files['profile.json']], [[], '[]'])
   )
+})
+
+await part('A12', 'a clear of a time range says that not everything was cleared when the history file could not be read', async (h) => {
+  const visits = [{ url: at('zebra-row'), title: 'Page zebra-row', visitedAt: Date.now() - 1000 }]
+  await damagedHistory(
+    h,
+    visits,
+    async (g, shown) => {
+      const w = (await g.state()).windows[0].id
+      await shown([], 'no row')
+      const message = async (command, payload) => {
+        await g.inWin(w, command, payload)
+        const { message } = (await g.t.waitFor((s) => s.windows[0].overlay?.kind === 'toast', 'the message')).windows[0].overlay
+        await g.inWin(w, 'overlay.close')
+        return message
+      }
+      const kinds = { cookies: false, cache: false, downloads: false }
+      const said = [await message('history.clear', { from: Date.now() - DAY }), await message('browsingData.clear', { range: 'day', ...kinds })]
+      assert.deepEqual(said.map((x) => x.startsWith('Not everything was cleared')), [true, true], said.join(' | '))
+      const file = fs.readdirSync(path.join(g.t.userData, 'history')).find((f) => f.endsWith('.json'))
+      const kept = path.join(g.t.userData, 'history', file)
+      fs.chmodSync(kept, 0o600)
+      assert.deepEqual(JSON.parse(fs.readFileSync(kept, 'utf8')), visits, 'the file stays as it is')
+      fs.chmodSync(kept, 0o000)
+      assert.equal(await message('browsingData.clear', { range: 'all', ...kinds }), 'Browsing data cleared')
+    },
+    {},
+    (files) => assert.deepEqual([naming(files), files['profile.json']], [[], '[]']),
+    0o000
+  )
+})
+
+await part('A13', 'the history page clears a history that shows no row there', async (h) => {
+  const userData = h.t.userData
+  await h.t.close({ keepProfile: true })
+  const dir = path.join(userData, 'history')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'profile_gone.json'), `[${JSON.stringify({ url: at('zebra-gone'), title: 'Page zebra-gone', visitedAt: Date.now() })}`)
+  const left = () => fs.readdirSync(dir).filter((f) => fs.readFileSync(path.join(dir, f), 'utf8').includes('zebra'))
+  const t = await launch({ userData })
+  try {
+    const g = helpers(t)
+    await t.waitFor((x) => x.windows?.length === 1, 'started')
+    await g.inWin((await t.state()).windows[0].id, 'tab.new', { url: 'swyr://history/' })
+    const page = (code) => g.page('swyr://history', code)
+    await until(async () => /No history yet/.test((await g.text('swyr://history')) ?? ''), 'the empty history page')
+    assert.equal(left().length, 2, 'the file and the copy made of it')
+    await until(() => page(press('Clear History…')), 'the button')
+    await until(() => page(allTime('')), 'the time range')
+    await until(() => page(press('Clear History')), 'the second button')
+    await until(() => left().length === 0, 'nothing left of it')
+    await until(() => page(`[...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'Clear History…' && x.disabled)`), 'the button off, as there is nothing to clear')
+  } finally {
+    await t.close()
+  }
 })
 
 // ----- a user name and password in front of a host

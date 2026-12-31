@@ -90,17 +90,36 @@ function mayUse(w: SwyrWindow | undefined, docId: string): boolean {
   return w.privateProfileId === owner
 }
 
-/** the document a payload names: docId, or itemId (or id) of a note or canvas item, or the active item */
-function docOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined, kind?: 'note' | 'canvas'): SwyrDocument | undefined {
+/** the id of the document a payload names, when the window may use it: docId, or itemId (or id) of a note or canvas item, or the active item */
+function docIdOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined): string | undefined {
   let id = str(p.docId)
   if (!id) {
     const itemId = str(p.itemId) ?? str(p.id) ?? w?.activeItemId ?? undefined
     const item = core.store.state.items.find((i) => i.id === itemId)
     id = docIdFromUrl(item?.url)?.id
   }
-  if (!id || !isDocId(id) || !mayUse(w, id)) return undefined
-  const doc = documents().get(id)
+  return id && isDocId(id) && mayUse(w, id) ? id : undefined
+}
+
+/** the document a payload names (docIdOf) */
+function docOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined, kind?: 'note' | 'canvas'): SwyrDocument | undefined {
+  const id = docIdOf(core, p, w)
+  const doc = id ? documents().get(id) : undefined
   return doc && (!kind || doc.kind === kind) ? doc : undefined
+}
+
+/** what is known of a document whose file could not be read: its id tells the kind (else a tab of it), and a tab its name */
+function unreadOf(core: Core, id: string): Pick<SwyrDocument, 'id' | 'kind' | 'title'> {
+  const s = core.store.state
+  const item = [...s.items, ...s.archive.map((a) => a.item)].find((i) => docIdFromUrl(i.url)?.id === id)
+  const kind = /^(note|canvas)_/.exec(id)?.[1] ?? docIdFromUrl(item?.url)?.kind ?? 'note'
+  return { id, kind: kind as 'note' | 'canvas', title: item?.title || `unreadable ${kind}` }
+}
+
+/** the document a payload names when its file is there and could not be read (after docOf gave none) */
+function unreadDocOf(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined): ReturnType<typeof unreadOf> | undefined {
+  const id = docIdOf(core, p, w)
+  return id && documents().isUnreadable(id) ? unreadOf(core, id) : undefined
 }
 
 /** the open pages that show a document, in every window that may see it */
@@ -193,7 +212,7 @@ function createDocItem(core: Core, w: SwyrWindow | undefined, kind: 'note' | 'ca
  * a new sidebar item (Today, or Pinned) that opens a document. In a blank window it is one of that window's own Today
  * items, as a tab.new there is: listed in its list, never in the space's, and gone with the window
  */
-function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, spaceId: string, asked: Section, activate: boolean): string {
+function addItemFor(core: Core, w: SwyrWindow | undefined, doc: Pick<SwyrDocument, 'id' | 'kind' | 'title'>, spaceId: string, asked: Section, activate: boolean): string {
   const s = core.store.state
   const blank = w?.blank ? w.id : undefined
   const space = (blank !== undefined && w ? w.space() : spaceById(s, spaceId)) ?? sortedSpaces(s)[0]
@@ -232,6 +251,14 @@ function tellDamaged(w: SwyrWindow | undefined, doc: SwyrDocument): void {
   if (w && documents().isDamaged(doc.id)) w.toast(`Part of this ${doc.kind} could not be read. Its damaged file is kept.`, { ms: 8000, wide: true })
 }
 
+/** what a page gets that asks for a document there is none of (null), or whose file could not be read: the person is told then */
+function noDocument(core: Core, p: Record<string, unknown>, w: SwyrWindow | undefined): { unreadable: true } | null {
+  const doc = unreadDocOf(core, p, w)
+  if (!doc) return null
+  w?.notice(`this ${doc.kind} could not be read. its file is still there`)
+  return { unreadable: true }
+}
+
 /** from now on, changes to a damaged document that are not saved are said in the window that shows it, else in the one in use */
 export function tellUnsavedDocuments(core: Core): void {
   documents().onUnsaved = (id) => {
@@ -249,16 +276,20 @@ function firstText(markdown: string): string {
   return ''
 }
 
+/** where a document is in the sidebar */
+function placesOf(core: Core, docId: string): Pick<DocumentSummary, 'itemIds' | 'spaceIds'> {
+  const items = itemsFor(core.store.state, docId)
+  return { itemIds: items.map((i) => i.id), spaceIds: [...new Set(items.map((i) => i.spaceId).filter((x): x is string => Boolean(x)))] }
+}
+
 function summarize(core: Core, doc: SwyrDocument): DocumentSummary {
-  const items = itemsFor(core.store.state, doc.id)
   const live = (el: Record<string, unknown>): boolean => el.isDeleted !== true
   return {
     id: doc.id,
     kind: doc.kind,
     title: doc.title || (doc.kind === 'note' ? NOTE_TITLE : CANVAS_TITLE),
     updatedAt: doc.updatedAt,
-    itemIds: items.map((i) => i.id),
-    spaceIds: [...new Set(items.map((i) => i.spaceId).filter((x): x is string => Boolean(x)))],
+    ...placesOf(core, doc.id),
     preview: doc.kind === 'note' ? firstText(doc.markdown) : `${doc.elements.filter(live).length} ${doc.elements.filter(live).length === 1 ? 'element' : 'elements'}`,
     ...(doc.kind === 'canvas' ? { thumbnail: documents().thumbnail(doc.id) ?? blankBoardDataUrl() } : {})
   }
@@ -385,11 +416,12 @@ export function mediaEntries(core: Core, viewer?: SwyrWindow): MediaEntry[] {
   return out
 }
 
-/** the documents for Export data: every note and canvas, in full */
-export function exportDocuments(): { folder: string; documents: SwyrDocument[] } {
+/** the documents for Export data: every note and canvas that could be read, in full, and how many could not */
+export function exportDocuments(): { docs: { folder: string; documents: SwyrDocument[] }; unread: number } {
   const store = documents()
   store.flush()
-  return { folder: store.dir, documents: store.list().filter((d) => !store.isEphemeral(d.id)) }
+  const unread = store.unreadable().length
+  return { docs: { folder: store.dir, documents: store.list().filter((d) => !store.isEphemeral(d.id)) }, unread }
 }
 
 // ----- the pages' last edits
@@ -530,7 +562,7 @@ export function registerDocumentCommands(c: Commands): void {
 
   c.register('note.get', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'note')
-    if (!doc) return null
+    if (!doc) return noDocument(core, p, w)
     tellDamaged(w, doc)
     return { ...doc, rev: rev(doc.id) }
   })
@@ -575,7 +607,7 @@ export function registerDocumentCommands(c: Commands): void {
 
   c.register('canvas.get', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'canvas')
-    if (!doc) return null
+    if (!doc) return noDocument(core, p, w)
     tellDamaged(w, doc)
     return { ...doc, rev: rev(doc.id) }
   })
@@ -651,16 +683,20 @@ export function registerDocumentCommands(c: Commands): void {
   // ----- documents (Library)
   c.register('documents.list', ({ core, w }, p) => {
     const kind = str(p.kind)
-    return documents()
+    // one whose file could not be read is listed too, after the others: no time of it is known
+    const unread = documents()
+      .unreadable()
+      .map((id): DocumentSummary => ({ ...unreadOf(core, id), ...placesOf(core, id), updatedAt: 0, preview: '', unreadable: true }))
+    const read = documents()
       .list()
-      .filter((d) => (!kind || d.kind === kind) && mayUse(w, d.id))
+      .filter((d) => mayUse(w, d.id))
       .map((d) => summarize(core, d))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+    return [...read.sort((a, b) => b.updatedAt - a.updatedAt), ...unread].filter((d) => !kind || d.kind === kind)
   })
 
   /** open a document: its sidebar item in this window's space if it has one, else a new Today item */
   c.register('document.open', ({ core, w }, p) => {
-    const doc = docOf(core, p, w)
+    const doc = docOf(core, p, w) ?? unreadDocOf(core, p, w)
     if (!doc || !w) return false
     const items = itemsFor(core.store.state, doc.id)
     // an item this window lists: a blank window only its own, any other window none of another window's
@@ -675,7 +711,7 @@ export function registerDocumentCommands(c: Commands): void {
 
   /** delete a document for good, with every sidebar item and archive entry that points at it */
   c.register('documents.delete', ({ core, w }, p) => {
-    const doc = docOf(core, p, w)
+    const doc = docOf(core, p, w) ?? unreadDocOf(core, p, w)
     if (!doc) return false
     const items = itemsFor(core.store.state, doc.id)
     // the document goes first: its pages then have nothing to save it to, and make no copy of it either

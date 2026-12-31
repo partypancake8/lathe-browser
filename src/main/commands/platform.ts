@@ -1199,7 +1199,8 @@ export function registerPlatformCommands(c: Commands): void {
     }
     // round 3b: notes and canvases go along in full; the GitHub token for Live Folders stays out
     const data = withoutPrivate(core.store.state)
-    const all = { ...data, documents: exportDocuments() }
+    const { docs, unread } = exportDocuments()
+    const all = { ...data, documents: docs }
     try {
       await writeChosenFile(file, JSON.stringify(all, null, 1))
     } catch (err) {
@@ -1207,7 +1208,8 @@ export function registerPlatformCommands(c: Commands): void {
       tell(core, w, error)
       return { error }
     }
-    tell(core, w, ...notComingBack(core, file))
+    const [saved, more] = notComingBack(core, file)
+    tell(core, w, saved, unread ? `${unread === 1 ? '1 note or canvas' : `${unread} notes or canvases`} could not be read and ${unread === 1 ? 'is' : 'are'} not in the file. ${more}` : more)
     return file
   })
 

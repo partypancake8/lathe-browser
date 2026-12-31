@@ -14,6 +14,7 @@ import { extensionsService } from '../extensions/Extensions'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { panesInFront } from '../commands/split'
 import { flushBeforeGoing, isDocumentPage, unsavedDocumentPages } from '../commands/documents'
+import { isUnreadablePage } from '../documents/DocumentStore'
 import { PAGE_UNRESPONSIVE, committedInTab, errorAddressOf, errorPageNavigation, failedAddress, failedUrlOf, isErrorPageUrl, sameAddress, showErrorPage, triedAddressOf } from '../errorpage/ErrorPage'
 import { appQuitting } from '../util/QuitGuard'
 import { runStep } from '../util/errorLog'
@@ -983,7 +984,7 @@ export class TabViews {
     wc.on('page-title-updated', (_e, title) => {
       noteHistory()
       const it = written()
-      if (it && title && it.title !== title && hasShownPage(wc)) {
+      if (it && title && it.title !== title && hasShownPage(wc) && !isUnreadablePage(wc.getURL())) {
         it.title = title
         core.store.changed()
       } else core.scheduleBroadcast()

@@ -37,6 +37,8 @@ function HistoryPage(): ReactNode {
   useSpaceTheme(space, vs?.systemDark ?? false)
   const [query, setQuery] = useState('')
   const [rows, setRows] = useState<HistoryEntry[] | null>(null)
+  /** there is something to clear, also when no row shows it: a damaged file, or a search that finds nothing */
+  const [holds, setHolds] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [range, setRange] = useState('all')
 
@@ -53,6 +55,14 @@ function HistoryPage(): ReactNode {
     const t = window.setTimeout(() => void load(query), query ? 120 : 0)
     return () => window.clearTimeout(t)
   }, [query, load])
+
+  useEffect(() => {
+    let last = true
+    void invoke('history.holds').then((r) => last && setHolds(r === true), () => undefined)
+    return () => {
+      last = false
+    }
+  }, [rows])
 
   const groups = useMemo(() => groupByDay(rows ?? []), [rows])
   const profiles = vs?.state.profiles.filter((p) => !p.incognito) ?? []
@@ -85,7 +95,7 @@ function HistoryPage(): ReactNode {
             </Button>
           </>
         ) : (
-          <Button kind="danger" disabled={!rows?.length} onClick={() => setConfirm(true)}>
+          <Button kind="danger" disabled={!rows?.length && !holds} onClick={() => setConfirm(true)}>
             <span className="flex items-center gap-1.5">
               <Trash2 size={14} /> Clear History…
             </span>
