@@ -112,7 +112,87 @@ try {
   s = await t.state()
   assert.ok(!s.items.some((i) => i.id === lf || i.parentId === lf))
 
-  console.log('documents e2e passed')
 } finally {
   await t.close()
 }
+
+// a board whose shapes are saved as something else than a list, and a note whose text is no text (BUGS.md row 2985)
+{
+  const userData = tmpDir('swyr-docs-damaged-')
+  const dir = path.join(userData, 'documents')
+  fs.mkdirSync(dir)
+  const file = (id) => path.join(dir, id + '.json')
+  const shape = { id: 'shape1', type: 'rectangle', x: 10, y: 10, width: 50, height: 50 }
+  const board = JSON.stringify({ id: 'canvas_a', kind: 'canvas', title: 'Damaged', elements: { 0: shape }, appState: {}, files: {}, updatedAt: 1 })
+  const note = JSON.stringify({ id: 'note_a', kind: 'note', title: 'Damaged note', markdown: ['the words'], updatedAt: 1 })
+  fs.writeFileSync(file('canvas_a'), board)
+  fs.writeFileSync(file('note_a'), note)
+  /** the copies kept of a document's file */
+  const copies = (id) => fs.readdirSync(dir).filter((f) => f.startsWith(id + '.json.corrupt-')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
+  const start = async () => {
+    const l = await launch({ userData })
+    await l.waitFor((x) => x.windows?.length === 1, 'window')
+    return l
+  }
+  /** whether the window says so within 5 s */
+  const says = (l, what) => l.waitFor((x) => x.windows[0].overlay?.kind === 'toast' && x.windows[0].overlay.message.includes(what), 'the message', 5000).then(() => true, () => false)
+  const told = {}
+
+  step('a damaged board that is only panned is not written over')
+  let d = await start()
+  try {
+    await d.dispatch('document.open', { docId: 'canvas_a' })
+    told.canvas = await says(d, 'canvas could not be read')
+    const pan = () =>
+      d.app.evaluate(({ webContents }) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === 'swyr://canvas/canvas_a')
+        wc?.sendInputEvent({ type: 'mouseWheel', x: 500, y: 450, deltaX: 0, deltaY: -120, canScroll: true })
+      })
+    const place = async () => (await d.dispatch('canvas.get', { docId: 'canvas_a' })).appState.scrollY
+    const at = await place()
+    for (const end = Date.now() + 15000; (await place()) === at; await sleep(300)) {
+      assert.ok(Date.now() < end, 'the board was not panned')
+      await pan()
+    }
+    // (longer than a change waits before it is written)
+    await sleep(2500)
+  } finally {
+    await d.close()
+  }
+  assert.equal(fs.readFileSync(file('canvas_a'), 'utf8'), board, 'the damaged board was written over')
+  assert.deepEqual(copies('canvas_a'), [])
+
+  step('a damaged board or note that is changed is kept beside the new file')
+  d = await start()
+  try {
+    assert.ok(await d.dispatch('canvas.addText', { docId: 'canvas_a', text: 'new' }))
+    await d.dispatch('document.open', { docId: 'note_a' })
+    told.note = await says(d, 'note could not be read')
+    await d.dispatch('note.setContent', { docId: 'note_a', markdown: 'new words' })
+  } finally {
+    await d.close()
+  }
+  assert.deepEqual(copies('canvas_a'), [board])
+  assert.deepEqual(copies('note_a'), [note])
+  assert.equal(JSON.parse(fs.readFileSync(file('canvas_a'), 'utf8')).elements.length, 1)
+  assert.equal(JSON.parse(fs.readFileSync(file('note_a'), 'utf8')).markdown, 'new words')
+  assert.deepEqual(told, { canvas: true, note: true }, 'the person was not told')
+
+  step('a change that waits, as no copy of the damaged file can be made, is said and is saved once one can')
+  fs.writeFileSync(file('note_b'), note.replace('note_a', 'note_b'))
+  d = await start()
+  try {
+    await d.dispatch('document.open', { docId: 'note_b' })
+    assert.ok(await says(d, 'note could not be read'))
+    fs.chmodSync(dir, 0o555)
+    await d.dispatch('note.setContent', { docId: 'note_b', markdown: 'new words' })
+    assert.ok(await says(d, 'are not saved'), 'the person was not told that the change is not saved')
+    assert.equal(fs.readFileSync(file('note_b'), 'utf8'), note.replace('note_a', 'note_b'))
+  } finally {
+    fs.chmodSync(dir, 0o755)
+    await d.close()
+  }
+  assert.deepEqual(copies('note_b'), [note.replace('note_a', 'note_b')])
+  assert.equal(JSON.parse(fs.readFileSync(file('note_b'), 'utf8')).markdown, 'new words')
+}
+console.log('documents e2e passed')

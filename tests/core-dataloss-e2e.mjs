@@ -7,6 +7,7 @@
 //   K4  a damaged state.json loses only its bad entries: profile ids are kept, a leftover temp file or the backup of the
 //       last good file is used when nothing can be read, and the damaged file is kept as .corrupt-<time>
 //       (unless it holds private-window entries that cannot be taken out, row 1620)
+//       Settings of another shape are left out, the app starts with a window and the good backup stays (row 2985)
 //   K5  notes and canvases of a private window are seen only by that window, are gone when it closes and never on disk
 //   K6  tabs closed in a private window are listed and changed only there; a private window's archive page lists and
 //       clears only its own
@@ -449,6 +450,20 @@ if (want('K4')) {
     }
     kept(s, 'truncated file')
     assert.ok(corruptCopies(dir).some((f) => fs.readFileSync(path.join(dir, f), 'utf8') === broken), 'the truncated file is not kept as .corrupt')
+  })
+
+  await part('K4 settings of another shape (windows, shortcuts, styles, site searches, extensions, secure DNS): swyr starts with a window and the good backup stays', async () => {
+    const good = JSON.stringify(GOOD)
+    const settings = { ...GOOD.settings, windows: {}, shortcuts: { 'tab.new': 5 }, siteSearch: null, extensions: [null], secureDns: 5 }
+    // (windows alone first: that is what kept every window from opening)
+    for (const [what, bad] of [['windows', { ...GOOD, settings: { ...GOOD.settings, windows: {} } }], ['all', { ...GOOD, settings, styles: [{ id: 'style_1', enabled: true }] }]]) {
+      const { s, dir } = await loadWith({ 'state.json': bad, 'state.json.backup': good })
+      kept(s, what)
+      assert.equal(s.windows.length, 1, what)
+      assert.equal(readJson(path.join(dir, 'state.json')).settings.windows.length, 1, what + ': the window is not saved for the next start')
+      assert.equal(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8'), good, what + ': the good backup was replaced')
+      assert.ok(corruptCopies(dir).some((f) => fs.readFileSync(path.join(dir, f), 'utf8') === JSON.stringify(bad)), what + ': the damaged file is not kept as .corrupt')
+    }
   })
 }
 

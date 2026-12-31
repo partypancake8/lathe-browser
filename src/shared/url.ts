@@ -214,9 +214,9 @@ export function cleanSuggestTemplate(v: unknown): string | null {
   return t.replace('%s', '{query}')
 }
 
-/** the search address for the words: line breaks and runs of spaces become one space, every %s gets the words */
+/** the search address for the words: line breaks and runs of spaces become one space, every %s gets the words. An empty template (Settings.searchEngine) is the default one */
 export function searchUrl(query: string, template = DEFAULT_SEARCH): string {
-  return template.split('%s').join(encodeURIComponent(query.replace(/\s+/g, ' ').trim()))
+  return (template || DEFAULT_SEARCH).split('%s').join(encodeURIComponent(query.replace(/\s+/g, ' ').trim()))
 }
 
 /** the address the text opens or the search for it; empty for text that is neither opened nor searched for (typedSignIn) */

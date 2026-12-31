@@ -1374,14 +1374,14 @@ export function registerPlatformCommands(c: Commands): void {
       if (drop.size) st.items = st.items.filter((i) => !drop.has(i.id))
       ;[...own, ...moved.filter((f) => !drop.has(f.id))].forEach((f, i) => (f.order = i))
       st.settings.linkRules = st.settings.linkRules.map((r) => (r.profileId === profile.id ? { ...r, profileId: fallback.id } : r))
-      // the files of its store extensions stay, and load when an import puts the profile back: one that is off, or an
-      // update that waits for approval, keeps a row that says so (without the permissions the person
-      // had granted it, and without the remembered answer for the debugger, an allowance or a refusal)
+      // the files of its store extensions stay, and load when an import puts the profile back: each keeps a row that says
+      // whether it is on, off or waits for approval (without the permissions the person had granted it, and without the
+      // remembered answer for the debugger, an allowance or a refusal)
       st.settings.extensions = (st.settings.extensions ?? []).flatMap((x) => {
         if (x.profileId !== profile.id) return [x]
-        if (x.source === 'unpacked' || (x.enabled && !x.needsApproval?.length)) return []
+        if (x.source === 'unpacked') return []
         const { granted: _granted, debugger: _debugger, ...row } = x
-        return [{ ...row, enabled: false }]
+        return [{ ...row, enabled: x.enabled && !x.needsApproval }]
       })
       for (const b of st.bookmarks ?? []) if (b.profileId === profile.id) b.profileId = fallback.id
       st.profiles = st.profiles.filter((x) => x.id !== profile.id)

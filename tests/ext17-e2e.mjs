@@ -13,6 +13,8 @@
 //       at once and nothing opens; without interaction nothing ever shows (not even a page's alert) and it settles
 //       with "User interaction required."
 //   E7  a store package placed slowly is still placed whole: its waiting folder goes only after it moved out
+//   E8  what the person added in the store loads again at the next launch, from the folder it was added to
+//   E9  an installed extension that is off is on again after Add in the store
 // EXT17_ONLY=E2,E5 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -462,6 +464,18 @@ try {
     assert.deepEqual(left, [], 'the waiting folder is still there')
   })
 
+  await part('E9', 'an installed extension that is off is on again after Add in the store', async () => {
+    const id = STORE.e7.id
+    assert.equal(await t.dispatch('extensions.toggle', { id, profileId: profile.id, enabled: false }), true)
+    assert.equal(await installed(id), false)
+    await answers(['add'])
+    const r = await press(ofExt(STORE.e7))
+    await answers([])
+    assert.equal(r, 'success')
+    assert.equal(await installed(id), true)
+    assert.equal((await t.state()).settings.extensions.find((x) => x.id === id)?.enabled, true)
+  })
+
   // E1, first half: Add, then the second question is held open while swyr quits
   if (!only.length || only.includes('E1')) {
     await answers(['add', 'add-held'])
@@ -507,6 +521,16 @@ try {
     assert.ok(e1Staged.length === 1, 'precondition: one package was downloaded: ' + JSON.stringify(held.staged))
     assert.deepEqual(left, [false], 'the unpacked folder is still there')
     assert.deepEqual(inExtensions, [], 'something of the package is in the extensions folder')
+  })
+
+  await part('E8', 'the extensions the person added load at the next launch, from the folders they were added to', async () => {
+    const at = await Promise.all([STORE.e4, STORE.e7].map((x) => ev(({ session }, [part, id]) => session.fromPartition(part).extensions.getExtension(id)?.path ?? null, [partition, x.id])))
+    const saved = (await t.state()).settings.extensions
+    for (const [i, x] of [STORE.e4, STORE.e7].entries()) {
+      const rec = saved.find((e) => e.id === x.id)
+      assert.deepEqual([rec?.enabled, rec?.source, rec?.needsApproval, rec?.path], [true, 'store', undefined, at[i]], x.tag)
+      assert.ok(at[i], x.tag + ' is not loaded')
+    }
   })
 
   // ----- the extension for E5 and E6, with a hidden driver page (chrome.* calls run in its worker)

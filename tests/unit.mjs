@@ -2672,6 +2672,383 @@ if (failedAsync) {
     assert.notEqual(run('41 + 1', 1000, 'https://b.test/', 999), 42, 'another page: changes nothing')
   })
 
+  // ----- saved files whose content has another shape (BUGS.md row 2985)
+  /** Store.ts or DocumentStore.ts, with a stand-in for the app framework */
+  const withoutApp = async (file) => {
+    const { registerHooks } = await import('node:module')
+    const none = 'data:text/javascript,export const app = { getPath: () => "/nowhere", on: () => undefined }; export const safeStorage = { isEncryptionAvailable: () => false }; export const session = {}'
+    const hooks = registerHooks({ resolve: (what, context, next) => (what === 'electron' && context.parentURL?.includes('/src/main/') ? { url: none, shortCircuit: true } : next(what, context)) })
+    return import(file).finally(() => hooks.deregister())
+  }
+  /** fn(dir) with these files (a text, or JSON) in a folder of its own */
+  const withFolder = async (files, fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-shape89-'))
+    try {
+      for (const [name, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true })
+        fs.writeFileSync(path.join(dir, name), typeof body === 'string' ? body : JSON.stringify(body))
+      }
+      return await fn(dir)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  /** what stands for the added permissions that could not be read (shared/types.ts UNREAD_PERMISSIONS) */
+  const UNREAD_LIST = 'permissions that could not be read'
+  const SHAPE_ITEM = { id: 'tab_1', spaceId: 'space_1', profileId: 'profile_p', parentId: null, section: 'pinned', kind: 'tab', order: 0, customTitle: null, pinnedUrl: 'https://a.example/', url: 'https://a.example/', title: 'A', favicon: null, createdAt: 1, lastActiveAt: 2 }
+  /** every setting there is, each as lathe writes it */
+  const SHAPE_SETTINGS = {
+    archiveAfter: '7d',
+    sidebarWidth: 300,
+    sidebarVisible: false,
+    shortcuts: { 'tab.new': 'Cmd+Shift+Y' },
+    searchEngine: 'https://search.test/?q=%s',
+    siteSearch: [{ keyword: 'lo', name: 'Local', urlTemplate: 'http://127.0.0.1/?q=%s' }],
+    linkRules: [{ id: 'rule_1', pattern: 'code.test', spaceId: 'space_1', profileId: 'profile_p' }, { id: 'rule_2', pattern: '', spaceId: 'space_1', profileId: 'profile_p', sourceApp: 'Example App' }],
+    adblock: false,
+    appearance: 'dark',
+    pipAuto: true,
+    onboarded: true,
+    extensions: [
+      { id: 'a'.repeat(32), path: '/x/extensions/profile_p/a/1_0', enabled: true, profileId: 'profile_p', source: 'store', version: '1', debugger: 'allow', granted: { permissions: ['tabs'], origins: ['https://a.example/*'] } },
+      { id: 'b'.repeat(32), path: '/x/extensions/profile_p/b/2_0', enabled: false, profileId: 'profile_p', source: 'store', needsApproval: ['history'] },
+      { id: 'c'.repeat(32), path: '/x/own', enabled: true, profileId: 'profile_p', source: 'unpacked', debugger: 'deny' }
+    ],
+    adblockAllow: ['a.example'],
+    downloadDirectory: '/Volumes/a disk that is not there/Files',
+    askDownloadLocation: true,
+    wasDefaultBrowser: true,
+    searchSuggest: 'https://search.test/ac/?q=%s&type=list',
+    sitePermissions: { 'https://a.example': { camera: 'allow', microphone: 'deny' } },
+    appLinks: { 'https://a.example': { appone: 'allow', apptwo: 'deny' } },
+    secureDns: 'custom',
+    secureDnsTemplate: 'https://dns.example/dns-query{?dns}',
+    httpsFirst: false,
+    doNotTrack: true,
+    appsReadPages: true,
+    addressBarInFullScreen: true,
+    spacesEnabled: true,
+    windowBounds: { x: 1, y: 2, width: 900, height: 700 },
+    windows: [{ key: 'window_1', bounds: { x: 1, y: 2, width: 900, height: 700 }, spaceId: 'space_1', activeItemId: 'tab_1', maximized: true }],
+    sidePanelWidth: 420,
+    aSettingOfALaterVersion: { any: ['shape'] }
+  }
+  /** a search for words (as they are in an address) with the engine lathe has by default */
+  const isDefaultSearch = (url, words) => {
+    const [is, engine] = [new URL(url), new URL(urlM.DEFAULT_SEARCH)]
+    assert.deepEqual([is.protocol, is.host, is.pathname, is.search, is.hash], ['https:', engine.host, '/search', '?q=' + words, ''])
+  }
+  const SHAPE_STYLES = [
+    { id: 'style_1', hostPattern: 'a.example', enabled: true, colors: { bg: '#fff' }, css: 'p{}', js: 'x()', hiddenSelectors: ['.ad'], font: 'monospace', fontScale: 1.2 },
+    { id: 'style_2', hostPattern: '*', enabled: false, colors: {}, css: '', js: '', hiddenSelectors: [] }
+  ]
+  const shapeState = (settings = {}, more = {}) => ({
+    schemaVersion: 1,
+    profiles: [{ id: 'profile_p', name: 'Personal', partition: 'persist:profile-profile_p', createdAt: 1 }],
+    spaces: [{ id: 'space_1', name: 'Personal', icon: 'home', profileId: 'profile_p', theme: { colors: ['#ffffff'], angle: 150, noise: 0.18, appearance: 'auto' }, order: 0 }],
+    items: [SHAPE_ITEM],
+    archive: [],
+    settings: { ...SHAPE_SETTINGS, ...settings },
+    styles: SHAPE_STYLES,
+    ...more
+  })
+  /** what is loaded from a file with these settings, and how much of it was damaged */
+  const loadedWith = async (settings, more) => {
+    const { migrate } = await withoutApp('../src/main/state/Store.ts')
+    const report = { dropped: 0 }
+    const state = migrate(JSON.parse(JSON.stringify(shapeState(settings, more))), report)
+    return { state, settings: state.settings, dropped: report.dropped }
+  }
+
+  await hunt('stateshape89 a state file with every setting well-formed loads to the same settings, styles and tabs, with no damage counted', async () => {
+    const { state, dropped } = await loadedWith()
+    const given = shapeState()
+    assert.deepEqual(state, given)
+    assert.deepEqual(Object.keys(state.settings).sort(), Object.keys(given.settings).sort())
+    assert.equal(dropped, 0)
+    // a file of an earlier version, with few settings: the defaults for the others, and no damage either
+    const { migrate } = await withoutApp('../src/main/state/Store.ts')
+    const { defaultSettings } = await import('../src/main/state/defaults.ts')
+    const report = { dropped: 0 }
+    assert.deepEqual(migrate({ ...given, settings: { adblock: false } }, report).settings, { ...defaultSettings(), adblock: false })
+    assert.deepEqual(migrate({ ...given, settings: undefined }, report).settings, defaultSettings())
+    assert.equal(report.dropped, 0)
+  })
+
+  await hunt('stateshape89 saved windows that are no list load as none, and entries of the list that are no window are left out', async () => {
+    for (const windows of [{}, 'x', 5, true]) {
+      const { settings, dropped } = await loadedWith({ windows })
+      assert.equal((settings.windows ?? []).filter((x) => x).length, 0)
+      assert.equal(dropped, 1)
+    }
+    const { settings, dropped } = await loadedWith({ windows: [null, ...SHAPE_SETTINGS.windows, 7] })
+    assert.deepEqual(settings.windows, SHAPE_SETTINGS.windows)
+    assert.equal(dropped, 2)
+  })
+
+  await hunt('stateshape89 a state file whose settings had to be repaired is kept as a copy and does not replace the backup', async () => {
+    const { Store } = await withoutApp('../src/main/state/Store.ts')
+    const good = JSON.stringify(shapeState())
+    const priv = { profiles: [...shapeState().profiles, { id: 'private_1', name: 'Private', partition: 'incognito-1', incognito: true, createdAt: 1 }] }
+    for (const [what, bad] of [['windows', shapeState({ windows: {} })], ['a style', shapeState({}, { styles: [{ id: 'style_3' }] })], ['windows, with a private entry', shapeState({ windows: {} }, priv)]]) {
+      await withFolder({ 'state.json': bad, 'state.json.backup': good }, (dir) => {
+        const store = new Store(dir)
+        store.flush()
+        const names = fs.readdirSync(dir)
+        assert.equal(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8'), good, what + ': the backup was replaced')
+        assert.equal(names.filter((f) => /^state\.json\.corrupt-\d+$/.test(f)).length, 1, what + ': no copy of the damaged file')
+        assert.deepEqual(store.state.items, [SHAPE_ITEM])
+      })
+    }
+    // a well-formed one is the next backup, with no copy
+    await withFolder({ 'state.json': good, 'state.json.backup': '{}' }, (dir) => {
+      new Store(dir).flush()
+      assert.equal(fs.readFileSync(path.join(dir, 'state.json.backup'), 'utf8'), good)
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['state.json', 'state.json.backup'])
+    })
+  })
+
+  await hunt('stateshape89 a changed shortcut that is no text is left out, and the others are kept', async () => {
+    const { settings, dropped } = await loadedWith({ shortcuts: { 'tab.close': 5, 'find.open': { a: 1 }, ...SHAPE_SETTINGS.shortcuts } })
+    assert.equal(resolveBindings(settings.shortcuts).find((b) => b.id === 'tab.new').accelerator, 'Cmd+Shift+Y')
+    assert.deepEqual(settings.shortcuts, SHAPE_SETTINGS.shortcuts)
+    assert.equal(dropped, 2)
+    assert.deepEqual((await loadedWith({ shortcuts: 'x' })).settings.shortcuts, {})
+  })
+
+  await hunt('stateshape89 a saved style that names no site is left out, and one with parts missing or of another kind is filled in, never turned on', async () => {
+    const { stylesFor, styleCss } = await import('../src/main/styles/match.ts')
+    const { state, dropped } = await loadedWith({}, { styles: [{ id: 'x', enabled: true }, { hostPattern: 'a.example' }, null, ...SHAPE_STYLES] })
+    assert.deepEqual(stylesFor(state.styles, 'https://a.example/').map((s) => s.id), ['style_1'])
+    assert.deepEqual(state.styles, SHAPE_STYLES)
+    assert.equal(dropped, 3)
+    const some = (await loadedWith({}, { styles: [{ id: 's', hostPattern: 'a.example', enabled: true, css: 'p{}' }, { id: 't', hostPattern: 'a.example', enabled: 'no', colors: { bg: 5, fg: '#000' }, css: 1, js: {}, hiddenSelectors: [null, '.x'], font: 3, fontScale: 'x' }] })).state.styles
+    assert.deepEqual(some, [
+      { id: 's', hostPattern: 'a.example', enabled: true, colors: {}, css: 'p{}', js: '', hiddenSelectors: [] },
+      { id: 't', hostPattern: 'a.example', enabled: false, colors: { fg: '#000' }, css: '', js: '', hiddenSelectors: ['.x'] }
+    ])
+    for (const s of some) styleCss(s)
+  })
+
+  await hunt('stateshape89 site searches that are no list or have an entry with no keyword leave typed text with a space searchable', async () => {
+    needs(urlM, 'resolveWithSettings')
+    for (const siteSearch of [null, {}, [null, { name: 'No keyword' }, ...SHAPE_SETTINGS.siteSearch], [{ keyword: 'lo', urlTemplate: 5 }]]) {
+      const { settings, dropped } = await loadedWith({ siteSearch })
+      assert.equal(urlM.resolveWithSettings('two words', settings).url, 'https://search.test/?q=two%20words')
+      assert.ok(dropped > 0)
+      if (siteSearch?.length === 3) assert.equal(urlM.resolveWithSettings('lo cats', settings).url, 'http://127.0.0.1/?q=cats')
+    }
+    isDefaultSearch(urlM.resolveWithSettings('two words', (await loadedWith({ searchEngine: 5 })).settings).url, 'two%20words')
+  })
+
+  await hunt('stateshape89 saved extensions that are no list or have an entry that is none load, and what cannot be read of an entry allows nothing', async () => {
+    const [a, b, c] = SHAPE_SETTINGS.extensions
+    for (const extensions of [{}, 'x', [null]]) assert.deepEqual(((await loadedWith({ extensions })).settings.extensions ?? []).filter((x) => x.profileId === 'profile_p'), [])
+    assert.deepEqual((await loadedWith({ extensions: [null, a, { id: 5, profileId: 'profile_p' }, b, { id: 'x' }, c] })).settings.extensions, [a, b, c])
+    const one = async (change) => (await loadedWith({ extensions: [{ ...a, ...change }] })).settings.extensions[0]
+    assert.equal((await one({ enabled: 'no' })).enabled, false)
+    // any damage: off, held, and nothing of what was granted is left
+    for (const [change, gone] of [[{ path: 5 }, 'path'], [{ path: '' }, 'path'], [{ source: 5 }, 'source'], [{ source: null }, 'source'], [{ version: 5 }, 'version'], [{ granted: 'tabs' }, 'granted'], [{ debugger: true }, 'debugger'], [{ enabled: 1 }, 'none']]) {
+      const { [gone]: _gone, granted: _granted, debugger: _debugger, ...rest } = a
+      assert.deepEqual(await one(change), { ...rest, enabled: false, needsApproval: [UNREAD_LIST] }, JSON.stringify(change))
+    }
+    assert.equal((await one({ version: 5, debugger: 'deny' })).debugger, 'deny')
+    // an unpacked one is off, with nothing to approve
+    assert.deepEqual((await loadedWith({ extensions: [{ ...c, enabled: 5 }] })).settings.extensions, [{ ...c, enabled: false }])
+    // an update held for approval stays held: with the names that can be read, and a mark for the rest
+    for (const [needsApproval, left] of [['history', []], [['history', 5], ['history']], [[{}, 'tabs', null, 'https://a.example/*'], ['tabs', 'https://a.example/*']], [{ 0: 'history' }, []], [null, []], [[], []]]) {
+      const x = await one({ needsApproval })
+      assert.deepEqual([x.enabled, x.needsApproval], [false, [...left, UNREAD_LIST]], JSON.stringify(needsApproval))
+      assert.deepEqual((await one({ ...x })).needsApproval, x.needsApproval, 'the next start')
+    }
+    for (const granted of ['tabs', { permissions: 'tabs', origins: [] }, { permissions: ['tabs', 5], origins: [] }, { permissions: ['tabs'] }]) assert.equal((await one({ granted })).granted, undefined)
+  })
+
+  await hunt('stateshape89 a state rebuilt from nothing archives no tab by itself and asks where to save, and a first start has the defaults', async () => {
+    const { Store } = await withoutApp('../src/main/state/Store.ts')
+    const seen = (dir) => {
+      const error = console.error
+      console.error = () => undefined
+      try {
+        const store = new Store(dir)
+        store.flush()
+        const { archiveAfter, askDownloadLocation, onboarded } = store.state.settings
+        return { profiles: store.state.profiles.length, own: store.state.profiles[0].id === 'profile_p', archiveAfter, askDownloadLocation, onboarded }
+      } finally {
+        console.error = error
+      }
+    }
+    await withFolder({ 'state.json': JSON.stringify(shapeState()).slice(0, -20) }, (dir) => assert.deepEqual(seen(dir), { profiles: 1, own: true, archiveAfter: 'never', askDownloadLocation: true, onboarded: false }))
+    await withFolder({}, (dir) => assert.deepEqual(seen(dir), { profiles: 1, own: false, archiveAfter: '12h', askDownloadLocation: undefined, onboarded: false }))
+  })
+
+  await hunt('stateshape89 link rules: one that cannot be read whole is left out, as it would hold for more links without the part that cannot', async () => {
+    const { matchRule } = await import('../src/main/linkrules/LinkRules.ts')
+    const [rule] = SHAPE_SETTINGS.linkRules
+    const { settings, dropped } = await loadedWith({ linkRules: [null, { id: 'x', pattern: 5, sourceApp: 'Example App', spaceId: 'space_1' }, { id: 'y', pattern: 'b.example', sourceApp: 7, spaceId: 'space_1' }, { id: 'z' }, rule] })
+    assert.equal(matchRule(settings.linkRules, 'https://code.test/', 'Example App').id, 'rule_1')
+    assert.deepEqual(settings.linkRules, [rule])
+    assert.equal(dropped, 4)
+    assert.deepEqual((await loadedWith({ linkRules: {} })).settings.linkRules, [])
+  })
+
+  await hunt('stateshape89 site permissions, app links and sites with ads: an answer that cannot be read is none', async () => {
+    const site = 'https://a.example'
+    const asked = (await loadedWith({ sitePermissions: { [site]: { camera: 'yes', microphone: true, location: 'deny' }, 'https://b.example': 'allow', 'https://c.example': { camera: 1 } }, appLinks: { [site]: { apptwo: {}, appone: 'deny' }, 'https://b.example': ['allow'] } })).settings
+    assert.deepEqual(asked.sitePermissions, { [site]: { location: 'deny' } })
+    assert.deepEqual(asked.appLinks, { [site]: { appone: 'deny' } })
+    assert.equal((await loadedWith({ sitePermissions: 'allow' })).settings.sitePermissions, undefined)
+    assert.deepEqual((await loadedWith({ adblockAllow: ['a.example', null, 5, ''] })).settings.adblockAllow, ['a.example'])
+    assert.equal((await loadedWith({ adblockAllow: 'a.example' })).settings.adblockAllow, undefined)
+  })
+
+  await hunt('stateshape89 a single setting of another kind falls to the choice that does nothing by itself and allows nothing more', async () => {
+    const wrong = { archiveAfter: 5, sidebarWidth: 'wide', sidebarVisible: 'no', searchEngine: {}, adblock: 'off', appearance: 1, pipAuto: 'yes', onboarded: 'yes', downloadDirectory: 5, askDownloadLocation: 'yes', wasDefaultBrowser: 1, searchSuggest: {}, secureDns: 5, secureDnsTemplate: 5, httpsFirst: 'off', doNotTrack: 1, appsReadPages: 'yes', addressBarInFullScreen: 1, spacesEnabled: 'yes', windowBounds: 5, sidePanelWidth: 'x' }
+    const { settings, dropped } = await loadedWith(wrong)
+    // (none for a setting that is unset until the person picks something)
+    const repaired = { archiveAfter: 'never', sidebarWidth: 260, sidebarVisible: true, searchEngine: '', adblock: true, appearance: 'auto', pipAuto: false, onboarded: true, askDownloadLocation: true, doNotTrack: true, spacesEnabled: true }
+    for (const key of Object.keys(wrong)) assert.deepEqual(settings[key], repaired[key], key)
+    assert.equal(dropped, Object.keys(wrong).length)
+    // settings that are none at all: the same for each
+    const none = (await loadedWith({}, { settings: 'x' })).settings
+    for (const key of Object.keys(wrong)) assert.deepEqual(none[key], repaired[key], key)
+    assert.deepEqual([none.siteSearch, none.shortcuts, none.linkRules, none.extensions], [[], {}, [], undefined])
+    assert.equal((await loadedWith({}, { settings: null })).dropped, 1)
+    assert.deepEqual((await loadedWith({ siteSearch: 5 })).settings.siteSearch, [])
+    // what was repaired is no damage at the next start
+    assert.equal((await loadedWith(none)).dropped, 0)
+  })
+
+  await hunt('stateshape89 no tab is archived by itself after the time to archive tabs could not be read', async () => {
+    for (const archiveAfter of [5, '13h', null, {}, ['24h']]) assert.equal((await loadedWith({ archiveAfter })).settings.archiveAfter, 'never', JSON.stringify(archiveAfter))
+    for (const archiveAfter of ['12h', '24h', '7d', '30d', 'never']) assert.equal((await loadedWith({ archiveAfter })).settings.archiveAfter, archiveAfter)
+  })
+
+  await hunt('stateshape89 with a downloads folder that cannot be read, where to save is asked, and with one that can the answer stays', async () => {
+    const asks = async (settings) => (await loadedWith(settings)).settings.askDownloadLocation
+    assert.equal(await asks({ downloadDirectory: 5, askDownloadLocation: false }), true)
+    assert.equal(await asks({ askDownloadLocation: false, downloadDirectory: 'Files' }), true)
+    assert.equal(await asks({ askDownloadLocation: false }), false)
+  })
+
+  await hunt('stateshape89 with a search engine that cannot be read no typed text is sent for suggestions, and a search still works', async () => {
+    const { settings } = await loadedWith({ searchEngine: 5 })
+    const { endpointFor } = await withoutApp('../src/main/search/Suggest.ts')
+    const was = process.env.SWYR_TEST
+    delete process.env.SWYR_TEST
+    try {
+      assert.equal(endpointFor(settings), null)
+      assert.match(endpointFor({ ...settings, searchEngine: SHAPE_SETTINGS.searchEngine }), /^https:\/\/search\.test\/ac\//)
+      // (a built-in engine has suggestions of its own, whatever address was typed for another)
+      const own = endpointFor({ ...settings, searchEngine: urlM.DEFAULT_SEARCH })
+      assert.equal(own, suggestEndpoint(urlM.DEFAULT_SEARCH))
+      assert.match(own, /^https:\/\/(?!search\.test\/).*\{query\}/)
+    } finally {
+      if (was !== undefined) process.env.SWYR_TEST = was
+    }
+    isDefaultSearch(urlM.searchUrl('a b', settings.searchEngine), 'a%20b')
+  })
+
+  /** fn with a store of these documents (their files, by id), and what tells the files there with their text */
+  const withDocuments = async (docs, fn) => {
+    const { DocumentStore } = await withoutApp('../src/main/documents/DocumentStore.ts')
+    await withFolder(Object.fromEntries(Object.entries(docs).map(([id, body]) => [`${id}.json`, body])), async (dir) => {
+      const store = new DocumentStore(dir)
+      const texts = () => Object.fromEntries(fs.readdirSync(dir).sort().map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]))
+      try {
+        await fn(store, texts)
+      } finally {
+        store.flush()
+      }
+    })
+  }
+  const copiesOf = (texts, id) => Object.entries(texts).filter(([f]) => f.startsWith(`${id}.json.corrupt-`)).map(([, text]) => text)
+
+  await hunt('stateshape89 a note or canvas file that did not load whole is kept beside it before it is written over', async () => {
+    const shape = { id: 'e1', type: 'rectangle', x: 1, y: 2 }
+    const board = { id: 'd', kind: 'canvas', title: 'Board', elements: [shape], appState: {}, files: {}, updatedAt: 1 }
+    const note = { id: 'd', kind: 'note', title: 'Note', markdown: 'words', updatedAt: 1 }
+    const damaged = [{ ...board, elements: { 0: shape } }, { ...board, elements: 'x' }, { ...board, elements: undefined }, { ...board, elements: [shape, null] }, { ...board, files: ['x'] }, { ...board, appState: 5 }, { ...note, markdown: ['words'] }, { ...note, markdown: undefined }, { ...note, title: { a: 1 } }]
+    for (const doc of damaged) {
+      const text = JSON.stringify(doc)
+      await withDocuments({ d: text }, (store, texts) => {
+        const got = store.get('d')
+        assert.equal(got.kind, doc.kind)
+        store.put(got)
+        store.flush()
+        assert.deepEqual(copiesOf(texts(), 'd'), [text], text)
+        // one copy: the file is whole from here on
+        store.put(got)
+        store.flush()
+        assert.equal(copiesOf(texts(), 'd').length, 1)
+        assert.deepEqual(store.list().map((x) => x.id), ['d'])
+      })
+    }
+    // a file that is no document at all, or does not parse, written over by an import
+    for (const text of ['{"kind":"canvas","elements":[', 'null', '{"kind":"list"}']) {
+      await withDocuments({ d: text }, (store, texts) => {
+        assert.equal(store.get('d'), undefined)
+        store.put({ ...note })
+        store.flush()
+        assert.deepEqual(copiesOf(texts(), 'd'), [text], text)
+      })
+    }
+    // a well-formed one is written as before, with no copy
+    for (const doc of [board, note]) {
+      await withDocuments({ d: doc }, (store, texts) => {
+        assert.deepEqual(store.get('d'), doc)
+        store.put(store.get('d'), { touch: false })
+        store.flush()
+        assert.deepEqual(texts(), { 'd.json': JSON.stringify(doc) })
+      })
+    }
+  })
+
+  await hunt('stateshape89 a damaged note file stays as it is while no copy of it can be made', async () => {
+    const text = JSON.stringify({ id: 'd', kind: 'note', title: 'Note', markdown: 5, updatedAt: 1 })
+    await withDocuments({ d: text }, (store, texts) => {
+      const told = []
+      store.onUnsaved = (id) => told.push(id)
+      const copyFileSync = fs.copyFileSync
+      const error = console.error
+      try {
+        console.error = () => undefined
+        fs.copyFileSync = () => {
+          throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+        }
+        store.put({ ...store.get('d'), markdown: 'new' })
+        store.flush()
+        assert.deepEqual(texts(), { 'd.json': text })
+        assert.deepEqual(told, ['d'], 'nobody is told that the change is not saved')
+        // tried again: said once
+        store.flush()
+        assert.deepEqual([texts(), told], [{ 'd.json': text }, ['d']])
+      } finally {
+        fs.copyFileSync = copyFileSync
+        console.error = error
+      }
+      store.flush()
+      assert.deepEqual(copiesOf(texts(), 'd'), [text])
+      assert.equal(JSON.parse(texts()['d.json']).markdown, 'new')
+    })
+  })
+
+  await hunt('stateshape89 five copies of a damaged document file are kept at most, and deleting the document takes its own', async () => {
+    const text = JSON.stringify({ id: 'd', kind: 'note', title: 'Note', markdown: 5, updatedAt: 1 })
+    const old = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`d.json.corrupt-${n}`, `old ${n}`]))
+    const { DocumentStore } = await withoutApp('../src/main/documents/DocumentStore.ts')
+    await withFolder({ 'd.json': text, 'd2.json': text, 'd2.json.corrupt-1': 'other', ...old }, (dir) => {
+      const store = new DocumentStore(dir)
+      store.put(store.get('d'))
+      store.flush()
+      const names = () => fs.readdirSync(dir).sort()
+      const left = names().filter((f) => f.startsWith('d.json.corrupt-'))
+      assert.deepEqual(left.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).sort(), ['old 3', 'old 4', 'old 5', 'old 6', text].sort())
+      store.remove('d')
+      assert.deepEqual(names(), ['d2.json', 'd2.json.corrupt-1'])
+    })
+  })
+
   if (fails.length) {
     console.log(`unit: ${fails.length} failed: ${fails.join(' | ')}`)
     process.exit(1)

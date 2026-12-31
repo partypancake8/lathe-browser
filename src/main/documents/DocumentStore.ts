@@ -3,6 +3,7 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { CanvasDocument, NoteDocument, SwyrDocument } from '@shared/types'
+import { corruptCopies, keepCorruptCopy, removeCopy } from '../state/corruptCopies'
 import { onQuitCleanup } from '../util/QuitCleanup'
 
 const WRITE_DELAY_MS = 300
@@ -28,23 +29,22 @@ export function docUrl(kind: 'note' | 'canvas', id: string): string {
   return `swyr://${kind}/${id}`
 }
 
-function normalize(raw: Record<string, unknown>, id: string): SwyrDocument | null {
+/** a document from its file, and whether all of it could be read (what could not is empty, or left out); null when it is none */
+function normalize(raw: Record<string, unknown>, id: string): { doc: SwyrDocument; whole: boolean } | null {
   const title = typeof raw.title === 'string' ? raw.title : ''
   const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0
+  const titled = raw.title === undefined || typeof raw.title === 'string'
   if (raw.kind === 'note') {
-    return { id, kind: 'note', title, markdown: typeof raw.markdown === 'string' ? raw.markdown : '', updatedAt }
+    const text = typeof raw.markdown === 'string'
+    return { doc: { id, kind: 'note', title, markdown: text ? (raw.markdown as string) : '', updatedAt }, whole: titled && text }
   }
   if (raw.kind === 'canvas') {
-    const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
-    return {
-      id,
-      kind: 'canvas',
-      title,
-      elements: Array.isArray(raw.elements) ? (raw.elements.filter((e) => e && typeof e === 'object') as Record<string, unknown>[]) : [],
-      appState: obj(raw.appState),
-      files: obj(raw.files),
-      updatedAt
-    }
+    const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+    const obj = (v: unknown): Record<string, unknown> => (isObj(v) ? v : {})
+    const given = Array.isArray(raw.elements) ? (raw.elements as unknown[]) : null
+    const elements = (given ?? []).filter((e) => e && typeof e === 'object') as Record<string, unknown>[]
+    const whole = titled && elements.length === given?.length && [raw.appState, raw.files].every((v) => v === undefined || isObj(v))
+    return { doc: { id, kind: 'canvas', title, elements, appState: obj(raw.appState), files: obj(raw.files), updatedAt }, whole }
   }
   return null
 }
@@ -61,6 +61,12 @@ export class DocumentStore {
   private readonly ephemeral = new Map<string, string>()
   /** private window documents whose window closed: gone, and never stored again (a late save from their page) */
   private readonly forgotten = new Set<string>()
+  /** documents whose file could not be read, or not all of it: a copy of the file is kept before it is written over (flush) */
+  private readonly damaged = new Set<string>()
+  /** called once with the id of a document whose changes are not saved, as no copy of its damaged file could be made */
+  onUnsaved: ((id: string) => void) | null = null
+  /** the documents that was called for, until they are saved */
+  private readonly unsaved = new Set<string>()
   /** failed writes in a row (the next try waits longer) */
   private failures = 0
   /** the app is quitting: every change is written at once */
@@ -153,13 +159,21 @@ export class DocumentStore {
     if (!isDocId(id) || this.forgotten.has(id)) return undefined
     const hit = this.cache.get(id)
     if (hit) return hit
+    this.damaged.delete(id)
     try {
-      const doc = normalize(JSON.parse(fs.readFileSync(this.file(id), 'utf8')), id)
-      if (doc) this.cache.set(id, doc)
-      return doc ?? undefined
-    } catch {
+      const got = normalize(JSON.parse(fs.readFileSync(this.file(id), 'utf8')), id)
+      if (!got?.whole) this.damaged.add(id)
+      if (got) this.cache.set(id, got.doc)
+      return got?.doc
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.damaged.add(id)
       return undefined
     }
+  }
+
+  /** whether a part of the document's file could not be read, and the file is still as it was */
+  isDamaged(id: string): boolean {
+    return this.damaged.has(id)
   }
 
   note(id: string): NoteDocument | undefined {
@@ -206,10 +220,13 @@ export class DocumentStore {
     return doc
   }
 
+  /** the document is deleted for good, with the copies kept of its file */
   remove(id: string): boolean {
     if (!isDocId(id)) return false
     const had = this.cache.delete(id)
     this.dirty.delete(id)
+    this.damaged.delete(id)
+    this.unsaved.delete(id)
     this.thumbs.delete(id)
     try {
       fs.rmSync(this.thumbFile(id), { force: true })
@@ -217,12 +234,14 @@ export class DocumentStore {
     } catch {
       /* already gone */
     }
+    for (const file of [...corruptCopies(this.file(id)), ...corruptCopies(this.file(id), '.tmp')]) removeCopy(file)
     return had
   }
 
   /**
    * write every dirty document now (write a temp file, then rename over the old one). A document stays dirty until
-   * its write succeeded; failed writes are tried again by themselves, waiting longer after each failure.
+   * its write succeeded; failed writes are tried again by themselves, waiting longer after each failure. A file that did
+   * not load whole is kept as <id>.json.corrupt-<time> first, and stays as it is while that fails.
    */
   flush(): void {
     if (this.timer) {
@@ -245,13 +264,25 @@ export class DocumentStore {
       }
       const target = this.file(id)
       const tmp = `${target}.tmp`
+      let copying = false
       try {
+        if (this.damaged.has(id)) {
+          copying = true
+          keepCorruptCopy(target)
+          copying = false
+          this.damaged.delete(id)
+        }
         fs.writeFileSync(tmp, JSON.stringify(doc))
         fs.renameSync(tmp, target)
         this.dirty.delete(id)
+        this.unsaved.delete(id)
       } catch (err) {
         failed = true
         console.error('[swyr] document write failed', id, err instanceof Error ? err.message : err)
+        if (copying && !this.unsaved.has(id)) {
+          this.unsaved.add(id)
+          this.onUnsaved?.(id)
+        }
       }
     }
     if (!failed) {

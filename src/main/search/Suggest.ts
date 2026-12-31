@@ -5,7 +5,7 @@
 import { session, type Session } from 'electron'
 import type { Commands } from '../commands/Commands'
 import { parseSuggestions, suggestEndpoint } from '@shared/commandbarRank'
-import { DEFAULT_SEARCH, cleanSuggestTemplate, isPlainSearchPhrase, resolveWithSettings } from '@shared/url'
+import { cleanSuggestTemplate, isPlainSearchPhrase, resolveWithSettings } from '@shared/url'
 import type { Settings } from '@shared/types'
 
 const cache = new Map<string, string[]>()
@@ -30,7 +30,9 @@ const inflight = new Map<number, AbortController>()
  * without it), else the suggestions address typed into Settings for a custom engine, else none
  */
 export function endpointFor(settings: Pick<Settings, 'searchEngine' | 'searchSuggest'>): string | null {
-  const builtIn = suggestEndpoint(settings.searchEngine || DEFAULT_SEARCH)
+  // the engine could not be read: it is not known where the person wants typed text to go
+  if (!settings.searchEngine) return null
+  const builtIn = suggestEndpoint(settings.searchEngine)
   if (builtIn) return process.env.SWYR_TEST === '1' ? process.env.SWYR_SUGGEST_URL || null : builtIn
   return cleanSuggestTemplate(settings.searchSuggest)
 }

@@ -49,7 +49,7 @@ function secureDnsDetail(choice: SecureDnsChoice): string {
   return 'Every lookup goes encrypted to this provider, or fails.'
 }
 
-/** why a DNS-over-HTTPS address is refused, or null; main checks it again in settings.set (network/Network.ts dohTemplateProblem) */
+/** why a DNS-over-HTTPS address is refused, or null; main checks it again in settings.set (network/secureDns.ts dohTemplateProblem) */
 function dohProblem(text: string): string | null {
   const t = text.trim()
   if (!t) return 'Enter an https address, like https://dns.example/dns-query.'

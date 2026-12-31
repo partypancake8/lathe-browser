@@ -596,7 +596,6 @@ setInterval(() => {
     const id = await t.dispatch('profile.new', { name: 'Store' })
     const partition = partitionOf((await t.state()).profiles.find((p) => p.id === id))
     const userData = await t.app.evaluate(({ app }) => app.getPath('userData'))
-    writer(path.join(userData, 'extensions', id, extId, '1.0.0_0'), 3, der.toString('base64'))
     const home = (await t.state()).windows[0].activeSpaceId
     const open = async () => {
       const space = (await t.state()).spaces.find((x) => x.profileId === id)?.id ?? (await t.dispatch('space.new', { name: 'Store', profileId: id }))
@@ -607,14 +606,18 @@ setInterval(() => {
     const loaded = () => t.app.evaluate(({ session }, [p, id]) => session.fromPartition(p).extensions.getExtension(id) !== null, [partition, extId])
     const rows = async () => ((await t.state()).settings.extensions ?? []).filter((x) => x.id === extId).map((x) => [x.profileId, x.source, x.enabled])
     await open()
-    await until(loaded, 'the store copy at the first opening')
+    // (answered once the profile's extensions had their turn, then loaded from its folder as an install does)
+    await t.dispatch('extensions.toggle', { id: 'none', profileId: id, enabled: false })
+    const dir = writer(path.join(userData, 'extensions', id, extId, '1.0.0_0'), 3, der.toString('base64'))
+    await t.app.evaluate(({ session }, [p, d]) => session.fromPartition(p).extensions.loadExtension(d).then(() => true), [partition, dir])
+    await until(loaded, 'the store copy')
     const file = path.join(tmpDir('swyr-crash104-'), 'export.json')
     await t.dispatch('data.export', { path: file })
     await watchClearing(partition, extId)
     assert.ok(await t.dispatch('profile.delete', { id }))
     await cleared()
     assert.equal((await clearing()).loaded, false, 'unloaded before the clearing')
-    assert.deepEqual(await rows(), [], 'no saved setting while the profile is gone')
+    assert.deepEqual(await rows(), [[id, 'store', true]], 'its record stays while the profile is gone')
     const r = await t.dispatch('data.import', { path: file })
     assert.ok(!r.error, r.error)
     await open()
@@ -859,11 +862,13 @@ const offAndHeld = async (relaunch) => {
     return Object.fromEntries(Object.entries(exts).map(([k, x]) => [k, l.filter((e) => e.id === x.id).map((e) => [e.profileId === profile, e.enabled, e.version, e.needsApproval ?? null])]))
   }
   /** the profile's session opens with a tab in a space of its own */
-  const open = async (a) => {
+  const open = async (a, first = false) => {
     const s = await a.state()
     const space = s.spaces.find((x) => x.profileId === profile)?.id ?? (await a.dispatch('space.new', { name: 'Store', profileId: profile }))
     await a.dispatch('space.switch', { id: space })
     await a.dispatch('tab.new', { url: refused })
+    await a.dispatch('extensions.toggle', { id: 'none', profileId: profile, enabled: false })
+    if (first) return
     await until(async () => (await loadedIn(a))[0] === '1.0.0', 'the extension that is on')
     // the ones after it in the folder had their turn too
     await sleep(1500)
@@ -900,7 +905,7 @@ const offAndHeld = async (relaunch) => {
         return [...all].flatMap((s) => ids.filter((id) => s.extensions.getExtension(id)))
       }, [partition, [exts.off.id, exts.held.id]])
     const before = await rows()
-    assert.deepEqual(before.filter((x) => x.profileId === profile).map((x) => [x.id, x.enabled]).sort(), [[exts.off.id, false], [exts.held.id, false]].sort(), 'the kept rows')
+    assert.deepEqual(before.filter((x) => x.profileId === profile).map((x) => [x.id, x.enabled]).sort(), [[exts.on.id, true], [exts.off.id, false], [exts.held.id, false]].sort(), 'the kept rows')
     const answers = []
     for (const x of [exts.off, exts.held]) {
       const p = { id: x.id, profileId: profile }
@@ -922,8 +927,12 @@ const offAndHeld = async (relaunch) => {
   try {
     profile = await a.dispatch('profile.new', { name: 'Store' })
     partition = `persist:profile-${profile}`
-    for (const x of Object.values(exts)) copy(x, '1.0.0', ['storage'])
-    await open(a)
+    await open(a, true)
+    // (each loaded from its folder as an install does)
+    for (const x of Object.values(exts)) {
+      copy(x, '1.0.0', ['storage'])
+      await a.app.evaluate(({ session }, [p, d]) => session.fromPartition(p).extensions.loadExtension(d).then(() => true), [partition, dirOf(x, '1.0.0')])
+    }
     await until(async () => (await loadedIn(a)).every((v) => v === '1.0.0'), 'all three')
     assert.equal(await a.dispatch('extensions.toggle', { id: exts.off.id, profileId: profile, enabled: false }), true)
     await a.close({ keepProfile: true })

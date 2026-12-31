@@ -1,12 +1,14 @@
-// Extension fixes (BUGS.md rows 1900 and on). Three hidden launches on one temporary profile folder; pages come from a
+// Extension fixes (BUGS.md rows 1900 and on). Five hidden launches on one temporary profile folder; pages come from a
 // local server on 127.0.0.1, and the store extensions are folders this run writes itself.
 //   L1  a copy left in the extensions folder with the version of the installed one is not loaded in its place
 //   L2  a newer copy that asks for more waits for approval, as an update does, and loads once approved
 //   L3  a newer copy that asks for nothing more is loaded, as before
-//   L4  an extension whose own copy is gone still loads from the copy that is there, as before
+//   L4  an extension whose own copy is gone waits for approval, and then loads from the copy that is there
 //   S1  a package folder in staging goes at launch when the record of it is cut off; other folders there stay
 //   S2  a profile's staging folder that is a link: nothing in the folder it points at is removed
 //   S3  the same when the folder that holds the staging folders is a link
+//   H1  a held update whose saved list of added permissions is damaged stays held, and the Extensions page says so
+//   H2  with a state.json that does not parse and no copy to use, an extension that was off and a held update stay off
 //   Q1  a worker's permissions.request with no tab in the window in front is refused, and asks in no other window
 // EXT54_ONLY=L1,Q1 runs only those parts; every part runs even when an earlier one failed, and the run fails at the end.
 import assert from 'node:assert/strict'
@@ -53,7 +55,7 @@ function storeExt() {
   const hex = crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)
   return { id: [...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join(''), key: der.toString('base64') }
 }
-const exts = { same: storeExt(), more: storeExt(), less: storeExt(), gone: storeExt() }
+const exts = { same: storeExt(), more: storeExt(), less: storeExt(), gone: storeExt(), wait: storeExt(), off: storeExt() }
 let extensionsDir = ''
 function writeCopy(x, folder, manifest) {
   const dir = path.join(extensionsDir, x.id, folder)
@@ -80,7 +82,7 @@ async function start() {
   return { t, ev, s0, profile, partition, pathOf }
 }
 
-// ======================================================================= the first launch: four extensions installed
+// ======================================================================= the first launch: six extensions installed
 const own = {}
 let second = ''
 const A = await start()
@@ -91,8 +93,10 @@ try {
   own.more = writeCopy(exts.more, '1.0.0_0', { version: '1.0.0' })
   own.less = writeCopy(exts.less, '1.0.0_0', { version: '1.0.0' })
   own.gone = writeCopy(exts.gone, '1.0.0_0', { version: '1.0.0' })
+  own.wait = writeCopy(exts.wait, '1.0.0_0', { version: '1.0.0' })
+  own.off = writeCopy(exts.off, '1.0.0_0', { version: '1.0.0' })
   for (const dir of Object.values(own)) await ev(({ session }, [p, dir]) => session.fromPartition(p).extensions.loadExtension(dir).then(() => true), [partition, dir])
-  await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id && e.enabled && e.source === 'store')), 'four store extensions')
+  await t.waitFor((s) => Object.values(exts).every((x) => s.extensions?.some((e) => e.id === x.id && e.enabled && e.source === 'store')), 'six store extensions')
   second = await t.dispatch('profile.new', { name: 'second' })
 } finally {
   await A.t.close({ keepProfile: true })
@@ -103,7 +107,8 @@ const left = {
   same: writeCopy(exts.same, '1.0.0_0', { version: '1.0.0', permissions: ['storage', 'cookies'] }),
   more: writeCopy(exts.more, '2.0.0_0', { version: '2.0.0', permissions: ['storage', 'cookies'] }),
   less: writeCopy(exts.less, '2.0.0_0', { version: '2.0.0' }),
-  gone: writeCopy(exts.gone, '2.0.0_0', { version: '2.0.0' })
+  gone: writeCopy(exts.gone, '2.0.0_0', { version: '2.0.0' }),
+  wait: writeCopy(exts.wait, '2.0.0_0', { version: '2.0.0', permissions: ['storage', 'cookies'] })
 }
 fs.renameSync(own.gone, path.join(work, 'gone'))
 const staging = path.join(userData, 'extension-staging', path.basename(extensionsDir))
@@ -153,7 +158,11 @@ try {
     assert.equal(await pathOf(exts.less.id), left.less)
   })
 
-  await part('L4', 'an extension whose own copy is gone loads from the copy that is there', async () => {
+  await part('L4', 'an extension whose own copy is gone waits for approval, then loads from the copy that is there', async () => {
+    assert.equal(await pathOf(exts.gone.id), null, 'another copy than the one the record names was loaded')
+    const e = await shown(exts.gone)
+    assert.deepEqual([e.enabled, e.needsApproval?.length], [false, 1])
+    assert.equal(await t.dispatch('extensions.toggle', { id: exts.gone.id, profileId: profile.id, enabled: true }), true)
     assert.equal(await pathOf(exts.gone.id), left.gone)
   })
 
@@ -217,6 +226,8 @@ try {
     assert.deepEqual([up.map((w) => w.id), r], [[], { err: 'Could not find an active window.' }])
     await ev(() => globalThis.__e54.destroy())
   })
+  // (for H1 and H2)
+  await t.dispatch('extensions.toggle', { id: exts.off.id, profileId: profile.id, enabled: false })
 } finally {
   await B.t.close({ keepProfile: true }).catch((e) => {
     console.log('ext54:', String(e?.message ?? e))
@@ -242,6 +253,48 @@ try {
     failures.push('close')
   })
 }
+
+// ======================================================================= damaged state files (BUGS.md row 2985)
+const stateFile = path.join(userData, 'state.json')
+await part('H1', 'a held update with a damaged list of added permissions stays held, and the page says so', async () => {
+  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+  const entry = saved.settings.extensions.find((x) => x.id === exts.wait.id)
+  assert.deepEqual([entry.enabled, entry.needsApproval], [false, ['cookies']], 'precondition: held')
+  entry.needsApproval.push(5)
+  fs.writeFileSync(stateFile, JSON.stringify(saved))
+  const D = await start()
+  try {
+    await until(() => D.pathOf(exts.less.id), Boolean, 'the extensions are loaded', 15000)
+    assert.equal(await D.pathOf(exts.wait.id), null)
+    await D.t.dispatch('tab.new', { url: 'swyr://extensions' })
+    const said = () =>
+      D.ev(({ webContents }) => {
+        const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://extensions'))
+        return wc ? wc.executeJavaScript(`[...document.querySelectorAll('[data-testid=extension-needs-approval]')].map((x) => x.textContent)`) : []
+      })
+    assert.deepEqual(await until(said, (x) => x.length > 0, 'the notice'), ['Needs approval: it adds cookies. The list of what it adds could not be read in full.'])
+  } finally {
+    await D.t.close()
+  }
+})
+await part('H2', 'with a state.json that does not parse, an extension that was off and a held update stay off', async () => {
+  fs.writeFileSync(stateFile, fs.readFileSync(stateFile, 'utf8').slice(0, -20))
+  for (const f of [stateFile + '.tmp', stateFile + '.backup']) fs.rmSync(f, { force: true })
+  const D = await start()
+  try {
+    await D.t.waitFor((s) => s.extensions?.some((e) => e.id === exts.wait.id), 'the extensions are listed')
+    // (answered once the launch steps are done)
+    assert.equal(await D.t.dispatch('extensions.toggle', { id: 'none', profileId: D.profile.id, enabled: false }), false)
+    assert.deepEqual([await D.pathOf(exts.off.id), await D.pathOf(exts.wait.id)], [null, null], 'loaded with no question')
+    const s = await D.t.state()
+    assert.deepEqual(Object.values(exts).map((x) => s.extensions.find((e) => e.id === x.id)).map((e) => [e.enabled, e.needsApproval?.length]), Object.values(exts).map(() => [false, 1]))
+    // approved by the person: loaded
+    assert.equal(await D.t.dispatch('extensions.toggle', { id: exts.wait.id, profileId: D.profile.id, enabled: true }), true)
+    assert.equal(await D.pathOf(exts.wait.id), left.wait)
+  } finally {
+    await D.t.close()
+  }
+})
 
 if (failures.length) {
   console.log(`ext54: ${failures.length} failed:\n  ${failures.join('\n  ')}`)

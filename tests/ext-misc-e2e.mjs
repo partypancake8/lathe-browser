@@ -19,6 +19,7 @@
 // Every failed check is listed at the end, not only the first.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -686,11 +687,17 @@ const u8 = path.join(work, 'm8-profile')
     await t1.waitFor((s) => s.windows?.length === 1, 'm8 started')
     const s = await t1.state()
     const prof = s.profiles.find((p) => !p.incognito)
-    const dest = path.join(u8, 'extensions', prof.id, 'stored-copy')
+    // (with a key, in the folder an install gives it)
+    const der = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' })
+    const keyId = [...crypto.createHash('sha256').update(der).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')
+    const dest = path.join(u8, 'extensions', prof.id, keyId, '1.0.0_0')
     fs.mkdirSync(dest, { recursive: true })
     for (const f of fs.readdirSync(path.join(repo, 'tests/fixtures/ext-misc/stored'))) fs.copyFileSync(path.join(repo, 'tests/fixtures/ext-misc/stored', f), path.join(dest, f))
-    const ext = await t1.dispatch('extensions.loadUnpacked', { path: dest })
-    assert.match(ext?.id ?? '', /^[a-p]{32}$/, 'stored loaded: ' + JSON.stringify(ext))
+    const manifest = path.join(dest, 'manifest.json')
+    fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, 'utf8')), key: der.toString('base64') }))
+    // (loaded from there as an install does: Load Unpacked refuses it)
+    const id = await t1.app.evaluate(({ session }, [p, d]) => session.fromPartition(p).extensions.loadExtension(d).then((x) => x.id), [prof.partition || `persist:profile-${prof.id}`, dest])
+    assert.equal(id, keyId, 'stored loaded')
     await sleep(1500)
   } finally {
     await t1.close()
@@ -709,6 +716,10 @@ const u8 = path.join(work, 'm8-profile')
     const prof = s.profiles.find((p) => !p.incognito)
     const part = prof.partition || `persist:profile-${prof.id}`
     const id = st.settings.extensions[0]?.id
+    const isLoaded = () => t2.app.evaluate(({ session }, [p, i]) => Boolean(session.fromPartition(p).extensions.getExtension(i)), [part, id])
+    const atStart = await isLoaded()
+    // the person approves it, so that there is an extension to ask
+    const approved = await t2.dispatch('extensions.toggle', { id, profileId: prof.id, enabled: true })
     const access = await t2.app.evaluate(
       async ({ session, BrowserWindow }, [p, i]) => {
         const ses = session.fromPartition(p)
@@ -724,8 +735,11 @@ const u8 = path.join(work, 'm8-profile')
       },
       [part, id]
     )
-    console.log('M8', JSON.stringify({ id, access }))
-    check('M8 an extension in the store folder with no saved source gets no file access at startup', () => assert.notEqual(access.fileAccess, true, JSON.stringify(access)))
+    console.log('M8', JSON.stringify({ id, atStart, approved, access }))
+    check('M8 an extension in the store folder with no saved source is not loaded at startup, and gets no file access once it is approved', () => {
+      assert.equal(atStart, false, 'loaded at startup')
+      assert.deepEqual([approved, access], [true, { loaded: true, fileAccess: false }])
+    })
   } finally {
     await t2.close()
   }

@@ -16,6 +16,7 @@ import { personIn } from './api/personIn'
 import { setExtensionKeys } from '../shortcuts/Shortcuts'
 import { isRequestExtension } from '../adblock/requestExtension'
 import { classify } from '../security/IpcGuard'
+import { unreadApproval } from '../state/savedSettings'
 import { FileCache } from './fileCache'
 import { whilePanel } from '../windows/NativePanels'
 
@@ -293,6 +294,13 @@ async function confirmStoreInstall(
     /** approved: a staged package moves into the profile's extensions folder and loads (an installed copy loads as it is) */
     const approve = async (q: Parameters<typeof record>[0]): Promise<{ action: 'allow' | 'deny' }> => {
       if (!pkg.staged) {
+        try {
+          // (then the store library finds it loaded)
+          if (!ses.extensions.getExtension(details.id)) await loadForPerson(ses, pkg.dir)
+        } catch (err) {
+          record({ ...q, added: false, why: `the package could not be loaded: ${cleanText((err as Error)?.message, 200)}` })
+          return { action: 'deny' }
+        }
         record(q)
         return { action: 'allow' }
       }
@@ -304,7 +312,7 @@ async function confirmStoreInstall(
       try {
         // loaded here, from the folder that was compared, so the store library (which loads the newest copy of the id
         // it finds) has nothing left to choose
-        await ses.extensions.loadExtension(placed.dir)
+        await loadForPerson(ses, placed.dir)
       } catch (err) {
         await fs.promises.rm(placed.dir, { recursive: true, force: true }).catch(() => undefined)
         record({ ...q, added: false, why: `the package could not be loaded: ${cleanText((err as Error)?.message, 200)}` })
@@ -762,32 +770,124 @@ function readManifest(dir: string): Manifest | undefined {
 }
 
 /**
- * Which copy of an installed store extension a launch loads, asked for the copy the store library picked in the
- * extension's folder (found). When that is another one than swyr loaded last (own, its saved path), found is loaded if
- * newerVersion says it is newer and it asks for nothing more, held for approval if it is newer and asks for more, and
- * passed over for own if it is not newer. When own is not beside found, or its manifest cannot be read or has another
- * extension's key, found is loaded.
+ * what the rule says of one extension of the store library: load a folder, leave it as saved (off), or hold it. path (when
+ * it stays): the folder its record names, as it is called now
  */
-function launchCopy(id: string, own: string | undefined, found: string): { dir: string } | { added: string[] } {
-  const saved = own ? path.resolve(own) : found
-  if (saved === found || path.dirname(saved) !== path.dirname(found)) return { dir: found }
-  const was = readManifest(saved) as (Manifest & { key?: unknown }) | undefined
-  if (!was || extensionIdFromKey(was.key) !== id) return { dir: found }
-  const next = readManifest(found)
-  if (!newerVersion(next?.version, was.version)) return { dir: saved }
-  const asked = asksFor(was)
-  const added = asksFor(next).filter((a) => !asked.includes(a))
-  return added.length ? { added } : { dir: found }
+type Start = { load: string } | { stay: true; path: string | undefined } | { hold: string[]; path: string | undefined; known: boolean }
+
+/** whether a folder is one extension's own in a profile's store library (root), with a manifest of that id */
+function isLibraryFolderOf(root: string, id: string, dir: string): boolean {
+  const home = path.dirname(realFolder(dir))
+  return path.basename(home).toLowerCase() === id && sameFolder(path.dirname(home), root) && keyIdOf(dir) === id
 }
 
-/** the folder as the engine names it (links resolved) */
-function realFolder(dir: string): string {
+/**
+ * the folder a record names, by its place in the library (extensions/<profile>/<id>/<folder>): one saved while the data
+ * folder was somewhere else, or had another name, names the folder of that place in this library
+ */
+function namedFolder(root: string, id: string, dir: string): string {
+  if (isLibraryFolderOf(root, id, dir)) return dir
+  const [library, profile, extension, folder] = dir.split(/[\\/]/).slice(-4)
+  return library === path.basename(path.dirname(root)) && profile === path.basename(root) && extension === id && folder ? path.join(root, id, folder) : dir
+}
+
+/**
+ * THE RULE for the store library (initLoads asks it for every folder the library finds and every saved store extension as
+ * a profile starts; onLoaded asks it again for a folder that was loaded without the person asking for it): it says to load an
+ * extension only if the profile has one record for its id that says source 'store', enabled, and has no needsApproval, and
+ * the folder the record names (namedFolder) is there, in the id's own folder of the library, with a manifest of that id.
+ * The folder to load is the one it names; with none named, the one found.
+ * A newer copy found beside it is an update that was cut off: one that asks for nothing more is finished (the record names
+ * it from then on), one that asks for more is held, with what it adds.
+ * An extension that is off, or held, stays so. Anything else (no record, a record repaired as the state was loaded, a
+ * folder that is gone or somewhere else) is not known to be approved, and is held.
+ * rows: the profile's records for the id. root: the profile's store library. found: the newest copy in it, if any. known:
+ * what is held is an update of a copy that was approved.
+ */
+function startOf(rows: ExtensionSetting[], root: string, id: string, found: string | undefined): Start {
+  const [row] = rows
+  // (of several records: every name one of them has, whatever their order)
+  const pending = rows.some((x) => x.needsApproval) ? [...new Set(rows.flatMap((x) => x.needsApproval ?? []))].sort() : undefined
+  const named = row?.path === undefined ? undefined : namedFolder(root, id, row.path)
+  if (rows.length !== 1 || row.source !== 'store' || (named !== undefined && !isLibraryFolderOf(root, id, named))) return { hold: unreadApproval(pending), path: found, known: false }
+  if (row.needsApproval) {
+    if (!row.enabled && row.needsApproval.length && named) return { stay: true, path: named }
+    return { hold: row.needsApproval.length ? row.needsApproval : unreadApproval(), path: named ?? found, known: false }
+  }
+  if (!row.enabled) return { stay: true, path: named }
+  if (!named) return found ? { load: found } : { stay: true, path: undefined }
+  if (!found || sameFolder(found, named) || !isLibraryFolderOf(root, id, found)) return { load: named }
+  const was = readManifest(named)
+  const next = readManifest(found)
+  if (!newerVersion(next?.version, was?.version)) return { load: named }
+  const asked = asksFor(was)
+  const added = asksFor(next).filter((a) => !asked.includes(a))
+  return added.length ? { hold: added, path: found, known: true } : { load: found }
+}
+
+/** the folders of extensions being loaded because the person asked for it, by session */
+const personLoads = new WeakMap<Session, string[]>()
+
+/**
+ * load an extension because the person asked for it now (an install they said Add to, turning one on, Load Unpacked):
+ * it is on from here, whatever its record said (onLoaded). The engine is given the path that the check for the
+ * store library resolves (realFolder): with each '.' and '..' taken out as text, and with its links as they are (the id of
+ * an extension with no key comes from this path)
+ */
+async function loadForPerson(ses: Session, dir: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
+  const folder = path.resolve(dir)
+  const all = personLoads.get(ses) ?? []
+  personLoads.set(ses, all)
+  all.push(folder)
   try {
-    return fs.realpathSync(path.resolve(dir))
-  } catch {
-    return path.resolve(dir)
+    return await ses.extensions.loadExtension(folder, opts)
+  } finally {
+    all.splice(all.indexOf(folder), 1)
   }
 }
+
+const isPersonLoad = (ses: Session, dir: string): boolean => personLoads.get(ses)?.some((x) => sameFolder(x, dir)) === true
+
+/**
+ * the folder the system resolves a path to, for comparing folders (.native asks the system; the plain realpathSync reads
+ * a '..' in what a link leads to as text). Of a path that is not there: the nearest folder above it that is, resolved,
+ * and the rest as text. The engine does not resolve links for an extension's id: with no key in the manifest, the id
+ * follows from the path it is given
+ */
+function realFolder(dir: string): string {
+  const at = path.resolve(dir)
+  try {
+    return fs.realpathSync.native(at)
+  } catch {
+    return path.dirname(at) === at ? at : path.join(realFolder(path.dirname(at)), path.basename(at))
+  }
+}
+
+/** whether two paths are one folder on the disk (links and letter case do not matter) */
+function sameFolder(a: string, b: string): boolean {
+  const onDisk = (p: string): string | undefined => {
+    try {
+      const { dev, ino } = fs.statSync(p, { bigint: true })
+      return `${dev}:${ino}`
+    } catch {
+      return undefined
+    }
+  }
+  return (onDisk(a) ?? path.resolve(a)) === (onDisk(b) ?? path.resolve(b))
+}
+
+/** whether a path is the folder root or lies in it, by its name or by the folder it leads to */
+function liesIn(root: string, dir: string): boolean {
+  return [path.resolve(dir), realFolder(dir)].some((start) => {
+    for (let at = start; ; at = path.dirname(at)) {
+      if (sameFolder(at, root)) return true
+      if (path.dirname(at) === at) return false
+    }
+  })
+}
+
+/** the id a folder's manifest names with its key */
+const keyIdOf = (dir: string): string | undefined => extensionIdFromKey((readManifest(dir) as { key?: unknown } | undefined)?.key)
 
 /** the id the engine gives an extension that names its key in the manifest (every store package does) */
 function extensionIdFromKey(key: unknown): string | undefined {
@@ -897,7 +997,7 @@ function guardLoads(ses: Session, ended: () => boolean): void {
   exts.loadExtension = function (this: Electron.Extensions, dir: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
     const folder = realFolder(dir)
     const known =
-      extensionIdFromKey((readManifest(folder) as { key?: unknown } | undefined)?.key) ?? exts.getAllExtensions().find((e) => realFolder(e.path) === folder)?.id
+      keyIdOf(folder) ?? exts.getAllExtensions().find((e) => realFolder(e.path) === folder)?.id
     const before = [busy.get(folder), known ? busy.get(known) : undefined].filter((x): x is Promise<void> => Boolean(x))
     let after = -1
     const loaded = Promise.all(before).then(() => {
@@ -934,6 +1034,8 @@ interface ExtensionUpdate {
 }
 
 export class Extensions {
+  /** profile sessions loading the extensions they start with */
+  private readonly starting = new WeakSet<Session>()
   private readonly bySession = new Map<Session, { profile: Profile; ece: ElectronChromeExtensions; ready: Promise<void> }>()
   /**
    * every state push lists the extensions, and every side panel layout labels one: what the engine and the files say
@@ -1119,10 +1221,12 @@ export class Extensions {
   private async init(ses: Session, profile: Profile, again = false): Promise<void> {
     // every extension loaded until the end of this setup is one the profile starts with (runtime.onStartup)
     this.apis.installed.setStarting(ses, true)
+    this.starting.add(ses)
     try {
       await this.initLoads(ses, profile, again)
     } finally {
       this.apis.installed.setStarting(ses, false)
+      this.starting.delete(ses)
     }
   }
 
@@ -1131,27 +1235,31 @@ export class Extensions {
     // before the extensions load: what an interrupted store install left in staging
     clearStaging(dir)
     let setUp = false
-    // store installs the person turned off (or an update waiting for approval) are not loaded at launch at all
-    const store = this.host.settings().filter((x) => x.profileId === profile.id && x.source === 'store')
-    const off = new Set(store.filter((x) => !x.enabled).map((x) => x.id))
-    /** the copy of each one swyr loaded last, and the newer copies that wait for approval */
-    const own = new Map(store.map((x) => [x.id, x.path]))
-    const held: Array<{ id: string; path: string; added: string[] }> = []
     const exts = ses.extensions
     const load = exts.loadExtension
     const storeRoot = path.resolve(dir)
-    if (store.length) {
-      exts.loadExtension = async function (this: Electron.Extensions, p: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
-        const resolved = path.resolve(p)
-        const id = path.basename(path.dirname(resolved))
-        if (!resolved.startsWith(storeRoot + path.sep) || !own.has(id)) return load.call(exts, p, opts)
-        if (off.has(id)) return undefined as unknown as Electron.Extension
-        const copy = launchCopy(id, own.get(id), resolved)
-        if ('dir' in copy) return load.call(exts, copy.dir, opts)
-        held.push({ id, path: resolved, added: copy.added })
-        return undefined as unknown as Electron.Extension
-      } as typeof exts.loadExtension
+    const inLibrary = (p: string): boolean => this.inLibrary(p)
+    const rowsOf = (id: string): ExtensionSetting[] => this.host.settings().filter((x) => x.id === id && x.profileId === profile.id)
+    /** the ids startOf was asked for */
+    const asked = new Set<string>()
+    /** the folder to load for an extension of the store library, if it may load; what is held is saved so */
+    const startFolder = (id: string, found: string | undefined): string | undefined => {
+      asked.add(id)
+      const rows = rowsOf(id)
+      const start = startOf(rows, storeRoot, id, found)
+      if ('hold' in start) return void this.holdAtStart(profile.id, id, start)
+      const named = 'load' in start ? start.load : start.path
+      if (named !== rows[0].path) this.updateSettings((list) => list.map((x) => (x === rows[0] ? { ...x, path: named } : x)))
+      return 'load' in start ? named : undefined
     }
+    // the one gate: whatever the store library loads until the end of this setup goes through it
+    exts.loadExtension = async function (this: Electron.Extensions, p: string, opts?: Electron.LoadExtensionOptions): Promise<Electron.Extension> {
+      const resolved = path.resolve(p)
+      if (!inLibrary(resolved) || isPersonLoad(ses, resolved)) return load.call(exts, resolved, opts)
+      const id = keyIdOf(resolved)
+      const folder = id && startFolder(id, resolved)
+      return folder ? load.call(exts, path.resolve(folder), opts) : (undefined as unknown as Electron.Extension)
+    } as typeof exts.loadExtension
     try {
       // test runs can make the first profile's setup fail before the store library registers anything
       if (process.env.SWYR_TEST === '1' && process.env.SWYR_TEST_STORE_SETUP_FAIL === 'once' && !storeSetupFailedOnce) {
@@ -1184,18 +1292,50 @@ export class Extensions {
       exts.loadExtension = load
     }
     if (profile.incognito) return
-    // the held copies: turned off, with what they add to be approved, as runUpdateCheck does
-    for (const h of held) this.updateSettings((list) => list.map((x) => (x.id === h.id && x.profileId === profile.id ? { ...x, path: h.path, enabled: false, needsApproval: h.added } : x)))
+    // the saved ones the library found no folder for: every record that says 'store' or names a folder of the library, and
+    // every id with more than one record
+    for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
+      if (asked.has(s.id) || (s.source !== 'store' && !(s.path && inLibrary(s.path)) && rowsOf(s.id).length === 1)) continue
+      if (!ses.extensions.getExtension(s.id)) startFolder(s.id, existingPackage(s.id, storeRoot)?.dir)
+    }
     // unpacked extensions from settings, and store installs the user turned off
     for (const s of this.host.settings().filter((x) => x.profileId === profile.id)) {
       const loaded = ses.extensions.getExtension(s.id)
       if (!s.enabled && loaded) ses.extensions.removeExtension(s.id)
-      // store extensions (by the same rule as everywhere: isStore) load only through the store library, never with file access
-      else if (s.enabled && !loaded && s.path && !this.isStore(profile.id, s, s.path)) {
-        await ses.extensions.loadExtension(s.path, { allowFileAccess: true }).catch((err: Error) => console.warn('[swyr] extension load failed', s.path, err.message))
+      // a folder that resolves into the store library is left to the gate above, whatever the record says of its source
+      else if (s.enabled && !loaded && s.path && !this.isStore(s, s.path)) {
+        // a folder that is another saved extension's is loaded, or not, by that one's record
+        const own = keyIdOf(s.path)
+        if (own && own !== s.id && rowsOf(own).length) continue
+        await ses.extensions.loadExtension(path.resolve(s.path), { allowFileAccess: true }).catch((err: Error) => console.warn('[swyr] extension load failed', s.path, err.message))
       }
     }
     this.host.changed()
+  }
+
+  /**
+   * a store extension startOf holds is saved as off, waiting for approval; unless it is a known one, without what was
+   * granted to it. Several records of one id become one, the same whatever their order
+   */
+  private holdAtStart(profileId: string, id: string, h: { hold: string[]; path: string | undefined; known: boolean }): void {
+    const mine = (x: ExtensionSetting): boolean => x.id === id && x.profileId === profileId
+    this.updateSettings((list) => {
+      const rows = list.filter(mine)
+      // unpacked ones, from a folder of their own
+      const own = rows.filter((x) => x.source === 'unpacked' && x.path && !this.inLibrary(x.path))
+      if (rows.length === 1 && own.length) return list
+      const next: ExtensionSetting = { ...(rows.length === 1 ? rows[0] : { id, profileId }), path: h.path, enabled: false, source: 'store', needsApproval: h.hold }
+      if (rows.some((x) => x.debugger === 'deny')) next.debugger = 'deny'
+      if (!h.known) delete next.granted
+      if (!h.known && next.debugger === 'allow') delete next.debugger
+      if (own.length && (own.length === rows.length || !h.path)) {
+        // no copy in the library, or no record that speaks of one: the unpacked one, on if all of them say so
+        const [folder] = own.map((x) => x.path as string).sort()
+        Object.assign(next, { path: folder, source: 'unpacked', enabled: rows.every((x) => x.source === 'unpacked' && x.enabled && x.path === folder) })
+        delete next.needsApproval
+      }
+      return [...list.filter((x) => !mine(x)), next]
+    })
   }
 
   /** an extension loaded or unloaded in a session: its lists are read again */
@@ -1223,15 +1363,30 @@ export class Extensions {
     if (this.ended.has(ses)) return void setImmediate(() => this.ended.has(ses) && void this.unloadAll(ses))
     if (profile.incognito) return this.host.changed()
     const list = this.host.settings()
-    const storeDir = path.resolve(this.host.extensionsDir(profile.id))
-    const source: 'store' | 'unpacked' = path.resolve(ext.path).startsWith(storeDir + path.sep) ? 'store' : 'unpacked'
+    const source: 'store' | 'unpacked' = this.inLibrary(ext.path) ? 'store' : 'unpacked'
     const existing = list.find((x) => x.id === ext.id && x.profileId === profile.id)
+    const byPerson = isPersonLoad(ses, ext.path)
+    // a store extension is turned on, and its record given another folder, by the person or by the rule (startOf), not by
+    // having been loaded: otherwise (or, as the profile starts, with no record) it is unloaded again, and the record stays
+    const admitted = (): boolean => {
+      if (source === 'unpacked') return existing?.source !== 'store'
+      if (!existing) return !this.starting.has(ses)
+      const start = startOf(list.filter((x) => x.id === ext.id && x.profileId === profile.id), path.resolve(this.host.extensionsDir(profile.id)), ext.id, ext.path)
+      return 'load' in start && sameFolder(start.load, ext.path)
+    }
+    if (!byPerson && !admitted()) {
+      return void setImmediate(() => ses.extensions.getExtension(ext.id) && ses.extensions.removeExtension(ext.id))
+    }
     // runtime.onInstalled: a first load in this profile is an install, another version than the saved one an update
     // (also across a restart); runtime.onStartup: an extension the profile loads as it starts
     this.apis.installed.loaded(ses, ext, !existing, existing?.version)
     const version = ext.version
     if (!existing) this.host.saveSettings([...list, { id: ext.id, path: ext.path, enabled: true, profileId: profile.id, source, version }])
-    else if (existing.path !== ext.path || !existing.enabled || existing.version !== version) this.host.saveSettings(list.map((x) => (x === existing ? { ...x, path: ext.path, enabled: true, source, version } : x)))
+    else if (existing.path !== ext.path || !existing.enabled || existing.version !== version || (byPerson && existing.needsApproval)) {
+      const next: ExtensionSetting = { ...existing, path: ext.path, enabled: true, source, version }
+      if (byPerson) delete next.needsApproval
+      this.host.saveSettings(list.map((x) => (x === existing ? next : x)))
+    }
     this.host.changed()
   }
 
@@ -1247,9 +1402,10 @@ export class Extensions {
     await this.whenReady(ses)
     const resolved = path.resolve(dir)
     if (!readManifest(resolved)) throw new Error('No readable manifest.json in that folder.')
+    if (this.inLibrary(resolved)) throw new Error('That folder belongs to an extension from the store.')
     const already = ses.extensions.getAllExtensions().find((e) => path.resolve(e.path) === resolved)
     if (already) return already
-    return ses.extensions.loadExtension(resolved, { allowFileAccess: true })
+    return loadForPerson(ses, resolved, { allowFileAccess: true })
   }
 
   /**
@@ -1261,10 +1417,14 @@ export class Extensions {
     this.host.saveSettings(change(this.host.settings()))
   }
 
-  /** whether an extension came from the store: its saved source, else whether its files are in the store's folder */
-  private isStore(profileId: string, s: ExtensionSetting | undefined, dir: string | undefined): boolean {
-    if (s?.source) return s.source === 'store'
-    return Boolean(dir && path.resolve(dir).startsWith(path.resolve(this.host.extensionsDir(profileId)) + path.sep))
+  /** whether a path is in the store library (that of any profile), as text or by the folder the system resolves it to */
+  private inLibrary(dir: string): boolean {
+    return liesIn(path.dirname(path.resolve(this.host.extensionsDir('profile'))), dir)
+  }
+
+  /** whether an extension came from the store: its saved source, or its files are in the store library */
+  private isStore(s: ExtensionSetting | undefined, dir: string | undefined): boolean {
+    return s?.source === 'store' || Boolean(dir && this.inLibrary(dir))
   }
 
   /**
@@ -1344,9 +1504,11 @@ export class Extensions {
     if (!s && !loaded) return false
     if (loaded && isRequestExtension(loaded)) return false
     const path_ = s?.path ?? loaded?.path
+    // a store extension is turned on from its own folder in the library; with none left it stays off
+    if (enabled && !loaded && this.isStore(s, path_) && !(path_ && isLibraryFolderOf(path.resolve(this.host.extensionsDir(profileId)), id, path_))) return false
     // file access only for unpacked developer extensions, as on every other load path (a store extension turned off
     // and on is loaded as the store library loads it)
-    if (enabled && !loaded && path_) await ses.extensions.loadExtension(path_, { allowFileAccess: !this.isStore(profileId, s, path_) })
+    if (enabled && !loaded && path_) await loadForPerson(ses, path_, { allowFileAccess: !this.isStore(s, path_) })
     if (!enabled && loaded) {
       ses.extensions.removeExtension(id)
       void this.teardown(ses, id)
@@ -1476,7 +1638,7 @@ export class Extensions {
       if (!e || e.profile.incognito) continue
       await e.ready
       const before = new Map(ses.extensions.getAllExtensions().map((x) => [x.id, { version: x.version, asks: asksFor(x.manifest) }]))
-      const storeDir = path.resolve(this.host.extensionsDir(profileId))
+      const inLibrary = (p: string): boolean => this.inLibrary(p)
       const held: Array<{ id: string; path: string; version: string; added: string[] }> = []
       // the store library loads an update with ses.extensions.loadExtension: an update that asks for more is held
       const exts = ses.extensions
@@ -1485,7 +1647,7 @@ export class Extensions {
         const resolved = path.resolve(dir)
         const id = path.basename(path.dirname(resolved))
         const was = before.get(id)
-        if (was && resolved.startsWith(storeDir + path.sep)) {
+        if (was && inLibrary(resolved)) {
           const next = readManifest(resolved) as Record<string, unknown> | undefined
           const added = next ? asksFor(next).filter((a) => !was.asks.includes(a)) : ['an unreadable manifest']
           if (added.length) {
@@ -1494,7 +1656,7 @@ export class Extensions {
             return { id, name: id, path: resolved, version: String(next?.version ?? ''), url: `chrome-extension://${id}/`, manifest: next ?? {} } as Electron.Extension
           }
         }
-        return load.call(exts, dir, opts)
+        return load.call(exts, resolved, opts)
       } as typeof exts.loadExtension
       try {
         await updateExtensions(ses)

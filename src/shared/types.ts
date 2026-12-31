@@ -844,11 +844,17 @@ export interface LinkRule {
 export interface ExtensionSetting {
   /** the extension's first debugger API attach was answered: allow attaches without asking again, deny refuses */
   debugger?: 'allow' | 'deny'
-  /** a store update that asks for more than the installed version: held (off) until the person approves it */
+  /**
+   * a store update that asks for more than the installed version: held (off) until the person approves it. With
+   * UNREAD_PERMISSIONS in it, the saved list could not be read in full
+   */
   needsApproval?: string[]
   /** optional permissions and sites the person granted through permissions.request (gone with the extension) */
   granted?: { permissions: string[]; origins: string[] }
 }
+
+/** stands in ExtensionSetting.needsApproval for what could not be read there (main/state/savedSettings.ts) */
+export const UNREAD_PERMISSIONS = 'permissions that could not be read'
 
 export interface ExtensionRuntime {
   /** the remembered debugger API answer (ExtensionSetting.debugger) */

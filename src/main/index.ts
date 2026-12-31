@@ -13,6 +13,7 @@ import { startDownloadNotices } from './downloads/notices'
 import { startAutoArchive, runAutoArchive } from './archive/AutoArchive'
 import { installTestHook, installTestStdio } from './test/TestHook'
 import { runSiteCheck } from './test/SiteCheck'
+import { tellUnsavedDocuments } from './commands/documents'
 import { initPlatform } from './commands/platform'
 import { setupAppIdentity } from './menu/About'
 import { startOnboarding } from './onboarding/Onboarding'
@@ -186,6 +187,7 @@ if (!gotLock) {
     sweepSaveStages()
     core = new Core()
     initPlatform(core)
+    tellUnsavedDocuments(core)
     startDownloadNotices(core)
     startAccessibility(core)
     installPageDialogs(core)

@@ -13,7 +13,7 @@ import { importFailure } from '@shared/importer'
 import { cleanSearchTemplate, cleanSuggestTemplate } from '@shared/url'
 import { clampSidebar } from '../layout/Layout'
 import { normalizePattern } from '../linkrules/LinkRules'
-import { isSecureDnsChoice } from '../network/Network'
+import { isSecureDnsChoice } from '../network/secureDns'
 import { docIdFromUrl, isDocId } from '../documents/DocumentStore'
 import { newId } from '../util/id'
 

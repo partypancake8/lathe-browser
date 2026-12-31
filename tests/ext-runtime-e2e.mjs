@@ -140,7 +140,12 @@ const fKey = newKey()
 const F = idOf(fKey)
 const storeDir = path.join(userData, 'extensions', profileId)
 const sDir = copyTo(FIXTURE, path.join(storeDir, S, '1.0_0'), { key: sKey.toString('base64') })
-copyTo(path.join(FIXTURE, 'file-reader'), path.join(storeDir, F, '1.0_0'), { key: fKey.toString('base64') })
+const fDir = copyTo(path.join(FIXTURE, 'file-reader'), path.join(storeDir, F, '1.0_0'), { key: fKey.toString('base64') })
+// their records, as an install saves them: without one a start does not load them
+const stateFile = path.join(userData, 'state.json')
+const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+saved.settings.extensions = [[S, sDir], [F, fDir]].map(([id, dir]) => ({ id, path: dir, enabled: true, profileId, source: 'store', version: '1.0' }))
+fs.writeFileSync(stateFile, JSON.stringify(saved))
 const filePage = path.join(work, 'local.html')
 fs.writeFileSync(filePage, '<!doctype html><title>local</title><p>a local file</p>')
 const fileUrl = 'file://' + filePage

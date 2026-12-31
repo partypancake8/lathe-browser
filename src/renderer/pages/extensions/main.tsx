@@ -8,7 +8,7 @@ import '../settings/settings.css'
 import { invoke, startViewSync, useView } from '../../common/store'
 import { activeSpace, useSpaceTheme } from '../../common/theme'
 import { spacesOn } from '@shared/ops'
-import type { ExtensionRuntime } from '@shared/types'
+import { UNREAD_PERMISSIONS, type ExtensionRuntime } from '@shared/types'
 import { usePlatformPage } from '../settings/usePlatformPage'
 import { Button, Card, Toggle } from '../settings/ui'
 
@@ -19,6 +19,13 @@ function Icon({ ext }: { ext: ExtensionRuntime }): ReactNode {
       {(ext.name || '?').trim().charAt(0).toUpperCase()}
     </span>
   )
+}
+
+/** what a held store update adds, as far as the saved list of it could be read */
+function approvalText(added: string[]): string {
+  const read = added.filter((x) => x !== UNREAD_PERMISSIONS)
+  if (read.length === added.length) return `Update needs approval: it adds ${read.join(', ')}`
+  return read.length ? `Needs approval: it adds ${read.join(', ')}. The list of what it adds could not be read in full.` : 'Needs approval: the list of what it adds could not be read.'
 }
 
 function ExtensionsPage(): ReactNode {
@@ -100,7 +107,7 @@ function ExtensionsPage(): ReactNode {
                 {ext.needsApproval?.length ? (
                   // a store update asks for more than what was installed: it stays off until the person approves
                   <div className="mt-1 text-[12px] font-semibold text-[var(--danger)]" data-testid="extension-needs-approval">
-                    Update needs approval: it adds {ext.needsApproval.join(', ')}
+                    {approvalText(ext.needsApproval)}
                   </div>
                 ) : null}
               </div>

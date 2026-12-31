@@ -3,7 +3,8 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { SCHEMA_VERSION, type ArchiveEntry, type Bookmark, type Item, type PersistedState, type Profile, type Space } from '@shared/types'
-import { defaultSettings, defaultState, makeSpace } from './defaults'
+import { corruptCopies, removeCopy, removeOlderCopies } from './corruptCopies'
+import { defaultState, makeSpace } from './defaults'
 import { migrateSpaceIcon } from './migrateIcons'
 import { rehomeOrphans, repairSections, settleSpaces } from '@shared/ops'
 import { SECRET_NAMES, adoptLegacySecrets, secrets, type SecretName } from '../secrets/Secrets'
@@ -11,6 +12,7 @@ import { isCodeUrl } from '../security/urlPolicy'
 import { moveSplitsOut } from '../livefolders/splits'
 import { archivedItems, cleanHistory, closedToWrite, fitClosed, historiesToWrite, readClosed, readHistories, withoutPicked, type ClosedHistories, type Histories, type TabHistory, type TabPage } from './tabHistories'
 import { PRIVATE_PARTITION, marksPrivate, purgePrivateEntries, withoutPrivateEntries, withoutPrivateText } from './privateEntries'
+import { cleanList, cleanSettings, cleanStyle, unreadSettings, type LoadReport } from './savedSettings'
 
 /** secrets never reach state.json, even if a bug puts one into the state */
 const SECRET_KEYS = new Set<string>(SECRET_NAMES)
@@ -48,8 +50,6 @@ const RETRY_MAX_MS = 30000
 /** the address schemes a saved bookmark may have */
 const BOOKMARK_SCHEMES = /^(https?|ftp|file):/i
 const ARCHIVE_LIMIT = 2000
-/** how many copies of damaged state files are kept when one more is made, that one included */
-const CORRUPT_KEPT = 5
 /** the storage partition a regular profile's session may have: on disk, in a folder of its own */
 const PARTITION = /^persist:[A-Za-z0-9_-]{1,120}$/
 
@@ -114,29 +114,14 @@ function cleanBookmark(v: unknown): Bookmark | null {
   return BOOKMARK_SCHEMES.test(v.url as string) ? (v as unknown as Bookmark) : null
 }
 
-/** keep the entries of a saved list that clean() accepts; counts the ones dropped, and a list that is something else as one */
-function cleanList<T>(v: unknown, clean: (x: unknown, i: number) => T | null, report: { dropped: number }): T[] {
-  if (!Array.isArray(v)) {
-    if (v !== undefined && v !== null) report.dropped++
-    return []
-  }
-  const out: T[] = []
-  v.forEach((x, i) => {
-    const c = clean(x, i)
-    if (c) out.push(c)
-    else report.dropped++
-  })
-  return out
-}
-
 /**
  * upgrade an older document in place; add a case per schema bump. Every entry is checked on its own: one that cannot
  * be used is dropped (and counted in report.dropped) and the rest are kept. The profile ids are kept whenever they can
  * be read, from the profiles list or, with no usable list, from the spaces and tabs that name them: a new id is a new
- * storage partition, which would orphan every sign-in. A private window's entries are taken out (counted in
- * report.purged).
+ * storage partition, which would orphan every sign-in. The settings and page styles are checked one by one too
+ * (savedSettings.ts). A private window's entries are taken out (counted in report.purged).
  */
-export function migrate(raw: Record<string, unknown>, report: { dropped: number; purged?: number } = { dropped: 0 }): PersistedState {
+export function migrate(raw: Record<string, unknown>, report: LoadReport & { purged?: number } = { dropped: 0 }): PersistedState {
   if (!isObj(raw)) throw new Error('state is not an object')
   const version = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 0
   const base = defaultState()
@@ -172,11 +157,9 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
     spaces,
     items,
     archive,
-    settings: { ...defaultSettings(), ...(isObj(s.settings) ? (s.settings as Partial<PersistedState['settings']>) : {}) },
-    styles: cleanList(s.styles, (x) => (isObj(x) ? (x as unknown as PersistedState['styles'][number]) : null), report)
+    settings: cleanSettings(s.settings, report),
+    styles: cleanList(s.styles, (x) => cleanStyle(x, report), report)
   }
-  // settings that are something else than an object: the defaults stand in for them
-  if (s.settings !== undefined && s.settings !== null && !isObj(s.settings)) report.dropped++
   // saved bookmarks (added in 0.2.4): a script or data address written into the file by hand is dropped; the field
   // stays absent until the first one
   const bookmarks = cleanList(s.bookmarks, cleanBookmark, report)
@@ -186,7 +169,7 @@ export function migrate(raw: Record<string, unknown>, report: { dropped: number;
   }
   // the Mini Window is gone: its setting and the "always open this site in a mini window" link rules are dropped
   delete (out.settings as unknown as Record<string, unknown>).openExternalLinksInMiniWindow
-  if (Array.isArray(out.settings.linkRules)) out.settings.linkRules = out.settings.linkRules.filter((r) => r && !(r as { mini?: unknown }).mini)
+  out.settings.linkRules = out.settings.linkRules.filter((r) => !(r as { mini?: unknown }).mini)
   // app link answers were once kept per site for every scheme (never released): dropped, the site asks again per scheme
   const perms = out.settings.sitePermissions
   if (perms && typeof perms === 'object') {
@@ -393,7 +376,7 @@ export class Store {
    */
   private load(): PersistedState {
     const parse = (text: string): { state: PersistedState; dropped: number; purged: number } => {
-      const report = { dropped: 0, purged: 0 }
+      const report: LoadReport & { purged: number } = { dropped: 0, purged: 0 }
       const raw = JSON.parse(text)
       // before migrate drops a damaged entry too: a private space that lost its profile id still says which tabs were on it
       const purged = isObj(raw) ? purgePrivateEntries(raw) : 0
@@ -423,10 +406,8 @@ export class Store {
     this.keepCorrupt(text, main !== null)
     if (main) {
       console.warn(`[swyr] state.json: ${main.dropped} damaged entries dropped`)
-      if (main.purged) {
-        this.rewrite(main.state)
-        this.keepBackup(main.state)
-      }
+      // (the backup stays: it is of a file that loaded whole. Its own private entries go in cleanAtStart)
+      if (main.purged) this.rewrite(main.state)
       return main.state
     }
     for (const file of [this.file + '.tmp', this.backupFile]) {
@@ -442,7 +423,8 @@ export class Store {
         /* not usable either */
       }
     }
-    return withSalvagedProfiles(defaultState(), text)
+    // the settings are not known; the welcome page asks for some of them again
+    return withSalvagedProfiles({ ...defaultState(), settings: { ...unreadSettings(), onboarded: false, spacesEnabled: false } }, text)
   }
 
   /** write a state to a file through a temp file next to it (the file is whole or as it was) */
@@ -509,9 +491,9 @@ export class Store {
       return
     } finally {
       // what a copy cut off half way left (a full disk)
-      this.removeCopy(tmp)
+      removeCopy(tmp)
     }
-    this.removeOlderCopies(copy)
+    removeOlderCopies(this.file, copy)
   }
 
   /** the copy gets its name once it is whole */
@@ -526,28 +508,14 @@ export class Store {
     }
   }
 
-  private removeCopy(file: string): void {
-    try {
-      fs.rmSync(file, { force: true })
-    } catch (err) {
-      console.error(`[swyr] could not remove ${path.basename(file)}`, err instanceof Error ? err.message : err)
-    }
-  }
-
-  /** after a copy was made: it and the newest others stay, CORRUPT_KEPT in all (also when the clock was ahead before) */
-  private removeOlderCopies(made: string): void {
-    const others = this.corruptCopies().filter((f) => f !== made)
-    for (const file of others.slice(0, Math.max(0, others.length - (CORRUPT_KEPT - 1)))) this.removeCopy(file)
-  }
-
   /**
    * the copies of damaged state files already on disk (earlier versions kept them whole, or those that did not
    * parse) lose a private window's entries by the rule of keepCorrupt: a copy they cannot be taken out of is
    * removed. What a copy cut off by a kill left goes too: the file it was made from is still there
    */
   private cleanCorruptCopies(): void {
-    for (const file of this.corruptCopies('.tmp')) this.removeCopy(file)
-    for (const file of this.corruptCopies()) this.cleanAtStart(file, false)
+    for (const file of corruptCopies(this.file, '.tmp')) removeCopy(file)
+    for (const file of corruptCopies(this.file)) this.cleanAtStart(file, false)
   }
 
   /**
@@ -579,20 +547,6 @@ export class Store {
     }
   }
 
-  /** the copies of damaged state files, oldest first; with an ending, the files named like a copy with it added */
-  private corruptCopies(ending = ''): string[] {
-    const name = `${path.basename(this.file)}.corrupt-`
-    const stamp = (f: string): string => f.slice(name.length, f.length - ending.length)
-    const time = (f: string): number => Number(stamp(f))
-    const dir = path.dirname(this.file)
-    try {
-      const all = fs.readdirSync(dir).filter((f) => f.startsWith(name) && f.endsWith(ending) && /^\d+$/.test(stamp(f)))
-      return all.sort((a, b) => time(a) - time(b)).map((f) => path.join(dir, f))
-    } catch {
-      return []
-    }
-  }
-
   /**
    * Clear Browsing Data, and a deleted profile: the pages a profile closed in a time range leave the archive, on disk at once, and the older
    * copies of the state swyr keeps (the backup, damaged files) lose the same ones, from their list of open tabs too
@@ -615,7 +569,7 @@ export class Store {
     if (this.writeBlocked || this.failures) return { removed: live.removed, copies: 0, failed: 1 }
     let failed = 0
     let copies = 0
-    for (const file of [this.backupFile, ...this.corruptCopies()]) {
+    for (const file of [this.backupFile, ...corruptCopies(this.file)]) {
       const done = this.cleanCopy(file, what)
       if (done === 'failed') failed++
       else if (done === 'removed') copies++
@@ -907,7 +861,7 @@ export class Store {
     if (this.writeBlocked || this.failures) return { failed: 1, copies: 0 }
     let failed = 0
     let copies = 0
-    for (const file of [this.backupFile, ...this.corruptCopies()]) {
+    for (const file of [this.backupFile, ...corruptCopies(this.file)]) {
       const tmp = file + '.tmp'
       try {
         const text = fs.readFileSync(file, 'utf8')
@@ -932,7 +886,7 @@ export class Store {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
         failed++
         console.error(`[swyr] could not clean ${path.basename(file)}`, err instanceof Error ? err.message : err)
-        this.removeCopy(tmp)
+        removeCopy(tmp)
       }
     }
     return { failed, copies }

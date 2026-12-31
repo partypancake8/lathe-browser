@@ -243,8 +243,12 @@ async function start(env = {}, opts = {}) {
       await sleep(250)
     }
   }
-  const load = async (key, dir = path.join(FIX, key)) => {
-    const ext = await t.dispatch('extensions.loadUnpacked', { path: dir })
+  const load = async (key, dir = path.join(FIX, key), stored = false) => {
+    // (Load Unpacked refuses one in the store's folder: it is loaded from there with file access, so that a refusal below
+    // is for its folder)
+    const ext = stored
+      ? await t.app.evaluate(({ session }, [p, d]) => session.fromPartition(p).extensions.loadExtension(d, { allowFileAccess: true }).then((x) => ({ id: x.id, name: x.name })), [partition, dir])
+      : await t.dispatch('extensions.loadUnpacked', { path: dir })
     assert.match(ext?.id ?? '', /^[a-p]{32}$/, `${key} loaded: ${JSON.stringify(ext)}`)
     exts[key] = ext
     await driver(key)
@@ -311,7 +315,7 @@ try {
   const storeCopy = path.join(t.userData, 'extensions', profile.id, 'navstoretest', '1.0')
   fs.mkdirSync(storeCopy, { recursive: true })
   for (const f of ['manifest.json', 'sw.js', 'driver.html']) fs.copyFileSync(path.join(FIX, 'navstore', f), path.join(storeCopy, f))
-  await load('navstore', storeCopy)
+  await load('navstore', storeCopy, true)
   const call = (key, ns, fn, ...args) => run(key, 'call', { ns, fn, args })
   const cookieNames = () => t.app.evaluate(async ({ session }, p) => (await session.fromPartition(p).cookies.get({})).map((c) => `${c.name}@${c.domain}`), partition)
   const setCookie = (url, name, extra = {}) =>

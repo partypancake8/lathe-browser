@@ -1005,6 +1005,13 @@ const profileId = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 
 const extDir = path.join(userData, 'extensions', profileId, STORE_ID, '1.0.0_0')
 fs.mkdirSync(extDir, { recursive: true })
 fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ ...storeManifest('1.0.0'), key: spki(storeKey).toString('base64') }))
+{
+  // its record, as an install saves it: without one a start does not load it
+  const file = path.join(userData, 'state.json')
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+  saved.settings.extensions = [...(saved.settings.extensions ?? []), { id: STORE_ID, path: extDir, enabled: true, profileId, source: 'store', version: '1.0.0' }]
+  fs.writeFileSync(file, JSON.stringify(saved))
+}
 offered = '2.0.0'
 process.env.SWYR_TEST_EXT_UPDATE_MS = '9000'
 t = await launch({ userData, log: process.env.SWYR_TEST_LOG === '1' })

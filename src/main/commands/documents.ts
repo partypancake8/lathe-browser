@@ -227,6 +227,20 @@ function addItemFor(core: Core, w: SwyrWindow | undefined, doc: SwyrDocument, sp
   return item.id
 }
 
+/** a page opens a document whose file could not be read whole: the person is told, as the page shows only what could be */
+function tellDamaged(w: SwyrWindow | undefined, doc: SwyrDocument): void {
+  if (w && documents().isDamaged(doc.id)) w.toast(`Part of this ${doc.kind} could not be read. Its damaged file is kept.`, { ms: 8000, wide: true })
+}
+
+/** from now on, changes to a damaged document that are not saved are said in the window that shows it, else in the one in use */
+export function tellUnsavedDocuments(core: Core): void {
+  documents().onUnsaved = (id) => {
+    const items = itemsFor(core.store.state, id)
+    const w = core.windows.find((x) => !x.gone() && items.some((i) => i.id === x.activeItemId)) ?? core.current()
+    w?.notice('changes to a note or canvas are not saved: no copy of its damaged file could be made')
+  }
+}
+
 function firstText(markdown: string): string {
   for (const line of markdown.split('\n')) {
     const t = line.replace(/^\s*(#+|[-*+]\s+\[[ xX]\]|[-*+]|\d+\.|>)\s*/, '').replace(/[*_`~]|!\[[^\]]*\]\([^)]*\)/g, '').trim()
@@ -516,7 +530,9 @@ export function registerDocumentCommands(c: Commands): void {
 
   c.register('note.get', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'note')
-    return doc ? { ...doc, rev: rev(doc.id) } : null
+    if (!doc) return null
+    tellDamaged(w, doc)
+    return { ...doc, rev: rev(doc.id) }
   })
 
   c.register('note.setContent', ({ core, w }, p) => {
@@ -559,7 +575,9 @@ export function registerDocumentCommands(c: Commands): void {
 
   c.register('canvas.get', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'canvas')
-    return doc ? { ...doc, rev: rev(doc.id) } : null
+    if (!doc) return null
+    tellDamaged(w, doc)
+    return { ...doc, rev: rev(doc.id) }
   })
 
   c.register('canvas.getElements', ({ core, w }, p) => {
@@ -570,14 +588,15 @@ export function registerDocumentCommands(c: Commands): void {
   /**
    * the canvas page saves its board; elements main added that the page has not seen yet are kept. A save made on an older
    * revision is not written, and the page gets the one stored. `view` alone (the page was panned or zoomed) changes only
-   * where the board opens. `copy`: the page goes with its question open, and its board is kept as a canvas of its own
+   * where the board opens, and is not written over a file that could not be read whole. `copy`: the page goes with its
+   * question open, and its board is kept as a canvas of its own
    */
   c.register('canvas.save', ({ core, w }, p) => {
     const doc = docOf(core, p, w, 'canvas') as CanvasDocument | undefined
     if (!doc) return false
     if (p.view && typeof p.view === 'object') {
       doc.appState = { ...doc.appState, ...appStateSubset(p.view, VIEW_KEYS) }
-      documents().put(doc)
+      if (!documents().isDamaged(doc.id)) documents().put(doc)
       return { ok: true, rev: rev(doc.id) }
     }
     if (!Array.isArray(p.elements)) return false
