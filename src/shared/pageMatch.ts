@@ -19,7 +19,7 @@
 // characters of the title and as many of the address. TYPO and LETTERS look for WORDS_MAX words, or parts of words that are
 // split at a dot or dash, each in LOOSE_TEXT letters, WORD_MAX times at most. SCATTERED goes over SCATTERED_TEXT characters
 // twice at most for each word. How many pages are looked at is the caller's to bound (steps.ts).
-import { inTime, looked, type Steps } from './steps'
+import { CHARS, inTime, looked, type Steps } from './steps'
 
 export const START = 6
 export const MIDDLE = 5
@@ -102,6 +102,9 @@ export interface PageText {
 const SCHEME = /^[a-z][a-z0-9+.-]{0,30}:(\/\/)?/i
 
 export function pageText(url: string, title: string, more = ''): PageText {
+  // (an entry of a history file can be without a title)
+  if (typeof title !== 'string') title = ''
+  if (typeof url !== 'string') url = ''
   const short = url.slice(0, ADDRESS_MAX)
   const scheme = SCHEME.exec(short)?.[0] ?? ''
   const rest = short.slice(scheme.length)
@@ -113,7 +116,7 @@ export function pageText(url: string, title: string, more = ''): PageText {
   const dot = host.lastIndexOf('.')
   const path = end < 0 ? '' : fold(decoded(rest.slice(end), url.length > ADDRESS_MAX))
   const name = title.slice(0, TITLE_MAX)
-  looked.chars += short.length + name.length
+  looked[CHARS] += short.length + name.length
   return {
     url,
     name: more ? `${title} ${more}` : title,
@@ -128,6 +131,7 @@ export function pageText(url: string, title: string, more = ''): PageText {
 
 /** one page under two addresses: http and https, with and without www., with and without a last slash */
 export function pageKey(url: string): string {
+  if (typeof url !== 'string') return ''
   let from = url.startsWith('https://') ? 8 : url.startsWith('http://') ? 7 : 0
   if (!from) return url
   if (url.startsWith('www.', from)) from += 4
@@ -185,7 +189,7 @@ function longWord(word: string): LongWord {
 
 /** 2: text has the word at the start of one of its words (before `end`), 1: elsewhere, 0: not at all */
 function place(text: string, word: string, from = 0, end = text.length): number {
-  looked.chars += text.length
+  looked[CHARS] += text.length
   let found = 0
   if (word.length <= HEAD) {
     let left = PLACES_MAX
@@ -295,7 +299,7 @@ const ADDRESS_LIKE = /^[\p{L}\p{M}./_-]+$/u
 function tokensOf(p: PageText): Letters[] {
   if (p.tokens) return p.tokens
   const path = p.address.slice(p.host.length).split(/[?#]/, 1)[0]
-  looked.chars += p.address.length + p.title.length
+  looked[CHARS] += p.address.length + p.title.length
   const tokens: Letters[] = []
   let left = LOOSE_TEXT
   for (const w of new Set(`${p.host.slice(0, p.suffix)} ${p.title} ${path}`.match(TOKENS) ?? [])) {
@@ -344,7 +348,7 @@ function lettersIn(word: Letters, tokens: readonly Letters[]): boolean {
   let going = false
   for (const token of tokens) {
     if (!going && token[0] !== word[0]) continue
-    looked.chars += n * token.length
+    looked[CHARS] += n * token.length
     going = false
     here.fill(Infinity)
     ways.fill(Infinity)
@@ -376,7 +380,7 @@ function looseWord(word: string, p: PageText): number {
   // numbers and ids are found as typed or not at all, and so is a script written without spaces
   if (!LETTERS_ONLY.test(word) || UNSPACED.test(word) || letters.length < LETTERS_LEAST || letters.length > WORD_MAX) return 0
   const tokens = tokensOf(p)
-  looked.chars += tokens.length * letters.length
+  looked[CHARS] += tokens.length * letters.length
   if (letters.length >= TYPO_LEAST && tokens.some((t) => oneOff(letters, t))) return TYPO
   return lettersIn(letters, tokens) ? LETTERS : 0
 }
@@ -407,10 +411,19 @@ export function looseMatch(words: readonly string[], p: PageText): Match | null 
 
 /** whether the letters of a word come in this order in a text */
 function inOrder(letters: Letters, text: Letters): boolean {
-  looked.chars += text.length
+  looked[CHARS] += text.length
   let k = 0
   for (let i = 0; i < text.length && k < letters.length; i++) if (text[i] === letters[k]) k++
   return k === letters.length
+}
+
+/** whether that is so for each word; one of a single letter has to be found as typed */
+function allInOrder(words: readonly string[], p: PageText, text: Letters): boolean {
+  for (const w of words) {
+    const letters = lettersOf(w)
+    if (letters.length < 2 ? !wordPoints(w, p) : !inOrder(letters, text)) return false
+  }
+  return true
 }
 
 /**
@@ -419,20 +432,15 @@ function inOrder(letters: Letters, text: Letters): boolean {
  */
 export function scatteredMatch(words: readonly string[], p: PageText): Match | null {
   if (!words.length) return null
-  const within = (text: Letters): boolean =>
-    words.every((w) => {
-      const letters = lettersOf(w)
-      return letters.length < 2 ? wordPoints(w, p) > 0 : inOrder(letters, text)
-    })
-  const found = within(lettersOf(`${p.title} ${p.front}${p.address}`)) || (p.rest && within(lettersOf(`${p.name.slice(0, SCATTERED_TEXT / 2)} ${p.url.slice(0, SCATTERED_TEXT / 2)}`.toLowerCase())))
+  const found = allInOrder(words, p, lettersOf(`${p.title} ${p.front}${p.address}`)) || (p.rest && allInOrder(words, p, lettersOf(`${p.name.slice(0, SCATTERED_TEXT / 2)} ${p.url.slice(0, SCATTERED_TEXT / 2)}`.toLowerCase())))
   if (!found) return null
   if (p.initials === undefined) {
-    looked.chars += p.title.length
+    looked[CHARS] += p.title.length
     p.initials = (p.title.match(TOKENS) ?? []).map((t) => t[0]).join('')
   }
-  const initials = p.initials
-  const points = words.map((w) => (initials.startsWith(w) ? 200 : inOrder(w, initials) ? 100 : 0))
-  return { kind: SCATTERED, points: Math.min(...points) }
+  let points = 200
+  for (const w of words) if (!p.initials.startsWith(w)) points = Math.min(points, inOrder(w, p.initials) ? 100 : 0)
+  return { kind: SCATTERED, points }
 }
 
 export const isLoose = (m: { kind: number }): boolean => m.kind <= TYPO
@@ -471,7 +479,11 @@ export function* findSteps<T>(query: string, list: readonly T[], text: (x: T) =>
   for (let n = 0; n < list.length && !out; n++) {
     const i = newestLast ? list.length - 1 - n : n
     const p = text(list[i])
-    const match = asTyped(list[i], p) ?? (typedFirst ? null : byLetters(p))
+    let match = asTyped(list[i], p)
+    if (!match && !typedFirst) {
+      if ((out = yield)) break
+      match = byLetters(p)
+    }
     if (match) add(i, match)
     else if (typedFirst) others.push([i, p])
     out = yield

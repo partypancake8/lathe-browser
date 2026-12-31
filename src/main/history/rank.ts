@@ -5,9 +5,9 @@
 import { getDomain } from 'tldts-experimental'
 import { SITE_ROWS } from '@shared/commandbarRank'
 import { exactMatch, hasPiece, isLoose, looseMatch, pageKey, pageText, pieceMatch, pieceOf, queryWords, type Match, type PageText } from '@shared/pageMatch'
-import { CHOSEN_MS, looked, within, type Steps } from '@shared/steps'
+import { CHARS, CHOSEN_MS, ITEMS, looked, within, type Steps } from '@shared/steps'
 import type { Bookmark, HistoryEntry, Item } from '@shared/types'
-import { A_STEP, urlKey, visitSteps, type Visit } from './query'
+import { A_STEP, isLong, lengthOf, TOLD_BY, urlKey, visitSteps, type Visit } from './query'
 
 const DAY = 24 * 60 * 60 * 1000
 /** a day with a visit counts half as much after this long */
@@ -78,7 +78,7 @@ function* byWeight(pages: Iterable<Page>): Steps<Page[][]> {
   const buckets: Page[][] = Array.from({ length: BUCKETS }, () => [])
   let n = 0
   for (const p of pages) {
-    looked.items++
+    looked[ITEMS]++
     const at = Math.floor(FINE * (30 + Math.log2(p.weight)))
     buckets[Math.max(0, Math.min(BUCKETS - 1, at))].push(p)
     if (++n % (4 * A_STEP) === 0) yield
@@ -115,8 +115,9 @@ export class HistoryIndex {
 
   *build(): Steps<void> {
     while (this.left > 0) {
-      this.add(this.visits[--this.left], false)
-      if (this.left % A_STEP === 0) yield
+      const v = this.visits[--this.left]
+      this.add(v, false)
+      if (this.left % A_STEP === 0 || isLong(v)) yield
     }
   }
 
@@ -130,18 +131,21 @@ export class HistoryIndex {
     const typed = this.typed.values()
     let t = typed.next()
     for (let n = 0; !t.done || n < urls.length; n++) {
-      looked.items++
+      looked[ITEMS]++
       if (!t.done) {
         pages.add(t.value)
         t = typed.next()
       }
       if (n < urls.length) {
         let key = this.keys.get(urls[n])
-        if (key === undefined) this.keys.set(urls[n], (key = urlKey(pageKey(urls[n]))))
+        if (key === undefined) {
+          looked[CHARS] += Math.min(lengthOf(urls[n]), TOLD_BY)
+          this.keys.set(urls[n], (key = urlKey(pageKey(urls[n]))))
+        }
         const p = this.byKey.get(key)
         if (p) pages.add(p)
       }
-      if (n % (2 * A_STEP) === 2 * A_STEP - 1 && (yield)) break
+      if ((n % (2 * A_STEP) === 2 * A_STEP - 1 || (n < urls.length && isLong({ url: urls[n] }))) && (yield)) break
     }
     return pages
   }
@@ -163,7 +167,7 @@ export class HistoryIndex {
     const turns: Page[][] = []
     for (const bucket of yield* byWeight(this.byKey.values()))
       for (const p of bucket) {
-        looked.items++
+        looked[ITEMS]++
         const own = met.get(p.site) ?? 0
         met.set(p.site, own + 1)
         ;(turns[Math.floor(own / SITE_TURN)] ??= []).push(p)
@@ -171,7 +175,7 @@ export class HistoryIndex {
       }
     for (const turn of turns)
       for (const p of turn) {
-        looked.items++
+        looked[ITEMS]++
         order.push(p)
         if (++n % (4 * A_STEP) === 0) yield
       }
@@ -231,12 +235,13 @@ export class HistoryIndex {
   private add(v: Visit, live: boolean): void {
     this.toSort()
     const key = urlKey(pageKey(v.url))
+    const named = typeof v.title === 'string' ? v.title : ''
     let p = this.byKey.get(key)
     if (!p) {
-      const text = pageText(v.url, v.title)
+      const text = pageText(v.url, named)
       let site = this.sites.get(text.host)
       if (site === undefined) this.sites.set(text.host, (site = siteOf(text.host)))
-      p = { key, site, url: v.url, title: v.title, visitedAt: v.visitedAt, visits: 0, typed: 0, days: [], weight: 0, text }
+      p = { key, site, url: v.url, title: named, visitedAt: v.visitedAt, visits: 0, typed: 0, days: [], weight: 0, text }
       this.byKey.set(key, p)
     } else {
       const { url, title } = p
@@ -245,7 +250,7 @@ export class HistoryIndex {
         p.url = v.url
         p.visitedAt = v.visitedAt
       }
-      p.title = newest ? v.title || title : title || v.title
+      p.title = newest ? named || title : title || named
       if (p.url !== url || p.title !== title) p.text = pageText(p.url, p.title)
     }
     this.count(p, v, 1)
@@ -326,7 +331,7 @@ class Matches {
     const first = new Best(this.most)
     let n = 0
     for (const own of this.firsts.values()) {
-      looked.items++
+      looked[ITEMS]++
       for (const h of own) first.add(h)
       if (++n % (4 * A_STEP) === 0) yield
     }
@@ -345,8 +350,9 @@ function* inTurns(lists: ReadonlyArray<readonly Page[]>, look: (page: Page, list
   for (let from = 0; from < last; from += A_STEP)
     for (let l = 0; l < lists.length; l++) {
       for (let i = from; i < Math.min(from + A_STEP, lists[l].length); i++) {
-        looked.items++
+        looked[ITEMS]++
         look(lists[l][i], l)
+        if (isLong(lists[l][i]) && (yield)) return
       }
       if (yield) return
     }
@@ -408,7 +414,7 @@ export function* rankSteps(lists: ReadonlyArray<{ profileId: string; index: Hist
   })
   let n = 0
   for (const { hit, site, itself } of roots.values()) {
-    looked.items++
+    looked[ITEMS]++
     if (++n % (4 * A_STEP) === 0) yield
     const score = hit.score + 0.5
     if (!exact.takes(site, score)) continue
@@ -441,7 +447,7 @@ export class PageTexts {
   of({ url, title }: Visit): Known {
     const own = urlKey(url)
     const first = this.byUrl.get(own)
-    if (first?.title === title) return first
+    if (first && first.title === title) return first
     const key = first ? `${own}\n${title}` : own
     const known = first && this.otherTitles.get(key)
     if (known) return known

@@ -17,8 +17,14 @@ export const CHOSEN_MS = 30
 /** the work one search of the History page may take in main, in slices */
 export const PAGE_SEARCH_MS = 1000
 
-/** for tests/unit.mjs, which sees by it how much is looked at from one step to the next: pages, and characters of their texts */
-export const looked = { items: 0, chars: 0 }
+/**
+ * for tests/unit.mjs, which sees by it how much is looked at from one step to the next: [ITEMS] pages, [CHARS] characters
+ * of their texts. (Numbers of one kind however large they get: as fields of an object they change their kind once they are
+ * large, and the engine then compiles the functions that count anew)
+ */
+export const looked = new Float64Array(2)
+export const ITEMS = 0
+export const CHARS = 1
 
 /** in one go; after `ms` it is told to end with what there is */
 export function inTime<R>(steps: Steps<R>, ms: number): R {
