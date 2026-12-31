@@ -543,7 +543,7 @@ export interface ImportSummary {
   pinned: number
   today: number
   favorites: number
-  /** tabs left out because their saved address cannot be opened (absent when none were) */
+  /** tabs left out because their saved address cannot be opened or their folders are nested too deep (absent when none were) */
   skipped?: number
 }
 

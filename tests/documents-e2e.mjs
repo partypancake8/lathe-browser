@@ -315,4 +315,156 @@ try {
     await d.close()
   }
 }
+// a note the editor cannot display (BUGS.md row 2988)
+{
+  const userData = tmpDir('swyr-docs-stored-')
+  const dir = path.join(userData, 'documents')
+  fs.mkdirSync(dir)
+  const file = (id) => path.join(dir, id + '.json')
+  const words = (id) => JSON.parse(fs.readFileSync(file(id), 'utf8')).markdown
+  const stored = '\n<b>first</b> &amp; **second**\n\n> a) b\nc\n'
+  const bytes = {}
+  for (const [id, markdown] of [['note_stored', stored], ['note_fine', 'fine **words**'], ['note_later', 'later words']]) {
+    bytes[id] = JSON.stringify({ id, kind: 'note', title: 'Plans', markdown, updatedAt: 1 })
+    fs.writeFileSync(file(id), bytes[id])
+  }
+  const start = async () => {
+    const l = await launch({ userData })
+    await l.waitFor((x) => x.windows?.length === 1, 'window')
+    return l
+  }
+  const inPage = (l, id, code) =>
+    l.app.evaluate(
+      ({ webContents }, [address, c]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)?.executeJavaScript(c, true),
+      [`swyr://note/${id}`, code]
+    )
+  const until = async (fn, label, ms = 15000) => {
+    for (const by = Date.now() + ms; Date.now() < by; await sleep(100)) {
+      const got = await fn().catch(() => null)
+      if (got) return got
+    }
+    throw new Error('timeout waiting for ' + label)
+  }
+  /** what the page shows: the text the person can see, the notice, and whether there is an editor to write in */
+  const page = (l, id) =>
+    inPage(l, id, `(() => {
+      const seen = (e) => Boolean(e?.checkVisibility())
+      const plain = document.querySelector('[data-note-stored]'), editor = document.querySelector('.note-prose')
+      return {
+        plain: seen(plain) ? plain.textContent : null,
+        elements: plain?.childElementCount ?? null,
+        editor: seen(editor) ? editor.innerText.trim() : null,
+        editable: seen(editor) && editor.isContentEditable,
+        toolbar: seen(document.querySelector('[role="toolbar"]')),
+        notice: document.querySelector('[data-note-not-shown]')?.innerText ?? null,
+        status: document.querySelector('[data-note-status]')?.innerText ?? null,
+        unsaved: document.documentElement.hasAttribute('data-unsaved')
+      }
+    })()`)
+  const open = async (l, id) => {
+    await l.dispatch('document.open', { docId: id })
+    await until(() => inPage(l, id, `document.querySelector('.note-title')?.value === 'Plans'`), 'the page of ' + id)
+    await sleep(300)
+  }
+  /** a click in the text and a few keys, as the person types them */
+  const type = (l, id, keys = ['z', 'Enter', 'y', 'Backspace']) =>
+    l.app.evaluate(({ webContents }, [address, all]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
+      for (const kind of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type: kind, x: 400, y: 330, button: 'left', clickCount: 1 })
+      for (const keyCode of all) for (const kind of keyCode.length > 1 ? ['keyDown', 'keyUp'] : ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type: kind, keyCode })
+    }, [`swyr://note/${id}`, keys])
+  const paste = (l, id, text) =>
+    inPage(l, id, `(() => {
+      const data = new DataTransfer()
+      data.setData('text/plain', ${JSON.stringify(text)})
+      document.querySelector('.note-prose').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+      return true
+    })()`)
+  const failures = []
+  const check = (what, fn) => {
+    try {
+      fn()
+    } catch (err) {
+      failures.push(`${what}: ${err.message}`)
+    }
+  }
+  const plainly = { plain: stored, elements: 0, editor: null, editable: false, toolbar: false, status: '', unsaved: false }
+  const shownAsStored = (what, got) =>
+    check(what, () => {
+      const { notice, ...rest } = got
+      assert.deepEqual(rest, plainly)
+      assert.match(notice ?? '', /^this note could not be displayed as formatted text/)
+    })
+
+  step('a note the editor cannot display is shown as stored, and typing there writes nothing')
+  let d = await start()
+  try {
+    await open(d, 'note_stored')
+    shownAsStored('the page', await page(d, 'note_stored'))
+    await type(d, 'note_stored')
+    // (longer than typing and a change wait before they are written)
+    await sleep(3500)
+    shownAsStored('the page after typing', await page(d, 'note_stored'))
+    check('the file after typing', () => assert.equal(fs.readFileSync(file('note_stored'), 'utf8'), bytes.note_stored))
+    await type(d, 'note_stored')
+  } finally {
+    await d.close()
+  }
+  check('the file after typing and quitting', () => assert.equal(fs.readFileSync(file('note_stored'), 'utf8'), bytes.note_stored))
+  assert.ok(!failures.length, failures.join('\n'))
+
+  step('its name can be changed, closing its tab writes nothing, and the Library lists it with its first line')
+  d = await start()
+  try {
+    await open(d, 'note_stored')
+    await inPage(d, 'note_stored', `(() => { const t = document.querySelector('.note-title'); t.focus(); t.select(); return true })()`)
+    await d.app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === 'swyr://note/note_stored').insertText('Other name'))
+    await until(async () => (await d.dispatch('note.get', { docId: 'note_stored' })).title === 'Other name', 'the new name')
+    await type(d, 'note_stored')
+    await d.dispatch('tab.close', { id: (await d.state()).items.find((i) => i.url === 'swyr://note/note_stored').id })
+    await sleep(500)
+    const listed = await d.dispatch('documents.list', { kind: 'note' })
+    assert.equal(listed.length, 3)
+    assert.match(listed.find((x) => x.id === 'note_stored').preview, /first/)
+
+    step('a note that is displayed takes typing and a paste of such a text, and saves them')
+    await open(d, 'note_fine')
+    const { notice, ...fine } = await page(d, 'note_fine')
+    assert.deepEqual([notice, fine.plain, fine.editor, fine.editable, fine.toolbar], [null, null, 'fine words', true, true])
+    await type(d, 'note_fine', ['z'])
+    await until(async () => words('note_fine').includes('z'), 'the typed text in the file')
+    await paste(d, 'note_fine', stored)
+    await until(async () => /first.*second/.test(words('note_fine')), 'the pasted text in the file')
+    assert.match(words('note_fine'), /fine/)
+    assert.match((await page(d, 'note_fine')).editor, /<b>first<\/b> &amp;/)
+
+    step('a text that comes from elsewhere while the page is open follows the same rule, both ways')
+    await open(d, 'note_later')
+    await d.dispatch('note.setContent', { docId: 'note_later', markdown: stored })
+    await until(async () => (await page(d, 'note_later')).plain !== null, 'the stored text')
+    shownAsStored('the page after a change', await page(d, 'note_later'))
+    await type(d, 'note_later')
+    await sleep(3500)
+    assert.equal(words('note_later'), stored)
+    await d.dispatch('note.setContent', { docId: 'note_later', markdown: 'read again' })
+    await until(async () => (await page(d, 'note_later')).editor === 'read again', 'the formatted text')
+    assert.equal((await page(d, 'note_later')).notice, null)
+    await type(d, 'note_later', ['z'])
+    await until(async () => /z/.test(words('note_later')), 'the typed text in the file')
+
+    step('such a text that is picked over what was typed here is not written over either')
+    await type(d, 'note_later', ['q'])
+    await d.dispatch('note.setContent', { docId: 'note_later', markdown: stored })
+    await until(() => inPage(d, 'note_later', `(() => { const b = [...document.querySelectorAll('[data-note-conflict] button')].find((x) => x.innerText === 'Use Other Version'); b?.click(); return Boolean(b) })()`), 'the question')
+    await until(async () => (await page(d, 'note_later')).plain !== null, 'the stored text')
+    shownAsStored('the page after the choice', await page(d, 'note_later'))
+    await type(d, 'note_later')
+  } finally {
+    await d.close()
+  }
+  assert.equal(words('note_later'), stored)
+  assert.equal(words('note_stored'), stored)
+  assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(bytes).map((id) => id + '.json').sort())
+  assert.ok(!failures.length, failures.join('\n'))
+}
 console.log('documents e2e passed')

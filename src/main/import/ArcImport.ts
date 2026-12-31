@@ -49,7 +49,7 @@ export interface ImportedSpace {
 export interface ImportedSidebar {
   spaces: ImportedSpace[]
   favorites: ImportedTab[]
-  /** tabs left out because their saved address may not open in a tab (a script, data or unknown address) */
+  /** tabs left out because their saved address may not open in a tab (a script, data or unknown address) or their folders are nested too deep */
   skipped: number
 }
 
@@ -166,15 +166,38 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     const id = str(it.id)
     if (id) byId.set(id, it)
   }
+  const byParent = new Map<unknown, Dict[]>()
+  for (const it of byId.values()) {
+    const same = byParent.get(it.parentID)
+    if (same) same.push(it)
+    else byParent.set(it.parentID, [it])
+  }
   const childrenOf = (id: string): Dict[] => {
     const own = byId.get(id)
     const ids = own && Array.isArray(own.childrenIds) ? own.childrenIds.filter((x): x is string => typeof x === 'string') : null
     if (ids && ids.length) return ids.map((x) => byId.get(x)).filter(isDict)
     // fall back to parentID links, in file order
-    return [...byId.values()].filter((it) => it.parentID === id)
+    return byParent.get(id) ?? []
   }
-  // the tabs left out for their address, by id (a tab reached twice is counted once)
+  // the tabs left out for their address or their depth, by id (a tab reached twice is counted once), and those that came in
   const refused = new Set<string>()
+  const came = new Set<string>()
+  // (a loop: nothing limits how deep the rest goes)
+  const looked = new Set<string>()
+  const refuseBelow = (parentId: string): void => {
+    const left = [parentId]
+    for (let id = left.pop(); id !== undefined; id = left.pop()) {
+      if (looked.has(id)) continue
+      looked.add(id)
+      for (const it of childrenOf(id)) {
+        const own = str(it.id)
+        if (!own) continue
+        const tab = isDict(it.data) && isDict(it.data.tab) ? it.data.tab : undefined
+        if (tab && typeof tab.savedURL === 'string' && tab.savedURL.trim()) refused.add(own)
+        else left.push(own)
+      }
+    }
+  }
   const asTab = (it: Dict): ImportedTab | null => {
     const data = isDict(it.data) ? it.data : undefined
     const tab = data && isDict(data.tab) ? data.tab : undefined
@@ -182,12 +205,16 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     const url = tab ? importedTabUrl(tab.savedURL) : null
     if (tab && !url && typeof tab.savedURL === 'string' && tab.savedURL.trim()) refused.add(str(it.id) ?? `#${refused.size}`)
     if (!tab || !url) return null
+    if (str(it.id)) came.add(String(it.id))
     const saved = str(tab.savedTitle) ?? ''
     const custom = str(it.title)
     return { kind: 'tab', id: str(it.id) ?? null, url, title: saved || custom || url, customTitle: custom && custom !== saved ? custom : null }
   }
   const walk = (parentId: string, depth: number, seen: Set<string>): ImportedNode[] => {
-    if (depth > 12) return []
+    if (depth > 12) {
+      refuseBelow(parentId)
+      return []
+    }
     const out: ImportedNode[] = []
     for (const it of childrenOf(parentId)) {
       const id = str(it.id)
@@ -243,7 +270,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
       favorites.push(t)
     }
   }
-  return { spaces, favorites, skipped: refused.size }
+  return { spaces, favorites, skipped: [...refused].filter((id) => !came.has(id)).length }
 }
 
 export function summarize(sidebar: ImportedSidebar): ImportSummary {

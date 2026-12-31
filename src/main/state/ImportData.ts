@@ -15,6 +15,7 @@ import { clampSidebar } from '../layout/Layout'
 import { normalizePattern } from '../linkrules/LinkRules'
 import { isSecureDnsChoice } from '../network/secureDns'
 import { docIdFromUrl, isDocId } from '../documents/DocumentStore'
+import { cleanNoteMarkdown, WEB_LINK } from './noteMarkdown'
 import { newId } from '../util/id'
 
 /** the largest file Import lathe Data reads */
@@ -281,104 +282,14 @@ function sanitizeBookmark(v: unknown, profileIds: Set<string>): Bookmark | null 
 
 /** an inline raster image (never SVG, which can carry links and scripts) */
 const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]*$/i
-const WEB_LINK = /^https?:\/\/[^\s]+$/i
 
-/**
- * a note's markdown with nothing in it that loads from elsewhere when the note opens: images only as inline raster
- * data, no reference or shortcut images, no raw HTML (tags and comments), and links only to http or https addresses
- * (any other link keeps its text and loses the link)
- */
+/** a note's markdown, cleaned (noteMarkdown.ts); one that is too large, before or after that, refuses the file */
 export function importableMarkdown(md: string): string {
-  if (md.length > MAX_MARKDOWN) throw new ImportRejected('That file has a note larger than lathe can import.')
-  // each pass can uncover new syntax (a link label holding an image); run until nothing changes
-  let out = md.replace(/\r\n?/g, '\n')
-  for (let i = 0; i < 8; i++) {
-    const next = markdownPass(out)
-    if (next === out) return out
-    out = next
-  }
-  // still changing: no images at all, and no inline link syntax left
-  return out.replace(SAFE_IMAGE, '').replace(/!\[/g, '[').replace(/\]\(/g, '] (')
-}
-
-/** the target of an inline link or image, `(` already read: the text up to its matching `)` on the same line */
-function inlineTarget(s: string, from: number): { end: number; target: string } | null {
-  let depth = 0
-  for (let i = from; i < s.length; i++) {
-    const c = s[i]
-    if (c === '\n') return null
-    if (c === '\\') i++
-    else if (c === '(') depth++
-    else if (c === ')') {
-      if (depth === 0) {
-        const body = s.slice(from, i).trim()
-        const target = body.startsWith('<') ? body.slice(1, body.indexOf('>') < 0 ? undefined : body.indexOf('>')) : body.split(/\s/)[0]
-        return { end: i + 1, target }
-      }
-      depth--
-    }
-  }
-  return null
-}
-
-/** an image written exactly as the note editor writes a pasted one: plain alt text and an inline raster image */
-const SAFE_IMAGE = /!\[[^[\]\\\n<>]*\]\(data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]*\)/gi
-
-/** where the label that ends at `]` (index `end`) opens: its matching `[` (-1 when none on the line) */
-function labelStart(s: string, end: number): number {
-  let depth = 0
-  for (let i = end - 1; i >= 0; i--) {
-    const c = s[i]
-    if (c === '\n') return -1
-    if (i > 0 && s[i - 1] === '\\') continue
-    if (c === ']') depth++
-    else if (c === '[') {
-      if (depth === 0) return i
-      depth--
-    }
-  }
-  return -1
-}
-
-function markdownPass(md: string): string {
-  // HTML: comments, then anything shaped like a tag (an angle-bracket web address stays, as a plain address)
-  let out = md.replaceAll('\0', '').replaceAll('\x01', '')
-  out = out.replace(/<!--[\s\S]*?(-->|$)/g, '')
-  out = out.replace(/<(https?:\/\/[^\s<>]+)>/gi, '$1')
-  out = out.replace(/<\/?[A-Za-z!?][^>]*>?/g, '')
-  // images: only inline raster images survive (set aside); any other image goes whole when it points at a web
-  // address, else its alt text stays; reference and shortcut images become plain text
-  const safe: string[] = []
-  out = out.replace(SAFE_IMAGE, (m: string) => `\0${safe.push(m) - 1}\0`)
-  // the labels reference and shortcut images use: their definitions go too, so they never become images or links
-  const imageRefs = new Set<string>()
-  for (const m of out.matchAll(/!\[([^\]\n]*)\](?:\[([^\]\n]*)\])?/g)) imageRefs.add((m[2] || m[1]).trim().toLowerCase())
-  out = out.replace(/!\[/g, '\x01[')
-  // inline links: only to web addresses, else the text alone; a target that never closes on its line loses the syntax
-  let res = ''
-  let last = 0
-  for (let at = out.indexOf('](', last); at >= 0; at = out.indexOf('](', last)) {
-    let slashes = 0
-    while (at - 1 - slashes >= 0 && out[at - 1 - slashes] === '\\') slashes++
-    if (slashes % 2) {
-      res += out.slice(last, at + 2)
-      last = at + 2
-      continue
-    }
-    const t = inlineTarget(out, at + 2)
-    res += out.slice(last, at)
-    const start = t && WEB_LINK.test(t.target) ? labelStart(out, at) : -1
-    if (start > last && out[start - 1] === '\x01') res = res.slice(0, res.length - (at - start + 1))
-    else if (t && WEB_LINK.test(t.target)) res += out.slice(at, t.end)
-    else res += t ? ']' : '] ('
-    last = t ? t.end : at + 2
-  }
-  out = res + out.slice(last)
-  // reference definitions: only to web addresses, and none an image used
-  out = out.replace(/^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s>]*)>?[^\n]*$/gm, (m: string, label: string, target: string) =>
-    WEB_LINK.test(target) && !imageRefs.has(label.trim().toLowerCase()) ? m : ''
-  )
-  return out.replaceAll('\x01', '').replace(/\0(\d+)\0/g, (_m: string, i: string) => safe[Number(i)] ?? '')
+  const tooLarge = 'That file has a note larger than lathe can import.'
+  if (md.length > MAX_MARKDOWN) throw new ImportRejected(tooLarge)
+  const cleaned = cleanNoteMarkdown(md)
+  if (cleaned.length > MAX_MARKDOWN) throw new ImportRejected(tooLarge)
+  return cleaned
 }
 
 /** the drawing element types the canvas page makes; frames, embeds, iframes and anything unknown never */

@@ -2,7 +2,7 @@
 import { dialog } from 'electron'
 import fs from 'node:fs'
 import type { ArchiveAfter, Item, OnboardingCompletePayload } from '@shared/types'
-import { IMPORTS, bookmarksImported, importFailure } from '@shared/importer'
+import { IMPORTS, bookmarksImported, importFailure, noBookmarks } from '@shared/importer'
 import { onlySpace, regularSpaces, siblingsOf, spaceById, spacesOn } from '@shared/ops'
 import { baseColor, isDark } from '@shared/theme'
 import { newId } from '../util/id'
@@ -10,8 +10,8 @@ import { makeItem } from '../commands/builtins'
 import type { CommandContext, Commands } from '../commands/Commands'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { CHROME_BOOKMARKS_PATH, readChromeBookmarks, type BookmarkNode } from './ChromeBookmarks'
-import { SAFARI_BOOKMARKS_PATH, firefoxPlacesPath, readFirefoxBookmarks, readSafariBookmarks, type ParsedBookmarks } from '../import/OtherBookmarks'
+import { CHROME_BOOKMARKS_PATH, readChromeBookmarks, type BookmarkNode, type ParsedBookmarks } from './ChromeBookmarks'
+import { SAFARI_BOOKMARKS_PATH, firefoxPlacesPath, readFirefoxBookmarks, readSafariBookmarks } from '../import/OtherBookmarks'
 import { startLoad } from '../dialogs/PageDialogs'
 
 export const ONBOARDING_URL = 'swyr://onboarding'
@@ -82,8 +82,8 @@ function addBookmarks(core: Core, spaceId: string, profileId: string, nodes: Boo
 }
 
 /** the toast of an import of bookmarks; one that left some out stays longer, and waits for what is open over the page */
-function tellImported(core: Core, w: SwyrWindow | undefined, { links, leftOut }: ParsedBookmarks): void {
-  const told = bookmarksImported(links, leftOut)
+function tellImported(core: Core, w: SwyrWindow | undefined, { links, leftOut, tooDeep }: ParsedBookmarks): void {
+  const told = bookmarksImported(links, leftOut, tooDeep)
   if (leftOut) w?.notice(told)
   else if (!core.test) w?.toast(told)
 }
@@ -111,12 +111,12 @@ function tellFailures(c: Commands): void {
 
 /** the bookmarks of a file into one folder in Pinned, and the answer of the command */
 function takeBookmarks({ core, w }: CommandContext, p: Record<string, unknown>, parsed: ParsedBookmarks, title: string): object {
-  if (!parsed.links) return { error: 'That file has no bookmarks to import.' }
+  if (!parsed.links) return { error: noBookmarks(parsed.tooDeep) }
   const space = targetSpace(core, w, str(p.spaceId))
   if (!space) return { error: 'There is no space to import into.' }
   const folderId = addBookmarks(core, space.id, space.profileId, parsed.nodes, str(p.title) ?? title)
   tellImported(core, w, parsed)
-  return { bookmarks: parsed.links, folders: parsed.folders, leftOut: parsed.leftOut, folderId, spaceId: space.id }
+  return { bookmarks: parsed.links, folders: parsed.folders, leftOut: parsed.leftOut, tooDeep: parsed.tooDeep, folderId, spaceId: space.id }
 }
 
 export function registerOnboardingCommands(c: Commands): void {

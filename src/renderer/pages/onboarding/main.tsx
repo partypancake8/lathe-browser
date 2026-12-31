@@ -37,7 +37,7 @@ const ARCHIVE: { value: ArchiveAfter; label: string }[] = [
 
 const STEPS = ['Welcome', 'Import', 'Make it yours', 'Defaults', 'Done'] as const
 
-type ImportResult = { error?: string; spaces?: number; bookmarks?: number; leftOut?: number; pinned?: number } | null
+type ImportResult = { error?: string; spaces?: number; bookmarks?: number; leftOut?: number; tooDeep?: number; pinned?: number } | null
 
 /** the imports of this first run: the outcome of each by its command, the bookmarks import tried last, and the one that runs */
 interface Imports {
@@ -170,7 +170,7 @@ function ImportStep({ spaces, imports, run }: { spaces: boolean; imports: Import
               ))}
             </div>
           </div>
-          {status((bookmarks && results[bookmarks]) || null, (r) => `${bookmarksImported(r.bookmarks ?? 0, r.leftOut)}.`)}
+          {status((bookmarks && results[bookmarks]) || null, (r) => `${bookmarksImported(r.bookmarks ?? 0, r.leftOut, r.tooDeep)}.`)}
         </div>
       </div>
     </>

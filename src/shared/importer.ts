@@ -18,10 +18,18 @@ export function importFailure(err: unknown, says: { missing: string; wrong: stri
 }
 /** at most this many bookmarks come in, so a huge file cannot flood the sidebar */
 export const BOOKMARK_LIMIT = 2000
-/** what an import of bookmarks did; leftOut: how many more the file has than one import takes */
-export function bookmarksImported(bookmarks: number, leftOut = 0): string {
+/** what an import of bookmarks did; leftOut: how many more the file has, tooDeep: how many of those are in folders nested too deep */
+export function bookmarksImported(bookmarks: number, leftOut = 0, tooDeep = 0): string {
   const did = `Imported ${bookmarks} ${bookmarks === 1 ? 'bookmark' : 'bookmarks'}`
-  return leftOut ? `${did}. ${leftOut} more ${leftOut === 1 ? 'was' : 'were'} left out: one import takes ${BOOKMARK_LIMIT} at most` : did
+  if (!leftOut) return did
+  const most = `one import takes ${BOOKMARK_LIMIT} at most`
+  const deep = tooDeep === 1 ? 'is in a folder nested too deep' : 'are in folders nested too deep'
+  const why = !tooDeep ? most : tooDeep < leftOut ? `${most}, and ${tooDeep} of them ${deep}` : `${tooDeep === 1 ? 'it' : 'they'} ${deep}`
+  return `${did}. ${leftOut} more ${leftOut === 1 ? 'was' : 'were'} left out: ${why}`
+}
+/** why nothing came in from a file of bookmarks */
+export function noBookmarks(tooDeep: number): string {
+  return tooDeep ? 'The bookmarks in that file are in folders nested too deep to import.' : 'That file has no bookmarks to import.'
 }
 // round 3c: the non-affiliation footer (About panel, onboarding, packaging)
 export const NOT_AFFILIATED = 'lathe is not affiliated with The Browser Company. Arc is a trademark of The Browser Company of New York, Inc.'

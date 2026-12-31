@@ -17,6 +17,16 @@
   word-wrap: break-word;
 }
 
+/* a note the editor cannot display: its text as it is stored */
+.note-stored {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .note-prose > * + * {
   margin-top: 0.6em;
 }

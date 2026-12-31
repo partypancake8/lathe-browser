@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { BOOKMARK_LIMIT } from '@shared/importer'
-import type { BookmarkNode } from '../onboarding/ChromeBookmarks'
+import { countBelow, FOLDER_LEVELS, WEB_URL, type BookmarkNode, type ParsedBookmarks } from '../onboarding/ChromeBookmarks'
 import { defaultHistoryPath } from './BrowserHistory'
 
 export const SAFARI_BOOKMARKS_PATH = path.join(os.homedir(), 'Library', 'Safari', 'Bookmarks.plist')
@@ -18,17 +18,8 @@ export function firefoxPlacesPath(): string | null {
   return defaultHistoryPath('firefox')
 }
 
-export interface ParsedBookmarks {
-  nodes: BookmarkNode[]
-  links: number
-  folders: number
-  /** more bookmarks of the file, past the limit of one import */
-  leftOut: number
-}
-
 type Dict = Record<string, unknown>
 const isDict = (v: unknown): v is Dict => typeof v === 'object' && v !== null && !Array.isArray(v)
-const WEB_URL = /^(https?|ftp):\/\//i
 
 const countFolders = (list: BookmarkNode[]): number => list.reduce((n, x) => n + (x.kind === 'folder' ? 1 + countFolders(x.children) : 0), 0)
 const countLinks = (list: BookmarkNode[]): number => list.reduce((n, x) => n + (x.kind === 'folder' ? countLinks(x.children) : 1), 0)
@@ -59,12 +50,20 @@ const SAFARI_ROOTS: Record<string, string | null> = {
   'com.apple.ReadingList': 'Reading List'
 }
 
+const isLeaf = (v: unknown): boolean => isDict(v) && v.WebBookmarkType === 'WebBookmarkTypeLeaf' && typeof v.URLString === 'string' && WEB_URL.test(v.URLString)
+const childrenOf = (v: unknown): unknown => (isDict(v) && v.WebBookmarkType === 'WebBookmarkTypeList' ? v.Children : undefined)
+
 /** the WebBookmarkTypeList tree of Safari's Bookmarks.plist (already parsed to plain objects) */
 export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
   let links = 0
   let leftOut = 0
+  let tooDeep = 0
   const walk = (node: unknown, depth: number): BookmarkNode | null => {
-    if (!isDict(node) || depth > 24) return null
+    if (!isDict(node)) return null
+    if (depth > FOLDER_LEVELS) {
+      tooDeep += countBelow(node, childrenOf, isLeaf)
+      return null
+    }
     const type = node.WebBookmarkType
     if (type === 'WebBookmarkTypeLeaf') {
       const url = typeof node.URLString === 'string' ? node.URLString : ''
@@ -98,7 +97,7 @@ export function parseSafariBookmarks(root: unknown): ParsedBookmarks {
       else nodes.push({ ...parsed, title: as })
     } else nodes.push(parsed)
   }
-  return { nodes, links, folders: countFolders(nodes), leftOut }
+  return { nodes, links, folders: countFolders(nodes), leftOut: leftOut + tooDeep, tooDeep }
 }
 
 /** a minimal XML property list reader (plutil -convert json refuses plists that hold data or date values) */
@@ -215,8 +214,21 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
     }
     let links = 0
     let leftOut = 0
+    // by their row, as the folders of a damaged file can hold each other
+    const reached = new Set<Row>()
+    const deep = new Set<Row>()
     const walk = (r: Row, depth: number): BookmarkNode | null => {
-      if (depth > 24) return null
+      if (depth > FOLDER_LEVELS) {
+        if (deep.has(r)) return null
+        const left = [r]
+        for (let x = left.pop(); x; x = left.pop()) {
+          if (deep.has(x)) continue
+          deep.add(x)
+          if (Number(x.type) === 2) for (const c of kids.get(Number(x.id)) ?? []) left.push(c)
+        }
+        return null
+      }
+      reached.add(r)
       const type = Number(r.type)
       if (type === 1) {
         const url = typeof r.url === 'string' ? r.url : ''
@@ -244,7 +256,9 @@ export function readFirefoxBookmarks(file: string): ParsedBookmarks {
       if (as === null) nodes.push(...parsed.children)
       else nodes.push({ ...parsed, title: as })
     }
-    return { nodes, links: countLinks(nodes), folders: countFolders(nodes), leftOut }
+    let tooDeep = 0
+    for (const r of deep) if (Number(r.type) === 1 && typeof r.url === 'string' && WEB_URL.test(r.url) && !reached.has(r)) tooDeep++
+    return { nodes, links: countLinks(nodes), folders: countFolders(nodes), leftOut: leftOut + tooDeep, tooDeep }
   } finally {
     db?.close()
     cleanup()

@@ -22,6 +22,8 @@
 //   R15 a file with more profiles, spaces, sidebar items or notes than an import takes is refused and changes nothing
 //   R16 also one with very large settings; and a very deep value that an import does not take keeps no file from coming in
 //   R17 an export that cannot be read back: the person is told that it was not checked, not that an import refuses it
+//   R19 a < before a letter in a block of code, in code within a line and in text, and an open comment, come back with &lt;
+//       and all the text after it, a tag in text goes, and the export counts the notes that change
 //   R18 a file with a drawing over the limit, from the button in Settings: refused whole, and Settings says why
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -210,6 +212,7 @@ try {
     assert.equal(await note(o.docId), plain)
     const got = await note(n.docId)
     assert.ok(got.startsWith('Before') && !got.includes('a<b') && !got.includes('mailto:'), 'the note was not changed: ' + got)
+    assert.equal(got, code.replace('(mailto:me@a.example)', '').replace('a<b', 'a&lt;b'))
     assert.equal(said, saved(r.leftOut))
     assert.ok(r.question.detail.includes(r.leftOut), 'the question before the import does not say it: ' + r.question.detail)
     assert.equal(await told(), `lathe data imported: ${r.cameIn}. ${r.leftOut}`)
@@ -245,6 +248,34 @@ try {
     }, 'the images of the control')
     assert.ok(control.images.some((x) => x?.startsWith(web)), short(control.images))
     await t.dispatch('note.setContent', { docId: n.docId, markdown: 'done' })
+  })
+
+  await part('R19', 'notes with a < in code and in text keep what is after it', async () => {
+    const texts = {
+      block: 'Before\n\n```js\nif (a<b) run()\n```\n\nafter the block',
+      line: 'Before `a<b` and `<div>` after the code\n\nand the last line',
+      text: 'Before a<b in a text\n\nand the last line',
+      open: '<!-- never closed\n\nand the last line'
+    }
+    const notes = {}
+    for (const [name, text] of Object.entries(texts)) notes[name] = await newNote(text)
+    const file = await exportTo('r19.json')
+    const said = await told()
+    for (const n of Object.values(notes)) await t.dispatch('note.setContent', { docId: n.docId, markdown: 'changed later' })
+    await importFrom(file)
+    await t.dispatch('overlay.close')
+    const got = {}
+    for (const [name, n] of Object.entries(notes)) got[name] = await note(n.docId)
+    assert.deepEqual(got, {
+      block: 'Before\n\n```js\nif (a&lt;b) run()\n```\n\nafter the block',
+      line: 'Before `a&lt;b` and `` after the code\n\nand the last line',
+      text: 'Before a&lt;b in a text\n\nand the last line',
+      open: '&lt;!-- never closed\n\nand the last line'
+    })
+    assert.equal(said, saved("Changed by the import's cleaning: 4 notes."))
+    // an export of what came in has nothing left to change
+    await exportTo('r19-again.json')
+    assert.equal(await told(), saved(''))
   })
 
   await part('R3', 'a note in a split and a pinned local file do not come back, which is told', async () => {

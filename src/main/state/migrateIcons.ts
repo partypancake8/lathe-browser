@@ -204,7 +204,8 @@ export function iconFromEmoji(value: unknown): SpaceIconName {
   if (typeof value !== 'string') return DEFAULT_SPACE_ICON
   const v = value.trim()
   if (isSpaceIcon(v)) return v
-  return EMOJI_TO_ICON[v.replace(/\uFE0F/g, '')] ?? DEFAULT_SPACE_ICON
+  const emoji = v.replace(/\uFE0F/g, '')
+  return Object.hasOwn(EMOJI_TO_ICON, emoji) ? EMOJI_TO_ICON[emoji] : DEFAULT_SPACE_ICON
 }
 
 /** replace a space's emoji field with an icon field, in place; true when something changed */

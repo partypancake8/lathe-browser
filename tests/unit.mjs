@@ -3264,4 +3264,283 @@ test('the message of an import of bookmarks', () => {
   assert.equal(importer.bookmarksImported(2000, 3000), 'Imported 2000 bookmarks. 3000 more were left out: one import takes 2000 at most')
 })
 
+// ----- the texts of an import (BUGS.md row 2987)
+const { importableMarkdown: cleaned } = await import('../src/main/state/ImportData.ts')
+test('note import: a note without a < that could begin HTML comes in as it was', () => {
+  for (const md of [
+    '# A\n\n- one\n- [ ] two\n\n> three\n\n```js\nif (a > b) run()\n```\n\n[a](https://a.example) **b** `c` \\[d\\]\n',
+    '1<2, <3, x <- 1, a <= b, a <',
+    'an entity &lt;b&gt; &amp;lt; &amp; &#60;i&#62; stays'
+  ])
+    assert.equal(cleaned(md), md)
+})
+test('note import: in a block of code each < that could begin HTML becomes &lt;, in text tags and comments go and the others become &lt;', () => {
+  for (const [md, want] of [
+    ['if (a<b) run()\n\nmore', 'if (a&lt;b) run()\n\nmore'],
+    ['Use `if (a<b) run()` and `<div>` here', 'Use `if (a&lt;b) run()` and `` here'],
+    ['    if (a<b) run()', '    if (a&lt;b) run()'],
+    ['- a\n  ```\n  a<b\n  ```\n\nafter', '- a\n  ```\n  a&lt;b\n  ```\n\nafter'],
+    ['```\na<b\n\nno end', '```\na&lt;b\n\nno end'],
+    ['```js\nif (a<b) run()\n```', '```js\nif (a&lt;b) run()\n```'],
+    ['```\nList<String> x\n```\nList<String> x', '```\nList&lt;String> x\n```\nList x'],
+    ['~~~\n```\n<!-- c --> <b>d</b> <https://a.example>\n~~~', '~~~\n```\n&lt;!-- c --> &lt;b>d&lt;/b> &lt;https://a.example>\n~~~'],
+    ['````\n```\n<i>\n```\n````\n<i>', '````\n```\n&lt;i>\n```\n````\n'],
+    ['a <!-- b\n\n```\n<i>\n```\nc --> d', 'a &lt;!-- b\n\n```\n&lt;i>\n```\nc --> d'],
+    ['a <u>word</u> b', 'a word b'],
+    ['`a <` b', '`a &lt;` b'],
+    ['text <!-- open\n\nand the rest', 'text &lt;!-- open\n\nand the rest'],
+    ['a <!-- c -->\n\nb <!--> c <!---> d', 'a \n\nb  c  d'],
+    ['<b>bold</b> <img src="https://far.example/x.png"> t<br/>', 'bold  t'],
+    ['> ```\n> a<b\n> ```\nif a<b and c\n> d', '> ```\n> a&lt;b\n> ```\nif a&lt;b and c\n> d'],
+    ['<img\n  src="https://far.example/x.png"\n> t', ' t'],
+    ['<img src="https://far.example/x.png" onerror="run()"\n alt=x> t', ' t'],
+    ["n<m with p='->'\n\nsecond paragraph of notes\n\nthird p='x' >\ntail", "n&lt;m with p='->'\n\nsecond paragraph of notes\n\nthird p='x' >\ntail"],
+    ['if a<b title="x > y" then more > end', 'if a&lt;b title="x > y" then more > end'],
+    ['a <b and c\n\nsecond paragraph\n\nd > e', 'a &lt;b and c\n\nsecond paragraph\n\nd > e'],
+    ['<a title="1>0 `" href=\'https://a.example/\'>x</a>', '&lt;a title="1>0 `" href=\'https://a.example/\'>x'],
+    ['<im<b>g src=x> t', '&lt;img src=x> t'],
+    ['<<b>i>x', '&lt;i>x'],
+    ['a <b && c> d', 'a &lt;b && c> d'],
+    ['<https://a.example/x> on', 'https://a.example/x on'],
+    ['<?a b?> <![CDATA[x]]> <!DOCTYPE x> </ <\\!--', '&lt;?a b?> &lt;[CDATA[x]]> &lt;!DOCTYPE x> &lt;/ &lt;\\!--'],
+    ['[mail](mailto:me@a.example) a<b', '[mail] a&lt;b'],
+    ['a<b\r\n```\ra<b\r```', 'a&lt;b\n```\na&lt;b\n```']
+  ]) {
+    assert.equal(cleaned(md), want, JSON.stringify(md))
+    assert.equal(cleaned(want), want, JSON.stringify(want))
+  }
+})
+{
+  const { MarkdownManager } = await import('@tiptap/markdown')
+  const kit = await Promise.all(['@tiptap/starter-kit', '@tiptap/extension-link', '@tiptap/extension-image', '@tiptap/extension-list'].map((m) => import(m)))
+  // the Markdown reader of the note editor with the extensions of renderer/pages/note/main.tsx
+  const manager = new MarkdownManager({
+    extensions: [kit[0].default.configure({ link: false, heading: { levels: [1, 2, 3] } }), kit[1].default, kit[2].default.configure({ allowBase64: true }), kit[3].TaskList, kit[3].TaskItem.configure({ nested: true })]
+  })
+  let found = []
+  // (what the editor would hand to the page's HTML parser, which is not there in this test)
+  manager.parseHTMLToken = (token) => {
+    found.push(`html ${token.raw}`)
+    return { type: 'text', text: token.raw }
+  }
+  const lookAtTokens = (tokens) => {
+    for (const token of tokens.flat()) {
+      if (token.type === 'html') found.push(`token ${token.raw}`)
+      for (const inner of [token.tokens, token.items, token.nestedTokens, token.header, token.rows]) if (inner) lookAtTokens(inner)
+    }
+  }
+  const lookAtNode = (node) => {
+    if (node.type === 'image' && !node.attrs.src.startsWith('data:image/')) found.push(`image ${node.attrs.src}`)
+    // (a mail address in plain text becomes a link to itself)
+    for (const { type, attrs } of node.marks ?? []) if (type === 'link' && !/^https?:\/\//i.test(attrs.href) && attrs.href !== `mailto:${node.text}`) found.push(`link ${attrs.href}`)
+    for (const child of node.content ?? []) lookAtNode(child)
+  }
+  /** the HTML, far images and links to anything but the web that the note editor finds in a text, and in what it then writes, twice */
+  const live = (md) => {
+    found = []
+    for (let i = 0; i < 3 && !found.length; i++) {
+      lookAtTokens(manager.createLexer().lex(md))
+      const doc = manager.parse(md)
+      lookAtNode(doc)
+      md = manager.serialize(doc)
+    }
+    return found
+  }
+  const far = 'src="https://far.example/x.png">'
+  const img = `<img ${far}`
+  const nb = '\u00a0\u00a0'
+  const quoted = ['> <a href=\n> "mailto:me@a.example" title="`">mail</a>`', `1. a\n\n${nb}<div\n${nb}\`><img ${far}\``]
+  /** a link with a title, and a block after it */
+  const titled = (code) => ['[a](https://a.example "x)', '\\`\\`\\`")', '', '```', code, '```'].join('\n')
+  const title = '[a](https://a.example "'
+  const titles = [titled(img), titled('[m](mailto:me@a.example)'), `${title}y\\" \\\`") \`<\`[](https://a.example)\`img ${far}\``]
+  const starts = ['<?', '<!x', '<![CDATA[', '<pre', '<script', '<style', '<textarea', '<svg', '</', '</div', '<x-y', '<DIV', '<!--', '<\\!--', '<a b="', '<img\n', '<img\t']
+  const spaces = ['\u00a0', '\u200b', '\u2003', '\ufeff', '\u2028', '\t', '\f', '\v']
+  const pieces = [
+    ...quoted,
+    ...titles,
+    title,
+    `${title}x)`,
+    `${title}y\\" `,
+    ...['\\`\\`\\`', '\\~\\~\\~', '\\`', '\\# ', '\\> ', '\\- ', '1\\. ', '\\[b\\]\\: https://a.example ', '\\<div', '\\'].flatMap((s) => [`${title}x)\n${s}")`, `${title}y\\" ${s}")`, `${s}")`]),
+    '`<`', '`< `', '[](https://a.example)', `\`img ${far}\``,
+    ...starts,
+    ...starts.map((s) => `1. a\n\n${nb}${s}\n${nb}\`><img ${far}\``),
+    ...spaces.flatMap((s) => [`${s}\`\`\``, `${s}${img}`, `<${s}img ${far}`]),
+    ...['', '> ', '- ', '1. ', 'iv) ', '- [ ] ', '    ', '  ', '# ', '|'].flatMap((s) => [s + img, `${s}\`\`\`\n${s}${img}`, `${s}\`\`\``]),
+    `\`${img}\``, `\`><img ${far}\``, `\`\`\`\n${img}\n\`\`\``, '```js\nif (a<b) run()\n```', `~~~\n${img}\n~~~`, `\`\`\`\`\n\`\`\`\n${img}\n\`\`\`\n\`\`\`\``, `~~~\n\`\`\`\n${img}\n~~~`,
+    '`', '``', '```', '````', '~~~', '~~~ a<b `', '```a`b', '-->', '<!-->', ']]>', '?>', '>', '<', '"', '\\', '**', '~~', '===', '|-|-|', '', '', 'text',
+    '<a title="1>0 `" href="mailto:me@a.example">x</a>', '<IMG SRC=https://far.example/x.png>', `<im<b>g ${far}`, `<<b>img ${far}`,
+    `&lt;img ${far}`, `&#60;img ${far}`, `&#x3c;img ${far}`, '&#96;&#96;&#96;', '&#10;', '&#91;a&#93;: ',
+    '[r]', '[r', '[r\\]', '[r]: https://a.example', '[r]: https://a.example "', '[r]: https://a.example "t\n\\`\\`\\`\n"', '[r]: https://a.example "t\n\\<\\!-- "', '[a](mailto:me@a.example)', '[a](https://a.example "\\<img>")', 'https://a.example/<', '![a](https://far.example/x.png)'
+  ]
+  const between = ['\n', '\n', '\n\n', '', ' ', '\n> ', '\n  ', '\r', '\r\n']
+  test('note import: the note editor finds no HTML and no far image in what came in, also once it has written the note, and a second import changes nothing', () => {
+    // (the controls)
+    for (const md of [...quoted, ...titles, img, `1. a\n\n${nb}<pre\n${nb}\`><img ${far}\``, '![a](https://far.example/x.png)', '[a](mailto:me@a.example)', `  \`\`\`\n\`\`\`\n${img}`]) assert.ok(live(md).length, `the control: ${md}`)
+    let examined = 0
+    let stopped = 0
+    const reads = (md) => {
+      try {
+        manager.parse(md)
+        return true
+      } catch {
+        return false
+      }
+    }
+    /** the tags and comments taken out as an import did it before */
+    const without = (md) => md.replace(/<!--[\s\S]*?(-->|$)/g, '').replace(/<(https?:\/\/[^\s<>]+)>/gi, '$1').replace(/<\/?[A-Za-z!?][^>]*>?/g, '')
+    /** the cleaning as it was before */
+    const before = (md) => {
+      let out = md.replace(/\r\n?/g, '\n')
+      for (let last = ''; out !== last; ) {
+        last = out
+        out = without(out)
+      }
+      return cleaned(out)
+    }
+    /** whether all of a is in b, in its order */
+    const holds = (b, a) => {
+      let i = 0
+      for (const c of b) if (c === a[i]) i++
+      return i === a.length
+    }
+    const plain = (s) => s.replaceAll('&lt;', '<')
+    /** how many texts the reader does not take, and how many of them it took as they were cleaned before */
+    let unread = 0
+    let newly = 0
+    /** (fixed: the text is no made one, and the reader has to get through it) */
+    const check = (md, fixed = false) => {
+      const out = cleaned(md)
+      if (fixed) assert.ok(reads(out), JSON.stringify(out))
+      // this holds whatever the reader makes of the text
+      assert.doesNotMatch(out, /<(?:[A-Za-z/!?\\]|\s*`)/, JSON.stringify(md))
+      assert.equal(cleaned(out), out, JSON.stringify(md))
+      // what the import kept before when it took out tags and comments is kept now (without the brackets of links and images, which are cleaned apart from this)
+      const bare = md.replace(/\r\n?/g, '\n').replace(/[[\]]/g, '|')
+      assert.ok(holds(plain(cleaned(bare)), plain(without(bare))), JSON.stringify([bare, cleaned(bare), without(bare)]))
+      try {
+        assert.deepEqual(live(out), [], JSON.stringify([md, out]))
+        examined++
+      } catch (err) {
+        // (texts the reader or the writer does not take are not counted)
+        if (!(err instanceof TypeError)) throw err
+        assert.deepEqual(found, [], JSON.stringify([md, out]))
+        stopped++
+      }
+      if (!reads(out)) {
+        unread++
+        if (reads(before(md))) newly++
+      }
+    }
+    for (const piece of pieces) check(piece, true)
+    // the same texts each time
+    let seed = 91
+    const pick = (from) => from[(seed = (seed * 48271) % 2147483647) % from.length]
+    const made = 8000
+    for (let i = 0; i < made; i++) {
+      let md = pick(pieces)
+      for (let k = 0; k <= i % 8; k++) md += pick(between) + pick(pieces)
+      check(md)
+    }
+    assert.equal(examined + stopped, pieces.length + made)
+    assert.ok(examined > 7000, `${examined} texts were read whole`)
+    console.log(`   ${examined} cleaned texts read and written, ${stopped} not counted; not read ${unread}, of them ${newly} read before`)
+  })
+}
+test('note import: a very long note with very many < is cleaned in a moment', () => {
+  const limit = 2 * 1024 * 1024
+  const long = (piece, start = '') => start + piece.repeat(Math.floor((limit / 8 - start.length) / piece.length))
+  for (const md of [long('<'), long('<a'), long('/', '<a'), long(' ', '<a b'), long(' b', '<a'), long('<!--'), long('`'), long('~'), long('`', '~~~\n~~~'), long('<a b="'), long('<>'), long('<a b=" <a c=\''), long('```\na<b\n```\n'), long('[a\n'), long('\\')]) {
+    // (stopped after five seconds; it takes well under one)
+    const out = vm.runInNewContext('f()', { f: () => cleaned(md) }, { timeout: 5000 })
+    assert.equal(typeof out, 'string', md.slice(0, 20))
+  }
+  // (a note that is over the limit once it is cleaned is refused like one that comes with that size)
+  for (const md of ['a'.repeat(limit + 1), '<!x '.repeat(limit / 4)]) assert.throws(() => cleaned(md), /That file has a note larger than lathe can import\./)
+  assert.equal(cleaned('a'.repeat(limit)).length, limit)
+})
+{
+  const { iconFromEmoji, migrateSpaceIcon } = await import('../src/main/state/migrateIcons.ts')
+  const { isSpaceIcon } = await import('../src/shared/spaceIcons.ts')
+  test('the icon of a space: a saved or imported word that is no icon gives the default one', () => {
+    const standard = iconFromEmoji('no such icon')
+    assert.ok(isSpaceIcon(standard))
+    for (const word of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      assert.equal(iconFromEmoji(word), standard, word)
+      const space = { emoji: word }
+      migrateSpaceIcon(space)
+      assert.deepEqual(space, { icon: standard }, word)
+    }
+  })
+}
+{
+  const { parseSidebar, summarize } = await import('../src/main/import/ArcImport.ts')
+  const { parseChromeBookmarks } = await import('../src/main/onboarding/ChromeBookmarks.ts')
+  const { parseSafariBookmarks, readFirefoxBookmarks } = await import('../src/main/import/OtherBookmarks.ts')
+  const WAYS = 100
+  /** a folder in a folder and so on, each with one link: made(depth, inner) is the folder at that depth */
+  const nested = (made, levels = WAYS) => {
+    let inner = null
+    for (let depth = levels; depth >= 1; depth--) inner = made(depth, inner)
+    return inner
+  }
+  test('import: the tabs of a sidebar file in folders nested too deep are counted as left out', () => {
+    const items = []
+    for (let d = 0; d < WAYS; d++) {
+      items.push({ id: `t${d}`, parentID: d ? `f${d}` : 'root', data: { tab: { savedURL: `https://a.example/${d}`, savedTitle: `${d}` } } })
+      items.push({ id: `f${d + 1}`, parentID: d ? `f${d}` : 'root', title: `F${d + 1}`, data: { list: {} } })
+    }
+    const file = (list) => ({ sidebar: { containers: [{ global: {} }, { spaces: [{ id: 's', title: 'S', containerIDs: [{ pinned: {} }, 'root'] }], items: list }] } })
+    const got = summarize(parseSidebar(file(items)))
+    assert.equal(got.pinned, 13)
+    assert.equal(got.skipped, WAYS - 13)
+    // (one whose address may not open is counted once, and a file that comes in whole says nothing)
+    items.find((x) => x.id === 't50').data.tab.savedURL = 'data:text/plain,x'
+    assert.equal(summarize(parseSidebar(file(items))).skipped, WAYS - 13)
+    assert.equal('skipped' in summarize(parseSidebar(file(items.slice(0, 20)))), false)
+  })
+  /** in: how many links came in; out: how many the count says did not */
+  const both = (r) => [r.links, r.leftOut, r.tooDeep]
+  test('import: the bookmarks of Chrome in folders nested too deep are counted as left out', () => {
+    const link = (d) => ({ type: 'url', name: `${d}`, url: `https://a.example/${d}` })
+    const bar = (levels) => ({ roots: { bookmark_bar: { type: 'folder', name: 'Bar', children: [nested((d, inner) => ({ type: 'folder', name: `F${d}`, children: [link(d), { type: 'url', url: 'javascript:1' }, ...(inner ? [inner] : [])] }), levels)] } } })
+    assert.deepEqual(both(parseChromeBookmarks(bar(WAYS))), [23, WAYS - 23, WAYS - 23])
+    assert.deepEqual(both(parseChromeBookmarks(bar(23))), [23, 0, 0])
+    assert.deepEqual(both(parseChromeBookmarks(bar(50_000))), [23, 50_000 - 23, 50_000 - 23])
+  })
+  test('import: the bookmarks of Safari in folders nested too deep are counted as left out', () => {
+    const link = (d) => ({ WebBookmarkType: 'WebBookmarkTypeLeaf', URLString: `https://a.example/${d}` })
+    const root = { Children: [nested((d, inner) => ({ WebBookmarkType: 'WebBookmarkTypeList', Title: `F${d}`, Children: [link(d), ...(inner ? [inner] : [])] }))] }
+    assert.deepEqual(both(parseSafariBookmarks(root)), [23, WAYS - 23, WAYS - 23])
+  })
+  test('import: the bookmarks of Firefox in folders nested too deep are counted as left out', () => {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-deep91-'))
+    try {
+      const file = path.join(dir, 'places.sqlite')
+      const db = new DatabaseSync(file)
+      db.exec('CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT); CREATE TABLE moz_bookmarks (id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, parent INTEGER, position INTEGER, title TEXT, guid TEXT)')
+      const add = db.prepare('INSERT INTO moz_bookmarks VALUES (?, ?, ?, ?, ?, ?, ?)')
+      add.run(1, 2, null, 0, 0, 'toolbar', 'toolbar_____')
+      for (let d = 1; d <= WAYS; d++) {
+        db.prepare('INSERT INTO moz_places VALUES (?, ?)').run(d, `https://a.example/${d}`)
+        add.run(1000 + d, 2, null, d === 1 ? 1 : 999 + d, 0, `F${d}`, `folder${d}`)
+        add.run(5000 + d, 1, d, 1000 + d, 0, `${d}`, `link${d}`)
+      }
+      db.close()
+      assert.deepEqual(both(readFirefoxBookmarks(file)), [23, WAYS - 23, WAYS - 23])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test('the message of an import of bookmarks: what was left out for its depth', () => {
+    assert.equal(importer.bookmarksImported(3, 1, 1), 'Imported 3 bookmarks. 1 more was left out: it is in a folder nested too deep')
+    assert.equal(importer.bookmarksImported(3, 7, 7), 'Imported 3 bookmarks. 7 more were left out: they are in folders nested too deep')
+    assert.equal(importer.bookmarksImported(2000, 9, 2), 'Imported 2000 bookmarks. 9 more were left out: one import takes 2000 at most, and 2 of them are in folders nested too deep')
+    assert.equal(importer.noBookmarks(0), 'That file has no bookmarks to import.')
+    assert.equal(importer.noBookmarks(4), 'The bookmarks in that file are in folders nested too deep to import.')
+  })
+}
+
 console.log(`unit: ${n} passed`)

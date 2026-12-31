@@ -1,7 +1,7 @@
 // swyr://note/<id>: a focused editor for one note. Title on top, rich text below, saved as Markdown once
 // typing pauses for 500 ms, and every 2 s while it does not.
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
@@ -31,12 +31,21 @@ type Loaded = (NoteDocument & { rev?: number }) | null | undefined
 
 /**
  * a text of the note that was not typed here goes into the editor. Undo starts afresh from it: it is no undo step itself, and
- * the steps before it belong to the text it replaced, so they would take away what was written elsewhere
+ * the steps before it belong to the text it replaced, so they would take away what was written elsewhere. false: the editor
+ * cannot display this text, and what it holds is not the note
  */
-function putText(editor: Editor, markdown: string): void {
-  editor.commands.setContent(markdown, { contentType: 'markdown', emitUpdate: false })
-  const { doc, selection, plugins } = editor.state
-  editor.view.updateState(EditorState.create({ doc, selection, plugins }))
+function putText(editor: Editor, markdown: string): boolean {
+  try {
+    // (the document is made here, so that one that cannot be made is caught too)
+    const read = editor.schema.nodeFromJSON(editor.storage.markdown.manager.parse(markdown))
+    editor.commands.setContent(read, { emitUpdate: false })
+    const { doc, selection, plugins } = editor.state
+    editor.view.updateState(EditorState.create({ doc, selection, plugins }))
+    return true
+  } catch (err) {
+    console.error('[swyr] note not displayed', err instanceof Error ? err.name : 'error')
+    return false
+  }
 }
 
 /** an image that was not added: the note could not be saved with it, or its file could not be read */
@@ -217,6 +226,15 @@ function openLink(view: EditorView, event: MouseEvent): boolean {
   return true
 }
 
+/** a note's text as it is stored, in parts: one line of millions of characters (an image) in one part is not wrapped to the page */
+const StoredText = memo(function StoredText({ text }: { text: string }): ReactNode {
+  return (
+    <pre className="note-stored" data-note-stored="">
+      {text.match(/[^]{1,100000}/gu)}
+    </pre>
+  )
+})
+
 function NotePage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
@@ -237,6 +255,10 @@ function NotePage(): ReactNode {
   /** the images of the last paste, drop or pick that were not added, each with the reason */
   const [leftOut, setLeftOut] = useState<LeftOut[]>([])
   const [linking, setLinking] = useState(false)
+  /** the note's text when the editor cannot display it: the page shows it as it is stored (null: the editor has it) */
+  const [stored, setStored] = useState<string | null>(null)
+  /** that is so now: the editor does not hold the note, so the page sends no text of it */
+  const notShown = useRef(false)
   const rev = useRef(0)
   /** edits made in the page, and how many of them the last accepted save held */
   const edits = useRef(0)
@@ -291,11 +313,13 @@ function NotePage(): ReactNode {
    */
   const save = useCallback(
     async (markdown: string, going = false): Promise<void> => {
-      if (other.current !== null || (going && goingEdits.current === edits.current)) return
+      if (notShown.current || other.current !== null || (going && goingEdits.current === edits.current)) return
       setStatus('saving')
       const sent = edits.current
       if (going) goingEdits.current = sent
       await invoke('note.setContent', { docId: DOC_ID, markdown, baseRev: rev.current, page: PAGE, ...(going ? { going, title: titleRef.current } : {}) }).then((res) => {
+        // the page went on to a text the editor cannot display: there is nothing here to ask about
+        if (notShown.current) return
         const r = res as { ok?: boolean; rev?: number; markdown?: string; copied?: string; tooLarge?: boolean } | null
         if (r?.ok === false) {
           setStatus('idle')
@@ -329,19 +353,39 @@ function NotePage(): ReactNode {
   const saver = useMemo(() => debounce((markdown: string) => void save(markdown), SAVE_MS, MAX_SAVE_MS), [save])
   const titleSaver = useMemo(() => debounce((t: string) => void invoke('note.setTitle', { docId: DOC_ID, title: t, fromPage: true, page: PAGE }), 300, MAX_SAVE_MS), [])
 
+  /** the note's text goes on the page: into the editor, or as it is stored when the editor cannot display it */
+  const show = useCallback(
+    (markdown: string): void => {
+      if (!editor) return
+      notShown.current = !putText(editor, markdown)
+      setStored(notShown.current ? markdown : null)
+      if (!notShown.current) return
+      // nothing typed here before is left to save, or to ask about
+      saver.cancel()
+      other.current = null
+      savedEdits.current = edits.current
+      markUnsaved(false)
+      setConflict(false)
+      setCopyFailed(false)
+      setTooLarge(false)
+      setLinking(false)
+      setStatus('idle')
+    },
+    [editor, saver]
+  )
   /** the note's own version is loaded into the editor: the page is a plain editor of the note again */
   const showOther = useCallback((): void => {
     if (!editor || other.current === null) return
     // a save still waiting holds the text being let go: it never goes out
     saver.cancel()
-    putText(editor, other.current)
+    show(other.current)
     other.current = null
     savedEdits.current = edits.current
     markUnsaved(false)
     setConflict(false)
     setCopyFailed(false)
-    setStatus('saved')
-  }, [editor, saver])
+    if (!notShown.current) setStatus('saved')
+  }, [editor, saver, show])
   useEffect(() => {
     leaveMine.current = showOther
   }, [showOther])
@@ -407,7 +451,7 @@ function NotePage(): ReactNode {
         } else {
           saver.cancel()
           rev.current = u.rev ?? rev.current
-          putText(editor, u.markdown)
+          show(u.markdown)
         }
       }
       // (a title typed here and not saved yet goes out in a moment, and is the later one)
@@ -423,10 +467,11 @@ function NotePage(): ReactNode {
       // a later change is on the page already
       if ((nd.rev ?? 0) < rev.current) return
       rev.current = nd.rev ?? 0
-      putText(editor, nd.markdown)
+      show(nd.markdown)
       if (!nd.markdown) editor.commands.focus('end')
     })
     const onUpdate = (): void => {
+      if (notShown.current) return
       edits.current++
       saver.run(editor.getMarkdown())
     }
@@ -439,7 +484,7 @@ function NotePage(): ReactNode {
       window.removeEventListener('beforeunload', leave)
       leave()
     }
-  }, [editor, save, saver, titleSaver, keepCopy, showConflict])
+  }, [editor, save, saver, titleSaver, keepCopy, showConflict, show])
 
   useEffect(() => {
     titleRef.current = title
@@ -477,6 +522,11 @@ function NotePage(): ReactNode {
               {conflict || tooLarge ? 'Not saved' : status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
             </span>
           </div>
+          {stored !== null && (
+            <div className="mb-3 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px] font-semibold" role="alert" data-note-not-shown="">
+              this note could not be displayed as formatted text. it is shown as stored, unchanged, and cannot be edited here.
+            </div>
+          )}
           {tooLarge && (
             <div className="mb-3 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px] font-semibold" role="alert" data-note-too-large="">
               This note is too large to save. Everything is still here, and the note keeps what was saved last. Take out what you added last, for example an image, and it
@@ -531,7 +581,7 @@ function NotePage(): ReactNode {
               }
             }}
           />
-          {editor && (
+          {editor && stored === null && (
             <div className="mt-3">
               <Toolbar editor={editor} onLink={() => setLinking((v) => !v)} onImage={() => fileRef.current?.click()} />
               {linking && <LinkField editor={editor} onDone={() => setLinking(false)} />}
@@ -540,7 +590,8 @@ function NotePage(): ReactNode {
         </div>
       </header>
       <main className="mx-auto max-w-[760px] px-10 pt-4 pb-24">
-        <EditorContent editor={editor} />
+        {stored !== null && <StoredText text={stored} />}
+        <EditorContent editor={editor} hidden={stored !== null} />
       </main>
       <input
         ref={fileRef}
