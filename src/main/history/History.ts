@@ -4,8 +4,11 @@
 import { app, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pageKey } from '@shared/pageMatch'
+import { PAGE_SEARCH_MS, SEARCH_MS, Turns } from '@shared/steps'
 import type { HistoryEntry } from '@shared/types'
-import { queryVisits, type Visit } from './query'
+import type { Visit } from './query'
+import { HistoryIndex, PageTexts, rankSteps, searchSteps } from './rank'
 import { inPageStep, newInPageRun, type InPageRun } from './inPage'
 import { profileOf } from '../profiles/Profiles'
 import { onQuitCleanup } from '../util/QuitCleanup'
@@ -14,7 +17,12 @@ export const HISTORY_LIMIT = 50000
 const WRITE_DELAY_MS = 800
 /** an in-page entry that was only replaced is written at the latest this long after */
 const IN_PAGE_WRITE_MS = 10_000
-
+/** what the searches of the command bar and the History page keep of a history is let go this long after the last one */
+const INDEX_KEPT_MS = 60_000
+/** a search of the command bar waits this long for an index being made, then goes over the pages that are in it */
+const INDEX_WAIT_MS = 250
+/** a typed address, or a page picked in the command bar, counts for a navigation to it that starts within this time */
+const TYPED_MS = 30_000
 
 const RECORDABLE = /^(https?|file):/i
 
@@ -28,6 +36,15 @@ export interface VisitRange {
 }
 const inRange = (v: Visit, r: VisitRange): boolean => (r.from === undefined || v.visitedAt >= r.from) && (r.to === undefined || v.visitedAt < r.to)
 
+const siteHost = (url: string): string => /^[a-z]+:\/\/(?:[^/?#]*@)?(?:www\.)?([^/?#]*)/i.exec(url)?.[1].toLowerCase() ?? ''
+
+/** an address typed, or a page picked in the command bar, that is about to be opened */
+interface Typed {
+  url: string
+  at: number
+  clears: number
+}
+
 export class History {
   private readonly lists = new Map<string, Visit[]>()
   private readonly dirty = new Set<string>()
@@ -36,6 +53,22 @@ export class History {
   private slowTimer: NodeJS.Timeout | null = null
   /** profiles whose history file exists but could not be read: kept in memory only, the file is never overwritten */
   private readonly unreadable = new Set<string>()
+  /** the pages of a list for the command bar's search, begun with the first text typed (never for an empty one) */
+  private readonly indexes = new Map<string, { index: HistoryIndex; of: Visit[]; ready: Promise<unknown> }>()
+  private texts = new PageTexts()
+  private searchTimer: NodeJS.Timeout | null = null
+  /** searches and the making of an index share the main thread with the windows: one short slice, then what else waits */
+  private readonly turns = new Turns((fn) => void setImmediate(fn))
+  /** how many times visits were removed: a search that was under way then starts over */
+  private removals = 0
+  /** the indexes being put in order (inOrder) */
+  private readonly sorting = new Map<HistoryIndex, Promise<unknown>>()
+  /** the last question of each asker (a History page, a command bar), while it is being answered */
+  private readonly asked = new Map<string, object>()
+  /** the last address typed or picked per profile, until its visit is recorded */
+  private readonly typed = new Map<string, Typed>()
+  /** how often the history was cleared: what was typed before is not marked after */
+  private clears = 0
   readonly dir: string
 
   constructor(dir = path.join(app.getPath('userData'), 'history')) {
@@ -120,22 +153,50 @@ export class History {
     return [...ids]
   }
 
-  /** record a committed main-frame navigation; returns false when it is not recordable */
-  record(profileId: string, url: string, title: string, inPage = false): boolean {
+  /** an address was typed, or a page picked in the command bar, and is about to be opened: the visit it leads to is marked (watch) */
+  noteTyped(profileId: string, url: string): void {
+    if (!isPrivateProfileId(profileId) && RECORDABLE.test(url) && URL.canParse(url)) this.typed.set(profileId, { url: new URL(url).href, at: Date.now(), clears: this.clears })
+  }
+
+  /** the note a navigation that starts at this address is the one to, if any */
+  private noteFor(profileId: string, url: string): Typed | null {
+    const t = this.typed.get(profileId)
+    return t && Date.now() - t.at <= TYPED_MS && pageKey(t.url) === pageKey(url) ? t : null
+  }
+
+  /** the navigation of a note is over, wherever it led: no later one is marked for it */
+  private noteOver(note: Typed): void {
+    for (const [id, t] of this.typed) if (t === note) this.typed.delete(id)
+  }
+
+  /** record a committed main-frame navigation; returns false when it is not recordable. typed: see Visit */
+  record(profileId: string, url: string, title: string, inPage = false, typed = false): boolean {
     if (!RECORDABLE.test(url)) return false
     const l = this.list(profileId)
     const last = l[l.length - 1]
     const now = Date.now()
+    const index = this.indexes.get(profileId)?.index
     // a reload or an in-page hop to the same URL a moment later is the same visit
     if (last && last.url === url && (inPage || now - last.visitedAt < 1500)) {
-      if (title) last.title = title
-      last.visitedAt = now
-    } else {
-      l.push({ url, title, visitedAt: now })
-      if (l.length > HISTORY_LIMIT) l.splice(0, l.length - HISTORY_LIMIT)
-    }
+      const again = (): void => {
+        if (title) last.title = title
+        last.visitedAt = now
+        if (typed) last.typed = true
+      }
+      if (index) index.changed(l.length - 1, last, again)
+      else again()
+    } else this.push(profileId, l, { url, title, visitedAt: now, ...(typed ? { typed: true } : {}) })
     this.touch(profileId)
     return true
+  }
+
+  private push(profileId: string, l: Visit[], visit: Visit): void {
+    const index = this.indexes.get(profileId)?.index
+    l.push(visit)
+    index?.added(visit)
+    if (l.length <= HISTORY_LIMIT) return
+    const gone = l.splice(0, l.length - HISTORY_LIMIT)
+    index?.trimmed(gone)
   }
 
   /**
@@ -153,10 +214,16 @@ export class History {
     if (prev) for (let i = l.length - 1; i >= Math.max(0, l.length - 200); i--) if (l[i] === prev) at = i
     if (at < 0) run.last = null
     const step = inPageStep(run, url, now)
+    const index = this.indexes.get(profileId)?.index
     if (step === 'replace' && run.last) {
-      run.last.url = url
-      if (title) run.last.title = title
-      run.last.visitedAt = now
+      const entry = run.last
+      const replace = (): void => {
+        entry.url = url
+        if (title) entry.title = title
+        entry.visitedAt = now
+      }
+      if (index) index.changed(at, entry, replace)
+      else replace()
       // written with the next write, or within IN_PAGE_WRITE_MS: a replaced entry does not rewrite the file each time
       this.dirty.add(profileId)
       if (!this.timer && !this.slowTimer) this.slowTimer = setTimeout(() => this.flush(), IN_PAGE_WRITE_MS)
@@ -165,14 +232,17 @@ export class History {
     const last = l[l.length - 1]
     // the same address again a moment later is the same visit
     if (last && last.url === url) {
-      if (title) last.title = title
-      last.visitedAt = now
+      const again = (): void => {
+        if (title) last.title = title
+        last.visitedAt = now
+      }
+      if (index) index.changed(l.length - 1, last, again)
+      else again()
       // that entry is not one this run made (a full load, another tab): the run's next change does not replace it
       run.last = null
     } else {
       const visit = { url, title, visitedAt: now }
-      l.push(visit)
-      if (l.length > HISTORY_LIMIT) l.splice(0, l.length - HISTORY_LIMIT)
+      this.push(profileId, l, visit)
       run.last = visit
     }
     this.touch(profileId)
@@ -182,6 +252,8 @@ export class History {
   /** a deleted profile: its visits and its history file go */
   forgetProfile(profileId: string): void {
     this.lists.delete(profileId)
+    this.removed()
+    this.typed.delete(profileId)
     this.dirty.delete(profileId)
     this.unreadable.delete(profileId)
     try {
@@ -198,7 +270,9 @@ export class History {
     for (let i = l.length - 1; i >= Math.max(0, l.length - 20); i--) {
       if (l[i].url === url) {
         if (l[i].title !== title) {
-          l[i].title = title
+          const index = this.indexes.get(profileId)?.index
+          if (index) index.changed(i, l[i], () => (l[i].title = title))
+          else l[i].title = title
           this.touch(profileId)
         }
         return
@@ -206,13 +280,90 @@ export class History {
     }
   }
 
-  query(opts: { query?: string; limit?: number; profiles?: string | readonly string[]; dedupe?: boolean } = {}): HistoryEntry[] {
-    return queryVisits(
-      this.ids(opts.profiles).map((id) => ({ profileId: id, visits: this.list(id) })),
-      opts.query ?? '',
-      opts.limit ?? 100,
-      opts.dedupe !== false
-    )
+  /**
+   * the visits for what is typed on the History page, newest first (history/rank.ts); past PAGE_SEARCH_MS of work those
+   * found so far. asker: a page that wants the answer to its last question only; one before it ends with no rows
+   */
+  query(opts: { query?: string; limit?: number; profiles?: string | readonly string[]; dedupe?: boolean; asker?: string } = {}): Promise<HistoryEntry[]> {
+    if (opts.query) this.keepForSearch()
+    return this.lastOf(opts.asker, (wanted) => {
+      const lists = this.ids(opts.profiles).map((id) => ({ profileId: id, visits: this.list(id) }))
+      return this.turns.run(searchSteps(lists, opts.query ?? '', opts.limit ?? 100, opts.dedupe !== false, this.texts), PAGE_SEARCH_MS, wanted)
+    })
+  }
+
+  /** the answer of a search; a newer question of the same asker ends it, with no rows */
+  private async lastOf(asker: string | undefined, search: (wanted: () => boolean) => Promise<HistoryEntry[] | undefined>): Promise<HistoryEntry[]> {
+    const question = {}
+    if (asker) this.asked.set(asker, question)
+    const wanted = (): boolean => !asker || this.asked.get(asker) === question
+    try {
+      return await this.unremoved(() => search(wanted))
+    } finally {
+      if (asker && wanted()) this.asked.delete(asker)
+    }
+  }
+
+  /** the pages for what is typed in the command bar, best first (history/rank.ts; own: the addresses the person chose besides typed ones); past SEARCH_MS of work the best so far. Nothing typed gives none */
+  async suggest(query: string, limit: number, profiles?: string | readonly string[], own: readonly string[] = [], asker?: string): Promise<HistoryEntry[]> {
+    if (!query.trim()) return []
+    this.keepForSearch()
+    return this.lastOf(asker, async (wanted) => {
+      const lists = this.ids(profiles).map((id) => ({ profileId: id, ...this.index(id) }))
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([Promise.all(lists.map((l) => l.ready)), new Promise((r) => (timer = setTimeout(r, INDEX_WAIT_MS)))])
+      clearTimeout(timer)
+      // (the order the pages are looked at in, kept until the history changes, is not in the time of the search)
+      for (const { index } of lists) await this.inOrder(index)
+      return this.turns.run(rankSteps(lists, query, limit, Date.now(), own), SEARCH_MS, wanted)
+    })
+  }
+
+  /** puts the pages of an index in order. A newer key does not end this: its search waits for the same work */
+  private inOrder(index: HistoryIndex): Promise<unknown> {
+    let sorting = this.sorting.get(index)
+    if (!sorting) {
+      const used = (): boolean => [...this.indexes.values()].some((x) => x.index === index)
+      sorting = this.turns.run(index.sort(), Infinity, used).finally(() => this.sorting.delete(index))
+      this.sorting.set(index, sorting)
+    }
+    return sorting
+  }
+
+  /** the answer of a search during which no visit was removed */
+  private async unremoved(search: () => Promise<HistoryEntry[] | undefined>): Promise<HistoryEntry[]> {
+    for (;;) {
+      const before = this.removals
+      const rows = await search()
+      if (before === this.removals) return rows ?? []
+    }
+  }
+
+  private keepForSearch(): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    this.searchTimer = setTimeout(() => this.forgetSearch(), INDEX_KEPT_MS)
+    this.searchTimer.unref()
+  }
+
+  /** also at once when visits are removed: nothing of them is kept (a search under way fills the texts it began with, not these) */
+  private forgetSearch(): void {
+    this.indexes.clear()
+    this.texts = new PageTexts()
+  }
+
+  private removed(): void {
+    this.removals++
+    this.forgetSearch()
+  }
+
+  private index(profileId: string): { index: HistoryIndex; ready: Promise<unknown> } {
+    const of = this.list(profileId)
+    const known = this.indexes.get(profileId)
+    if (known?.of === of) return known
+    const index = new HistoryIndex(of, Date.now())
+    const ready = this.turns.run(index.build(), Infinity, () => this.indexes.get(profileId)?.index === index)
+    this.indexes.set(profileId, { index, of, ready })
+    return { index, ready }
   }
 
   /** the addresses visited in a time range (one profile), newest last */
@@ -251,13 +402,16 @@ export class History {
     const taken = fresh.sort(byTime).slice(leftOut)
     if (!taken.length) return { added: 0, leftOut }
     this.lists.set(profileId, [...l, ...taken].sort(byTime))
+    this.indexes.delete(profileId)
     this.touch(profileId)
     this.flush()
     return { added: taken.length, leftOut }
   }
 
-  /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms) */
+  /** remove every visit (or only those in a time range: from inclusive, to exclusive, ms). What was typed before is not marked after */
   clear(profiles?: string | readonly string[], range: VisitRange = {}): number {
+    this.typed.clear()
+    this.clears++
     let n = 0
     for (const id of this.ids(profiles)) {
       const l = this.list(id)
@@ -266,6 +420,7 @@ export class History {
       if (kept.length !== l.length) {
         this.lists.set(id, kept)
         this.touch(id)
+        this.removed()
       }
     }
     this.flush()
@@ -282,6 +437,7 @@ export class History {
       if (kept.length !== l.length) {
         this.lists.set(id, kept)
         this.touch(id)
+        this.removed()
       }
     }
     return n
@@ -333,11 +489,38 @@ export class History {
     }
     // the in-page changes of the document shown now (a new document starts a new run)
     let run = newInPageRun()
+    // the note of the navigation under way when it is the one to an address the person typed or picked, and the host. A page
+    // can mark none of its addresses by itself: a navigation counts that starts at the very address noted (pageKey) and was
+    // not begun by a page (initiator), and an in-page change is never marked. Where the server sends such a navigation on
+    // to another address of the same host, that one is marked: one address for one act of the person. Once the navigation
+    // has ended, or the tab is gone, so is the note; one whose navigation never starts counts for TYPED_MS
+    let typed: { note: Typed; host: string } | null = null
+    const over = (): void => {
+      if (typed) this.noteOver(typed.note)
+      typed = null
+    }
+    wc.on('did-start-navigation', (d) => {
+      if (!d.isMainFrame) return
+      const id = profileId()
+      const note = id && !d.initiator ? this.noteFor(id, d.url) : null
+      // (to another place in the page shown, by its #: over at once)
+      if (d.isSameDocument) {
+        if (note) this.noteOver(note)
+      } else if (note) typed = { note, host: siteHost(d.url) }
+      else over()
+    })
+    wc.on('destroyed', over)
+    // (one that brought no page: a download, no content, stopped)
+    wc.on('did-stop-loading', () => {
+      if (!wc.isLoadingMainFrame()) over()
+    })
     wc.on('did-navigate', (_e, url, code) => {
       run = newInPageRun()
       const id = profileId()
+      const mark = typed !== null && typed.host === siteHost(url) && typed.note.clears === this.clears
+      over()
       // the title arrives with page-title-updated; getTitle() still names the previous document here
-      if (id && code !== 204) this.record(id, url, '')
+      if (id && code !== 204) this.record(id, url, '', false, mark)
     })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
       const id = profileId()

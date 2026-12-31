@@ -14,6 +14,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { StyleApplier, PICKER_SCRIPT, saveStyle, siteStyle } from '../styles/Styles'
 import { sitePattern, stylesFor } from '../styles/match'
 import { History, HISTORY_LIMIT, isPrivateProfileId, type VisitRange } from '../history/History'
+import { chosenAddresses } from '../history/rank'
 import { arrivedIn } from '../state/tabHistories'
 import { defaultHistoryPath, readBrowserHistory, type HistoryBrowser } from '../import/BrowserHistory'
 import { readerState, showReader } from '../reader/Reader'
@@ -207,6 +208,18 @@ function historyProfile(w: SwyrWindow | undefined, asked: unknown): string | und
 function historyLists(core: Core, w: SwyrWindow | undefined, asked: unknown): string | string[] | undefined {
   const profileId = historyProfile(w, asked)
   return profileId && w && !w.incognito ? start(core).history.listsFor(profileId, core.store.state.profiles.map((x) => x.id)) : profileId
+}
+
+/** the addresses the person chose (history/rank.ts) in the regular profiles whose history is searched, none of a private window */
+function chosenPages(core: Core, lists: string | readonly string[] | undefined): string[] {
+  const s = core.store.state
+  const ids = s.profiles.filter((x) => !x.incognito && (lists === undefined || (typeof lists === 'string' ? lists === x.id : lists.includes(x.id)))).map((x) => x.id)
+  return chosenAddresses(s.bookmarks ?? [], s.items, new Set(ids))
+}
+
+/** an address typed, or a page picked in the command bar, is about to be opened in a tab of a profile: its visit is marked as typed (none in a private window) */
+export function noteTypedVisit(core: Core, profileId: string, url: string): void {
+  if (core.store.state.profiles.some((x) => x.id === profileId && !x.incognito)) start(core).history.noteTyped(profileId, url)
 }
 
 /** whether a URL is in the history a window offers (the IPC guard asks before it lets swyr://history reopen a local file) */
@@ -709,7 +722,14 @@ export function registerPageCommands(c: Commands): void {
   c.register('history.query', ({ core, w }, p) => {
     const h = start(core).history
     const limit = typeof p.limit === 'number' && Number.isFinite(p.limit) ? Math.max(1, Math.min(5000, Math.floor(p.limit))) : 100
-    return h.query({ query: str(p.query) ?? '', limit, profiles: historyLists(core, w, p.profileId), dedupe: p.dedupe !== false })
+    const asker = str(p.asker)?.slice(0, 64)
+    // the command bar: the best matches for what is typed, not the newest
+    if (p.ranked === true) {
+      const query = str(p.query) ?? ''
+      const lists = historyLists(core, w, p.profileId)
+      return h.suggest(query, Math.min(limit, 50), lists, query.trim() ? chosenPages(core, lists) : [], asker)
+    }
+    return h.query({ query: str(p.query) ?? '', limit, profiles: historyLists(core, w, p.profileId), dedupe: p.dedupe !== false, asker })
   })
   // a time range: from (inclusive) and to (exclusive), ms; History's Clear uses from (the last hour, day, week...),
   // a row's remove the bounds of its day

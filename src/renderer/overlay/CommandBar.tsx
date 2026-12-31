@@ -1,15 +1,17 @@
-// The command bar: a URL or the web search first, live suggestions, open tabs that clearly match, history, archive
+// The command bar: a URL or the web search first, matching open tabs, bookmarks and history, live suggestions, archive
 // and commands, in the order src/shared/commandbarRank.ts decides.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Command } from 'cmdk'
-import { ArrowRight, Bookmark, Clock, Globe, History, Info, Search, TerminalSquare } from 'lucide-react'
-import type { HistoryEntry, Item, ViewState } from '@shared/types'
+import { ArrowRight, Bookmark as BookmarkIcon, Clock, Globe, History, Info, Search, TerminalSquare } from 'lucide-react'
+import type { ArchiveEntry, Bookmark, HistoryEntry, Item, ViewState } from '@shared/types'
 import { COMMANDS, NOT_IN_PRIVATE_WINDOWS, isOffered, shortcutLabels } from '@shared/commands'
 import { IMPORTS } from '@shared/importer'
 import { itemTitle, spacesOn, windowListsItem } from '@shared/ops'
+import { LETTERS, exactMatch, isLoose, pageKey, pageText, queryWords, wholeText, type FindOptions, type PageText } from '@shared/pageMatch'
 import { displayUrl, resolveWithSettings, searchUrl } from '@shared/url'
-import { sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
+import { sitesInTurn, pageStoodThere, sectionOrder, strongTabMatch, suggestionRows, type RowKind } from '@shared/commandbarRank'
 import { Favicon } from '../common/Favicon'
+import { useFoundAtOnce } from '../common/found'
 import { fuzzyScore } from '../common/fuzzy'
 import { invoke } from '../common/store'
 
@@ -22,6 +24,12 @@ interface Props {
 
 /** the sites one opening of the bar may connect to ahead of Enter (kept by the bar itself, not by main) */
 const WARM_PER_OPENING = 4
+/** the top row waits this long before its site is connected to; one moved to with a key longer, so that passing over it does not count */
+const WARM_TOP_MS = 50
+const WARM_MOVED_MS = 250
+
+/** each of the lists the bar searches itself (open tabs, bookmarks, closed tabs) is looked through this long at once at a key; the rest of a long one follows in slices (common/found.ts) */
+const OWN_LIST_MS = 15
 
 const LINE_BREAK_RE = /[\n\v\f\r\u0085\u2028\u2029]/
 
@@ -32,6 +40,27 @@ const originOf = (url: string): string => {
     return ''
   }
 }
+
+/** what a tab, a closed tab or a bookmark is matched by, kept while it is the same */
+const texts = new WeakMap<object, { url: string; title: string; more: string; text: PageText }>()
+function textOf(x: object, url: string, title: string, more = ''): PageText {
+  const known = texts.get(x)
+  if (known && known.url === url && known.title === title && known.more === more) return known.text
+  const text = pageText(url, title, more)
+  texts.set(x, { url, title, more, text })
+  return text
+}
+const itemText = (i: Item): PageText => textOf(i, i.url, itemTitle(i))
+const closedText = (a: ArchiveEntry): PageText => itemText(a.item)
+const bookmarkText = (b: Bookmark): PageText => textOf(b, b.url, b.title, b.folder)
+
+const extra = (i: Item): number => (i.section === 'favorites' ? 20 : i.section === 'pinned' ? 10 : 0)
+const TAB_FIND: FindOptions<Item> = { extra }
+/** (in the overview a scheme alone keeps the tabs whose address has it) */
+const OVERVIEW_FIND: FindOptions<Item> = { extra, scattered: true, whole: (i) => wholeText(itemTitle(i), i.url, '') }
+const CLOSED_FIND: FindOptions<ArchiveEntry> = { scattered: true }
+const BOOKMARK_FIND: FindOptions<Bookmark> = { scattered: true, newestLast: true }
+const recent = (list: Item[]): Item[] => [...list].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
 
 const close = (): Promise<unknown> => invoke('commandbar.close')
 
@@ -91,31 +120,24 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   const spacesById = useMemo(() => new Map(state.spaces.map((s) => [s.id, s])), [state.spaces])
   const resolved = useMemo(() => (q ? resolveWithSettings(q, state.settings) : null), [q, state.settings])
 
-  // open tabs: the most recent ones on an empty query, otherwise only strong matches (every word in title or host)
+  // open tabs: the most recent ones on an empty query, otherwise those that match (shared/pageMatch.ts)
   // every open tab of this window: those of every space, none of another window's own
   // a private window lists only its own tabs, a regular window none of a private window's
   const openTabs = useMemo(() => state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)), [state, win])
-  const tabs = useMemo(() => {
-    if (mode === 'tabs') {
-      // the overview: all of them, newest first; a query keeps those it matches anywhere in the title or address
-      const sorted = [...openTabs].sort((a, b) => b.lastActiveAt - a.lastActiveAt)
-      if (!q) return sorted
-      return sorted
-        .map((i) => ({ i, s: fuzzyScore(q, itemTitle(i), i.url) }))
-        .filter((x) => x.s > 0)
-        .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
-        .map((x) => x.i)
-    }
-    const all = state.items.filter((i) => i.kind === 'tab' && i.id !== (mode === 'current' ? win.activeItemId : '') && offeredHere(state, win, i))
-    if (!q) return [...all].sort((a, b) => b.lastActiveAt - a.lastActiveAt).slice(0, 6)
-    const isUrl = resolved?.kind === 'url'
-    return all
-      .filter((i) => strongTabMatch(q, itemTitle(i), i.url, isUrl))
-      .map((i) => ({ i, s: fuzzyScore(q, itemTitle(i), i.url) }))
-      .sort((a, b) => b.s - a.s || b.i.lastActiveAt - a.i.lastActiveAt)
-      .slice(0, 5)
-      .map((x) => x.i)
-  }, [state, win, openTabs, q, mode, resolved])
+  // the overview: all of them, newest first; a query keeps those it matches anywhere in the title or address
+  const tabList = useMemo(() => recent(mode === 'current' ? openTabs.filter((i) => i.id !== win.activeItemId) : openTabs), [openTabs, mode, win.activeItemId])
+  const tabsFound = useFoundAtOnce(q, tabList, itemText, mode === 'tabs' ? OVERVIEW_FIND : TAB_FIND, OWN_LIST_MS)
+  const tabMatches = useMemo(() => {
+    if (!q) return (mode === 'tabs' ? tabList : tabList.slice(0, 6)).map((i) => ({ item: i, loose: false }))
+    if (mode !== 'tabs' && !queryWords(q).length) return []
+    const found = tabsFound.found.map((x) => ({ item: x.item, loose: isLoose(x.match) }))
+    if (mode === 'tabs') return found
+    // a strong match (strongTabMatch, which passes over words of one or two letters) comes before any other
+    const order = new Map(found.map((x, n) => [x.item, n]))
+    const at = (i: Item): number => order.get(i) ?? found.length
+    const strong = tabList.filter((i) => strongTabMatch(q, itemTitle(i), i.url, resolved?.kind === 'url')).sort((a, b) => at(a) - at(b))
+    return [...strong.map((item) => ({ item, loose: false })), ...found.filter((x) => !strong.includes(x.item))].slice(0, 5)
+  }, [tabList, tabsFound, q, mode, resolved])
 
   // live suggestions: main fetches them (the overlay never touches the network), debounced 120 ms
   const [suggestRaw, setSuggestRaw] = useState<{ q: string; list: string[] }>({ q: '', list: [] })
@@ -151,64 +173,75 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       .map((x) => x.c)
   }, [q, win.incognito, spaces])
 
-  const archived = useMemo(() => {
-    if (!q) return []
-    return [...state.archive]
-      .sort((a, b) => b.archivedAt - a.archivedAt)
-      .map((a) => ({ a, s: fuzzyScore(q, itemTitle(a.item), a.item.url) }))
-      .filter((x) => x.s > 0)
-      .sort((x, y) => y.s - x.s)
-      .slice(0, 5)
-      .map((x) => x.a)
-  }, [state.archive, q])
+  const closed = useMemo(() => [...state.archive].sort((a, b) => b.archivedAt - a.archivedAt), [state.archive])
+  const closedFound = useFoundAtOnce(q, closed, closedText, CLOSED_FIND, OWN_LIST_MS)
+  const archiveMatches = useMemo(() => closedFound.found.slice(0, 5), [closedFound])
 
   // saved bookmarks of this window's profile that match the typed words (title, address or folder)
   const profileId = spacesById.get(win.activeSpaceId)?.profileId
-  const bookmarks = useMemo(() => {
-    if (!q) return []
-    return (state.bookmarks ?? [])
-      .filter((b) => !profileId || b.profileId === profileId || spacesById.get(win.activeSpaceId)?.incognito)
-      .map((b) => ({ b, s: fuzzyScore(q, `${b.title} ${b.folder}`, b.url) }))
-      .filter((x) => x.s > 0)
-      .sort((x, y) => y.s - x.s)
-      .slice(0, 5)
-      .map((x) => x.b)
-  }, [state.bookmarks, q, profileId, spacesById, win.activeSpaceId])
+  const mine = useMemo(() => (state.bookmarks ?? []).filter((b) => !profileId || b.profileId === profileId || spacesById.get(win.activeSpaceId)?.incognito), [state.bookmarks, profileId, spacesById, win.activeSpaceId])
+  const bookmarksFound = useFoundAtOnce(q, mine, bookmarkText, BOOKMARK_FIND, OWN_LIST_MS)
+  const bookmarkMatches = useMemo(() => bookmarksFound.found.slice(0, 5), [bookmarksFound])
 
-  // round 3a: history matches for the typed query, minus pages already open as tabs; the rows of an earlier query
-  // are never shown for a newer one while its answer is on the way. In a regular window main answers with the
-  // history of the profile the window shows, and gives it the closed tabs of that profile (the rows of the archive); what
-  // a profile that is gone left is in both. A private window gets the history of the regular profiles together, and the
-  // tabs closed in it
+  // the pages of the history that match the typed query, best first (main's history/rank.ts). In a regular window main
+  // answers with the history of the profile the window shows, and gives it the closed tabs of that profile (the rows of the
+  // archive); what a profile that is gone left is in both. A private window gets the history of the regular profiles
+  // together, and the tabs closed in it.
+  // Each text is asked for at once, and in main it ends the search for the one before (asker). Nothing is asked for an
+  // empty text.
   const [historyRaw, setHistoryRaw] = useState<{ q: string; rows: HistoryEntry[] }>({ q: '', rows: [] })
+  const [asker] = useState(() => crypto.randomUUID())
   useEffect(() => {
-    let live = true
-    const t = window.setTimeout(
-      () =>
-        void invoke('history.query', { query: q, limit: 20 }).then((r) => {
-          if (live) setHistoryRaw({ q, rows: q && Array.isArray(r) ? (r as HistoryEntry[]) : [] })
-        }),
-      q ? 60 : 0
-    )
+    let last = true
+    void (async () => {
+      const r = q ? await invoke('history.query', { query: q, limit: 20, ranked: true, asker }).catch(() => []) : []
+      if (last) setHistoryRaw({ q, rows: Array.isArray(r) ? (r as HistoryEntry[]) : [] })
+    })()
     return () => {
-      live = false
-      window.clearTimeout(t)
+      last = false
     }
-  }, [q, profileId])
-  // open in this window only: a page another window has open stays in the list, and opens here
-  const history = useMemo(() => {
-    if (historyRaw.q !== q) return []
-    const open = new Set(state.items.filter((i) => i.kind === 'tab' && offeredHere(state, win, i)).map((i) => i.url))
-    return historyRaw.rows.filter((h) => !open.has(h.url)).slice(0, 5)
-  }, [historyRaw, q, state, win])
+  }, [q, profileId, asker])
+  const answered = historyRaw.q === q
+  // until the answer to a newer query is there, the rows of the last one that match the new one too
+  const historyRows = useMemo(() => {
+    if (answered || !q) return answered ? historyRaw.rows : []
+    const words = queryWords(q)
+    return historyRaw.rows.filter((h) => !h.loose && exactMatch(words, pageText(h.url, h.title)))
+  }, [historyRaw, answered, q])
 
-  const go = async (url: string, newTab = mode !== 'current'): Promise<void> => {
+  // tabs and history found only loosely (a letter wrong or left out) are there when nothing of the person's own has
+  // the words as typed, which is known once the history has answered and the lists are gone through. Bookmarks found
+  // loosely are there in any case, but then in a section after the rest, as are those that only have the letters
+  // somewhere (SCATTERED)
+  const exact = historyRows.some((h) => !h.loose) || tabMatches.some((x) => !x.loose) || [...bookmarkMatches, ...archiveMatches].some((x) => !isLoose(x.match))
+  const known = answered && tabsFound.all && closedFound.all && bookmarksFound.all
+  const looseToo = mode === 'tabs' || (known && !exact)
+  const tabs = useMemo(() => tabMatches.filter((x) => looseToo || !x.loose).map((x) => x.item), [tabMatches, looseToo])
+  const bookmarks = useMemo(() => bookmarkMatches.filter((x) => !isLoose(x.match) || (looseToo && x.match.kind >= LETTERS)).map((x) => x.item), [bookmarkMatches, looseToo])
+  const archived = useMemo(() => archiveMatches.map((x) => x.item), [archiveMatches])
+  // a page that has a tab or bookmark row has no history row as well. Nor has an address that is open in this window (a
+  // page another window has open stays in the list, and opens here) or is the typed one; the typed one with http, or with
+  // www. more or less, keeps its row, as it can be the one that works
+  const history = useMemo(() => {
+    const shown = new Set([...tabs, ...bookmarks].map((x) => pageKey(x.url)))
+    const same = new Set(openTabs.map((x) => x.url))
+    const typed = resolved?.kind === 'url' ? resolved.url : ''
+    return sitesInTurn(historyRows.filter((h) => (looseToo || !h.loose) && !shown.has(pageKey(h.url)) && !same.has(h.url) && !(typed && (h.url === typed || h.url === `${typed}/`)))).slice(0, 5)
+  }, [historyRows, tabs, openTabs, bookmarks, resolved, looseToo])
+  const moreBookmarks = useMemo(() => {
+    if (!known) return []
+    const shown = new Set(history.map((h) => pageKey(h.url)))
+    return bookmarkMatches.map((x) => x.item).filter((b) => !bookmarks.includes(b) && !shown.has(pageKey(b.url)))
+  }, [known, bookmarkMatches, bookmarks, history])
+
+  // picked: a page of the history or a bookmark, which main then takes for one the person chose, as a typed one
+  const go = async (url: string, newTab = mode !== 'current', picked = false): Promise<void> => {
     await close()
     // the typed text goes along with the address it became: one typed with no scheme falls back to http in main
     // when HTTPS fails (HTTPS-first). For user:password@host that is the host as typed, without what stood before it
     const own = resolved && url === resolved.url ? resolved : undefined
     const typed = own?.kind === 'url' ? (own.typed ?? q) : undefined
-    await invoke(newTab ? 'tab.new' : 'tab.navigate', { url, ...(typed ? { typed } : {}), ...(own?.signIn === 'leftOut' ? { signInLeftOut: true } : {}) })
+    await invoke(newTab ? 'tab.new' : 'tab.navigate', { url, ...(typed ? { typed } : {}), ...(picked ? { picked } : {}), ...(own?.signIn === 'leftOut' ? { signInLeftOut: true } : {}) })
   }
 
   const where = (i: Item): string => {
@@ -224,7 +257,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   )
 
   // every row of every section, in display order
-  const sections = useMemo(() => {
+  const { sections, before } = useMemo(() => {
     const rows: Record<RowKind, Row[]> = { url: [], sitesearch: [], search: [], suggestion: [], tab: [], bookmark: [], history: [], archive: [], command: [] }
     if (resolved?.kind === 'url') {
       rows.url.push({
@@ -322,28 +355,27 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
-    for (const b of bookmarks) {
-      rows.bookmark.push({
-        value: `bkm:${b.id}`,
-        kind: 'bookmark',
-        url: b.url,
-        run: () => go(b.url),
-        body: (
-          <>
-            <Bookmark size={16} strokeWidth={1.9} />
-            <span className="min-w-0 flex-1 truncate font-medium">{b.title || displayUrl(b.url)}</span>
-            <span className="max-w-[40%] shrink-0 truncate text-[12px]">{b.folder || displayUrl(b.url)}</span>
-          </>
-        )
-      })
-    }
+    const bookmarkRow = (b: Bookmark): Row => ({
+      value: `bkm:${b.id}`,
+      kind: 'bookmark',
+      url: b.url,
+      run: () => go(b.url, undefined, true),
+      body: (
+        <>
+          <BookmarkIcon size={16} strokeWidth={1.9} />
+          <span className="min-w-0 flex-1 truncate font-medium">{b.title || displayUrl(b.url)}</span>
+          <span className="max-w-[40%] shrink-0 truncate text-[12px]">{b.folder || displayUrl(b.url)}</span>
+        </>
+      )
+    })
+    rows.bookmark.push(...bookmarks.map(bookmarkRow))
     if (q) {
       for (const h of history) {
         rows.history.push({
           value: `hist:${h.profileId}:${h.url}`,
           kind: 'history',
           url: h.url,
-          run: () => go(h.url),
+          run: () => go(h.url, undefined, true),
           body: (
             <>
               <Clock size={16} strokeWidth={1.9} />
@@ -389,11 +421,18 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         )
       })
     }
-    if (mode === 'tabs') return rows.tab.length ? [{ kind: 'tab' as RowKind, rows: rows.tab }] : []
-    const order = sectionOrder(q, resolved?.kind === 'held' ? 'url' : (resolved?.kind ?? 'search'), rows.tab.length > 0)
-    return order.map((kind) => ({ kind, rows: rows[kind] })).filter((s) => s.rows.length > 0)
+    if (mode === 'tabs') return { sections: rows.tab.length ? [{ id: 'tab', heading: HEADINGS.tab, rows: rows.tab }] : [], before: ['tab'] as RowKind[] }
+    const top = tabs[0]
+    const kind = resolved?.kind === 'held' ? 'url' : (resolved?.kind ?? 'search')
+    const strong = Boolean(top && strongTabMatch(q, itemTitle(top), top.url, resolved?.kind === 'url'))
+    const order = sectionOrder(q, kind, strong, Boolean(q) && rows.tab.length + rows.bookmark.length + rows.history.length > 0)
+    const sections = order
+      .map((kind) => ({ id: kind as string, heading: HEADINGS[kind], rows: rows[kind] }))
+      .toSpliced(order.indexOf('command'), 0, { id: 'moreBookmarks', heading: 'Similar bookmarks', rows: moreBookmarks.map(bookmarkRow) })
+      .filter((s) => s.rows.length > 0)
+    return { sections, before: sectionOrder(q, kind, strong) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, resolved, suggestions, tabs, bookmarks, history, archived, commands, labels, mode, state.settings.searchEngine, spacesById, win.activeSpaceId])
+  }, [q, resolved, suggestions, tabs, bookmarks, moreBookmarks, history, archived, commands, labels, mode, state.settings.searchEngine, spacesById, win.activeSpaceId])
 
   const flat = useMemo(() => sections.flatMap((s) => s.rows), [sections])
   const first = flat[0]?.value ?? ''
@@ -418,9 +457,11 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
   // typing or moved to with a key, never one the mouse passes over, never an open tab's row, and not while the text is
   // the one the bar opened with. Two limits live here, in the bar, per opening (the bar is
   // mounted afresh each time) and counting only asks main accepted: each site once and WARM_PER_OPENING sites at most; a
-  // refused site may be asked again
+  // refused site may be asked again. A page has to stand where one stood with the suggestions first (pageStoodThere)
   const warmed = useRef(new Set<string>())
-  const next = q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
+  const mayWarm = useMemo(() => pageStoodThere(flat.map((r) => r.kind), flat.findIndex((r) => r.value === selectedRow?.value), before), [flat, before, selectedRow?.value])
+  const next = mayWarm && q && query !== initialQuery && !win.incognito && selectedRow?.value === typedRow && selectedRow?.kind !== 'tab' && selectedRow?.url?.startsWith('https://') ? originOf(selectedRow.url) : ''
+  const warmAfter = selectedRow?.value === first ? WARM_TOP_MS : WARM_MOVED_MS
   useEffect(() => {
     if (!next) return
     const t = window.setTimeout(() => {
@@ -430,9 +471,9 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       void invoke('address.preconnect', { url: next + '/' })
         .catch(() => false)
         .then((made) => made === true || warmed.current.delete(next))
-    }, 50)
+    }, warmAfter)
     return () => window.clearTimeout(t)
-  }, [next])
+  }, [next, warmAfter])
 
   return (
     <Command
@@ -462,7 +503,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
         } else if (e.key === 'Enter' && e.metaKey && selectedRow) {
           // Cmd+Enter: open the selected row in a new tab, whatever the mode
           e.preventDefault()
-          void (selectedRow.url && selectedRow.kind !== 'tab' && selectedRow.kind !== 'archive' ? go(selectedRow.url, true) : selectedRow.run())
+          void (selectedRow.url && selectedRow.kind !== 'tab' && selectedRow.kind !== 'archive' ? go(selectedRow.url, true, selectedRow.kind === 'history' || selectedRow.kind === 'bookmark') : selectedRow.run())
         }
       }}
     >
@@ -482,7 +523,7 @@ export function CommandBar({ vs, mode, initialQuery }: Props): ReactNode {
       <Command.List className="max-h-[420px] overflow-y-auto border-t border-[var(--card-border)] px-2 py-2">
         <Command.Empty className="px-3 py-3 text-[13px]">{mode === 'tabs' ? 'No open tab matches.' : 'Type to search the web or your tabs.'}</Command.Empty>
         {sections.map((s) => (
-          <Command.Group key={s.kind} heading={HEADINGS[s.kind]} className="cb-group">
+          <Command.Group key={s.id} heading={s.heading} className="cb-group">
             {s.rows.map((r) => (
               <Command.Item key={r.value} value={r.value} data-cmd-row="" data-kind={r.kind} className="cb-item" onSelect={() => void r.run()}>
                 {r.body}

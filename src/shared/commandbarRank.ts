@@ -41,15 +41,49 @@ export function strongTabMatch(query: string, title: string, url: string, queryI
  * the section order for a query. kind is what the typed text resolves to (resolveWithSettings), strongTab says
  * whether any open tab matched strongly. A URL or a site search keyword comes first; otherwise the web search and
  * its live suggestions come first, except that a one- or two-word query naming an open tab puts that tab first.
+ * pages: open tabs, bookmarks or history match; they come before the live suggestions, which can fill the list.
  */
-export function sectionOrder(query: string, kind: 'url' | 'search' | 'siteSearch', strongTab: boolean): RowKind[] {
+export function sectionOrder(query: string, kind: 'url' | 'search' | 'siteSearch', strongTab: boolean, pages = false): RowKind[] {
   const q = query.trim()
   if (!q) return ['tab', 'command']
   if (kind === 'url') return ['url', 'search', 'tab', 'bookmark', 'history', 'archive', 'command']
   if (kind === 'siteSearch') return ['sitesearch', 'search', 'tab', 'bookmark', 'history', 'archive', 'command']
   const words = q.split(/\s+/).length
+  if (pages) {
+    const rest: RowKind[] = ['bookmark', 'history', 'suggestion', 'archive', 'command']
+    return strongTab && words <= 2 ? ['tab', 'search', ...rest] : ['search', 'tab', ...rest]
+  }
   if (strongTab && words <= 2) return ['tab', 'search', 'suggestion', 'bookmark', 'history', 'archive', 'command']
   return ['search', 'suggestion', 'tab', 'bookmark', 'history', 'archive', 'command']
+}
+
+/** this many history rows of a site come before the rest of its rows */
+export const SITE_ROWS = 3
+
+/** the rows with those of a site past its first SITE_ROWS after the rows of other sites; one with no site (a file) counts as its own */
+export function sitesInTurn<T extends { site?: string }>(rows: readonly T[]): T[] {
+  const met = new Map<string, number>()
+  const first: T[] = []
+  const rest: T[] = []
+  for (const row of rows) {
+    const n = row.site ? (met.get(row.site) ?? 0) + 1 : 1
+    if (row.site) met.set(row.site, n)
+    ;(n <= SITE_ROWS ? first : rest).push(row)
+  }
+  return [...first, ...rest]
+}
+
+/** the rows that name a page, or the search a keyword or address stands for, which is not the search engine's */
+const NAMES_A_PAGE: readonly RowKind[] = ['url', 'sitesearch', 'bookmark', 'history', 'archive']
+
+/**
+ * whether the site of a row may be connected to ahead of Enter. A row that names a page counts only at a place where one of
+ * the rows shown that names a page would stand if the suggestions were first. kinds: those of all rows as shown; before:
+ * the section order with the suggestions first
+ */
+export function pageStoodThere(kinds: readonly RowKind[], at: number, before: readonly RowKind[]): boolean {
+  const there = before.flatMap((k) => kinds.filter((x) => x === k))[at]
+  return !NAMES_A_PAGE.includes(kinds[at]) || NAMES_A_PAGE.includes(there)
 }
 
 /** the suggestion rows to show: the engine's list without the typed text itself or repeats, at most `max` */

@@ -2,8 +2,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ExternalLink, File, FolderOpen, Paintbrush, RotateCw, Share2, Trash2 } from 'lucide-react'
 import { lostText, placeText } from '@shared/downloadText'
+import { isLoose, pageText, wholeText, type FindOptions, type PageText } from '@shared/pageMatch'
 import { FileNameText } from '../../common/FileName'
-import type { DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
+import { useFound } from '../../common/found'
+import type { Bookmark, DownloadEntry, PlatformRuntime, ViewState } from '@shared/types'
 import { isCommitEnter } from '@shared/keys'
 import { invoke, useView } from '../../common/store'
 import { Button } from '../settings/ui'
@@ -186,12 +188,20 @@ export function DownloadsView(): ReactNode {
   )
 }
 
+const NO_BOOKMARKS: Bookmark[] = []
+const bookmarkText = (b: Bookmark): PageText => pageText(b.url, b.title, b.folder)
+const BOOKMARK_FIND: FindOptions<Bookmark> = { whole: (b) => wholeText(b.title, b.url, b.folder) }
+
 /** Library > Bookmarks: saved pages by folder, with a filter by title or address; open, move to a folder, remove */
 export function BookmarksView({ vs }: { vs: ViewState | null }): ReactNode {
-  const all = vs?.state.bookmarks ?? []
+  const all = vs?.state.bookmarks ?? NO_BOOKMARKS
   const [filter, setFilter] = useState('')
-  const q = filter.trim().toLowerCase()
-  const shown = q ? all.filter((b) => `${b.title} ${b.url} ${b.folder}`.toLowerCase().includes(q)) : all
+  const q = filter.trim()
+  const found = useFound(q, all, bookmarkText, BOOKMARK_FIND)
+  // (in the order they are listed in; those found loosely when there are no others)
+  const matching = found ? all.filter((b) => found.has(b.id)) : all
+  const exact = matching.filter((b) => found && !isLoose(found.get(b.id)!))
+  const shown = exact.length ? exact : matching
   const folders = [...new Set(all.map((b) => b.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b))
   const groups = [...new Set(shown.map((b) => b.folder))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
   return (

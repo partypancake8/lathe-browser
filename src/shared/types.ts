@@ -649,6 +649,10 @@ export interface HistoryEntry {
   visitedAt: number
   visitCount: number
   profileId: string
+  /** found only with a letter wrong or letters left out (shared/pageMatch.ts) */
+  loose?: true
+  /** (rows of the command bar) the site, '' for a file (main/history/rank.ts siteOf) */
+  site?: string
 }
 
 /** what siteSettings.info returns for the popover */

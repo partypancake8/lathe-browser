@@ -1736,7 +1736,7 @@
   "requirement": "A page that is both an open tab and in History shows once in the command bar.",
   "priority": "P2",
   "status": "partial",
-  "evidence": "not proven: pass-1 A6 saw duplicates in a screenshot; no check dedupes across sections"
+  "evidence": "pass-1 A6 saw duplicates in a screenshot; src/renderer/overlay/CommandBar.tsx now gives a page that has a tab row, or whose address is open in the window, no history row; tests/fuzzy222-e2e.mjs F1 checks that no page has two rows among tabs, bookmarks and history for each of its queries"
  },
  {
   "id": "ARC-08",

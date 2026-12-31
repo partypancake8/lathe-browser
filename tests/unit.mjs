@@ -1235,6 +1235,513 @@ if (failedAsync) {
     assert.equal(rankM.strongTabMatch('go', 'Go docs', 'https://go.example'), false, 'two Latin letters still do not count')
   })
 
+  // ----- finding pages by what is typed (shared/pageMatch.ts, main/history/rank.ts)
+  const matchM = await load('../src/shared/pageMatch.ts')
+  const histM = await load('../src/main/history/rank.ts')
+  const stepsM = await load('../src/shared/steps.ts')
+  const pagesM = await load('./fixtures/pages222.mjs')
+  const DAY = 86_400_000
+  const NOW = Date.UTC(2026, 11, 30, 12)
+  const whole = (steps) => stepsM.inTime(steps, Infinity)
+  const indexed = (visits) => {
+    const index = new histM.HistoryIndex(visits, NOW)
+    whole(index.build())
+    return index
+  }
+  const ranked = (visits, query, limit = 20) => whole(histM.rankSteps([{ profileId: 'p', index: indexed(visits) }], query, limit, NOW))
+  const page = (url, title, days = 1, n = 1) => Array.from({ length: n }, (_, k) => ({ url, title, visitedAt: NOW - (days + n - k) * DAY }))
+  const byTime = (...lists) => lists.flat().sort((a, b) => a.visitedAt - b.visitedAt)
+  const urls = (rows) => rows.map((r) => r.url.replace('https://', ''))
+
+  await hunt('fuzzy222 each kind of query finds its page in a history of 60 sites, before any other', () => {
+    const list = pagesM.visits(NOW)
+    const wrong = []
+    for (const [kind, query, first] of pagesM.QUERIES) {
+      // (what is open in a tab or bookmarked is found by the same matcher, here among the rest)
+      const own = [...pagesM.TABS, ...pagesM.BOOKMARKS]
+      const text = (x) => matchM.pageText(`https://${x.host}${x.path}`, x.title, x.folder)
+      const got = kind === 'an open tab' || kind === 'a bookmark' ? matchM.findPages(query, own, text).map(({ item }) => item.host + item.path) : urls(ranked(list, query))
+      if (got[0] !== first) wrong.push(`${kind} "${query}": ${got.slice(0, 3).join(', ') || 'nothing'}`)
+      if (new Set(got).size !== got.length) wrong.push(`${query}: a page twice`)
+    }
+    assert.deepEqual(wrong, [])
+    assert.deepEqual(ranked(list, 'zzqq xvvj'), [])
+    assert.deepEqual(ranked(list, 'bearing nothing-has-this'), [], 'each word has to match')
+  })
+
+  await hunt('fuzzy222 the start of a word comes before its middle, and a word as typed before one that is nearly it', () => {
+    const list = byTime(page('https://thub.example/a', 'x', 1, 90), page('https://hub.example/a', 'x', 700))
+    assert.deepEqual(urls(ranked(list, 'hub')), ['hub.example/', 'hub.example/a', 'thub.example/', 'thub.example/a'])
+    // one exact page, visited once long ago, and a near one visited each day: only the exact one is there
+    const near = byTime(page('https://a.example/lantern', 'x', 1, 90), page('https://b.example/lanterm', 'x', 700))
+    assert.deepEqual(ranked(near, 'lanterm').map((r) => [r.url, r.loose]), [['https://b.example/lanterm', undefined]])
+    assert.deepEqual(ranked(page('https://a.example/lantern', 'x'), 'lanterm').map((r) => r.loose), [true])
+    // the classes one after the other
+    const text = (t) => matchM.pageText('https://a.example/', t)
+    assert.equal(matchM.pieceMatch(matchM.pieceOf('a%2f'), ['a%2f'], matchM.pageText('https://a.example/a%2Fb', '')).kind, matchM.PIECE)
+    assert.ok(matchM.MIDDLE > matchM.PIECE && matchM.PIECE > matchM.TYPO)
+    assert.deepEqual(matchM.findPages('lntr', ['l one n two t r', 'lantern report', 'lntx', 'xlntr', 'lntr'], text, { scattered: true }).map((x) => x.match.kind), [matchM.START, matchM.MIDDLE, matchM.TYPO, matchM.LETTERS, matchM.SCATTERED])
+  })
+
+  await hunt('fuzzy222 how recently and how often a page was visited decides among like matches, and typing it counts more', () => {
+    const old = page('https://old.example/guide', 'Guide', 700, 3)
+    const often = page('https://often.example/guide', 'Guide', 1, 20)
+    const once = page('https://once.example/guide', 'Guide', 1)
+    assert.deepEqual(urls(ranked(byTime(old, often, once), 'guide')), ['often.example/guide', 'once.example/guide', 'old.example/guide'])
+    const typed = page('https://typed.example/guide', 'Guide', 1).map((v) => ({ ...v, typed: true }))
+    assert.deepEqual(urls(ranked(byTime(typed, page('https://plain.example/guide', 'Guide', 1)), 'guide')), ['typed.example/guide', 'plain.example/guide'])
+    const list = byTime(old, often, once, typed)
+    for (let i = 0; i < 5; i++) assert.deepEqual(ranked(list, 'gui'), ranked(list, 'gui'), 'the same query, the same rows')
+  })
+
+  await hunt('fuzzy222 a page is there once, and the start page of a site whose host matches is offered', () => {
+    const list = byTime(page('http://www.shop.example/sale', 'Sale', 9), page('https://shop.example/sale/', 'Sale', 2), page('https://shop.example/sale#', '', 1))
+    const rows = ranked(list, 'sale')
+    assert.deepEqual(rows.map((r) => [r.url, r.title, r.visitCount]), [['https://shop.example/sale#', 'Sale', 3]])
+    assert.deepEqual(ranked(list, 'shop').map((r) => [r.url, r.visitCount]), [['https://shop.example/', 0], ['https://shop.example/sale#', 3]])
+    assert.deepEqual(urls(ranked(byTime(list, page('https://shop.example/', 'Shop', 300)), 'shop')), ['shop.example/', 'shop.example/sale#'])
+    assert.equal(ranked(page('file:///srv/shop/a.html', 'A'), 'shop').length, 1, 'a file has no start page')
+    // of two profiles' lists too
+    const two = whole(histM.rankSteps(['p', 'q'].map((profileId) => ({ profileId, index: indexed(page('https://a.example/x', 'Lantern')) })), 'lantern', 20, NOW))
+    assert.equal(two.length, 1)
+  })
+
+  await hunt('fuzzy222 what does not match: numbers nearly the same, short words nearly the same, other letters', () => {
+    const text = (t) => matchM.pageText('https://a.example/', t)
+    const finds = (q, t) => matchM.findPages(q, [t], text).length === 1
+    for (const [q, t] of [['issue 43', 'issue 42'], ['u705x', 'u705'], ['cat', 'cot'], ['male', 'table'], ['trn', 'lantern'], ['lgt', 'long story about nothing much today'], ['press-fits9', 'press fits']]) assert.equal(finds(q, t), false, `${q} in ${t}`)
+    for (const [q, t] of [['tabel', 'table'], ['tabl', 'table'], ['tabble', 'table'], ['toble', 'table'], ['vldgr', 'vostrill ledgers'], ['ØRE', 'øre'], ['vostril.exmple', 'vostrill example']]) assert.equal(finds(q, t), true, `${q} in ${t}`)
+    assert.equal(matchM.pageText('https://me:word@a.example/x', '').address, 'a.example/x', 'a password is not searched')
+    assert.equal(finds('100%', '100% wool'), true, 'a % that encodes nothing')
+  })
+
+  await hunt('fuzzy222 a query that is a scheme or www. alone finds no page, in any list', () => {
+    const list = pagesM.visits(NOW)
+    for (const q of ['https://', 'http://', 'https:', 'http:', 'www.', 'https://www.', 'HTTPS://', ' https:// ']) {
+      assert.deepEqual(ranked(list, q), [], q)
+      assert.deepEqual(matchM.findPages(q, pagesM.TABS, (x) => matchM.pageText(`https://${x.host}${x.path}`, x.title), { scattered: true }), [], q)
+    }
+  })
+
+  await hunt('fuzzy222 what is typed is found in one piece in the bar too: www, http, codes, a user name, the end of a long address or title', () => {
+    const own = [
+      ['https://www.ferndollop.example/a', 'x'],
+      ['http://plain.example/b', 'x'],
+      ['https://coded.example/caf%C3%A9%2Fmenu', 'x'],
+      ['https://wren@named.example/', 'x'],
+      [`https://long.example/${'x/'.repeat(4_000)}lastpart`, 'x'],
+      ['https://titled.example/', `${'word '.repeat(900)}lastword`]
+    ].flatMap(([url, title], i) => page(url, title, i + 1))
+    const at = (q) => ranked(own, q).filter((h) => h.visitCount > 0).map((h) => own.findIndex((v) => v.url === h.url))
+    for (const [q, want] of [['www', [0]], ['www.fern', [0]], ['s://www.fern', [0]], ['http://plain', [1]], ['p://plain', [1]], ['%C3%A9%2Fm', [2]], ['wren@', [3]], ['lastpart', [4]], ['X/x/lastpart', [4]], ['lastword', [5]], ['word lastw', [5]]]) assert.deepEqual(at(q), want, q)
+    assert.equal(at('http').length, own.length)
+    // one or two letters are not looked for in the scheme
+    assert.deepEqual(at('ps'), [])
+    // a page that has the words comes before one that has them only so
+    assert.deepEqual(at('https').length, 5)
+    assert.equal(urls(ranked([...page('https://b.example/https-guide', 'x', 400), ...page('https://c.example/', 'x', 1, 50)], 'https'))[0], 'b.example/https-guide')
+    // in the lists of the Library and the Archive as well, there also a scheme alone
+    const text = (v) => matchM.pageText(v.url, v.title)
+    const found = (q) => matchM.findPages(q, own, text, { whole: (v) => `${v.title} ${v.url} folder` }).map((x) => own.indexOf(x.item))
+    for (const [q, want] of [['http://', [1]], ['lastpart', [4]], ['lastword https://titled', [5]], [`${'word '.repeat(300)}lastword`, [5]]]) assert.deepEqual(found(q), want, q.slice(-20))
+    assert.equal(found('https://').length, 5)
+    assert.deepEqual(matchM.findPages('zq', [{ url: `https://a.example/${'x'.repeat(2_000)}z-q`, title: 'x' }], text, { scattered: true }).length, 1, 'letters in order past the first 500')
+  })
+
+  await hunt('fuzzy222 an index changed visit by visit gives the rows of one made anew', () => {
+    let seed = 7
+    const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
+    const url = () => `http${rnd(4) ? 's' : ''}://${rnd(3) ? '' : 'www.'}s${rnd(12)}.example/p${rnd(9)}${rnd(5) ? '' : '/'}`
+    const visit = (i) => ({ url: url(), title: rnd(4) ? `Page ${rnd(30)}` : '', visitedAt: NOW - (3_000 - i) * 3_600_000, ...(rnd(20) ? {} : { typed: true }) })
+    const list = Array.from({ length: 900 }, (_, i) => visit(i))
+    const index = new histM.HistoryIndex(list, NOW)
+    const build = index.build()
+    let built = false
+    for (let i = 900; i < 2_000; i++) {
+      if (!built && i % 7 === 0) built = build.next().done
+      const v = visit(i)
+      list.push(v)
+      index.added(v)
+      if (rnd(3) === 0) index.changed(list.length - 1, v, () => (v.title = `Late ${rnd(30)}`))
+      if (rnd(3) === 0) index.changed(list.length - 1, v, () => Object.assign(v, { url: url(), visitedAt: v.visitedAt + 60_000 }))
+      if (list.length > 1_000) index.trimmed(list.splice(0, list.length - 1_000))
+    }
+    while (!built) built = build.next().done
+    // (a page may stand under an address of an older visit once the newest one's was changed: http or https, www. or not)
+    const rows = (x, q) => whole(histM.rankSteps([{ profileId: 'p', index: x }], q, 200, NOW)).map((h) => [matchM.pageKey(h.url), h.visitCount]).sort()
+    for (const q of ['example', 's3', 'p4', 's11.example/p2']) assert.deepEqual(rows(index, q), rows(indexed(list), q), q)
+  })
+
+  await hunt('fuzzy222 a site with thousands of addresses, each visited a few times, does not stand in the way of the other pages', () => {
+    const own = pagesM.visits(NOW)
+    const flood = (url, title) => Array.from({ length: 15_000 }, (_, i) => ({ url: url(i % 5_000), title: title(i % 5_000), visitedAt: NOW - (15_000 - i) * 1_000 }))
+    const wrong = []
+    for (const [name, url] of [['one host', (i) => `https://flood.example/q/${i}`], ['a host for each', (i) => `https://h${i}.flood.example/q/`]]) {
+      const index = indexed([...own, ...flood(url, (i) => `Qqq ${i}`)])
+      const lists = [{ profileId: 'p', index }]
+      whole(index.sort?.() ?? histM.rankSteps(lists, 'x', 1, NOW))
+      for (const [kind, query, first] of pagesM.QUERIES) {
+        if (kind === 'an open tab' || kind === 'a bookmark') continue
+        const all = urls(whole(histM.rankSteps(lists, query, 20, NOW)))
+        if (all[0] !== first) wrong.push(`${name}, ${kind} "${query}": ${all[0]}`)
+        // the time out after 640 of the 5,000 pages
+        const steps = histM.rankSteps(lists, query, 20, NOW)
+        let r = steps.next()
+        for (let i = 0; !r.done; i++) r = steps.next(i >= 40)
+        if (urls(r.value)[0] !== first) wrong.push(`${name}, ${kind} "${query}", out of time: ${urls(r.value)[0]}`)
+      }
+    }
+    assert.deepEqual(wrong, [])
+    assert.equal(matchM.pieceOf('ab'.repeat(400)).text.length, 300, 'the query in one piece')
+    // when all its pages match, and better, it has three of the rows until the others had theirs
+    const lists = [{ profileId: 'p', index: indexed([...own, ...page('https://quiet.example/one', 'About a bearing', 90), ...flood((i) => `https://bearing.flood.example/${i}`, () => 'Bearing')]) }]
+    const rows = urls(whole(histM.rankSteps(lists, 'bearing', 20, NOW)))
+    assert.equal(rows.slice(0, 6).filter((u) => u.includes('flood.example')).length, 3, rows.slice(0, 6).join())
+    assert.equal(rows.length, 20)
+    assert.equal(new Set(rows).size, 20)
+  })
+
+  // the pages of the queries, each visited once 60 days ago, and one letter of the longest word of its title wrong
+  const CHOSEN = [...new Set(pagesM.QUERIES.map(([, , first]) => first))].flatMap((first) => {
+    const v = pagesM.visits(NOW).find((x) => x.url === `https://${first}`)
+    if (!v) return []
+    const word = v.title.toLowerCase().split(/[^\p{L}]+/u).sort((a, b) => b.length - a.length)[0]
+    return [{ first, wrong: `${word.slice(0, 2)}q${word.slice(3)}`, visit: { url: v.url, title: v.title, visitedAt: NOW - 60 * DAY } }]
+  })
+  const FLOODS = [
+    ['a dot after the host', (i) => `https://h${i}.flood.example./q/`],
+    ['a hyphen before the host', (i) => `https://-h${i}.flood.example/q/`],
+    ['a hyphen after the label', (i) => `https://h${i}-.flood.example/q/`],
+    ['100 domains', (i) => `https://flood${i % 100}.example/q/${i}`],
+    ['5,000 domains', (i) => `https://flood${i}.example/q/`]
+  ]
+
+  await hunt('fuzzy222 a page the person typed once 60 days ago, or bookmarked, is found before 5,000 addresses pages went to by themselves today', () => {
+    const wrong = []
+    assert.ok(CHOSEN.length > 10)
+    for (const [name, url] of FLOODS)
+      for (const how of ['typed', 'bookmarked']) {
+        // (some of the 5,000 have the titles of the person's pages)
+        const flood = Array.from({ length: 5_000 }, (_, i) => ({ url: url(i), title: i % 3 ? `Qqq ${i}` : CHOSEN[i % CHOSEN.length].visit.title, visitedAt: NOW - (5_000 - i) * 1_000 }))
+        const lists = [{ profileId: 'p', index: indexed([...CHOSEN.map(({ visit }) => (how === 'typed' ? { ...visit, typed: true } : visit)), ...flood]) }]
+        const own = how === 'typed' ? [] : CHOSEN.map(({ visit }) => visit.url)
+        const queries = [...pagesM.QUERIES.filter(([kind]) => kind !== 'an open tab' && kind !== 'a bookmark'), ...CHOSEN.map(({ first, wrong }) => ['a letter of the title wrong', wrong, first])]
+        for (const [kind, query, first] of queries)
+          for (const ms of [Infinity, 0]) {
+            const got = urls(stepsM.inTime(histM.rankSteps(lists, query, 20, NOW, own), ms))
+            // (the start page of a site that was not visited may stand before the page)
+            if (got.find((u) => u === first || !u.endsWith('.example/')) !== first) wrong.push(`${name}, ${how}, ${kind} "${query}", ${ms} ms: ${got.slice(0, 3).join(', ') || 'nothing'}`)
+          }
+      }
+    assert.deepEqual(wrong, [])
+  })
+
+  await hunt('fuzzy222 bookmarks, tabs and favorites count as chosen, the tabs a Live Folder made do not', () => {
+    needs(histM, 'chosenAddresses')
+    const item = (id, url, more = {}) => ({ id, kind: 'tab', section: 'today', profileId: 'p', parentId: null, pinnedUrl: null, url, ...more })
+    const items = [
+      item('a', 'https://a.example/now'),
+      item('b', 'https://b.example/moved', { section: 'pinned', pinnedUrl: 'https://b.example/', parentId: 'folder' }),
+      item('c', 'https://c.example/', { section: 'favorites', pinnedUrl: 'https://c.example/' }),
+      item('folder', '', { kind: 'folder' }),
+      item('live', '', { kind: 'liveFolder', section: 'pinned' }),
+      item('d', 'https://feed.example/1', { section: 'pinned', pinnedUrl: 'https://feed.example/1', parentId: 'live' }),
+      item('e', 'https://other.example/', { profileId: 'q' })
+    ]
+    const bookmarks = [{ profileId: 'p', url: 'https://old.example/' }, { profileId: 'p', url: 'https://new.example/' }, { profileId: 'q', url: 'https://other.example/2' }]
+    const own = histM.chosenAddresses(bookmarks, items, new Set(['p']))
+    assert.deepEqual(own, ['https://a.example/now', 'https://b.example/', 'https://b.example/moved', 'https://c.example/', 'https://new.example/', 'https://old.example/'])
+    // a page of the feed is found as any other, after one that is chosen
+    const list = byTime(page('https://feed.example/1', 'Lantern', 1, 9), page('https://a.example/now', 'Lantern', 60))
+    assert.deepEqual(urls(whole(histM.rankSteps([{ profileId: 'p', index: indexed(list) }], 'lantern', 20, NOW, own))), ['a.example/now', 'feed.example/1'])
+  })
+
+  await hunt('fuzzy222 50,000 pages the person chose leave time for the others, and those that weigh most are looked at first', async () => {
+    const pad = 'xaexoxit'.repeat(200)
+    // (each on its own day, so that they weigh differently, the last least)
+    const list = Array.from({ length: 50_000 }, (_, i) => ({ url: `https://s${i}x.example/${pad}${i}`, title: `z${pad.slice(0, 900)}`, visitedAt: NOW - (i % 400) * DAY, typed: true }))
+    list.push(...page('https://heavy.example/anvil', 'Anvil', 0, 30).map((v) => ({ ...v, typed: true })), ...page('https://often.example/lantern', 'Lantern', 0, 20))
+    const lists = [{ profileId: 'p', index: indexed(byTime(list)) }]
+    const own = list.slice(0, 20_000).map((v) => v.url)
+    for (const [query, first] of [['lantern', 'often.example/lantern'], ['anvil', 'heavy.example/anvil']])
+      for (let i = 0; i < 3; i++) {
+        const from = performance.now()
+        const rows = await new stepsM.Turns(setImmediate).run(histM.rankSteps(lists, query, 20, NOW, own), stepsM.SEARCH_MS)
+        if (process.env.FUZZY222_TOLD) console.log(`50,000 chosen, ${query}: ${(performance.now() - from).toFixed(1)} ms`)
+        assert.equal(urls(rows)[0], first, `${query}, ${i + 1}`)
+      }
+    // a newer question ends the search in its first pages
+    let asked = 0
+    const steps = histM.rankSteps(lists, 'zzzz', 20, NOW, own)
+    assert.equal(await new stepsM.Turns(setImmediate).run(steps, Infinity, () => ++asked < 3), undefined)
+    assert.equal(asked, 3)
+  })
+
+  await hunt('fuzzy222 visits of one day count once, and two sorts at a time give the order of one', () => {
+    const burst = Array.from({ length: 400 }, (_, i) => ({ url: 'https://burst.example/guide', title: 'Guide', visitedAt: NOW - i * 1_000 })).reverse()
+    assert.deepEqual(urls(ranked(byTime(page('https://days.example/guide', 'Guide', 1, 3), burst), 'guide')), ['days.example/guide', 'burst.example/guide'])
+    const list = byTime(burst, ...Array.from({ length: 400 }, (_, i) => page(`https://${i % 2 ? 'one' : `s${i}`}.example/${i}`, 'x', 1 + (i % 40))))
+    const index = indexed(list)
+    const [a, b] = [index.sort(), index.sort()]
+    let [x, y] = [a.next(), b.next()]
+    while (!x.done || !y.done) {
+      if (!x.done) x = a.next()
+      if (!y.done) y = b.next()
+    }
+    const keys = (pages) => pages.map((p) => p.key)
+    assert.deepEqual(keys(x.value), keys(whole(indexed(list).sort())))
+    assert.deepEqual(keys(y.value), keys(x.value))
+  })
+
+  await hunt('fuzzy222 a site has three history rows before those of other sites, whatever its hosts look like, and the rest where there is room', () => {
+    needs(histM, 'siteOf')
+    needs(rankM, 'sitesInTurn')
+    for (const [host, site] of [['www.a.example', 'a.example'], ['a.example.', 'a.example'], ['x.a.example..', 'a.example'], ['-x.a.example', 'a.example'], ['x-.a.example:8080', 'a.example'], ['a.shop.co.uk', 'shop.co.uk'], ['127.0.0.1:80', '127.0.0.1'], ['[::1]:80', '[::1]'], ['localhost', 'localhost'], ['', '']]) assert.equal(histM.siteOf(host), site, host)
+    const hosts = ['a.example', 'a.example.', '-x.a.example', 'x-.a.example', 'www.a.example', 'y.a.example']
+    const list = byTime(...hosts.map((h, i) => page(`https://${h}/lantern/${i}`, 'Lantern', 1 + i)), page('https://b.example/lantern', 'Lantern', 300), ...[1, 2, 3, 4].map((i) => page(`file:///srv/lantern/${i}`, 'Lantern', 500)))
+    const shown = (visits) => rankM.sitesInTurn(ranked(visits, 'lantern')).map((r) => r.site)
+    assert.deepEqual(shown(list).slice(0, 8).sort(), ['', '', '', '', 'a.example', 'a.example', 'a.example', 'b.example'])
+    assert.deepEqual(shown(list).slice(8), ['a.example', 'a.example', 'a.example'])
+    // the five rows of the bar: five pages of one site and nothing else, then with two of other sites, older
+    const five = hosts.slice(0, 5).map((h, i) => page(`https://${h}/lantern/${i}`, 'Lantern', 1 + i))
+    assert.deepEqual(shown(byTime(...five)).slice(0, 5), Array(5).fill('a.example'))
+    const others = ['b.example', 'c.example'].map((h, i) => page(`https://${h}/lantern`, 'Lantern', 300 + i))
+    assert.deepEqual(shown(byTime(...five, ...others)).slice(0, 5), ['a.example', 'a.example', 'a.example', 'b.example', 'c.example'])
+    // also where the rows are given in another order (some are taken out before)
+    assert.deepEqual(rankM.sitesInTurn(['a', 'a', 'a', 'a', 'a', 'b', 'c'].map((site) => ({ site }))).slice(0, 5).map((r) => r.site), ['a', 'a', 'a', 'b', 'c'])
+  })
+
+  await hunt('fuzzy222 bookmarks and closed tabs: the newest are looked at first, all of them when it goes on in slices, and first letters of words count', async () => {
+    const list = Array.from({ length: 5_000 }, (_, i) => ({ url: `https://a.example/${i}`, title: `Entry ${i}` }))
+    list.push({ url: 'https://b.example/', title: 'Lantern repair' })
+    const text = (b) => matchM.pageText(b.url, b.title)
+    const titlesOf = (found) => found.map((x) => x.item.title)
+    // with no time only the first is looked at: the newest
+    assert.deepEqual(titlesOf(matchM.findPages('lantern', list, text, { scattered: true, newestLast: true }, 0)), ['Lantern repair'])
+    assert.deepEqual(titlesOf(matchM.findPages('lantern', list, text, { scattered: true }, 0)), [])
+    // in slices all are
+    for (const q of ['lantern', 'lanturn']) assert.deepEqual(titlesOf(await new stepsM.Turns(setImmediate).run(matchM.findSteps(q, list, text))), ['Lantern repair'], q)
+    const titles = ['Offers', 'Leaf sorter', 'Big fast sorter', 'Fast sorter'].map((title) => ({ url: 'https://a.example/', title }))
+    assert.deepEqual(matchM.findPages('fs', titles, text, { scattered: true }).map((x) => x.item.title), ['Fast sorter', 'Big fast sorter', 'Offers', 'Leaf sorter'])
+    // the overview of open tabs: a scheme alone
+    assert.equal(matchM.findPages('https://', titles, text, { scattered: true, whole: (x) => matchM.wholeText(x.title, x.url, '') }).length, 4)
+  })
+
+  await hunt('fuzzy222 punctuation, and scripts other than Latin', () => {
+    const text = (t) => matchM.pageText('https://a.example/', t)
+    const kinds = (q, t) => matchM.findPages(q, [t], text, { scattered: true }).map((x) => x.match.kind)[0] ?? 0
+    // what is left of "c++" is one letter, which is in most titles
+    for (const q of ['c++', 'c#', '.c', 'a.b', '&&', '...', '(c)', '++', 'c/c++', '-', 'x-ray+']) for (const t of ['Cold cellar plans', 'Baked cabbage', 'Xylophone relay']) assert.equal(kinds(q, t), 0, `${q} in ${t}`)
+    assert.equal(kinds('c++', 'Notes on C++ templates'), matchM.START)
+    // Chinese and Japanese: as typed or not at all, as one character is a word
+    assert.equal(kinds('提灯', '青い提灯の店'), matchM.START)
+    for (const q of ['提灯屋', '青提灯店舗', '青い提打の店', '灯']) assert.equal(matchM.looseMatch(matchM.queryWords(q), text('青い提灯の書店')) !== null, q === '灯', q)
+    // Korean: whole syllables; one of four wrong, not one of two
+    assert.equal(kinds('파란 등불', '작은 등불 파란 집'), matchM.START)
+    assert.equal(kinds('등대', '등불'), 0)
+    assert.equal(kinds('파란등대', '파란등불'), matchM.TYPO)
+    // Hindi: a vowel sign belongs to its letter, so a word with another sign has another letter there
+    assert.equal(kinds('दीपक', 'नीला दीपक'), matchM.START)
+    assert.equal(kinds('दापक', 'नीला दीपक'), 0, 'three letters, one wrong')
+    assert.equal(kinds('कीताबघर', 'किताबघर'), matchM.TYPO)
+    // Russian and Greek go by the same rules as Latin letters
+    assert.equal(kinds('фанарь', 'Синий фонарь'), matchM.TYPO)
+    assert.equal(kinds('φανρι', 'Μπλε φανάρι'), matchM.TYPO)
+    assert.equal(kinds('фнрь', 'Синий фонарь'), matchM.LETTERS)
+  })
+
+  await hunt('fuzzy222 bookmarks, closed tabs and the list of all open tabs are found by two letters that come in order', () => {
+    const list = [...pagesM.BOOKMARKS, ...pagesM.TABS]
+    const found = (q, scattered = true) => matchM.findPages(q, list, (x) => matchM.pageText(`https://${x.host}${x.path}`, x.title, x.folder), { scattered }).map((x) => x.item.title)
+    for (const [q, title] of [['fs', 'Feeds and speeds chart'], ['ku', 'Kiln setup sheet'], ['tr', 'Turbine team room'], ['hf', 'Hourly forecast'], ['https', 'Kiln setup sheet']]) {
+      assert.ok(found(q).includes(title), q)
+      assert.ok(!found(q, false).includes(title), `${q}: by its letters only`)
+    }
+    assert.equal(matchM.findPages('fs', ['Feeds and speeds', 'offshore'], (t) => matchM.pageText('https://a.example/', t), { scattered: true })[0].item, 'offshore', 'as typed comes first')
+  })
+
+  await hunt('fuzzy222 the History page: each word in any order, newest first, loose only when nothing has the words', () => {
+    const list = [{ profileId: 'p', visits: pagesM.visits(NOW) }]
+    const search = (lists, q, limit, dedupe) => whole(histM.searchSteps(lists, q, limit, dedupe, new histM.PageTexts()))
+    const found = (q, dedupe = true) => search(list, q, 3000, dedupe)
+    assert.deepEqual(urls(found('press bearing')), ['machinist.example/bearing/press-fits', 'oldforum.example/thread/bearing-press'])
+    assert.equal(found('press bearing', false).length, 12, 'each visit')
+    assert.deepEqual(urls(found('lasogna')), ['www.ferndollop-kitchen.example/recipes/lasagna'])
+    assert.equal(found('', false).length, list[0].visits.length)
+    // the text in one piece is found wherever it was before: the scheme, www. and codes too
+    for (const q of ['https', 'https://', 'www', 'www.', 'tps://www.fern', 'caf%C3%A9']) {
+      const own = [...list[0].visits, { url: 'https://a.example/caf%C3%A9', title: 'x', visitedAt: NOW }]
+      const has = own.filter((v) => `${v.url}\n${v.title}`.toLowerCase().includes(q.toLowerCase())).length
+      assert.ok(has > 0)
+      assert.equal(search([{ profileId: 'p', visits: own }], q, 3000, false).length, has, q)
+    }
+    // one address with a title for each visit: each visit by its own, and its text made once
+    const many = Array.from({ length: 300 }, (_, i) => ({ url: 'https://turns.example/', title: `Turn ${i % 100}`, visitedAt: NOW + i }))
+    assert.equal(search([{ profileId: 'p', visits: many }], 'turn 42', 3000, false).length, 3)
+    const texts = new histM.PageTexts()
+    const made = many.map((v) => texts.of(v))
+    assert.ok(new Set(made).size === 100 && many.every((v, i) => texts.of(v) === made[i]))
+    const rows = found('brindlecode', false)
+    assert.ok(rows.length === 23 && rows.every((r, i) => !i || rows[i - 1].visitedAt >= r.visitedAt))
+  })
+
+  await hunt('fuzzy222 pages that match come before the live suggestions, and Search stays first', () => {
+    assert.deepEqual(rankM.sectionOrder('lasagna', 'search', false, true).slice(0, 5), ['search', 'tab', 'bookmark', 'history', 'suggestion'])
+    assert.deepEqual(rankM.sectionOrder('lasagna', 'search', true, true).slice(0, 5), ['tab', 'search', 'bookmark', 'history', 'suggestion'])
+    assert.deepEqual(rankM.sectionOrder('how to make lasagna', 'search', true, true).slice(0, 2), ['search', 'tab'])
+    for (const strong of [false, true]) assert.deepEqual([...rankM.sectionOrder('a b', 'search', strong, true)].sort(), [...rankM.sectionOrder('a b', 'search', strong)].sort())
+  })
+
+  // (bounds many times what they take, for a busy machine)
+  const median = (fn, n = 5) => {
+    const took = Array.from({ length: n }, () => {
+      const from = performance.now()
+      fn()
+      return performance.now() - from
+    }).sort((a, b) => a - b)
+    return took[n >> 1]
+  }
+
+  await hunt('fuzzy222 a title or a query of thousands of the same letters takes 40 ms at most, as the median of three runs', () => {
+    const a = (n) => 'a'.repeat(n)
+    const titles = [a(10_000), `${a(9_999)}b`, 'a '.repeat(5_000), 'aaaaaaaab '.repeat(1_000), 'ab'.repeat(5_000), `${a(200)} ${a(199)}b ${a(5_000)}`, '\u0301'.repeat(10_000), 'और'.repeat(5_000)]
+    const queries = [a(5_000), `${a(24)}`, `${a(20)}b`, `b${a(30)}`, `${a(299)}b`, 'aaaaaaaa'.repeat(3), `${a(9)}b ${a(10)}b ${a(11)}b ${a(12)}b ${a(13)}b ${a(14)}b`, 'ab'.repeat(2_500), 'a '.repeat(2_500), '%'.repeat(5_000), '\u0301'.repeat(5_000), 'c+'.repeat(2_500), 'और'.repeat(12)]
+    const slow = []
+    for (const title of titles)
+      for (const q of queries) {
+        const url = `https://a.example/${title.replaceAll(' ', '%20')}`
+        const ms = median(() => matchM.findPages(q, [0], () => matchM.pageText(url, title), { scattered: true }), 3)
+        const page = median(() => whole(histM.searchSteps([{ profileId: 'p', visits: [{ url, title, visitedAt: NOW }] }], q, 10, false, new histM.PageTexts())), 3)
+        if (ms > 40 || page > 40) slow.push(`${title.slice(0, 12)} by ${q.slice(0, 12)}: ${ms.toFixed(1)} and ${page.toFixed(1)} ms`)
+      }
+    assert.deepEqual(slow, [])
+    assert.ok(matchM.queryWords(a(5_000))[0].length <= matchM.QUERY_MAX && matchM.queryWords('a b c d e f g h i j k l m n o').length === matchM.WORDS_MAX)
+    const long = matchM.pageText(`https://a.example/${a(9_000)}`, a(10_000))
+    assert.ok(long.title.length <= matchM.TITLE_MAX + 101 && long.address.length <= matchM.ADDRESS_MAX)
+    // a long word is found as indexOf finds it
+    for (const [t, w] of [['aaaaaaaaaaab', 'aaaaaaaaab'], ['abcabcabcabcabd', 'abcabcabcabd'], ['xxabcdefghij', 'abcdefghij'], ['abcdefgh', 'abcdefghij']]) assert.equal(matchM.hasAsTyped(w, t), t.includes(w), `${w} in ${t}`)
+  })
+
+  await hunt('fuzzy222 the bar connects ahead for a page row only where one stood with the suggestions first', () => {
+    const before = rankM.sectionOrder('a', 'search', false)
+    const kinds = ['search', 'bookmark', 'history', 'history', 'suggestion', 'suggestion', 'command']
+    const may = (list, order = before) => list.map((_, i) => rankM.pageStoodThere(list, i, order))
+    assert.deepEqual(may(kinds), [true, false, false, true, true, true, true])
+    assert.deepEqual(may(['search', 'history', 'history']), [true, true, true], 'no suggestions')
+    assert.deepEqual(may(['url', 'search', 'bookmark', 'history'], rankM.sectionOrder('a.example', 'url', false)), [true, true, true, true])
+    assert.deepEqual(may(['tab', 'search', 'history', 'suggestion'], rankM.sectionOrder('a', 'search', true)), [true, true, false, true])
+  })
+
+  // the most work in one go in three runs, as time this thread was at work: the clock also counts the time the machine
+  // gave to others or slept (a slice of 4 ms of work was seen to take 156 ms by it). That time is told, not checked
+  const STRETCH = 30
+  const OWN_LISTS = 60
+  const atWork = (fn) => {
+    const [cpu, from] = [process.threadCpuUsage(), performance.now()]
+    fn()
+    const wall = performance.now() - from
+    const used = process.threadCpuUsage(cpu)
+    return { work: (used.user + used.system) / 1000, wall }
+  }
+  const stretches = async (steps, ms) => {
+    let longest = 0
+    let clock = 0
+    let rows
+    for (let i = 0; i < 3; i++) {
+      const turns = new stepsM.Turns((fn) =>
+        setImmediate(() => {
+          const { work, wall } = atWork(fn)
+          longest = Math.max(longest, work)
+          clock = Math.max(clock, wall)
+        })
+      )
+      rows = await turns.run(steps(), ms)
+    }
+    return { longest, clock, rows }
+  }
+
+  await hunt('fuzzy222 on 50,000 pages, each with a long hostile address and title, nothing goes on for long in one go: a key, a search of the History page, the index, the lists', async () => {
+    const pad = (i) => 'xaexoxit'.repeat(300).slice(i % 8, 1_900 + (i % 8))
+    const list = Array.from({ length: 50_000 }, (_, i) => ({ url: `https://s${i}x.example/${pad(i)}${i}`, title: `z${pad(i + 3).slice(0, 1_000)}`, visitedAt: NOW - (50_000 - i) * 300_000 }))
+    // (some addresses are far longer still)
+    for (let i = 5; i < list.length; i += 25) list[i].url = `https://s${i}x.example/${'xaexoxit'.repeat(2_500)}${i}`
+    // (pages of the person's own among them, long ago, visited often)
+    list.splice(100, 5, ...page('https://lantern.example/axe', 'Lantern axe', 100, 5))
+    const over = []
+    const told = []
+    const check = async (what, steps, ms) => {
+      const { longest, clock, rows } = await stretches(steps, ms)
+      told.push(`${what} clock ${clock.toFixed(1)} work ${longest.toFixed(1)}`)
+      if (longest > STRETCH) over.push(`${what}: ${longest.toFixed(1)} ms, over ${STRETCH}`)
+      return rows
+    }
+    await check('index', () => new histM.HistoryIndex(list, NOW).build())
+    const index = indexed(list)
+    const one = atWork(() => {
+      index.changed(list.length - 1, list.at(-1), () => (list.at(-1).title = 'Newest'))
+      index.added(list[7])
+    })
+    assert.ok(one.work < STRETCH, 'a change of the index')
+    const lists = [{ profileId: 'p', visits: list }]
+    const twelve = 'xa ae ex xo ox xi it ax tx aex exo oxi'
+    for (const q of ['a', 'x', twelve, 'aexo exox oxit xaex itxa txae xoxi exoxi aexox oxitx itxae xitxa', 'xaexoxat xaexoyit', 'xaexoxit'.repeat(30), 'https://s', 'zzzz', 'lantern']) {
+      const rows = await check(`key ${q.slice(0, 12)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW), stepsM.SEARCH_MS)
+      if (q === 'lantern') assert.equal(rows[0].url, 'https://lantern.example/', 'a page visited often is found among them')
+      if (q === 'a') assert.equal(rows.length, 20)
+      await check(`History page ${q.slice(0, 12)}`, () => histM.searchSteps(lists, q, 3000, false, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS)
+    }
+    await check('History page, nothing typed', () => histM.searchSteps(lists, '', 3000, true, new histM.PageTexts()), stepsM.PAGE_SEARCH_MS)
+    const text = (v) => matchM.pageText(v.url, v.title)
+    for (const q of ['a', twelve, 'zzzz']) {
+      await check(`Archive and Library ${q.slice(0, 12)}`, () => matchM.findSteps(q, list.slice(-20_000), text, { scattered: true, whole: (v) => `${v.title} ${v.url}` }))
+      // (the bar's three lists, one after the other, for 15 ms each; the rest of them goes in slices as above)
+      const { work, wall } = atWork(() => [0, 1, 2].forEach(() => matchM.findPages(q, list.slice(-20_000), text, { scattered: true, newestLast: true }, 15)))
+      told.push(`own lists ${q.slice(0, 12)} clock ${wall.toFixed(1)} work ${work.toFixed(1)}`)
+      if (work > OWN_LISTS) over.push(`own lists ${q.slice(0, 12)}: ${work.toFixed(1)} ms, over ${OWN_LISTS}`)
+    }
+    if (process.env.FUZZY222_TOLD) console.log(told.join('\n'))
+    assert.deepEqual(over, [])
+  })
+
+  await hunt('fuzzy222 addresses of two million characters, all as long, do not make a step long', async () => {
+    const tail = 'a'.repeat(2_000_000)
+    const list = Array.from({ length: 64 }, (_, i) => ({ url: `https://long.example/${tail}${i + 10}`, title: tail.slice(0, 4_000), visitedAt: NOW - (64 - i) * 1_000 }))
+    // (as a navigation or the file gives them: in one piece in memory)
+    for (const v of list) v.url = JSON.parse(JSON.stringify(v.url))
+    const over = []
+    const check = async (what, steps) => {
+      const { longest, clock } = await stretches(steps)
+      if (process.env.FUZZY222_TOLD) console.log(`2 MB ${what} clock ${clock.toFixed(1)} work ${longest.toFixed(1)}`)
+      if (longest > STRETCH) over.push(`${what}: ${longest.toFixed(1)} ms, over ${STRETCH}`)
+    }
+    await check('index', () => new histM.HistoryIndex(list, NOW).build())
+    const index = indexed(list)
+    const parts = Array.from({ length: 75 }, (_, i) => `aa${String.fromCharCode(97 + (i % 26))}`).join('.')
+    for (const q of [`${'a'.repeat(200)}b`, 'aaaaaaaab', 'z/z', parts, 'a '.repeat(12)]) {
+      await check(`key ${q.slice(0, 10)}`, () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW))
+      await check(`History page ${q.slice(0, 10)}`, () => histM.searchSteps([{ profileId: 'p', visits: list }], q, 3000, true, new histM.PageTexts()))
+      await check(`Archive and Library ${q.slice(0, 10)}`, () => matchM.findSteps(q, list, (v) => matchM.pageText(v.url, v.title), { scattered: true, whole: (v) => (matchM.wholeText ?? ((...x) => x.join(' ')))(v.title, v.url, '') }))
+    }
+    assert.deepEqual(over, [])
+  })
+
+  await hunt('fuzzy222 on an ordinary history of 50,000 pages a search with no time limit takes 150 ms at most, as the median of its runs', async () => {
+    const list = Array.from({ length: 50_000 }, (_, i) => ({ url: `https://site${i % 997}.example/part-${i % 53}/article-${(i * 7919) % 60_013}?ref=${i}`, title: `Article ${i} about ${['lanterns', 'bridges', 'turbines', 'gardens', 'motors'][i % 5]}`, visitedAt: NOW - (50_000 - i) * 300_000 }))
+    const index = indexed(list)
+    const over = []
+    for (const q of ['l', 'lantern', 'bridges article', 'lanturn', 'lntrn rtcl', 'site12.example/part', 'zzqqxx']) {
+      const steps = () => histM.rankSteps([{ profileId: 'p', index }], q, 20, NOW)
+      const all = whole(steps())
+      const ms = median(() => assert.deepEqual(whole(steps()), all))
+      if (process.env.FUZZY222_TOLD) console.log(`ordinary ${q} ${ms.toFixed(1)}`)
+      if (ms > 150) over.push(`${q}: ${ms.toFixed(1)} ms, over 150`)
+      // out of time at once: rows from the pages looked at first, no error
+      const early = stepsM.inTime(steps(), 0)
+      assert.ok(early.length <= all.length)
+    }
+    assert.deepEqual(over, [])
+  })
+
   await hunt('ui-20 a + key shows as + (Cmd++ and Cmd+Plus alike)', () => {
     assert.equal(cmdM.acceleratorLabel('Cmd++'), '⌘+')
     assert.equal(cmdM.acceleratorLabel('Cmd+Shift++'), '⇧⌘+')

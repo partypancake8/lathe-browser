@@ -10,7 +10,7 @@ import { WrongProfile, type CommandContext, type Commands } from './Commands'
 import { registerItemCommands } from './items'
 import { registerSpaceCommands } from './spaces'
 import { registerPlatformCommands } from './platform'
-import { registerPageCommands } from './pages'
+import { noteTypedVisit, registerPageCommands } from './pages'
 import { registerDocumentCommands } from './documents' // round 3b
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
@@ -539,6 +539,7 @@ export function registerBuiltins(c: Commands): void {
     if (isCodeUrl(url)) return undefined
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
     noteTyped(str(p.typed) ?? found?.typed ?? input, url)
+    if (p.picked === true || str(p.typed) || (!str(p.url) && found?.kind === 'url')) noteTypedVisit(core, space.profileId, url)
     const id = openTabAt(core, w, url, p, space)
     // (the command bar sends the address without them, and says so)
     if (found?.signIn === 'leftOut' || p.signInLeftOut === true) w.notice(SIGN_IN_LEFT_OUT)

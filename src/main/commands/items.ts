@@ -5,6 +5,7 @@ import { SECTIONS, blankItems, isSection, childrenOf, descendantsOf, isContainer
 import { resolveWithSettings, SIGN_IN_LEFT_OUT } from '@shared/url'
 import { newId } from '../util/id'
 import { splitTarget } from './split'
+import { noteTypedVisit } from './pages'
 import { allMayClose, openElsewhere, openElsewhereNotice, pagesIn, pagesOf } from './builtins'
 import { actedIn } from '../dialogs/PageDialogs'
 import type { Commands } from './Commands'
@@ -447,14 +448,19 @@ export function registerItemCommands(c: Commands): void {
     if (isCodeUrl(url)) return false
     // an address typed with no scheme falls back to http when HTTPS fails (network/HttpsFirst.ts)
     noteTyped(typeof p.typed === 'string' ? p.typed : (found.typed ?? input), url)
+    const typed = p.picked === true || typeof p.typed === 'string' || (!str(p.url) && found.kind === 'url')
     // (the command bar sends the address without them, and says so)
     const signInLeftOut = found.signIn === 'leftOut' || p.signInLeftOut === true
     const item = splitTarget(core, w, findItem(core, p, w))
-    if (!item || item.kind === 'folder') return core.commands.run('tab.new', { url, signInLeftOut }, w)
+    if (!item || item.kind === 'folder') {
+      if (typed) noteTypedVisit(core, w.space().profileId, url)
+      return core.commands.run('tab.new', { url, signInLeftOut }, w)
+    }
     // a tab in another window's own list goes there in that window, as Switch shows it there
     const home = core.homeOf(item, w)
     const at = home ?? w
     if (!home && !w.lists(item)) return false
+    if (typed) noteTypedVisit(core, item.profileId, url)
     core.speaksFor(at, item)
     at.tabs.sentTo(item.id, url)
     core.store.update(() => (item.url = url))

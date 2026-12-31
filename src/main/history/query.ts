@@ -1,28 +1,72 @@
 // Pure history queries (no Electron imports, so tests/unit-3a.mjs can load this file).
+import type { Steps } from '@shared/steps'
 import type { HistoryEntry } from '@shared/types'
 
 export interface Visit {
   url: string
   title: string
   visitedAt: number
+  /** the person typed the address or picked the page in the command bar (History.watch) */
+  typed?: true
 }
 
-/** pure: newest first, one row per URL with its visit count, substring match on url and title */
-export function queryVisits(lists: Array<{ profileId: string; visits: Visit[] }>, query = '', limit = 100, dedupe = true): HistoryEntry[] {
-  const q = query.trim().toLowerCase()
+/** whether a visit is one a search is for; age: how many visits of its list are newer */
+export type VisitTest = (v: Visit, age: number) => boolean
+
+/** the clock is looked at each time this many visits or pages were gone over (steps.ts) */
+export const A_STEP = 16
+
+/** of an address longer than LONG this much tells it from others */
+const TOLD_BY = 16_000
+const LONG = 1_000
+/**
+ * an address as the key of a Map or Set. A long one is a key by its start, its length and a number made of its first
+ * TOLD_BY characters: the engine tells strings of more than 16,383 characters apart by their length and then letter by
+ * letter, which takes long for many of one length
+ */
+export function urlKey(url: string): string {
+  if (url.length <= LONG) return url
+  let n = 0
+  for (let i = 0; i < Math.min(url.length, TOLD_BY); i++) n = (Math.imul(n, 31) + url.charCodeAt(i)) | 0
+  return `${url.slice(0, 200)} ${url.length} ${n}`
+}
+
+/** newest first, one row per URL with its visit count; the visits kept are those of a test. Out of time: the rows so far */
+export function* visitSteps(lists: ReadonlyArray<{ profileId: string; visits: readonly Visit[] }>, keep: VisitTest, limit: number, dedupe: boolean): Steps<HistoryEntry[]> {
   const rows: HistoryEntry[] = []
-  for (const { profileId, visits } of lists) {
+  let out: boolean | undefined = false
+  for (const { profileId, visits: now } of lists) {
+    if (out) break
+    // (visits come and go between two steps)
+    const visits = now.slice()
     const counts = new Map<string, number>()
-    if (dedupe) for (const v of visits) counts.set(v.url, (counts.get(v.url) ?? 0) + 1)
+    if (dedupe)
+      for (let i = 0; i < visits.length; i++) {
+        const key = urlKey(visits[i].url)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+        // (a count is of all visits, also when the time is out)
+        if (i % (4 * A_STEP) === 0) out = yield
+      }
     const seen = new Set<string>()
-    for (let i = visits.length - 1; i >= 0; i--) {
+    for (let i = visits.length - 1; i >= 0 && !out; i--) {
+      if (i % A_STEP === 0) out = yield
       const v = visits[i]
-      if (dedupe && seen.has(v.url)) continue
-      if (q && !v.url.toLowerCase().includes(q) && !v.title.toLowerCase().includes(q)) continue
-      seen.add(v.url)
-      rows.push({ url: v.url, title: v.title, visitedAt: v.visitedAt, visitCount: dedupe ? (counts.get(v.url) ?? 1) : 1, profileId })
+      const key = dedupe ? urlKey(v.url) : ''
+      if (dedupe && seen.has(key)) continue
+      if (!keep(v, visits.length - 1 - i)) continue
+      if (dedupe) seen.add(key)
+      rows.push({ url: v.url, title: v.title, visitedAt: v.visitedAt, visitCount: dedupe ? (counts.get(key) ?? 1) : 1, profileId })
     }
   }
   rows.sort((a, b) => b.visitedAt - a.visitedAt)
   return rows.slice(0, Math.max(1, limit))
+}
+
+/** pure, all of it in one go: the visits `query` is found in, in one piece, whatever the case */
+export function queryVisits(lists: Array<{ profileId: string; visits: Visit[] }>, query = '', limit = 100, dedupe = true): HistoryEntry[] {
+  const q = query.trim().toLowerCase()
+  const steps = visitSteps(lists, (v) => !q || v.url.toLowerCase().includes(q) || v.title.toLowerCase().includes(q), limit, dedupe)
+  let r = steps.next()
+  while (!r.done) r = steps.next()
+  return r.value
 }

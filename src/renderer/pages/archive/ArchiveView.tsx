@@ -1,11 +1,12 @@
 // The archive list (used by swyr://archive and the Library): grouped by day, searchable, restore and delete.
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Folder, RotateCcw, Search, Trash2 } from 'lucide-react'
 import type { ArchiveEntry, ViewState } from '@shared/types'
 import { itemTitle, spacesOn } from '@shared/ops'
 import { displayUrl } from '@shared/url'
 import { Favicon } from '../../common/Favicon'
-import { fuzzyScore } from '../../common/fuzzy'
+import { pageText, wholeText, type FindOptions } from '@shared/pageMatch'
+import { useFound } from '../../common/found'
 import { invoke } from '../../common/store'
 
 const REASONS = { auto: 'Auto-archived', manual: 'Archived', closed: 'Closed' } as const
@@ -54,18 +55,23 @@ function Row({ entry, spaceName }: { entry: ArchiveEntry; spaceName: string | nu
   )
 }
 
+const NONE: ArchiveEntry[] = []
+
 export function ArchiveView({ vs, heading = true }: { vs: ViewState | null; heading?: boolean }): ReactNode {
   const [q, setQ] = useState('')
   const [confirming, setConfirming] = useState(false)
   const archive = vs?.state.archive
   const spaces = vs?.state.spaces
   const on = vs ? spacesOn(vs.state) : false
+  // with spaces off no row names one, and none is found by it
+  const names = useMemo(() => new Map((on ? (spaces ?? []) : []).map((s) => [s.id, s.name])), [on, spaces])
+  const spaceOf = useCallback((a: ArchiveEntry): string => names.get(a.item.spaceId ?? '') ?? '', [names])
+  const textOf = useCallback((a: ArchiveEntry) => pageText(a.item.url, itemTitle(a.item), spaceOf(a)), [spaceOf])
+  const options = useMemo((): FindOptions<ArchiveEntry> => ({ scattered: true, whole: (a) => wholeText(itemTitle(a.item), a.item.url, spaceOf(a)) }), [spaceOf])
+  const found = useFound(q, archive ?? NONE, textOf, options)
   const groups = useMemo(() => {
-    // with spaces off no row names one, and none is found by it
-    const names = new Map((on ? (spaces ?? []) : []).map((s) => [s.id, s.name]))
-    const list = [...(archive ?? [])]
-      .filter((a) => fuzzyScore(q, itemTitle(a.item), a.item.url, names.get(a.item.spaceId ?? '') ?? '') > 0)
-      .sort((a, b) => b.archivedAt - a.archivedAt)
+    // (the newest first, however well they match)
+    const list = (archive ?? []).filter((a) => !found || found.has(a.id)).sort((a, b) => b.archivedAt - a.archivedAt)
     const out: { label: string; entries: { entry: ArchiveEntry; spaceName: string | null }[] }[] = []
     for (const a of list) {
       const label = dayLabel(a.archivedAt)
@@ -75,7 +81,7 @@ export function ArchiveView({ vs, heading = true }: { vs: ViewState | null; head
       else out.push({ label, entries: [{ entry: a, spaceName }] })
     }
     return out
-  }, [archive, spaces, on, q])
+  }, [archive, names, on, found])
   const total = archive?.length ?? 0
   return (
     <div>

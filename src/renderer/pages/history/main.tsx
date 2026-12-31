@@ -28,6 +28,9 @@ const RANGES: Array<{ id: string; label: string; ms: number | null }> = [
 
 const timeLabel = (t: number): string => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
+/** which page asks: main ends a search of it that is still going on when the next one comes */
+const ASKER = crypto.randomUUID()
+
 function HistoryPage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
@@ -41,7 +44,7 @@ function HistoryPage(): ReactNode {
   const load = useMemo(
     () =>
       newestOnly(
-        (q: string) => invoke('history.query', { query: q, limit: 3000, dedupe: false }),
+        (q: string) => invoke('history.query', { query: q, limit: 3000, dedupe: false, asker: ASKER }),
         (r) => setRows(Array.isArray(r) ? (r as HistoryEntry[]) : [])
       ),
     []
