@@ -3265,7 +3265,17 @@ test('the message of an import of bookmarks', () => {
 })
 
 // ----- the texts of an import (BUGS.md row 2987)
-const { importableMarkdown: cleaned } = await import('../src/main/state/ImportData.ts')
+const { importableMarkdown } = await import('../src/main/state/ImportData.ts')
+const { cleanNoteMarkdown, plainBrackets } = await import('../src/main/state/noteMarkdown.ts')
+/** a text as an import cleans it. Each time the last pass must find nothing left to do, without the time limit for links */
+const cleaned = (md) => {
+  const text = importableMarkdown(md)
+  cleanNoteMarkdown(md, Infinity, (before) => {
+    assert.ok(plainBrackets(before) === before, JSON.stringify([md, before, plainBrackets(before)]).slice(0, 2000))
+    return before
+  })
+  return text
+}
 test('note import: a note without a < that could begin HTML comes in as it was', () => {
   for (const md of [
     '# A\n\n- one\n- [ ] two\n\n> three\n\n```js\nif (a > b) run()\n```\n\n[a](https://a.example) **b** `c` \\[d\\]\n',
@@ -3308,6 +3318,205 @@ test('note import: in a block of code each < that could begin HTML becomes &lt;,
   ]) {
     assert.equal(cleaned(md), want, JSON.stringify(md))
     assert.equal(cleaned(want), want, JSON.stringify(want))
+  }
+})
+/** the links, images and definitions of a text as the rules before these left them, to compare. (For a text without a <) */
+const linksBefore = (md) => {
+  const target = (s, from) => {
+    let depth = 0
+    for (let i = from; i < s.length && s[i] !== '\n'; i++) {
+      if (s[i] === '\\') i++
+      else if (s[i] === '(') depth++
+      else if (s[i] === ')' && depth-- === 0) return { end: i + 1, address: s.slice(from, i).trim().split(/\s/)[0] }
+    }
+    return null
+  }
+  const once = (text) => {
+    let out = ''
+    let last = 0
+    for (let at = text.indexOf(']('); at >= 0; at = text.indexOf('](', last)) {
+      if (/(?<!\\)(?:\\\\)*\\$/.test(text.slice(Math.max(0, at - 50), at))) {
+        out += text.slice(last, at + 2)
+        last = at + 2
+        continue
+      }
+      const found = target(text, at + 2)
+      const web = found && WEB_ADDRESS.test(found.address)
+      out += text.slice(last, at) + (web ? text.slice(at, found.end) : found ? ']' : '] (')
+      last = found ? found.end : at + 2
+    }
+    return (out + text.slice(last)).replace(/^ {0,3}\[([^\]\n]+)\]:[ \t]*([^\s>]*)[^\n]*$/gm, (line, _label, address) => (WEB_ADDRESS.test(address) ? line : ''))
+  }
+  for (let i = 0; i < 8; i++) {
+    const next = once(md)
+    if (next === md) return md
+    md = next
+  }
+  return md.replace(/\]([(:])/g, '] $1')
+}
+/** a character as it is or by its number, with any backslashes before it */
+const either = (char) => {
+  const code = char.charCodeAt(0)
+  return String.raw`(?:\\*\x${code.toString(16)}|&#0*${code};|&#[xX]0*${code.toString(16)};)`
+}
+const PAIR = new RegExp(either(']') + either('('), 'g')
+/** a line that begins like a link definition: what may be before it, its label, its address and its title */
+const DEFINED = new RegExp(String.raw`(?<=^|\n)(?:[ \t>\u00a0]|(?:[-*+]|(?:\d+|[ivxlcdm]+|[a-z]{1,2})[.)])(?=\s)(?:[ \t]+\[[ x]\](?=\s))?)*\[(?=[^\]]*[^\]\s])(?:\\[^]|[^[\]\\])+\]:[ \t]*(?:\n[ \t]*(?:>+[ \t]+)*)?(<[^\n]*>|\S+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*(?=\n|$)`, 'gi')
+const WEB_ADDRESS = /^https?:\/\/[^\s]+$/i
+/** the address after a ( as the reader takes it: to the next space, or to the ) without its ( */
+const addressAfter = (md, at) => {
+  const text = md.slice(at, at + 500).trimStart()
+  let depth = 0
+  let end = 0
+  for (; end < text.length && !/[ \t\n]/.test(text[end]); end++) {
+    if (text[end] === '\\' && /\S/.test(text[end + 1] ?? ' ')) end++
+    else if (text[end] === '(') depth++
+    else if (text[end] === ')' && --depth < 0) break
+  }
+  return text.slice(0, end).trim().replace(/\\([\p{P}\p{S}])/gu, '$1')
+}
+/**
+ * the places in a cleaned text where a link, an image or a definition without a web address could begin, by its characters
+ * alone: a ]( with something else after it, a ![ that is not a pasted image, and a line in the form of a definition. A ](
+ * with a backslash counts too where a backslash may not be enough: after another [, a bare address or the marks of code
+ */
+const looseEnds = (md) => {
+  const found = []
+  for (const m of md.matchAll(PAIR)) {
+    const end = m.index + m[0].length
+    if (WEB_ADDRESS.test(addressAfter(md, end))) continue
+    const before = md.slice(0, m.index)
+    if (/!\[[^[\]\\\n<>]*$/.test(before) && m[0] === '](' && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]*\)/i.test(md.slice(end))) continue
+    const near = before.split(/\n[ \t]*\n/).at(-1)
+    if (m[0] !== '](' && !near.replace(/\\[^]/g, '').includes('[') && !/(?::\/\/|www\.)\S*$/i.test(near) && !/(?:^|[^\\`])(?:```|~~~)[^\n]*$/.test(near)) continue
+    found.push(md.slice(m.index, end + 30))
+  }
+  for (const m of md.matchAll(/(?<!\\)(?:\\\\)*!\[(?![^[\]\\\n<>]*\]\(data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]*\))/gi)) found.push(md.slice(m.index, m.index + 30))
+  for (const m of md.matchAll(DEFINED)) if (!WEB_ADDRESS.test(addressAfter(`${m[1]} `, 0))) found.push(m[0])
+  return found
+}
+test('note import: the words of a line or a link stay, and the address of a link that is not to the web goes', () => {
+  const kept = [
+    // a line that begins with a label and a colon
+    '[Note]: call Sam tomorrow',
+    'one\n[Note]: call Sam tomorrow\ntwo',
+    '[Note]: see notes.txt and call Sam',
+    '> [Note]: call Sam\n\n- [Note]: call Sam',
+    '[^1]: a footnote',
+    '[Note]:\ncall Sam',
+    // links, images and definitions
+    '[a](https://a.example) ![i](data:image/png;base64,AAAA) [b][r]\n\n[r]: https://a.example/b "B"',
+    '[router](http://[::1]:8080/ "admin")',
+    '[router]: http://[::1]:8080/ "admin"',
+    '[list](https://a.example/?q=[x][y]&z=[1])',
+    '[a](https://a.example/x?u=https://b.example/y&z=1#part) and [a](https://a.example/a_b*c~d)',
+    '[a](https://a.example\u00a0) end',
+    '- [page](https://a.example/x_\\(y\\))',
+    'some `code`\n\n- [page](https://a.example/x_\\(y\\))',
+    '[Smith\nvs. Jones](https://a.example)',
+    '> [Smith\n> no. 2](https://a.example)',
+    '[see `list[0]` and `b`](https://a.example/x_(y)) then `c`',
+    '[r]:\nhttps://a.example\n"home"\n\n[word][r]',
+    '[page](https://a.example/x_(y)) and [page](https://a.example/x_\\(y\\))',
+    '[page](https://a.example "it\'s #1 > 2") and [page](https://a.example \'one\') and [page](https://a.example (two))',
+    '[**a** `b`\nc](https://a.example)',
+    '[![i](data:image/png;base64,AAAA)](https://a.example)',
+    '[a]: https://a.example\n[b]: https://b.example\n\n[one][a] [two][b]',
+    '`[list](https://a.example/?q=[x])`',
+    '```\n[a](https://a.example) list[0]\n```',
+    '\\[a\\](b) a [b] (c) [d] : e',
+    'a list[0] (1) and [b]: see the list',
+    'a [b](https://b.example):http:// [::1] :8080/',
+    '[r]: https://a.example\n    \'one\' "two" [b](https://b.example)'
+  ]
+  for (const md of kept) {
+    assert.equal(cleaned(md), md)
+    assert.deepEqual(looseEnds(md), [], md)
+  }
+  for (const [md, want] of [
+    ['[Todo]: milk', '\\[Todo\\]: milk'],
+    ['a [d]: e', 'a \\[d\\]: e'],
+    ['a [b]:\n>https://b.example', 'a \\[b\\]:\n>https://b.example'],
+    ['a [b] [d]: e', 'a [b] [d] : e'],
+    ['[x\n\n![](mailto:y)\n\n]: mailto:z\n\n[word][x ]', '\\[x\n\n\n\n\\]: \n\n[word][x ]'],
+    ['[x\n\n![](https://a.example/y)\n\n]: mailto:z\n\n[word][x ]', '\\[x\n\n\n\n\\]: \n\n[word][x ]'],
+    ['[Email]:\nmailto:sam@a.example\n    see [s](https://a.example)', '\\[Email\\]:\n    see [s](https://a.example)'],
+    ['[Note]: call Sam\n[r]: https://a.example\n\n[word][r]', '[Note]: call Sam\n\n[r]: https://a.example\n\n[word][r]'],
+    ['[Todo]: milk\n[r]: https://a.example "home"\n\n[word][r]', '\\[Todo\\]: milk\n\n[r]: https://a.example "home"\n\n[word][r]'],
+    ['[r]: mailto:me@a.example "me"\n\n[word][r]', '\\[r\\]:  "me"\n\n[word][r]'],
+    ['[r]: notes.txt\n[r]: https://a.example\n\n[word][r]', '\\[r\\]: notes.txt\n\n[r]: https://a.example\n\n[word][r]'],
+    ['[draft](notes.txt) and more words', '[draft] and more words'],
+    ['[draft](notes.txt "of May") and more words', '[draft] and more words'],
+    ['[draft](the old one) and more words', '\\[draft\\](the old one) and more words'],
+    ['[a](b (c) d) e', '\\[a\\](b (c) d) e'],
+    ['[write me](mailto:me@a.example) today', '[write me] today'],
+    ['[me@a.example](mailto:me@a.example) today', '[me @a.example] today'],
+    ['![dog](https://far.example/dog.png "Rex") barks', '[dog] barks'],
+    ['![dog](mailto:me@a.example) barks', '[dog] barks'],
+    ['![dog][r] ![dog][] ![dog]\n\n[r]: https://a.example/dog', '\\[dog\\]\\[r\\] \\[dog\\]\\[\\] \\[dog\\]\n\n\\[r\\]: '],
+    ['![r](data:image/png;base64,AAAA) [word][r] ![dog]\n\n[r]: https://a.example\n[dog]: https://a.example/dog "Rex"', '![r](data:image/png;base64,AAAA) [word][r] \\[dog\\]\n\n[r]: https://a.example\n\\[dog\\]:  "Rex"'],
+    ['one\n\n![](dog.png)\n\ntwo', 'one\n\n\n\ntwo'],
+    ['[a](b)[c](d)', '\\[a\\][c]'],
+    ['ab[](https://a.example)cd', 'ab[](https://a.example) cd'],
+    ['*[a _[b]_(notes.txt)](https://a.example)*', '*[a _[b]_ (notes.txt)](https://a.example)*'],
+    ['[page](https://a.example/x[1]_(y))', '[page](https://a.example/x[1]%5F%28y%29)'],
+    ['[Todo]:\nmilk\n[r]: https://a.example\n    and [b](https://b.example)', '\\[Todo\\]:\nmilk\n[r]: https://a.example\n    and [b](https://b.example)'],
+    ['**a __ftp__://b.example/x**', '**a __ftp__: //b.example/x**'],
+    ['https://a.example)c[\\[ d](https://b.example)', 'https://a.example)c [\\[ d](https://b.example)'],
+    ['[draft](notes.txt)(final)', '[draft] (final)'],
+    ['[Todo]:\nmilk\n[r]: https://a.example\n\n[word][r]', '\\[Todo\\]:\nmilk\n\n[r]: https://a.example\n\n[word][r]'],
+    ['[Email]:\nsam@a.example\n\nmore', '\\[Email\\]:\nsam @a.example\n\nmore'],
+    ['[Email]:\nmailto:sam@a.example "Sam"\nmore', '\\[Email\\]:\n "Sam"\nmore'],
+    ['[Email]:\nmailto:sam@a.example\n[r]: https://a.example\n\n[word][r]', '\\[Email\\]:\n\n[r]: https://a.example\n\n[word][r]'],
+    ['> [Email]:\n> mailto:sam@a.example\n> more', '> \\[Email\\]:\n> \n> more'],
+    ['[Email]: mailto\\:sam@a.example', '\\[Email\\]: '],
+    ['[Email]: m&#97;ilto:sam@a.example', '\\[Email\\]: '],
+    ['one [two\n[Email]: mailto:sam@a.example\nthree', 'one [two\n\\[Email\\] : \nthree'],
+    // what is in the address of a link to the web
+    ['[list](https://a.example/?q=[x](y))', '[list](https://a.example/?q=[x]%28y%29)'],
+    ['[list](https://a.example/?q=[x](mailto:me@a.example))', '[list](https://a.example/?q=[x]%28mailto:me%40a.example%29)'],
+    ['_x [a_](https://[::1]/[c](mailto:me@a.example) "(")', '_x [a_](https://[::1]/[c]%28mailto:me%40a.example%29 "(")'],
+    ['_x [a_](https://[::1]/![c](notes.txt) "(")', '_x [a_](https://[::1]/%21[c]%28notes.txt%29 "(")'],
+    ['x | y\n--|--\n[a|b](https://[::1]/[c](mailto:me@a.example))', 'x | y\n--|--\n[a|b](https://[::1]/[c]%28mailto:me%40a.example%29)'],
+    ['[r]: https://a.example/[c](mailto:me@a.example)\n\n[word][r]', '[r]: https://a.example/[c]%28mailto:me%40a.example%29\n\n[word][r]'],
+    ['[page](https://a.example "x [c](mailto:me@a.example)")', '[page](https://a.example)'],
+    ['[page](https://a.example/(x) end', '[page](https://a.example/%28x) end'],
+    ['[page](https://a.example/`x`)', '[page](https://a.example/%60x%60)'],
+    ['- [x](shop) milk', '- \\[x\\] milk'],
+    ['ftp://a.example/x', 'ftp: //a.example/x'],
+    ['```\nlist[0](1) [a](mailto:me@a.example)\n```', '```\nlist[0] (1) [a]\n```'],
+    // a title that the editor would not write back as it is
+    ['[page](https://a.example "one\ntwo") end', '[page](https://a.example) end'],
+    ['[page](https://a.example "say \\"hi\\"") end', '[page](https://a.example) end'],
+    ['[page](https://a.example "a [b] `c`") end', '[page](https://a.example) end'],
+    ['[r]: https://a.example "a [b] c"\n\n[word][r]', '[r]: https://a.example\n\n[word][r]']
+  ]) {
+    assert.equal(cleaned(md), want, JSON.stringify(md))
+    assert.equal(cleaned(want), want, JSON.stringify(want))
+    assert.deepEqual(looseEnds(want), [], want)
+  }
+})
+/** lines that begin with a label and a colon, with no address that has a scheme */
+const LABELLED = [
+  ["- [Plan]: v2.0 'til Friday\n- buy milk\n- see the Joneses'", "- \\[Plan\\]: v2.0 'til Friday\n- buy milk\n- see the Joneses'"],
+  ['    [Version]: 1.5', '    \\[Version\\]: 1.5'],
+  ['We checked it.\nno. [Sam]: see.txt', 'We checked it.\nno. \\[Sam\\]: see.txt'],
+  ['[Plan]: v2.0 "one\ntwo\nthree" and\nfour"', '\\[Plan\\]: v2.0 "one\ntwo\nthree" and\nfour"'],
+  ['> [Plan]: v2.0 (one\n> two)\n\nthree', '> \\[Plan\\]: v2.0 (one\n> two)\n\nthree'],
+  ['[Price]: 5.00', '\\[Price\\]: 5.00'],
+  ['[Lunch]: 12:30', '\\[Lunch\\]: 12:30'],
+  ['[File]: /notes/plan.txt "of May"', '\\[File\\]: /notes/plan.txt "of May"'],
+  ['- [ ] [Site]: www.a.example', '- [ ] \\[Site\\]: www.a.example'],
+  ['1. one\n   [Sam]: see.txt\n2. two', '1. one\n   \\[Sam\\]: see.txt\n2. two'],
+  ['    [Plan]:\n    v2.0\nmore', '    \\[Plan\\]:\n    v2.0\nmore'],
+  ['```\n[version]: 1.5\n```', '```\n\\[version\\]: 1.5\n```']
+]
+test('note import: a line that begins with a label and a colon keeps each of its words, in a list, in code and in a paragraph too', () => {
+  for (const [md, want] of LABELLED) {
+    assert.equal(cleaned(md), want, JSON.stringify(md))
+    assert.equal(cleaned(want), want, JSON.stringify(want))
+    assert.equal(want.replaceAll('\\', ''), md)
+    assert.deepEqual(looseEnds(want), [], want)
   }
 })
 {
@@ -3447,18 +3656,345 @@ test('note import: in a block of code each < that could begin HTML becomes &lt;,
     assert.ok(examined > 7000, `${examined} texts were read whole`)
     console.log(`   ${examined} cleaned texts read and written, ${stopped} not counted; not read ${unread}, of them ${newly} read before`)
   })
+  const WEB = WEB_ADDRESS
+  /** the addresses of the links and images with a [text] (or of one type of them), and of the definitions, that the reader finds in a text */
+  const addresses = (md, type) => {
+    const links = []
+    const walk = (tokens) => {
+      for (const token of tokens.flat()) {
+        if ((type ? token.type === type : token.type === 'link' || token.type === 'image') && /^[[!]/.test(token.raw)) links.push(token.href)
+        for (const inner of [token.tokens, token.items, token.nestedTokens, token.header, token.rows]) if (Array.isArray(inner)) walk(inner)
+      }
+    }
+    const tokens = manager.createLexer().lex(md)
+    walk(tokens)
+    return { links, definitions: Object.values(tokens.links ?? {}).map((x) => x.href) }
+  }
+  /** the web addresses of the links that the reader finds in a text. (A character by its number counts as that character) */
+  const webIn = (md) => addresses(md, 'link').links.filter((x) => WEB.test(x)).map((x) => x.replace(/\\([\p{P}\p{S}])/gu, '$1').replace(/%(?:2[1689A]|3A|40|5[CF]|60|7E)/g, decodeURIComponent).replaceAll('\\', '/'))
+  /** the links to the web of a text that the rules before these left too, and those of them that are gone */
+  const compared = (md) => {
+    const less = (from, other) => {
+      const rest = [...other]
+      return from.filter((x) => {
+        const at = rest.indexOf(x)
+        if (at >= 0) rest.splice(at, 1)
+        return at < 0
+      })
+    }
+    const before = webIn(linksBefore(md))
+    const both = less(before, less(before, webIn(md)))
+    return { both, gone: less(both, webIn(cleaned(md))) }
+  }
+  test('note import: the note editor finds no link, image or definition that is not to the web, but for a mail address in plain text and a pasted image, also once it has written the note three times, and the words stay', () => {
+    /** the numbered mail addresses that are the address of a link, an image or a definition in a text */
+    const mailsIn = (md) => {
+      try {
+        const { links, definitions } = addresses(md)
+        return [...links, ...definitions].flatMap((href) => /^(?:mailto\\?:)?me@(m\d+\.example)$/.exec(href)?.[1] ?? [])
+      } catch {
+        // (a text the reader does not take)
+        return []
+      }
+    }
+    const nodes = (node) => [node, ...(node.content ?? []).flatMap(nodes)]
+    /** the addresses in a note that are not to the web. (A mail address in plain text becomes a link to itself, but none of these) */
+    const others = (doc, mails) =>
+      nodes(doc).flatMap((node) => [
+        ...(node.type === 'image' && !/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(node.attrs.src) ? [node.attrs.src] : []),
+        ...(node.marks ?? [])
+          .filter((mark) => mark.type === 'link')
+          .map((mark) => mark.attrs.href)
+          .filter((href) => !WEB.test(href) && !(href.startsWith('mailto:') && !node.text.replaceAll(href.slice(7), '') && !mails.some((x) => href.includes(x))))
+      ])
+    const BLOCK = String.raw`(?:<[A-Za-z][^<>]*>|[ \t>\u00a0]|[-*+](?=\s)|\w{1,4}[.)](?=\s)|\[[ x]\](?=\s))*`
+    const DEFINITION = new RegExp(String.raw`(?<=^|\n)(?=(${BLOCK}\[(?:\\.|[^\]\\]|\](?!:))+\]:\s*(?:>\s*)*(?:<[^\n]*>|\S+)(?:\s+(?:>\s*)*(?:"[^]*?"|'[^]*?'|\([^]*?\)))?[^\S\n]*(?=\n|$)))`, 'g')
+    /** what may go of such a definition: an address with a scheme, and the title after one to the web */
+    const PART = /(?<=\]:\s*(?:>\s*)*)(?:[a-z][a-z\d+.-]*\\?:)\S*|(?<=\]:\s*(?:>\s*)*https?:\/\/\S+\s+(?:>\s*)*)(?:"[^]*?"|'[^]*?'|\([^]*?\))[^\S\n]*(?=\n|$)/gi
+    /** whether this place is in an address or a title after a [text], in the part of a definition that may go, or in a tag */
+    const mayGo = (md, at) => {
+      for (let from = md.lastIndexOf('(', at); from >= 0; from = from ? md.lastIndexOf('(', from - 1) : -1) {
+        const text = md.slice(from + 1, at)
+        if (/\n[ \t]*\n/.test(text)) break
+        if (/[\])]/.test(md[from - 1] ?? '') && /^\s*(?:<[^<>\n]*|[^ \t\n]*|(?:<[^<>\n]*>|[^ \t\n]+)\s+["'(][^]*)$/.test(text)) return true
+      }
+      const part = [...md.matchAll(PART)].some((m) => m.index <= at && at < m.index + m[0].length)
+      for (const m of md.matchAll(DEFINITION)) if (part && m.index <= at && at < m.index + m[1].length) return true
+      const tag = md.lastIndexOf('<', at)
+      return tag >= 0 && /^<(?:[A-Za-z][^<>]*)?$/.test(md.slice(tag, at)) && md.indexOf('>', at) > 0
+    }
+    /** the numbered words of a text and where they are */
+    const wordsOf = (md) => [...md.replace(/(?:&|%26)#x5d;/g, (x) => ' '.repeat(x.length)).matchAll(/[wtmx]\d+/g)].map((m) => [m[0], m.index])
+    /** the blocks, the links and the definitions in a text that came in, each time it is read and written */
+    const thrice = (md) => {
+      let text = cleaned(md)
+      const seen = new Set()
+      for (let round = 0; round <= 3; round++) {
+        const doc = manager.parse(text)
+        const links = nodes(doc).flatMap((node) => (node.marks ?? []).filter((mark) => mark.type === 'link').map((mark) => `${node.text} ${mark.attrs.href}`))
+        seen.add([doc.content.filter((block) => block.content?.length).map((block) => block.type).join(' '), ...links].join(' | '))
+        assert.deepEqual(addresses(text).definitions.filter((x) => !WEB.test(x)), [], text)
+        text = manager.serialize(doc)
+      }
+      return [...seen]
+    }
+    for (const [md, want] of [
+      ['[Note]: call Sam\n[r]: https://a.example\n\n[word][r]', 'paragraph paragraph | word https://a.example'],
+      ['[Todo]: milk\n[r]: https://a.example\n\n[word][r]', 'paragraph paragraph | word https://a.example'],
+      ['[router](http://[::1]:8080/ "admin")', 'paragraph | router http://[::1]:8080/'],
+      ['_x [a_](https://[::1]/[c](mailto:me@a.example) "(")', 'paragraph'],
+      ['[Smith\nvs. Jones](https://a.example)', 'paragraph | Smith\nvs. Jones https://a.example'],
+      ['[Todo]:\nmilk\n[r]: https://a.example\n\n[word][r]', 'paragraph paragraph | word https://a.example'],
+      ['[list](https://a.example/?q=[x][y]&z=[1]) end', 'paragraph | list https://a.example/?q=[x][y]&z=[1]'],
+      ['[page](https://a.example "one\n# two\n[r]: mailto:me@a.example") end', 'paragraph | page https://a.example'],
+      ['[write me](mailto:me@a.example) today', 'paragraph'],
+      ['[me@a.example](mailto:me@a.example) today', 'paragraph'],
+      ['[word][r]\n\n[r]: mailto:me@a.example', 'paragraph paragraph'],
+      ['![dog](https://far.example/dog.png) barks', 'paragraph'],
+      ['[Email]:\nmailto:me@a.example "me"\n\n[word][Email]', 'paragraph paragraph'],
+      ['[Email]: me@a.example\n\n[word][Email]', 'paragraph paragraph']
+    ]) assert.deepEqual(thrice(md), [want], md)
+    for (const [md] of LABELLED) assert.ok(thrice(md).every((x) => !/ \| (?!\S+ https?:)/.test(x)), md)
+    // (the same texts each time)
+    let seed = 92
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+    const pick = (from) => from[Math.floor(random() * from.length)]
+    const mail = 'mailto:me@m#.example'
+    const marks = ['[](https://a.example)', 'https://a.example)c', '[\\[ ](https://a.example)', '&#93;( )', '*[a ', '](https://a.example)*', '_[c]_(w#)', '_', ' _x ', 'a_ ', ' | ', 'x | y\n', '--|--\n', '\n--|--\n', '[', ']', '(', ')', '!', ':', '\\', '`', '``', '```', '~~~', '"', "'", '<', '>', '*', '**', '_', '~~', '#', '- ', '1. ', '> ', '- [ ] ', '|', '\n', '\n', '\n', '\n\n', ' ', ' ', '  ', '    ', '\t', '&#91;', '&#93;', '&#40;', '&#41;', '&#33;', '&#10;', '&#58;', '&#96;', '&#92;', '&#x5d;', '&#47;', '&amp;', '&lt;', '&', ';', '[]', '](', ']:', '][', '![', '\\[', '\\]', '\\(', '\\)', '\\`', '\\!', '\\\\', '\u00a0', '=', '---', '://', '@', '/', '.', '+']
+    const words = ['w#', 'w# w#', 'Note w#', 'x#@plain.example', 'www.w#.example', 'ftp://w#.example', 'https://b.example/w#', 'https://b.example/?a[]=w#']
+    const refused = [mail, 'javascript:w#', 'data:text/html,w#', 'notes#.txt', '#w#', 'me@m#.example', '/w#', 'ftp://w#.example', '', 'w#', `<${mail}>`, '<#a w#>', 'w#"y', 'mailto\\:me@m#.example', 'w#(b)c', 'w#\\)c']
+    const web = [`https://[::1]/[w#](${mail})`, 'https://[::1]/[w#](javascript:w#)', `https://[::1]/![w#](${mail})`, 'https://[::1]/[w#](https://b.example)', `https://[::1]/[w#]\\(${mail}\\)`, `https://a.example/_[w#]_(${mail})`, 'https://a.example/|w#', 'https://a.example', 'https://a.example/w#', 'https://a.example/w#_(y)', 'http://[::1]:8080/', 'https://a.example/?q=[w#](y)', `https://a.example/?q=[w#](${mail})`, 'https://a.example/a\\)w#', `https://a.example/a\\)[w#](${mail})`, 'https://a.example/\\\\', 'https://a.example/(', 'https://a.example/)w#', 'https://a.example/`', 'https://a.example/?u=ftp://w#', 'https://a.example/%29&#93;&#40;w#', 'https://a.example/|w#', 'https://a.example/\u00a0w#']
+    const titles = ['', '', '', ' "("', ' "_"', ` "[t#](${mail})"`, " '[t#](https://t.example)'", ' "t#"', " 't#'", ' (t#)', ' "t#', ' "t#\nt#"', ' "t#\n\nt#"', ` "t#) [b](${mail})"`, ` "t#\n[r]: ${mail}"`, ' "t#\\"b"', ` 't#"b'`, '\n"t#"', `\n  "t# [b](${mail})"`, ' "`"', ' w#', ' "t#" w#', ' "\\', ' "me@plain.example"']
+    const labels = ['w#', 'w#|w#', '_w#', 'w#\nvs. w#', `_w# [w#_](https://[::1]/[w#](${mail}) "(")`, 'r', 'r', 'w# w#', '`w#`', '`', 'w# `', '` w#', `\\[w#\\](${mail})`, '\\[w#\\]', '!\\[r\\]', '\\![r]', `[w#](${mail})`, '[w#](https://a.example)', '', ' ', 'me@m#.example', 'w#\nw#', '*w#*', '**w#', 'w#_', 'www.w#.example', 'https://b.example/w#', '![w#](data:image/png;base64,AAAA)', '![w#`](data:image/png;base64,AAAA)', '[w#]', '[w# [w#]]', `&#91;w#&#93;(${mail})`, '\\\\', '\\', '`]`', '`[`', '^1', 'ftp://w#.example']
+    const piece = (depth) => {
+      const kind = random()
+      if (kind < 0.42) return pick(marks)
+      if (kind < 0.5) return pick(words)
+      if (kind < 0.74) return `${pick(['!', '', '', ''])}[${depth && random() < 0.3 ? pieces(depth - 1, 4) : pick(labels)}](${pick(['', '', '', '', '', '', '', '', ' ', '\n'])}${pick(random() < 0.5 ? refused : web)}${pick(titles)}${random() < 0.93 ? ')' : ''}`
+      if (kind < 0.86) return `${pick(['\n', '\n', ''])}${pick(['', '', '', '> ', '- ', '1. ', '   '])}[${pick(labels)}]:${pick([' ', ' ', ' ', '', '\n', '\n> ', '\n>'])}${pick(random() < 0.5 ? refused : web)}${pick(titles)}${pick(['\n', '\n', '\n\n', ' ', ''])}`
+      if (kind < 0.93) return `${pick(['!', '', ''])}[${pick(labels)}]${pick(['[r]', '[]', '', '[w#]'])}`
+      return pick(['`', '~~~ ', '```']) + pick(labels) + pick(['`', '\n~~~\n', '\n```\n', ''])
+    }
+    const pieces = (depth, most) => Array.from({ length: Math.floor(random() * most) + 1 }, () => piece(depth)).join('')
+    const front = '[one](https://a.example/1 "t") [two][first]\n\n[first]: http://[::1]:8080/?q=[2] "t"\n\n'
+    const back = '\n\n[three](https://a.example/3) and more'
+    let examined = 0
+    let webs = 0
+    let gone = 0
+    let stopped = 0
+    let mailed = 0
+    const made = 12000
+    /** a text after the last pass alone. (A < is no matter for it) */
+    const raw = (md) => {
+      const text = md.replaceAll('<', '&lt;')
+      const out = plainBrackets(text)
+      assert.equal(plainBrackets(out), out, JSON.stringify(md))
+      assert.deepEqual(looseEnds(out), [], JSON.stringify([md, out]))
+      assert.equal(out.replaceAll(' ', ''), text.replaceAll(' ', ''))
+      return out
+    }
+    /** a text cleaned without any time for its links */
+    const hurried = (md) => {
+      const out = cleanNoteMarkdown(md, 0)
+      assert.equal(cleanNoteMarkdown(out, 0), out, JSON.stringify(md))
+      assert.deepEqual(looseEnds(out), [], JSON.stringify([md, out]))
+      const words = md.replaceAll('<', '')
+      assert.deepEqual(wordsOf(cleanNoteMarkdown(words, 0)).map(([word]) => word), wordsOf(words).map(([word]) => word))
+      return out
+    }
+    for (let i = 0; i < made; i++) {
+      let number = 0
+      const md = pieces(2, i % 5 ? 7 : 14).replace(/#(?!\d+;|x5d;)/g, () => `${++number}`)
+      const out = cleaned(front + md)
+      const shown = JSON.stringify([md, out])
+      assert.ok(out.startsWith(front), shown)
+      assert.equal(cleaned(out), out, shown)
+      assert.deepEqual(looseEnds(out), [], shown)
+      if (!/[`~]/.test(md)) assert.ok(cleaned(md + back).endsWith(back), shown)
+      // the words that are there are in their order, and the others were where they may go
+      const words = wordsOf(out)
+      let k = 0
+      for (const [word, at] of wordsOf(front + md)) if (word === words[k]?.[0]) k++
+        else assert.ok(mayGo(front + md, at), `${word} ${shown}`)
+      assert.equal(k, words.length, shown)
+      const mails = mailsIn(md)
+      const other = i % 2 ? raw(md) : hurried(md)
+      const plain = md.replace(/[<!]/g, '')
+      mailed += mails.length
+      try {
+        let text = out
+        for (let round = 0; round <= 3; round++) {
+          assert.deepEqual(addresses(text).definitions.filter((x) => !WEB.test(x)), [], shown)
+          const doc = manager.parse(text)
+          assert.deepEqual(others(doc, mails), [], `${shown} ${JSON.stringify(text)}`)
+          const links = nodes(doc).flatMap((node) => (node.marks ?? []).map((mark) => mark.attrs?.href))
+          for (const x of ['https://a.example/1', 'http://[::1]:8080/?q=[2]']) assert.ok(links.includes(x), shown)
+          text = manager.serialize(doc)
+        }
+        examined++
+        for (let round = 0, text = other; round <= 3; round++) {
+          assert.deepEqual(addresses(text).definitions.filter((x) => !WEB.test(x)), [], `${shown} ${JSON.stringify(other)}`)
+          const doc = manager.parse(text)
+          assert.deepEqual(others(doc, mails), [], `${shown} ${JSON.stringify(other)}`)
+          text = manager.serialize(doc)
+        }
+        const links = compared(plain)
+        webs += links.both.length
+        // (the title of a link to the web can go, with a link in it)
+        gone += links.gone.filter((x) => !x.includes('t.example')).length
+      } catch (err) {
+        // (texts the reader or the writer does not take are not counted)
+        if (!(err instanceof TypeError)) throw err
+        stopped++
+      }
+    }
+    assert.ok(examined > 11900, `${examined} texts were read whole`)
+    // (in these texts some links to the web are in what is hardly text. In ordinary text none goes: see the last of these tests)
+    assert.ok(webs > 3000 && gone < webs / 50, `${gone} of ${webs} links to the web are gone`)
+    console.log(`   ${examined} made texts read and written, ${stopped} not taken, ${mailed} mail addresses of links in them, ${gone} of ${webs} links to the web gone`)
+  })
+  test('note import: what has the form of a link that is not to the web stays text, whatever is between its brackets or around it, also once the note editor has written it three times', () => {
+    const to = '(https://a.example)'
+    const nodes = (node) => [node, ...(node.content ?? []).flatMap(nodes)]
+    const between = ['', '_', '*', '**', '__', '~~', '**_', '*_*', '****', `[]${to}`, `**[]${to}**`, '[][r]', '[]', '[](notes.txt)', '![](data:image/png;base64,AAAA)', '&#8203;', '\u00a0', '\\\n', '\n', '``', '`', '&#10;', '\\', '<!-- x -->']
+    const around = [
+      (x) => x, (x) => `*${x}*`, (x) => `**a ${x}**`, (x) => `[a ${x} b]${to}`, (x) => `*[${x}]${to}*`, (x) => `[*${x}*]${to}`, (x) => `**_[a ${x}]${to}_**`, (x) => `- [ ] ${x}`, (x) => `> ${x}`, (x) => `a | b\n--|--\n${x} | c`,
+      (x) => `https://a.example)c${x}`, (x) => `https://a.example/?u=${x}`, (x) => `[\`]${to}${x}`, (x) => `](https://a.example)${x}`, (x) => `\`${x}`, (x) => `${x}\n\n[r]: https://a.example`
+    ]
+    const forms = (g, address) => [
+      `[c]${g}(${address})`, `[c${g}](${address})`, `[c](${g}${address})`, `${g}[c]${g}(${address})`, `[${g}c]${g}(${address})`, `${g}\\[c\\]${g}(${address})`, `&#91;c&#93;${g}&#40;${address})`, `!${g}[c]${g}(${address})`, `${g}[c]: ${address}`, `[c]${g}: ${address}`, `[c]:${g}${address}`,
+      `ftp${g}://b.example/x`, `__ftp__${g}://b.example/x`, `ftp:${g}//b.example/x`, `__ftp:${g}__//b.example/x`, `ftp:/${g}/b.example/x`, `[\\[ ${g}](https://b.example)](https://a.example)`, `[c](https://a.example/[d]${g}(${address}))`
+    ]
+    let links = 0
+    for (const g of between) for (const address of ['mailto:me@m1.example', 'notes.txt']) for (const form of forms(g, address)) for (const put of around) {
+      const md = put(form)
+      const shown = JSON.stringify([md, cleaned(md)])
+      let text = cleaned(md)
+      assert.equal(cleaned(text), text, shown)
+      assert.deepEqual(looseEnds(text), [], shown)
+      for (let round = 0; round <= 3; round++) {
+        assert.deepEqual(addresses(text).definitions.filter((x) => !WEB.test(x)), [], shown)
+        const doc = manager.parse(text)
+        for (const node of nodes(doc)) {
+          if (node.type === 'image') assert.match(node.attrs.src, /^data:image\/png;base64,/, shown)
+          for (const mark of node.marks ?? []) {
+            if (mark.type !== 'link') continue
+            // (a mail address in plain text becomes a link to itself)
+            if (mark.attrs.href !== `mailto:${node.text}`) assert.match(mark.attrs.href, WEB, shown)
+            links++
+          }
+        }
+        text = manager.serialize(doc)
+      }
+    }
+    assert.ok(links > 20000, `${links} links to the web`)
+  })
+  test('note import: what has the form of a link that is not to the web stays text, whatever part of it is in another link or in emphasis, also once the note editor has written it three times', () => {
+    const nodes = (node) => [node, ...(node.content ?? []).flatMap(nodes)]
+    const forms = ['[c](notes.txt)', '\\[c\\](x@m1.example)', '![c](notes.txt)', '\\![c](https://b.example)', '&#33;[`](https://b.example)', '!https://b.example', 'ftp://b.example/x', '[1]:http://[c]()']
+    const parts = [(x) => `[${x}](https://a.example)`, (x) => `_${x}_`, (x) => `[**${x}**](https://a.example)`]
+    const around = [(x) => x, (x) => `*[${x}](https://a.example)*`, (x) => `**a ${x} b**`, (x) => `[a](https://a.example/${x})`, (x) => `[1]: https://a.example/${x}`, (x) => `](https://a.example/${x} )`]
+    let read = 0
+    for (const form of forms) for (let from = 0; from <= form.length; from++) for (let to = from; to <= form.length; to++) for (const part of parts) for (const put of around) {
+      const md = put(form.slice(0, from) + part(form.slice(from, to)) + form.slice(to))
+      let text = cleaned(md)
+      const shown = JSON.stringify([md, text])
+      assert.equal(cleaned(text), text, shown)
+      assert.deepEqual(looseEnds(text), [], shown)
+      for (let round = 0; round <= 3; round++) {
+        assert.deepEqual(addresses(text).definitions.filter((x) => !WEB.test(x)), [], shown)
+        const doc = manager.parse(text)
+        for (const node of nodes(doc)) {
+          assert.notEqual(node.type, 'image', shown)
+          // (a mail address in plain text becomes a link to itself)
+          for (const mark of node.marks ?? []) if (mark.type === 'link' && mark.attrs.href !== `mailto:${node.text}`) assert.match(mark.attrs.href, WEB, shown)
+        }
+        text = manager.serialize(doc)
+      }
+      read++
+    }
+    assert.ok(read > 15000, `${read} texts`)
+  })
+  test('note import: in ordinary text each link to the web that the rules before these left is there, with the same address', () => {
+    let seed = 921
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+    const pick = (from) => from[Math.floor(random() * from.length)]
+    const addresses = ['https://a.example', 'https://a.example/w#', 'https://a.example/w#', 'http://[::1]:8080/w#', 'HTTPS://a.example/w#', 'https://a.example/w#_(y)', 'https://a.example/w#_\\(y\\)', 'https://a.example/(w#)(x)', 'https://a.example/%28w#%29', 'https://a.example/?q=[w#]', 'https://a.example/?a=1&b=w#', 'https://a.example/w#?u=https://b.example/w#', 'https://a.example/#w#', 'https://a.example/@w#', 'https://a.example/w#*x~y_z', 'https://a.example/x\\_w#', 'https://a.example/w#`x`', 'https://a.example/w#"x"', 'https://a.example/w#\u00a0']
+    const labels = ['w#', 'w# w#', '`w#`', 'w# `a` w#', '`w#[0]`', '*w#*', '**w# w#**', 'w#\nvs. w#', 'w#\nno. w#', 'w#\nw#', 'vs. w#', '1. w#', '# w#', 'w# [w#] w#', '[w#]', 'w#_', '_w#_', '~~w#~~', 'w#|x', 'w# \\[1\\]', 'w# \\`', "it's w#", 'w#: w#', 'w# (x)', 'w# & w#', 'https://b.example/w#', 'me@b.example', '![i](data:image/png;base64,AAAA)']
+    const titles = ['', '', '', '', ' "t"', " 't'", ' (t)', ' "t t (t)"', ' "a\nb"', ' "a \\"b\\""', ' "a [b] c"', ` 'a"b'`, ' "`a`"', '\n"t"', ' "x [b](mailto:me@c.example)"', ' "("', ' ")"']
+    const link = () => `[${pick(labels)}](${random() < 0.05 ? ' ' : ''}${pick(addresses)}${pick(titles)})`
+    const others = ['w#', 'w# w#, w#.', '`code w#`', '`a[0](1)`', '``w# ` w#``', 'call[w#] w#', '(w#)', 'f(x)', 'a[1]', '[x]', '[^1]', '[w#](notes.txt)', '[w#](mailto:me@c.example)', '![w#](https://far.example/w#.png)', '[w#][r1]', '[r5] ', 'me@b.example', 'https://b.example/w# ', 'www.b.example ', '**w#**', '*w#', 'w#_', '~~w#~~', "'w#'", '"w# w#"', '5 > 3', 'w#!', 'a \\* b', '&amp;', 'w# | w#', '![i](data:image/png;base64,AAAA)']
+    const line = () => Array.from({ length: 1 + Math.floor(random() * 5) }, () => (random() < 0.35 ? link() : pick(others))).reduce((a, b) => a + pick([' ', ' ', ' ', ' ', ', ', '\n', '; ', ' - ', '', '. ', '! ', ': ']) + b)
+    const lines = (first, rest) => (text) => first + text.replaceAll('\n', `\n${rest}`)
+    const one = (first) => (text) => first + text.replaceAll('\n', ' ')
+    const blocks = [(text) => text, (text) => text, (text) => text, lines('- ', '  '), lines('  - ', '    '), lines('1. ', '   '), lines('> ', '> '), lines('- [ ] ', '  '), lines('    ', '    '), one('# '), one('x | y\n--|--\n'), (text) => `\`\`\`\n${text}\n\`\`\``, (text) => `~~~js\n${text}\n~~~`, ...['[w#]: w# w#', '[w#]: w#', '[w#]:\nw# w#', '[w#]:\nw#', '[r#]: https://a.example/w#', '[r#]: https://a.example/w# "t"'].map((text) => () => text)]
+    let links = 0
+    for (let i = 0; i < 8000; i++) {
+      let number = 0
+      const md = Array.from({ length: 1 + Math.floor(random() * 4) }, () => pick(blocks)(line()))
+        .reduce((a, b) => a + pick(['\n', '\n\n', '\n\n']) + b)
+        .replace(/([wr])#/g, (_m, letter) => `${letter}${++number}`)
+      const { both, gone } = compared(md)
+      assert.deepEqual(gone, [], JSON.stringify([md, cleaned(md)]))
+      assert.deepEqual(looseEnds(cleaned(md)), [], md)
+      links += both.length
+    }
+    assert.ok(links > 7000, `${links} links`)
+    console.log(`   ${links} links to the web`)
+  })
 }
 test('note import: a very long note with very many < is cleaned in a moment', () => {
   const limit = 2 * 1024 * 1024
   const long = (piece, start = '') => start + piece.repeat(Math.floor((limit / 8 - start.length) / piece.length))
   for (const md of [long('<'), long('<a'), long('/', '<a'), long(' ', '<a b'), long(' b', '<a'), long('<!--'), long('`'), long('~'), long('`', '~~~\n~~~'), long('<a b="'), long('<>'), long('<a b=" <a c=\''), long('```\na<b\n```\n'), long('[a\n'), long('\\')]) {
-    // (stopped after five seconds; it takes well under one)
+    // (stopped after five seconds)
     const out = vm.runInNewContext('f()', { f: () => cleaned(md) }, { timeout: 5000 })
     assert.equal(typeof out, 'string', md.slice(0, 20))
   }
   // (a note that is over the limit once it is cleaned is refused like one that comes with that size)
   for (const md of ['a'.repeat(limit + 1), '<!x '.repeat(limit / 4)]) assert.throws(() => cleaned(md), /That file has a note larger than lathe can import\./)
   assert.equal(cleaned('a'.repeat(limit)).length, limit)
+})
+test('note import: a very long note with very many [ or ( is cleaned in a moment', () => {
+  const half = 1024 * 1024
+  const long = (piece, start = '') => start + piece.repeat(Math.floor((half - start.length) / piece.length))
+  for (const md of ['](', '![', '[a](', '[a]:', '[', ']', '\\[', '[a]: b\n', '[a]:\n', '[a](b "', '[a](b)(c)', '[a](https://a.example/[', '"\\"', 'a@', '[`', '[[a](https://a.example)'].map((piece) => long(piece)).concat(long('y ', '[a](b "'), long(']', '['.repeat(half / 2)), long('](https://a.example)', '['.repeat(half / 20)), long('` ](https://a.example)', '[`'.repeat(half / 30)), `${'>'.repeat(half / 2)}${'[![a'.repeat(half / 24)}\n${'y][x]]:\n'.repeat(half / 24)}`, `${'[a](https://a.example/[b](c) "'.repeat(half / 60)}")${' '.repeat(half / 2)}`, long('\u00a0', '[a](x'.repeat(half / 10)), long(' ', '[a](x'.repeat(half / 10)), long('[a](https://a.example/[b](c)) '), long('[a](https://a.example/`) '), long('[`](https://a.example)'), long('[_c]_('), long('ftp:*'), long('https://a.example)c[\\[ ](https://a.example)'), `${'['.repeat(half / 4)}${'`[`](https://a.example)'.repeat(half / 30)}`)) {
+    // (stopped after five seconds)
+    const out = vm.runInNewContext('f()', { f: () => cleaned(md) }, { timeout: 5000 })
+    assert.equal(typeof out, 'string', md.slice(0, 20))
+  }
+})
+test('note import: a last pass writes each ]( and ]: before an address that is not to the web as text, and a note whose links take too long has all its brackets written as text', () => {
+  for (const [md, want] of [
+    ['[x\n\n\n\n]: mailto:z\n\n[word][x ]', '[x\n\n\n\n] : mailto:z\n\n[word][x ]'],
+    ['[a](notes.txt) [b](https://b.example "B") ![c](c.png) ![d](data:image/png;base64,AAAA)', '[a] (notes.txt) [b](https://b.example "B") ! [c] (c.png) ![d](data:image/png;base64,AAAA)'],
+    ['[a]: me@a.example\n[b]: https://b.example', '[a] : me @a.example\n[b]: https://b.example'],
+    ['[a]:\n> notes.txt "a"', '[a] :\n> notes.txt "a"'],
+    ['[a]:\n>https://a.example\n\n[word][a]', '[a] :\n>https://a.example\n\n[word][a]'],
+    ['[a](https://a.example/[b](notes.txt))', '[a] (https://a.example/[b] (notes.txt))'],
+    ['[router](http://[::1]:8080/) at http://[::1]:8080/', '[router](http://[::1]:8080/) at http://[::1]:8080/']
+  ]) {
+    assert.equal(plainBrackets(md), want)
+    assert.equal(plainBrackets(want), want)
+    assert.deepEqual(looseEnds(want), [], want)
+  }
+  const md = '# One\n\n[a](https://a.example "A") and [b]: c, `list[0](1)`\n\n![i](data:image/png;base64,AAAA)\n\n- two (three)'
+  const want = '# One\n\n[a] (https://a.example "A") and [b] : c, `list[0] (1)`\n\n! [i] (data:image/png;base64,AAAA)\n\n- two (three)'
+  assert.equal(cleanNoteMarkdown(md, 0), want)
+  assert.equal(cleanNoteMarkdown(want, 0), want)
+  const long = '[[a](https://a.example/[b](c)) '.repeat(40000)
+  const out = vm.runInNewContext('f()', { f: () => cleanNoteMarkdown(long, 5) }, { timeout: 5000 })
+  assert.ok(out === cleanNoteMarkdown(long, 0) && out !== cleanNoteMarkdown(long, Infinity))
+})
+test('note import: a very long note with very many labels before a colon, or very many pasted images, is cleaned in a moment', () => {
+  const half = 1024 * 1024
+  const rests = ['', `${' '.repeat(half / 4)}x`, `\n${'>'.repeat(half / 4)}`, ` "${'\\"'.repeat(half / 8)}`, `>${' '.repeat(half / 4)}`, ' word']
+  const labels = [']:b', ']:https://b', ']:<1', ']:b"', ']:b:'].flatMap((piece) => rests.map((rest) => `${'[\n'.repeat(half / 8)}[a]:b${piece.repeat(Math.floor(half / 4 / piece.length))}${rest}`))
+  const lines = ['[a]: b:c\n', '[a]:\nb:c\n', '[a]: b "\n', "- [a]: b 'c\n"].map((line) => line.repeat(Math.floor(half / line.length)))
+  // (stopped after five seconds)
+  for (const md of [`${'[\n'.repeat(200000)}[a]:b${']:b'.repeat(200000)}`, ...labels, ...lines, `${'[\n'.repeat(half / 8)}[a]:b${']:b'.repeat(half / 8)} "${'x'.repeat(half / 2)}`, ...['www)', '](https://a.example)'].map((start) => start + '!'.repeat(1.9 * half)), `${'](https://a.example ('.repeat(half / 64)})${' '.repeat(half)}`]) assert.equal(typeof vm.runInNewContext('f()', { f: () => cleaned(md) }, { timeout: 5000 }), 'string')
+  const images = `\u2026 ${'![](data:image/gif;base64,)'.repeat(Math.floor((2 * half) / 27) - 1)}`
+  assert.equal(vm.runInNewContext('f()', { f: () => cleaned(images) }, { timeout: 5000 }), images)
 })
 {
   const { iconFromEmoji, migrateSpaceIcon } = await import('../src/main/state/migrateIcons.ts')
