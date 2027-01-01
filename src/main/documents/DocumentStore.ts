@@ -57,6 +57,8 @@ export class DocumentStore {
   /** when the oldest change not yet on disk was made (0: everything is written) */
   private dirtySince = 0
   private scanned = false
+  /** the documents folder is there and could not be listed at the last try: the documents in it are not known */
+  private folderUnread = false
   /** private window documents (id to the private profile that owns them): kept in memory, never written */
   private readonly ephemeral = new Map<string, string>()
   /** private window documents whose window closed: gone, and never stored again (a late save from their page) */
@@ -197,19 +199,27 @@ export class DocumentStore {
     return d?.kind === 'canvas' ? d : undefined
   }
 
-  /** every document on disk that could be read (read once, then served from the cache) */
+  /** every document on disk that could be read (read once, then served from the cache); a folder that could not be listed is tried again */
   list(): SwyrDocument[] {
     if (!this.scanned) {
-      this.scanned = true
       try {
         for (const f of fs.readdirSync(this.dir)) {
           if (f.endsWith('.json')) this.get(f.slice(0, -5))
         }
-      } catch {
-        /* no documents yet */
+        this.folderUnread = false
+      } catch (err) {
+        // (no folder: no documents yet)
+        this.folderUnread = (err as NodeJS.ErrnoException).code !== 'ENOENT'
       }
+      this.scanned = !this.folderUnread
     }
     return [...this.cache.values()]
+  }
+
+  /** whether the documents folder is there and cannot be listed for now (tried again) */
+  isFolderUnread(): boolean {
+    this.list()
+    return this.folderUnread
   }
 
   /** store a new or changed document and write it soon (at once while the app quits) */
@@ -256,7 +266,9 @@ export class DocumentStore {
     } catch (err) {
       console.error('[swyr] thumbnail not removed', id, err instanceof Error ? err.message : err)
     }
-    for (const file of [...corruptCopies(this.file(id)), ...corruptCopies(this.file(id), '.tmp')]) removeCopy(file)
+    // what a write that failed left goes too (else the document's goes with its next write, the thumbnail's with the next thumbnail)
+    const left = [`${this.file(id)}.tmp`, `${this.thumbFile(id)}.tmp`]
+    for (const file of [...left, ...corruptCopies(this.file(id)), ...corruptCopies(this.file(id), '.tmp')]) removeCopy(file)
     return had
   }
 

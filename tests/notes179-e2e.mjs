@@ -806,7 +806,8 @@ try {
     await until(async () => (await links()).slice(before), (l) => l.length > 0, 'the hand-off', 3000)
     // the same click opens no second one
     await js(n.wc, `window.open('mailto:second@example.com'), true`)
-    await sleep(400)
+    // (a second press within 500 ms at the same spot is a double click to the editor, which opens no link)
+    await sleep(1200)
     assert.deepEqual((await links()).slice(before), ['mailto:someone@example.com'])
     await click()
     await until(async () => (await links()).slice(before), (l) => l.length === 2, 'a second click', 3000)

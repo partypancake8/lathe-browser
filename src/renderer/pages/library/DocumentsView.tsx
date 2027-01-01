@@ -15,12 +15,13 @@ function when(t: number): string {
   return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-const COPY: Record<DocumentKind, { title: string; intro: string; empty: string; emptyBody: string; add: string; command: string }> = {
+const COPY: Record<DocumentKind, { title: string; intro: string; empty: string; emptyBody: string; unread: string; add: string; command: string }> = {
   note: {
     title: 'Notes',
     intro: 'Every note, newest first. Closing or archiving a note keeps it here; Delete removes it for good.',
     empty: 'No notes yet',
     emptyBody: 'Notes are quick pages for text, checklists, links and images that you can pin in the sidebar like a tab.',
+    unread: 'The folder with the notes could not be read',
     add: 'New Note',
     command: 'note.new'
   },
@@ -29,6 +30,7 @@ const COPY: Record<DocumentKind, { title: string; intro: string; empty: string; 
     intro: 'Every canvas, newest first. Closing or archiving a canvas keeps it here; Delete removes it for good.',
     empty: 'No canvases yet',
     emptyBody: 'Canvases are freeform boards for links, images, text and drawings.',
+    unread: 'The folder with the canvases could not be read',
     add: 'New Canvas',
     command: 'canvas.new'
   }
@@ -36,9 +38,14 @@ const COPY: Record<DocumentKind, { title: string; intro: string; empty: string; 
 
 export function DocumentsView({ vs, kind }: { vs: ViewState | null; kind: DocumentKind }): ReactNode {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null)
+  const [folderUnread, setFolderUnread] = useState(false)
   const [confirm, setConfirm] = useState<string | null>(null)
   const load = useCallback(() => {
-    void invoke('documents.list', { kind }).then((r) => setDocs(Array.isArray(r) ? (r as DocumentSummary[]) : []))
+    void invoke('documents.list', { kind, folder: true }).then((r) => {
+      const got = (r ?? {}) as { documents?: DocumentSummary[]; folderUnread?: boolean }
+      setDocs(Array.isArray(got.documents) ? got.documents : [])
+      setFolderUnread(got.folderUnread === true)
+    })
   }, [kind])
   // reload when the sidebar changes (a note was added, renamed or deleted)
   const itemsKey = vs ? vs.state.items.filter((i) => i.kind === kind).map((i) => `${i.id}:${i.title}`).join('|') : ''
@@ -73,7 +80,13 @@ export function DocumentsView({ vs, kind }: { vs: ViewState | null; kind: Docume
         </button>
       </div>
       <p className="mb-6 text-[14px]">{copy.intro}</p>
-      {docs && docs.length === 0 && (
+      {docs && folderUnread && (
+        <div className="mb-4 rounded-xl border border-[var(--card-border)] px-6 py-6 text-center" data-folder-unread={kind}>
+          <h2 className="mb-2 text-[18px] font-bold">{copy.unread}</h2>
+          <p className="text-[14px] leading-6">lathe could not open it, so the list here may not be complete.</p>
+        </div>
+      )}
+      {docs && docs.length === 0 && !folderUnread && (
         <div className="flex flex-col items-center rounded-xl border border-[var(--card-border)] px-6 py-16 text-center" data-empty={kind}>
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--select)]">
             <Icon size={26} strokeWidth={1.8} />

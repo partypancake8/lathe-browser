@@ -697,4 +697,50 @@ try {
   }
   assert.ok(!failures.length, failures.join('\n'))
 }
+// a documents folder that cannot be opened
+{
+  const userData = tmpDir('swyr-docs-folder-')
+  const dir = path.join(userData, 'documents')
+  fs.mkdirSync(dir)
+  fs.writeFileSync(path.join(dir, 'note_there.json'), JSON.stringify({ id: 'note_there', kind: 'note', title: 'Plans', markdown: 'words', updatedAt: 1 }))
+  let d
+  try {
+    fs.chmodSync(dir, 0o000)
+    d = await launch({ userData })
+    step('the Library says that the notes and canvases could not be read when their folder cannot be opened')
+    await d.waitFor((x) => x.windows?.length === 1, 'window')
+    const shown = (kind) =>
+      d.app.evaluate(({ webContents }, k) => {
+        const code = `(() => { const of = (what) => document.querySelector('[' + what + '="${k}"]')?.innerText ?? null; return { unread: of('data-folder-unread'), empty: of('data-empty'), rows: [...document.querySelectorAll('[data-doc]')].map((r) => r.dataset.doc) } })()`
+        return webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith('swyr://library'))?.executeJavaScript(code, true)
+      }, kind)
+    const until = async (kind, pred, label) => {
+      let got
+      for (const by = Date.now() + 10000; Date.now() < by; await sleep(100)) {
+        got = await shown(kind).catch(() => null)
+        if (got && pred(got)) return got
+      }
+      throw new Error(`timeout waiting for ${label}: ${JSON.stringify(got)}`)
+    }
+    const told = async (kind, words) => {
+      const got = await until(kind, (x) => x.unread !== null || x.empty !== null, 'what the Library says')
+      assert.match(got.unread ?? '', words, JSON.stringify(got))
+      assert.equal(got.empty, null)
+    }
+    await d.dispatch('library.open', { section: 'canvases' })
+    await told('canvas', /canvases could not be read/)
+    await d.dispatch('library.open', { section: 'notes' })
+    await told('note', /notes could not be read/)
+
+    step('and it lists them once the folder can be opened')
+    fs.chmodSync(dir, 0o755)
+    await d.dispatch('library.open', { section: 'canvases' })
+    await until('canvas', (x) => x.empty !== null && x.unread === null, 'no canvases')
+    await d.dispatch('library.open', { section: 'notes' })
+    await until('note', (x) => x.rows.includes('note_there') && x.unread === null, 'the note')
+  } finally {
+    fs.chmodSync(dir, 0o755)
+    await d?.close()
+  }
+}
 console.log('documents e2e passed')

@@ -707,6 +707,7 @@ export function registerDocumentCommands(c: Commands): void {
   })
 
   // ----- documents (Library)
+  // folder: true asks for more than the list: also whether the documents folder could not be listed
   c.register('documents.list', ({ core, w }, p) => {
     const kind = str(p.kind)
     // one whose file could not be read is listed too, after the others: no time of it is known
@@ -717,7 +718,8 @@ export function registerDocumentCommands(c: Commands): void {
       .list()
       .filter((d) => mayUse(w, d.id))
       .map((d) => summarize(core, d))
-    return [...read.sort((a, b) => b.updatedAt - a.updatedAt), ...unread].filter((d) => !kind || d.kind === kind)
+    const listed = [...read.sort((a, b) => b.updatedAt - a.updatedAt), ...unread].filter((d) => !kind || d.kind === kind)
+    return p.folder === true ? { documents: listed, folderUnread: documents().isFolderUnread() } : listed
   })
 
   /** open a document: its sidebar item in this window's space if it has one, else a new Today item */

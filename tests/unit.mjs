@@ -3163,6 +3163,76 @@ if (failedAsync) {
     })
   })
 
+  await hunt('quit94 the temporary file of a write that failed goes with the next write and with the document, and is no document', async () => {
+    const note = (id, markdown) => ({ id, kind: 'note', title: 'Note', markdown, updatedAt: 1 })
+    await withDocuments({ d: note('d', 'old') }, (store, texts) => {
+      const { renameSync, rmSync } = fs
+      const error = console.error
+      const names = () => Object.keys(texts())
+      /** fn while no file can be given its name */
+      const failing = (fn) => {
+        fs.renameSync = () => {
+          throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+        }
+        console.error = () => undefined
+        try {
+          fn()
+        } finally {
+          fs.renameSync = renameSync
+          console.error = error
+        }
+      }
+      const failed = (markdown) =>
+        failing(() => {
+          store.put(note('d', markdown))
+          store.flush()
+        })
+      failed('new')
+      assert.deepEqual([names(), JSON.parse(texts()['d.json']).markdown], [['d.json', 'd.json.tmp'], 'old'])
+      assert.deepEqual(new store.constructor(store.dir).list().map((d) => [d.id, d.markdown]), [['d', 'old']], 'it is taken for a document')
+      store.flush()
+      assert.deepEqual([names(), JSON.parse(texts()['d.json']).markdown], [['d.json'], 'new'])
+      failed('newer')
+      failing(() => store.setThumbnail('d', 'data:image/png;base64,AAAA'))
+      assert.deepEqual(names(), ['d.json', 'd.json.tmp', 'd.thumb.png.tmp'])
+      assert.equal(store.remove('d'), true)
+      assert.deepEqual(names(), [], 'it stays when the document is deleted')
+      // one whose first write failed has no other file
+      failed('first')
+      assert.deepEqual([names(), store.remove('d'), names()], [['d.json.tmp'], true, []])
+      // one that cannot be removed is logged, and the document is deleted all the same
+      failed('last')
+      const logged = []
+      try {
+        fs.rmSync = (file, opts) => {
+          if (String(file).endsWith('.json.tmp')) throw new Error('busy')
+          return rmSync(file, opts)
+        }
+        console.error = (...args) => logged.push(args.join(' '))
+        assert.equal(store.remove('d'), true)
+      } finally {
+        fs.rmSync = rmSync
+        console.error = error
+      }
+      assert.deepEqual([store.list(), logged.length], [[], 1])
+      assert.match(logged[0], /could not remove d\.json\.tmp/)
+    })
+  })
+
+  await hunt('quit94 a documents folder that cannot be listed is known as such and tried again', async () => {
+    await withDocuments({ fine: '{"kind":"note","title":"Fine","markdown":"words"}' }, async (store) => {
+      fs.chmodSync(store.dir, 0o000)
+      try {
+        assert.deepEqual([store.list(), store.isFolderUnread()], [[], true])
+      } finally {
+        fs.chmodSync(store.dir, 0o755)
+      }
+      assert.deepEqual([store.list().map((d) => d.id), store.isFolderUnread()], [['fine'], false])
+      const none = new store.constructor(path.join(store.dir, 'none'))
+      assert.deepEqual([none.list(), none.isFolderUnread()], [[], false], 'no folder is no documents')
+    })
+  })
+
   if (fails.length) {
     console.log(`unit: ${fails.length} failed: ${fails.join(' | ')}`)
     process.exit(1)
