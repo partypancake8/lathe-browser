@@ -231,19 +231,30 @@ export class DocumentStore {
     return doc
   }
 
-  /** the document is deleted for good, with the copies kept of its file */
+  /** the document is deleted for good, with the copies kept of its file. false: there was none, or its file could not be removed and all stays as it was */
   remove(id: string): boolean {
     if (!isDocId(id)) return false
+    let file = false
+    if (!this.isEphemeral(id)) {
+      try {
+        fs.unlinkSync(this.file(id))
+        file = true
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.error('[swyr] document not removed', id, err instanceof Error ? err.message : err)
+          return false
+        }
+      }
+    }
     const damaged = this.damaged.delete(id)
-    const had = this.cache.delete(id) || damaged
+    const had = this.cache.delete(id) || damaged || file
     this.dirty.delete(id)
     this.unsaved.delete(id)
     this.thumbs.delete(id)
     try {
       fs.rmSync(this.thumbFile(id), { force: true })
-      fs.rmSync(this.file(id), { force: true })
-    } catch {
-      /* already gone */
+    } catch (err) {
+      console.error('[swyr] thumbnail not removed', id, err instanceof Error ? err.message : err)
     }
     for (const file of [...corruptCopies(this.file(id)), ...corruptCopies(this.file(id), '.tmp')]) removeCopy(file)
     return had

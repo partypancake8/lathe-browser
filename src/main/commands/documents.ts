@@ -71,6 +71,32 @@ function savedOnLatest(id: string, p: Record<string, unknown>): boolean {
   return base !== undefined && run !== undefined && run.page === str(p.page) && base >= run.from && base < rev(id)
 }
 
+/** the revision of its note that a page showed as it is stored, because its editor cannot display the text */
+const notShown = new WeakMap<WebContents, { docId: string; rev: number }>()
+
+/** a note page tells that of the note it shows (ipc.ts, which knows the page that sent it) */
+export function noteNotShown(wc: WebContents, p: Record<string, unknown>): boolean {
+  const docId = str(p.docId)
+  const at = num(p.rev)
+  if (!docId || at === undefined || wc.isDestroyed() || docIdFromUrl(wc.getURL())?.id !== docId) return false
+  notShown.set(wc, { docId, rev: at })
+  return true
+}
+
+/**
+ * a page's content write for the note it told that of is not made unless it was made on a later text: what the page gets
+ * then, as from a save on an old text. null: the write is checked as any other. Asking for the note again ends it
+ */
+export function refusedNotShown(core: Core, w: SwyrWindow | undefined, wc: WebContents, command: string, p: Record<string, unknown>): Record<string, unknown> | null {
+  const told = notShown.get(wc)
+  if (!told || (command !== 'note.get' && command !== 'note.setContent')) return null
+  const doc = docOf(core, p, w, 'note') as NoteDocument | undefined
+  if (doc?.id !== told.docId) return null
+  if (command === 'note.get') notShown.delete(wc)
+  else if ((num(p.baseRev) ?? 0) <= told.rev) return { ok: false, rev: rev(doc.id), markdown: doc.markdown }
+  return null
+}
+
 /** canvas elements main added while a page showed the board, kept until a save from that page includes them */
 const pendingCanvas = new Map<string, Map<string, Record<string, unknown>>>()
 
@@ -586,7 +612,7 @@ export function registerDocumentCommands(c: Commands): void {
     documents().put(doc)
     nextRev(doc.id, fromPage ? (str(p.page) ?? '') : undefined)
     // every other page that shows the note takes the change (a command's change goes to all of them, with the title)
-    pushToPages(core, doc.id, { kind: 'note', markdown: doc.markdown, ...(fromPage ? {} : { title: doc.title }), rev: rev(doc.id) }, fromPage ? { w, p } : undefined)
+    pushToPages(core, doc.id, { kind: 'note', markdown: doc.markdown, storedTitle: doc.title, ...(fromPage ? {} : { title: doc.title }), rev: rev(doc.id) }, fromPage ? { w, p } : undefined)
     return { ok: true, rev: rev(doc.id) }
   })
 
@@ -715,7 +741,10 @@ export function registerDocumentCommands(c: Commands): void {
     if (!doc) return false
     const items = itemsFor(core.store.state, doc.id)
     // the document goes first: its pages then have nothing to save it to, and make no copy of it either
-    const removed = documents().remove(doc.id)
+    if (!documents().remove(doc.id)) {
+      w?.notice(`this ${doc.kind} was not deleted: its file could not be removed`)
+      return false
+    }
     if (items.length) archiveItems(core, items, 'manual')
     core.store.update((st) => {
       st.archive = st.archive.filter((a) => docIdFromUrl(a.item.url)?.id !== doc.id)
@@ -723,7 +752,7 @@ export function registerDocumentCommands(c: Commands): void {
     revs.delete(doc.id)
     runs.delete(doc.id)
     pendingCanvas.delete(doc.id)
-    return removed
+    return true
   })
 
   c.register('library.media', ({ core, w }) => mediaEntries(core, w))

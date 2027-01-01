@@ -17,6 +17,8 @@ export interface DocUpdate {
   /** note: the new content, set from outside the page */
   markdown?: string
   title?: string
+  /** note, with markdown: its name as it is stored, for a page that has none yet */
+  storedTitle?: string
   rev?: number
   /** canvas: element skeletons main added */
   add?: Record<string, unknown>[]

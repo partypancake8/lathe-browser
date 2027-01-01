@@ -27,7 +27,12 @@ const DOC_ID = docIdFromLocation()
 const UNTITLED = 'Untitled note'
 const SAVE_MS = 500
 
-type Loaded = (NoteDocument & { rev?: number }) | null | undefined
+/**
+ * what the page is: 'shown' once a text of the note came from main, with the answer to note.get or as a change made
+ * elsewhere, and from then on. Before that the page takes no edits. unreadable: its file is there and could not be read.
+ * failed: an error came and no answer
+ */
+type Shown = 'loading' | 'shown' | 'missing' | 'unreadable' | 'failed'
 
 /**
  * a text of the note that was not typed here goes into the editor. Undo starts afresh from it: it is no undo step itself, and
@@ -239,9 +244,7 @@ function NotePage(): ReactNode {
   const vs = useView((s) => s.vs)
   const space = vs ? activeSpace(vs) : undefined
   useSpaceTheme(space, vs?.systemDark ?? false)
-  const [doc, setDoc] = useState<Loaded>(undefined)
-  /** its file is there, and could not be read */
-  const [unreadable, setUnreadable] = useState(false)
+  const [page, setPage] = useState<Shown>('loading')
   const [title, setTitle] = useState('')
   const [status, setStatus] = useState<'saved' | 'saving' | 'idle'>('idle')
   // the note changed elsewhere (in another window, or a command set its text) while this page held text not yet saved: the editor keeps
@@ -257,8 +260,12 @@ function NotePage(): ReactNode {
   const [linking, setLinking] = useState(false)
   /** the note's text when the editor cannot display it: the page shows it as it is stored (null: the editor has it) */
   const [stored, setStored] = useState<string | null>(null)
-  /** that is so now: the editor does not hold the note, so the page sends no text of it */
-  const notShown = useRef(false)
+  /** the editor does not hold the note, as its text is not loaded yet or cannot be displayed: it takes no edits, and the page sends no text */
+  const notShown = useRef(true)
+  /** a text of the note was on the page */
+  const loaded = useRef(false)
+  /** the name of the note came from main: with a text from elsewhere, or as a change of it, it is not older than the one in the answer */
+  const named = useRef(false)
   const rev = useRef(0)
   /** edits made in the page, and how many of them the last accepted save held */
   const edits = useRef(0)
@@ -274,6 +281,8 @@ function NotePage(): ReactNode {
 
   const addImages = useRef<(view: EditorView, files: FileList | null | undefined) => boolean>(() => false)
   const editor = useEditor({
+    // (until the text of the note is in it: show)
+    editable: false,
     extensions: [
       StarterKit.configure({ link: false, heading: { levels: [1, 2, 3] } }),
       Link.configure({ autolink: true, linkOnPaste: true, openOnClick: false, defaultProtocol: 'https', HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } }),
@@ -293,7 +302,7 @@ function NotePage(): ReactNode {
 
   useEffect(() => {
     addImages.current = (view, files) => {
-      if (!editor) return false
+      if (!editor || notShown.current) return false
       setLeftOut([])
       return insertImages(view, [...(files ?? [])], () => NOTE_MAX_CHARS - editor.getMarkdown().length, (image) => setLeftOut((l) => [...l, image]))
     }
@@ -357,9 +366,14 @@ function NotePage(): ReactNode {
   const show = useCallback(
     (markdown: string): void => {
       if (!editor) return
+      loaded.current = true
+      setPage('shown')
       notShown.current = !putText(editor, markdown)
+      editor.setEditable(!notShown.current, false)
       setStored(notShown.current ? markdown : null)
       if (!notShown.current) return
+      // main refuses a save of this text from this page too
+      void invoke('note.notShown', { docId: DOC_ID, rev: rev.current })
       // nothing typed here before is left to save, or to ask about
       saver.cancel()
       other.current = null
@@ -434,6 +448,13 @@ function NotePage(): ReactNode {
         if (!stay) keepCopy()
       } else if (edits.current > savedEdits.current) await save(editor.getMarkdown(), !stay)
     }
+    /** a text from elsewhere. One typed here and not saved yet is never replaced: the change is offered next to it instead */
+    const take = (markdown: string, newRev: number | undefined): void => {
+      saver.cancel()
+      if (other.current !== null || edits.current > savedEdits.current) return showConflict(markdown, newRev)
+      rev.current = newRev ?? rev.current
+      show(markdown)
+    }
     const off = onDocUpdated(DOC_ID, (u) => {
       // its tab or window closes, or swyr quits: the last edit is sent, then main is told
       if (u.flush) {
@@ -443,31 +464,27 @@ function NotePage(): ReactNode {
         else tell()
         return
       }
-      if (typeof u.markdown === 'string') {
-        // text typed here and not saved yet is never replaced: the change is offered next to it instead
-        if (other.current !== null || edits.current > savedEdits.current) {
-          saver.cancel()
-          showConflict(u.markdown, u.rev)
-        } else {
-          saver.cancel()
-          rev.current = u.rev ?? rev.current
-          show(u.markdown)
-        }
-      }
+      const name = u.title ?? (named.current ? undefined : u.storedTitle)
+      if (typeof u.markdown === 'string') take(u.markdown, u.rev)
       // (a title typed here and not saved yet goes out in a moment, and is the later one)
-      if (typeof u.title === 'string' && !titleSaver.waiting()) setTitle(u.title)
+      if (typeof name === 'string') {
+        named.current = true
+        if (!titleSaver.waiting()) setTitle(name)
+      }
     })
     void invoke('note.get', { docId: DOC_ID }).then((d) => {
-      const got = d as (NoteDocument & { rev?: number }) | { unreadable: true } | null
-      const nd = got && 'unreadable' in got ? null : got
-      setUnreadable(got !== nd)
-      setDoc(nd)
-      if (!nd) return
-      setTitle(nd.title)
-      // a later change is on the page already
-      if ((nd.rev ?? 0) < rev.current) return
-      rev.current = nd.rev ?? 0
-      show(nd.markdown)
+      // (undefined: an error, and no answer)
+      const nd = d as (NoteDocument & { rev?: number }) | { unreadable: true } | null | undefined
+      if (!nd || 'unreadable' in nd) {
+        // a text that came from elsewhere before stays on the page
+        if (!loaded.current) setPage(nd ? 'unreadable' : nd === null ? 'missing' : 'failed')
+        return
+      }
+      if (!named.current) setTitle(nd.title)
+      named.current = true
+      // this text or a later one is on the page already
+      if (loaded.current && (nd.rev ?? 0) <= rev.current) return
+      take(nd.markdown, nd.rev ?? 0)
       if (!nd.markdown) editor.commands.focus('end')
     })
     const onUpdate = (): void => {
@@ -491,17 +508,19 @@ function NotePage(): ReactNode {
     document.title = title.trim() || UNTITLED
   }, [title])
 
-  if (unreadable) {
+  if (page === 'unreadable' || page === 'failed') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-6 text-center" data-unreadable="note">
         <StickyNote size={30} strokeWidth={1.8} />
         <h1 className="text-[20px] font-bold">this note could not be read</h1>
-        <p className="max-w-[380px] text-[14px] leading-6">its file is still there, and the library lists it.</p>
+        <p className="max-w-[380px] text-[14px] leading-6">
+          {page === 'failed' ? 'nothing in it was changed. reload this page to try once more.' : 'its file is still there, and the library lists it.'}
+        </p>
       </div>
     )
   }
 
-  if (!DOC_ID || doc === null) {
+  if (!DOC_ID || page === 'missing') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-6 text-center" data-missing="note">
         <StickyNote size={30} strokeWidth={1.8} />
@@ -567,7 +586,8 @@ function NotePage(): ReactNode {
           <input
             className="note-title w-full bg-transparent text-[32px] font-bold leading-tight outline-none"
             value={title}
-            placeholder={UNTITLED}
+            readOnly={page !== 'shown'}
+            placeholder={page === 'shown' ? UNTITLED : ''}
             aria-label="Title"
             onChange={(e) => {
               setTitle(e.target.value)
@@ -582,7 +602,7 @@ function NotePage(): ReactNode {
             }}
           />
           {editor && stored === null && (
-            <div className="mt-3">
+            <div className="mt-3" inert={page !== 'shown'}>
               <Toolbar editor={editor} onLink={() => setLinking((v) => !v)} onImage={() => fileRef.current?.click()} />
               {linking && <LinkField editor={editor} onDone={() => setLinking(false)} />}
             </div>

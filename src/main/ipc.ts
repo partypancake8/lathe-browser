@@ -4,7 +4,7 @@
 import type { Core } from './windows/WindowManager'
 import { PLATFORM_PAGE_COMMANDS } from './commands/platform'
 import { PAGE_3A_COMMANDS } from './commands/pages'
-import { DOCUMENT_PAGE_COMMANDS, documentFlushed } from './commands/documents' // round 3b
+import { DOCUMENT_PAGE_COMMANDS, documentFlushed, noteNotShown, refusedNotShown } from './commands/documents' // round 3b
 import { APP_PAGE_COMMANDS } from './commands/app'
 import { UPDATE_PAGE_COMMANDS } from './updates/Updater'
 import { MAIN_ONLY_COMMANDS, classify, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
@@ -201,6 +201,8 @@ export async function runAsSender(core: Core, sender: Sender, command: unknown, 
   if (command === 'link.openExternal' && sender.role === 'internalPage') return clone(await canvasMailLink(core, sender, payload))
   // a note or canvas page saved its last edit when asked to: its own answer only, never another page's
   if (command === 'document.flushed') return sender.role === 'internalPage' && isRecord(payload) && documentFlushed(sender.wc, payload.docId)
+  // a note page shows its note as it is stored: that page's own word, for the note it shows
+  if (command === 'note.notShown') return sender.role === 'internalPage' && isRecord(payload) && noteNotShown(sender.wc, payload)
   if (sender.role === 'internalPage' && !pageMayRun(sender.url, command)) {
     // the yes or no questions of the error pages have a no of their own
     if (command === 'httpsFirst.continue' || command === 'cert.proceed') return false
@@ -212,7 +214,8 @@ export async function runAsSender(core: Core, sender: Sender, command: unknown, 
   // the certificate error page: what it may show, and Proceed; only that page, for its own address and certificate
   if (command === 'cert.info') return sender.role === 'internalPage' ? clone(await certInfoForPage(sender.wc, typeof p.url === 'string' ? p.url : '')) : { overridable: false, reason: 'unknown' }
   if (command === 'cert.proceed') return sender.role === 'internalPage' && (await certProceedFromPage(sender.wc, typeof p.url === 'string' ? p.url : '', p.fingerprint))
-  return clone(await core.commands.run(command, p, sender.w))
+  const refused = sender.role === 'internalPage' ? refusedNotShown(core, sender.w, sender.wc, command, p) : null
+  return clone(refused ?? (await core.commands.run(command, p, sender.w)))
 }
 
 export function registerIpc(core: Core): void {

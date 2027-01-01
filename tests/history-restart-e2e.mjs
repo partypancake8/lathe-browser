@@ -570,7 +570,20 @@ const parts = {
       'a row removed after the last window closed': (h) => h.dispatch('history.remove', { url: at('X') })
     }
     // (the tab's own record names X as the address it was pinned at)
-    const named = (d) => fs.readdirSync(d).filter((f) => f.startsWith('state.json') && JSON.stringify(JSON.parse(read(path.join(d, f))).tabHistories ?? {}).includes(at('X') + '"'))
+    const named = (d) => {
+      for (let tries = 1; ; tries++) {
+        let f
+        try {
+          const found = []
+          for (f of fs.readdirSync(d).filter((x) => x.startsWith('state.json'))) if (JSON.stringify(JSON.parse(read(path.join(d, f))).tabHistories ?? {}).includes(at('X') + '"')) found.push(f)
+          return found
+        } catch (err) {
+          // a write was under way: its temporary file is gone by now, or is not whole yet. All files are read again then
+          if (!f?.endsWith('.tmp') || tries === 100) throw err
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+        }
+      }
+    }
     const wrong = []
     for (const [name, clear] of Object.entries(clears)) {
       dir = tmpDir('swyr-history-restart-')

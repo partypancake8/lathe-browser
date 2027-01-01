@@ -3144,6 +3144,25 @@ if (failedAsync) {
     })
   })
 
+  await hunt('notesave93 a document whose file cannot be removed is not deleted, and stays as it was', async () => {
+    await withDocuments({ fine: '{"kind":"note","title":"Fine","markdown":"words"}', cut: '{"kind":"no' }, async (store, texts) => {
+      const before = texts()
+      fs.chmodSync(store.dir, 0o555)
+      try {
+        for (const id of ['fine', 'cut']) assert.equal((store.get(id), store.remove(id)), false, id)
+        assert.deepEqual([store.list().map((d) => d.id), store.unreadable()], [['fine'], ['cut']])
+      } finally {
+        fs.chmodSync(store.dir, 0o755)
+      }
+      assert.deepEqual(texts(), before)
+      for (const id of ['fine', 'cut']) assert.equal(store.remove(id), true, id)
+      assert.deepEqual([texts(), store.list(), store.unreadable()], [{}, [], []])
+      // one that was not read before, and one there is none of
+      fs.writeFileSync(path.join(store.dir, 'later.json'), before['fine.json'])
+      assert.deepEqual([store.remove('later'), texts(), store.remove('later')], [true, {}, false])
+    })
+  })
+
   if (fails.length) {
     console.log(`unit: ${fails.length} failed: ${fails.join(' | ')}`)
     process.exit(1)
@@ -3995,6 +4014,9 @@ test('note import: a very long note with very many labels before a colon, or ver
   for (const md of [`${'[\n'.repeat(200000)}[a]:b${']:b'.repeat(200000)}`, ...labels, ...lines, `${'[\n'.repeat(half / 8)}[a]:b${']:b'.repeat(half / 8)} "${'x'.repeat(half / 2)}`, ...['www)', '](https://a.example)'].map((start) => start + '!'.repeat(1.9 * half)), `${'](https://a.example ('.repeat(half / 64)})${' '.repeat(half)}`]) assert.equal(typeof vm.runInNewContext('f()', { f: () => cleaned(md) }, { timeout: 5000 }), 'string')
   const images = `\u2026 ${'![](data:image/gif;base64,)'.repeat(Math.floor((2 * half) / 27) - 1)}`
   assert.equal(vm.runInNewContext('f()', { f: () => cleaned(images) }, { timeout: 5000 }), images)
+  // (longer than an import takes, as a search from each image to the end of the text takes four times as long with twice the text)
+  const more = images + images
+  assert.ok(vm.runInNewContext('f()', { f: () => cleanNoteMarkdown(more, Infinity) }, { timeout: 3000 }) === more)
 })
 {
   const { iconFromEmoji, migrateSpaceIcon } = await import('../src/main/state/migrateIcons.ts')

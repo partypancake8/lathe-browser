@@ -467,4 +467,234 @@ try {
   assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(bytes).map((id) => id + '.json').sort())
   assert.ok(!failures.length, failures.join('\n'))
 }
+// a note page whose stored text comes late, and a note that cannot be deleted (BUGS.md rows 2990 to 2992)
+{
+  const userData = tmpDir('swyr-docs-late-')
+  const dir = path.join(userData, 'documents')
+  fs.mkdirSync(dir)
+  const file = (id) => path.join(dir, id + '.json')
+  const onDisk = (id) => JSON.parse(fs.readFileSync(file(id), 'utf8'))
+  const unformatted = '> a) b\nc\n'
+  const ids = ['note_late', 'note_pushed', 'note_old', 'note_open', 'note_shared', 'note_silent', 'note_failed', 'note_plain', 'note_kept']
+  for (const id of ids) fs.writeFileSync(file(id), JSON.stringify({ id, kind: 'note', title: 'Plans', markdown: id === 'note_plain' ? unformatted : 'the stored words', updatedAt: 1 }))
+  const bytes = Object.fromEntries(ids.map((id) => [id, fs.readFileSync(file(id), 'utf8')]))
+  const d = await launch({ userData })
+  const failures = []
+  const check = (what, fn) => {
+    try {
+      fn()
+    } catch (err) {
+      failures.push(`${what}: ${err.message}`)
+    }
+  }
+  /** a step that fails does not keep the ones after it from running */
+  const part = async (name, fn) => {
+    step(name)
+    await fn().catch((err) => failures.push(`${name}: ${err.message}`))
+  }
+  const inPage = (address, code) =>
+    d.app.evaluate(({ webContents }, [a, c]) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().startsWith(a))?.executeJavaScript(c, true), [address, code])
+  const inNote = (id, code) => inPage(`swyr://note/${id}`, code)
+  const until = async (fn, label, ms = 15000) => {
+    for (const by = Date.now() + ms; Date.now() < by; await sleep(50)) {
+      const got = await fn().catch(() => null)
+      if (got) return got
+    }
+    throw new Error('timeout waiting for ' + label)
+  }
+  /** from now on a note page that asks for its text waits for answer(id), which can also make that fail, or give the note as it was when it was asked for */
+  const holdAnswers = () =>
+    d.app.evaluate(({ ipcMain }) => {
+      const handlers = ipcMain._invokeHandlers
+      const own = handlers.get('swyr:invoke')
+      const waiting = (globalThis.__waiting = new Map())
+      handlers.set('swyr:invoke', async (event, command, payload) => {
+        if (command !== 'note.get') return own(event, command, payload)
+        const before = await own(event, command, payload)
+        const how = await new Promise((done) => waiting.set(payload.docId, done))
+        if (how === 'fail') throw new Error('no answer')
+        return how === 'old' ? before : own(event, command, payload)
+      })
+    })
+  const answer = (id, how = 'ok') => d.app.evaluate((_e, [i, h]) => globalThis.__waiting.get(i)(h), [id, how])
+  const open = async (id) => {
+    await d.dispatch('document.open', { docId: id })
+    await until(() => d.app.evaluate((_e, i) => globalThis.__waiting.has(i), id), 'the page asking for ' + id)
+    await until(() => inNote(id, `Boolean(document.querySelector('.note-prose'))`), 'the editor of ' + id)
+  }
+  const keys = (id, all) =>
+    d.app.evaluate(({ webContents }, [address, list]) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === address)
+      for (const keyCode of list) for (const type of ['keyDown', 'char', 'keyUp']) wc.sendInputEvent({ type, keyCode })
+    }, [`swyr://note/${id}`, all])
+  /** everything a person can do to the text and the name of the note: typing, a paste, a dropped and a picked image, the toolbar */
+  const early = async (id) => {
+    await inNote(id, `document.querySelector('.note-prose').focus(), true`)
+    await keys(id, ['z', 'q'])
+    await sleep(100)
+    await inNote(id, `(() => {
+      const prose = document.querySelector('.note-prose')
+      const words = new DataTransfer()
+      words.setData('text/plain', 'pasted')
+      prose.dispatchEvent(new ClipboardEvent('paste', { clipboardData: words, bubbles: true, cancelable: true }))
+      const image = () => { const t = new DataTransfer(); t.items.add(new File(['GIF89a'], 'early.gif', { type: 'image/gif' })); return t }
+      const { x, y } = prose.getBoundingClientRect()
+      prose.dispatchEvent(new DragEvent('drop', { dataTransfer: image(), clientX: x + 5, clientY: y + 5, bubbles: true, cancelable: true }))
+      const pick = document.querySelector('input[type="file"]')
+      pick.files = image().files
+      pick.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector('[role="toolbar"] [title="Heading 1"]')?.click()
+      return true
+    })()`)
+    await inNote(id, `document.querySelector('.note-title').focus(), true`)
+    await keys(id, ['w'])
+    // (longer than typing and a change wait before they are written)
+    await sleep(3000)
+  }
+  const unchanged = (what, id) => check(what, () => assert.equal(fs.readFileSync(file(id), 'utf8'), bytes[id]))
+  const shown = (id) => inNote(id, `({ text: document.querySelector('.note-prose')?.innerText.trim(), title: document.querySelector('.note-title')?.value })`)
+  const typed = async (id) => {
+    await inNote(id, `(() => { const e = document.querySelector('.note-prose'); e.focus(); getSelection().selectAllChildren(e.lastElementChild); getSelection().collapseToEnd(); return true })()`)
+    await sleep(50)
+    await keys(id, ['!'])
+    await until(async () => onDisk(id).markdown.includes('!'), 'the typed text in the file of ' + id)
+    return onDisk(id).markdown
+  }
+  try {
+    await d.waitFor((x) => x.windows?.length === 1, 'window')
+    await holdAnswers()
+
+    await part('a note page writes nothing until the stored text is on it, and then takes typing', async () => {
+      await open('note_late')
+      await early('note_late')
+      unchanged('the file while the text is on its way', 'note_late')
+      await answer('note_late')
+      await until(async () => (await shown('note_late')).text === 'the stored words', 'the stored text')
+      assert.equal((await shown('note_late')).title, 'Plans')
+      await sleep(1000)
+      unchanged('the file after the text came', 'note_late')
+      assert.equal(await typed('note_late'), 'the stored words!')
+      await inNote('note_late', `document.querySelector('.note-title').focus(), true`)
+      await keys('note_late', ['w'])
+      await until(async () => /w/.test(onDisk('note_late').title), 'the new name')
+      assert.match(onDisk('note_late').title, /Plans/)
+    })
+
+    await part('a text set elsewhere while the answer is on its way is shown, and what is typed on it stays when the answer comes', async () => {
+      await open('note_pushed')
+      await d.dispatch('note.setContent', { docId: 'note_pushed', markdown: 'the later words' })
+      await until(async () => (await shown('note_pushed')).text === 'the later words', 'the later text')
+      await inNote('note_pushed', `(() => { const e = document.querySelector('.note-prose'); e.focus(); getSelection().selectAllChildren(e.lastElementChild); getSelection().collapseToEnd(); return true })()`)
+      await keys('note_pushed', ['!'])
+      await until(async () => (await shown('note_pushed')).text === 'the later words!', 'the typed text')
+      await answer('note_pushed')
+      await sleep(1500)
+      check('the later text', () => assert.equal(onDisk('note_pushed').markdown, 'the later words!'))
+      const later = await shown('note_pushed')
+      check('the page with the later text', () => assert.deepEqual(later, { text: 'the later words!', title: 'Plans' }))
+    })
+
+    /** the text, the name and the toolbar take edits, and the file gets them */
+    const takesEdits = async (id, text, title) => {
+      assert.deepEqual(await shown(id), { text, title })
+      assert.equal(await typed(id), text + '!')
+      await inNote(id, `(() => { const t = document.querySelector('.note-title'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true })()`)
+      await keys(id, ['w'])
+      await until(async () => onDisk(id).title === title + 'w', 'the new name in the file of ' + id)
+      assert.equal(await inNote(id, `document.querySelector('[role="toolbar"]').closest('[inert]') === null`), true, 'the toolbar takes no clicks')
+      await inNote(id, `document.querySelector('[role="toolbar"] [title="Heading 1"]').click(), true`)
+      await until(async () => onDisk(id).markdown.startsWith('# ' + text + '!'), 'the heading in the file of ' + id)
+    }
+
+    await part('an answer with an older text than the one on the page changes nothing', async () => {
+      await open('note_old')
+      await d.dispatch('note.setContent', { docId: 'note_old', markdown: 'the later words' })
+      await until(async () => (await shown('note_old')).text === 'the later words', 'the later text')
+      assert.equal(await typed('note_old'), 'the later words!')
+      await answer('note_old', 'old')
+      await sleep(1500)
+      assert.deepEqual(await shown('note_old'), { text: 'the later words!', title: 'Plans' })
+      assert.equal(onDisk('note_old').markdown, 'the later words!')
+      assert.equal(await inNote('note_old', `Boolean(document.querySelector('[data-note-conflict]'))`), false)
+    })
+
+    await part('a page that got the text from elsewhere takes edits of all of it, without an answer and after a failed one', async () => {
+      await open('note_open')
+      await d.dispatch('note.setContent', { docId: 'note_open', markdown: 'the later words' })
+      await until(async () => (await shown('note_open')).text === 'the later words', 'the later text')
+      await takesEdits('note_open', 'the later words', 'Plans')
+      await answer('note_open', 'fail')
+      await sleep(1000)
+      assert.deepEqual(await shown('note_open'), { text: 'the later words!', title: 'Plansw' })
+      assert.equal(await inNote('note_open', `/could not be read|no longer exists/.test(document.body.innerText)`), false)
+      await typed('note_open')
+      // the text comes from the save of a page in another window, which brings no change of the name
+      await open('note_shared')
+      const other = await d.dispatch('window.new', {})
+      await d.waitFor((x) => x.windows.some((w) => w.id === other), 'the other window')
+      const save = { docId: 'note_shared', markdown: 'from a page', baseRev: 0, page: 'other' }
+      assert.equal((await d.app.evaluate((_e, [w, p]) => globalThis.__swyr.dispatchIn(w, 'note.setContent', p), [other, save])).ok, true)
+      await until(async () => (await shown('note_shared')).text === 'from a page', 'the text of the other page')
+      await takesEdits('note_shared', 'from a page', 'Plans')
+      await d.app.evaluate(({ BaseWindow }, id) => void BaseWindow.fromId(id).close(), other)
+      await d.waitFor((x) => x.windows.length === 1, 'the other window closed')
+    })
+
+    await part('a page that gets no answer, or a failed one, writes nothing, also when its tab closes', async () => {
+      await open('note_silent')
+      await early('note_silent')
+      await d.dispatch('tab.close', { id: (await d.state()).items.find((i) => i.url === 'swyr://note/note_silent').id })
+      await sleep(1500)
+      unchanged('the file of the page without an answer', 'note_silent')
+      await open('note_failed')
+      await answer('note_failed', 'fail')
+      await until(() => inNote('note_failed', `document.body.innerText.includes('could not be read')`), 'the message', 3000).catch((err) => failures.push(err.message))
+      await inNote('note_failed', `document.querySelector('.note-prose')?.focus(), true`)
+      await keys('note_failed', ['z', 'q'])
+      await sleep(3000)
+      unchanged('the file of the page with a failed answer', 'note_failed')
+    })
+
+    await part('a page that shows a note as it is stored has its saves of that text refused', async () => {
+      await open('note_plain')
+      await answer('note_plain')
+      await until(() => inNote('note_plain', `Boolean(document.querySelector('[data-note-stored]'))`), 'the stored text')
+      const save = (docId, baseRev) => inNote('note_plain', `window.swyr.invoke('note.setContent', { docId: '${docId}', markdown: 'z', page: 'p'${baseRev === undefined ? '' : `, baseRev: ${baseRev}`} })`)
+      for (const baseRev of [0, undefined]) assert.equal((await save('note_plain', baseRev)).ok, false)
+      await sleep(1000)
+      assert.equal(fs.readFileSync(file('note_plain'), 'utf8'), bytes.note_plain)
+      // a command still writes it, and a page that shows the new text formatted saves again
+      await d.dispatch('note.setContent', { docId: 'note_plain', markdown: 'read again' })
+      await until(async () => (await shown('note_plain')).text === 'read again', 'the formatted text')
+      assert.equal(await typed('note_plain'), 'read again!')
+    })
+
+    await part('a note whose file cannot be removed is said not to be deleted, and stays listed with its tab', async () => {
+      const itemId = await d.dispatch('document.open', { docId: 'note_kept' })
+      await until(() => d.app.evaluate(() => globalThis.__waiting.has('note_kept')), 'the page asking for the note')
+      await answer('note_kept')
+      await d.dispatch('library.open', { section: 'notes' })
+      const press = (label) => until(() => inPage('swyr://library', `(() => { const b = [...(document.querySelector('[data-doc="note_kept"]')?.querySelectorAll('button') ?? [])].find((x) => x.innerText.trim() === '${label}'); b?.click(); return Boolean(b) })()`), label)
+      // (nothing waits to be written then)
+      await sleep(500)
+      fs.chmodSync(dir, 0o555)
+      await press('Delete')
+      await press('Delete for good')
+      await d.waitFor((x) => x.windows[0].overlay?.kind === 'toast' && x.windows[0].overlay.message.includes('was not deleted'), 'the message', 5000)
+      await sleep(500)
+      assert.ok(await inPage('swyr://library', `Boolean(document.querySelector('[data-doc="note_kept"]'))`), 'the Library no longer lists the note')
+      assert.ok((await d.state()).items.some((i) => i.id === itemId), 'its tab is gone')
+      assert.equal(fs.readFileSync(file('note_kept'), 'utf8'), bytes.note_kept)
+      fs.chmodSync(dir, 0o755)
+      await press('Delete')
+      await press('Delete for good')
+      await until(async () => !fs.existsSync(file('note_kept')), 'the file gone')
+      await d.waitFor((x) => !x.items.some((i) => i.id === itemId), 'its tab gone')
+    })
+  } finally {
+    fs.chmodSync(dir, 0o755)
+    await d.close()
+  }
+  assert.ok(!failures.length, failures.join('\n'))
+}
 console.log('documents e2e passed')
